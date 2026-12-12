@@ -1097,9 +1097,10 @@ public sealed partial class LocationRuntimeTests
         time.Advance(
             options.OwnerLeaseTtl + options.OwnerLeaseFencingMargin - TimeSpan.FromSeconds(1)
         );
-        var closed = Assert.Throws<InvalidOperationException>(() =>
+        var closed = Assert.Throws<ZLinkFrameworkException>(() =>
             _ = runtime.AdmissionOwnerToken
         );
+        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, closed.Kind);
         Assert.Equal("The owner lease admission deadline has expired.", closed.Message);
         observed.Fail = false;
         Assert.True(await runtime.RenewOwnerLeaseOnceAsync());
@@ -1415,14 +1416,15 @@ public sealed partial class LocationRuntimeTests
                     await spots.GetOrCreate("new-spot", mesh).InMesh(mesh).Async()
                 )
             );
-            var blocked = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            var blocked = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                 client
                     .RequestToActor("old-actor", "blocked")
                     .Timeout(TimeSpan.FromSeconds(1))
                     .Async<OutageExecutionReply>()
                     .AsTask()
             );
-            Assert.Contains("owner admission is closed", blocked.Message);
+            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, blocked.Kind);
+            Assert.Equal("The owner lease admission is closed.", blocked.Message);
 
             observed.ReleaseRecoveryDescriptor.TrySetResult();
             await renewal.RenewedAsync();
@@ -2314,7 +2316,12 @@ public sealed partial class LocationRuntimeTests
             // request that resolves its route by ID is refused; without retention the
             // clock is still inside the admission window.
             if (retention)
-                await Assert.ThrowsAsync<InvalidOperationException>(async () => await PingSpot());
+            {
+                var closed = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                    await PingSpot()
+                );
+                Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, closed.Kind);
+            }
             else
                 Assert.Equal(2, (await PingSpot()).Count);
             var timer = Assert.IsType<ZLinkTimer>(spot.Timer);
@@ -2336,30 +2343,37 @@ public sealed partial class LocationRuntimeTests
                         .AsTask()
                 );
                 var calls = probe.FactoryCalls;
-                await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                var createClosed = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                     actors
                         .Create("denied", "outage-actor")
                         .InMesh("outage-execution")
                         .Async()
                         .AsTask()
                 );
+                Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, createClosed.Kind);
                 Assert.Equal(calls, probe.FactoryCalls);
                 // Routing §2: the cached route ended at the admission deadline.
-                await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                var cachedRouteClosed = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                     rows.ResolveSpotRowAsync(new ZLinkSpotLocationKey("steady")).AsTask()
                 );
-                await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, cachedRouteClosed.Kind);
+                var uncachedRouteClosed = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                     rows.ResolveSpotRowAsync(new ZLinkSpotLocationKey("uncached")).AsTask()
                 );
-                Assert.Throws<InvalidOperationException>(locations.EnsureRelocationAdmissionOpen);
+                Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, uncachedRouteClosed.Kind);
+                var relocationClosed = Assert.Throws<ZLinkFrameworkException>(
+                    locations.EnsureRelocationAdmissionOpen
+                );
+                Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, relocationClosed.Kind);
                 using var operation = (
                     await runtime.TryAdmitInboundOperationAsync(countAsRequest: false)
                 ).Enter();
-                await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                var spotCreateClosed = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                     runtime
                         .GetOrCreateAsync<OutageExecutionSpot>("new", ZLinkMessage.Empty)
                         .AsTask()
                 );
+                Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, spotCreateClosed.Kind);
             }
             locations.NotifyAuthorityOwnershipLost(
                 ZLinkLocationKind.Actor,
@@ -3730,7 +3744,8 @@ public sealed partial class LocationRuntimeTests
 
         time.AdvanceMonotonicOnly(TimeSpan.FromSeconds(10));
         Assert.False(runtime.IsOwnerAdmissionOpen);
-        Assert.Throws<InvalidOperationException>(() => _ = runtime.AdmissionOwnerToken);
+        var closed = Assert.Throws<ZLinkFrameworkException>(() => _ = runtime.AdmissionOwnerToken);
+        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, closed.Kind);
         Assert.Equal(cleanupToken, runtime.OwnerToken);
 
         // A later exact-token renewal establishes a new shared deadline.
@@ -4068,9 +4083,10 @@ public sealed partial class LocationRuntimeTests
 
         await runtime.StartAsync(RoutingId.From("node-1"));
         Assert.False(runtime.IsOwnerAdmissionOpen);
-        var closed = Assert.Throws<InvalidOperationException>(() =>
+        var closed = Assert.Throws<ZLinkFrameworkException>(() =>
             _ = runtime.AdmissionOwnerToken
         );
+        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, closed.Kind);
         Assert.Equal("The owner lease admission is not open yet.", closed.Message);
         Assert.IsType<ZLinkOwnerLeaseReadResult.Missing>(
             await store.ReadOwnerLeaseAsync(runtime.OwnerId)

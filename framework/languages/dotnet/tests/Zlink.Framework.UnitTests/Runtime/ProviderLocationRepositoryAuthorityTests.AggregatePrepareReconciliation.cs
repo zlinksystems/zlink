@@ -1,7 +1,7 @@
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.UnitTests.Runtime;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -126,7 +126,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 await repository.ReadAuthorityAsync(representative, cancellationToken)
             );
             Assert.Equal(
-                ServiceWireCodec.RelocationPhase.Prepared,
+                Pb.RelocationPhase.Prepared,
                 read.Snapshot.Relocation?.Phase
             );
             Assert.Equal(replaced ? 2UL : 1UL, read.Snapshot.Relocation?.Target?.AttemptGeneration);

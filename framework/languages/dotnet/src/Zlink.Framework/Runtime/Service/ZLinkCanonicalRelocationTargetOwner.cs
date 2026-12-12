@@ -1,4 +1,5 @@
-using Systems.Zlink.Framework.Runtime.Protocol;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Spots;
 
@@ -16,7 +17,7 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
     ZLinkStandaloneActorRelocationRuntime? standaloneActorRuntime = null,
     Func<ZLinkRelocationEnvelope, CancellationToken, ValueTask>? awaitTargetReady = null,
     Func<bool>? targetOwnerAdmissionOpen = null,
-    Func<RoutingId, ulong, ServiceWireCodec.ActorLeft29, Task>? submitSourceMembershipLeave = null,
+    Func<RoutingId, ulong, Pb.ActorLeft, Task>? submitSourceMembershipLeave = null,
     Action<RoutingId, ulong>? retireSourceMembershipNotices = null
 ) : ICanonicalRelocationTarget
 {
@@ -29,7 +30,7 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
     public bool TrySubmitSourceMembershipLeave(
         RoutingId sender,
         ulong senderGeneration,
-        ServiceWireCodec.ActorLeft29 command
+        Pb.ActorLeft command
     )
     {
         if (submitSourceMembershipLeave is null)
@@ -107,7 +108,7 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
                 break;
             default:
                 throw new InvalidDataException(
-                    $"Command {(byte)ServiceWireConstants.Command.RelocationPrepare} object kind is invalid."
+                    $"Command {(byte)WireCommand.RelocationPrepare} object kind is invalid."
                 );
         }
 
@@ -119,7 +120,7 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
             prepare.Coordinator,
             prepare.Target,
             prepare.Object,
-            2
+            ZLinkRelocationRole.Target
         );
     }
 
@@ -270,7 +271,7 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
     )
     {
         if (
-            prepare.InitiatorRole != 1
+            prepare.InitiatorRole != ZLinkRelocationRole.Source
             || prepare.SourceNodeRid != authenticatedSourceNodeRid
             || prepare.Coordinator.NodeRid != authenticatedSourceNodeRid
             || prepare.Coordinator.NodeGeneration != prepare.SourceNodeGeneration
@@ -278,7 +279,7 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
             || prepare.Target.NodeGeneration != localNodeGeneration
         )
             throw new InvalidDataException(
-                $"Command {(byte)ServiceWireConstants.Command.RelocationPrepare} does not match its authenticated physical route."
+                $"Command {(byte)WireCommand.RelocationPrepare} does not match its authenticated physical route."
             );
     }
 
@@ -287,9 +288,9 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
         RoutingId authenticatedSourceNodeRid
     )
     {
-        if (data.SenderRole != 1 || data.Coordinator.NodeRid != authenticatedSourceNodeRid)
+        if (data.SenderRole != ZLinkRelocationRole.Source || data.Coordinator.NodeRid != authenticatedSourceNodeRid)
             throw new InvalidDataException(
-                $"Command {(byte)ServiceWireConstants.Command.RelocationData} does not match its authenticated source."
+                $"Command {(byte)WireCommand.RelocationData} does not match its authenticated source."
             );
     }
 
@@ -298,9 +299,9 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
         RoutingId authenticatedSourceNodeRid
     )
     {
-        if (cutover.SenderRole != 1 || cutover.Coordinator.NodeRid != authenticatedSourceNodeRid)
+        if (cutover.SenderRole != ZLinkRelocationRole.Source || cutover.Coordinator.NodeRid != authenticatedSourceNodeRid)
             throw new InvalidDataException(
-                $"Command {(byte)ServiceWireConstants.Command.RelocationCutover} does not match its authenticated source."
+                $"Command {(byte)WireCommand.RelocationCutover} does not match its authenticated source."
             );
     }
 

@@ -1,4 +1,5 @@
-using Systems.Zlink.Framework.Runtime.Protocol;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+using System.Diagnostics;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Host;
@@ -59,7 +60,7 @@ public sealed class RelocationCompletionStoreTests
     [Fact]
     public async Task ResultThatFitsPendingButExceedsTerminalLimitUsesFailureReply()
     {
-        var (_, repository, store, row) = await SeedAsync();
+        var (provider, _, store, row) = await SeedAsync();
         var overhead = row.Encode().Length - row.Entry.Reply.Length;
         var payloadLength = (ZLinkRelocationReplyRow.MaximumBytes - overhead) / 4 * 4;
         var result = row with { Entry = row.Entry with { Reply = new string('A', payloadLength) } };
@@ -84,14 +85,14 @@ public sealed class RelocationCompletionStoreTests
         );
         Assert.Equal(
             terminal,
-            Assert.Single(await repository.ReadRelocationRepliesAsync(row.RelocationId, default))
+            Assert.Single(await ReadStoredReplyRowsAsync(provider, row.RelocationId, default))
         );
     }
 
     [Fact]
     public async Task LostResultResponseReconcilesTheIdenticalRowAndKeepsTheFirstReply()
     {
-        var (provider, repository, store, row) = await SeedAsync();
+        var (provider, _, store, row) = await SeedAsync();
         provider.LoseResponseFor = row.Key;
         var pending = await store.PublishAsync(row, static () => "BAUG", default);
         Assert.Equal(ZLinkRelocationCompletionDelivery.Pending, pending!.Entry.Delivery);
@@ -104,7 +105,7 @@ public sealed class RelocationCompletionStoreTests
         Assert.Equal(1, provider.ResultWrites);
         Assert.Equal(
             pending,
-            Assert.Single(await repository.ReadRelocationRepliesAsync(row.RelocationId, default))
+            Assert.Single(await ReadStoredReplyRowsAsync(provider, row.RelocationId, default))
         );
     }
 
@@ -115,7 +116,7 @@ public sealed class RelocationCompletionStoreTests
     public async Task TerminalEvidenceIsImmutableAndExpiresAfterFiveMinutes(string evidenceName)
     {
         var clock = new ControllableTimeProvider();
-        var (provider, repository, store, row) = await SeedAsync(clock);
+        var (provider, _, store, row) = await SeedAsync(clock);
         var evidence = Enum.Parse<ZLinkRelocationCompletionDelivery>(evidenceName);
         var pending = (await store.PublishAsync(row, static () => "BAUG", default))!;
         var terminal = await store.AcknowledgeAsync(pending, evidence, default);
@@ -131,7 +132,7 @@ public sealed class RelocationCompletionStoreTests
         Assert.Equal(terminal, await store.AcknowledgeAsync(pending, competing, default));
         Assert.Equal(2, provider.ResultWrites);
         clock.Advance(TimeSpan.FromMinutes(1));
-        Assert.Empty(await repository.ReadRelocationRepliesAsync(row.RelocationId, default));
+        Assert.Empty(await ReadStoredReplyRowsAsync(provider, row.RelocationId, default));
     }
 
     [Fact]
@@ -146,7 +147,7 @@ public sealed class RelocationCompletionStoreTests
         clock.Advance(TimeSpan.FromHours(11));
         Assert.Equal(
             pending,
-            Assert.Single(await repository.ReadRelocationRepliesAsync(row.RelocationId, default))
+            Assert.Single(await ReadStoredReplyRowsAsync(provider, row.RelocationId, default))
         );
         clock.Advance(TimeSpan.FromHours(1));
         var replacement = Assert
@@ -196,7 +197,7 @@ public sealed class RelocationCompletionStoreTests
         var rid = current.NodeRid;
         var expected = current with { OwnerId = "previous-request-owner", NodeGeneration = 1 };
         Assert.NotEqual(expected.NodeGeneration, current.NodeGeneration);
-        var (_, repository, store, row) = await SeedAsync(
+        var (provider, _, store, row) = await SeedAsync(
             requestSource: new(
                 expected.OwnerId,
                 expected.LeaseGeneration,
@@ -223,7 +224,7 @@ public sealed class RelocationCompletionStoreTests
             1,
             1,
             (uint)RequestResult.Ok,
-            ServiceWireConstants.FrameworkErrorCode.None
+            Pb.FrameworkErrorCode.Unspecified
         );
 
         var first = await node.RelayRelocationReplyAsync(
@@ -260,7 +261,7 @@ public sealed class RelocationCompletionStoreTests
         );
         Assert.Equal(
             pending,
-            Assert.Single(await repository.ReadRelocationRepliesAsync(row.RelocationId, default))
+            Assert.Single(await ReadStoredReplyRowsAsync(provider, row.RelocationId, default))
         );
         Assert.Equal(ZLinkRelocationCompletionDelivery.Pending, pending.Entry.Delivery);
     }
@@ -303,7 +304,7 @@ public sealed class RelocationCompletionStoreTests
     public async Task AcceptedRenewalPreservesTheStateAndAResultCanArriveAfterTheOriginalExpiry()
     {
         var clock = new ControllableTimeProvider();
-        var (_, repository, store, row) = await SeedAsync(clock);
+        var (provider, _, store, row) = await SeedAsync(clock);
         clock.Advance(TimeSpan.FromHours(12));
         await store.RenewAsync(
             row with
@@ -318,13 +319,93 @@ public sealed class RelocationCompletionStoreTests
         );
         clock.Advance(TimeSpan.FromHours(12));
         var accepted = Assert.Single(
-            await repository.ReadRelocationRepliesAsync(row.RelocationId, default)
+            await ReadStoredReplyRowsAsync(provider, row.RelocationId, default)
         );
         Assert.Equal(ZLinkRelocationCompletionDelivery.Accepted, accepted.Entry.Delivery);
         Assert.Equal(
             ZLinkRelocationCompletionDelivery.Pending,
             (await store.PublishAsync(row, static () => "BAUG", default))!.Entry.Delivery
         );
+    }
+
+    [Fact]
+    public async Task UnreadableReplyIsNeverRenewedAndScanContinues()
+    {
+        var clock = new ControllableTimeProvider();
+        var (provider, _, store, row) = await SeedAsync(clock);
+        var normal = row with
+        {
+            Entry = row.Entry with
+            {
+                OperationId = "00000000000000010000000000000003",
+                Reply = "",
+                Delivery = ZLinkRelocationCompletionDelivery.Accepted,
+            },
+        };
+        var unreadable = "{"u8.ToArray();
+        Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await provider.WriteAsync(
+                new(
+                    [],
+                    [
+                        new ZLinkStoreMutation.Put(row.Key, unreadable, TimeSpan.FromHours(13)),
+                        new ZLinkStoreMutation.Put(normal.Key, normal.Encode(), TimeSpan.FromHours(13)),
+                    ]
+                )
+            )
+        );
+        var before = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await provider.ReadAsync(row.Key)
+        ).Value;
+        clock.Advance(TimeSpan.FromHours(12));
+
+        await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(
+            () => store.RenewAsync(row, default).AsTask()
+        );
+        var after = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await provider.ReadAsync(row.Key)
+        ).Value;
+        Assert.Equal(unreadable, after.Bytes.ToArray());
+        Assert.Equal(before.Version, after.Version);
+        Assert.Equal(before.ExpiresAt, after.ExpiresAt);
+        using var traceOutput = new StringWriter();
+        using var listener = new TextWriterTraceListener(traceOutput);
+        Trace.Listeners.Add(listener);
+        try
+        {
+            var scanned = await ScanStoredReplyRowsAsync(provider, row.RelocationId, default);
+            var damaged = Assert.Single(scanned, entry => entry.Key == row.Key);
+            Assert.Throws<ZLinkRelocationDataLostException>(() =>
+                ZLinkRelocationReplyRow.Decode(damaged.Key, damaged.Value.Bytes));
+            var readable = Assert.Single(scanned, entry => entry.Key != row.Key);
+            Assert.Equal(normal, ZLinkRelocationReplyRow.Decode(readable.Key, readable.Value.Bytes));
+
+            var normalBefore = Assert.IsType<ZLinkStoreReadResult.Found>(
+                await provider.ReadAsync(normal.Key)
+            ).Value;
+            await store.RenewWriterRowsAsync([row, normal], default);
+            Assert.Contains(row.Key.Value.Replace("\0", @"\0", StringComparison.Ordinal), traceOutput.ToString());
+            Assert.Contains("DataLost at Location Store key", traceOutput.ToString());
+            var normalRenewed = Assert.IsType<ZLinkStoreReadResult.Found>(
+                await provider.ReadAsync(normal.Key)
+            ).Value;
+            Assert.True(normalRenewed.ExpiresAt > normalBefore.ExpiresAt);
+            var corruptAfterRenew = Assert.IsType<ZLinkStoreReadResult.Found>(
+                await provider.ReadAsync(row.Key)
+            ).Value;
+            Assert.Equal(unreadable, corruptAfterRenew.Bytes.ToArray());
+            Assert.Equal(before.Version, corruptAfterRenew.Version);
+            Assert.Equal(before.ExpiresAt, corruptAfterRenew.ExpiresAt);
+        }
+        finally
+        {
+            Trace.Listeners.Remove(listener);
+        }
+
+        Assert.Equal(normal, await store.RenewAsync(normal, default));
+        clock.Advance(TimeSpan.FromHours(1));
+        Assert.IsType<ZLinkStoreReadResult.Missing>(await provider.ReadAsync(row.Key));
+        Assert.IsType<ZLinkStoreReadResult.Found>(await provider.ReadAsync(normal.Key));
     }
 
     [Fact]
@@ -341,6 +422,31 @@ public sealed class RelocationCompletionStoreTests
         var pending = await store.PublishAsync(oversized, static () => "BAUG", default);
         Assert.Equal("BAUG", pending!.Entry.Reply);
         Assert.Equal(ZLinkRelocationCompletionDelivery.Pending, pending.Entry.Delivery);
+    }
+
+    internal static async Task<IReadOnlyList<ZLinkRelocationReplyRow>> ReadStoredReplyRowsAsync(
+        IZLinkLocationStore provider, Guid relocationId, CancellationToken cancellationToken
+    )
+    {
+        var values = await ScanStoredReplyRowsAsync(provider, relocationId, cancellationToken);
+        return values.Select(static entry => ZLinkRelocationReplyRow.Decode(entry.Key, entry.Value.Bytes)).ToArray();
+    }
+
+    private static async Task<IReadOnlyList<KeyValuePair<ZLinkStoreKey, ZLinkStoreValue>>> ScanStoredReplyRowsAsync(
+        IZLinkLocationStore provider, Guid relocationId, CancellationToken cancellationToken
+    )
+    {
+        var values = new List<KeyValuePair<ZLinkStoreKey, ZLinkStoreValue>>();
+        ZLinkStoreScanCursor? cursor = null;
+        do
+        {
+            var page = Assert.IsType<ZLinkStoreScanResult.Page>(await provider.ScanAsync(
+                new(ZLinkRelocationReplyRow.Prefix(relocationId), cursor, 256), cancellationToken
+            )).Value;
+            values.AddRange(page.Items);
+            cursor = page.NextCursor;
+        } while (cursor is not null);
+        return values;
     }
 
     private static async Task<(

@@ -1,11 +1,14 @@
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Diagnostics;
+using Google.Protobuf;
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Channels;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Spots;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -341,20 +344,14 @@ public sealed class InstanceSpotReadyFollowTests
                 callerNode.RoutingId,
                 callerNode.MeshStatus().LifecycleGeneration,
                 route,
-                hop,
-                hasMetadata: false
+                hop
             );
-            using var head = Message.From(
-                ServiceWireCodec.EncodeInstanceSpotFollow55Header(
-                    follow,
-                    ServiceWireCodec.DecodeContext.Empty
-                )
-            );
+            using var head = Message.From(follow.ToByteArray());
             var parts = SignalParts(payloadMarker);
             try
             {
                 using var payload = Message.From(
-                    ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(parts)
+                    ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(parts)
                 );
                 await forwarder.Send().Messages([head, payload]).Async(deadline.Token).Admitted;
             }
@@ -430,38 +427,37 @@ public sealed class InstanceSpotReadyFollowTests
         );
         var invalidHop = wireValue is 0 or 9;
         var reservedCommand = wireValue >= 56;
+        var metadata = new Pb.MetadataFrame
+        {
+            Items = { new Pb.MetadataEntry { Key = "test", Value = "follow" } },
+        };
         var record = CreateFollow(
             original,
             19,
             snapshot,
-            invalidHop || reservedCommand ? (byte)1 : wireValue,
-            hasMetadata: true
+            invalidHop || reservedCommand ? (byte)1 : wireValue
         );
-        var codecContext = ServiceWireCodec.DecodeContext.Empty;
-        var header = ServiceWireCodec.EncodeInstanceSpotFollow55Header(record, codecContext);
+        record.InstanceSpotFollow.Metadata = metadata;
+        using var body = Message.From(new byte[] { 42 });
+        var payloadBytes = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload([body]);
+        var validationContext = new ValidatorContext { FrameCount = 2, PayloadBytes = payloadBytes.Length };
+        Assert.Null(ServiceWireValidator.Validate(record, validationContext));
         if (invalidHop)
         {
-            Assert.Throws<InvalidDataException>(() =>
-                ServiceWireCodec.EncodeInstanceSpotFollow55Header(
-                    record with
-                    {
-                        MessageFollowHopCount = new(wireValue),
-                    },
-                    codecContext
-                )
-            );
-            var encodedSpot = ServiceWireCodec.EncodeSpotRouteFence(
-                record.TargetSpot,
-                codecContext
-            );
-            header[header.Length - encodedSpot.Length - 1] = wireValue;
-            Assert.Throws<InvalidDataException>(() =>
-                ServiceWireCodec.DecodeInstanceSpotFollow55Header(header, codecContext)
-            );
+            record.InstanceSpotFollow.MessageFollowHopCount = wireValue;
+            Assert.Equal("hop-count", ServiceWireValidator.Validate(record, validationContext)?.Rule);
         }
 
+        var header = record.ToByteArray();
         if (reservedCommand)
-            header[3] = wireValue;
+        {
+            using var stream = new MemoryStream();
+            using var writer = new CodedOutputStream(stream);
+            writer.WriteTag(wireValue, WireFormat.WireType.LengthDelimited);
+            writer.WriteMessage(record.InstanceSpotFollow);
+            writer.Flush();
+            header = stream.ToArray();
+        }
 
         var flowPath = Path.Combine(Path.GetTempPath(), $"instance-follow-{Guid.NewGuid():N}.flow");
         using var listener = new TestHostMessageFlowListener(flowPath);
@@ -472,21 +468,14 @@ public sealed class InstanceSpotReadyFollowTests
             "follow-wire"
         );
         var protocolErrors = monitor.Status().ProtocolErrors;
-        using var body = Message.From(new byte[] { 42 });
-        var metadata = ServiceWireCodec.EncodeMetadataFrame(
-            new ServiceWireCodec.MetadataFrame([new(new("test"), new("follow"))]),
-            codecContext
-        );
-        var payloadBytes = ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart([body]);
         var sends = accepted ? 2UL : 1UL;
         for (var index = 0UL; index < sends; index++)
         {
             using var wireHeader = Message.From(header);
-            using var wireMetadata = Message.From(metadata);
             using var payload = Message.From(payloadBytes);
             await forwarder
                 .Send()
-                .Messages([wireHeader, wireMetadata, payload])
+                .Messages([wireHeader, payload])
                 .Async(deadline.Token)
                 .Admitted;
         }
@@ -549,31 +538,36 @@ public sealed class InstanceSpotReadyFollowTests
         Assert.Equal(2, delivered);
     }
 
-    private static ServiceWireCodec.InstanceSpotFollow55 CreateFollow(
+    private static Pb.ServiceRecord CreateFollow(
         RoutingId original,
         ulong sourceGeneration,
         ZLinkSpotHandleSnapshot target,
-        byte hop,
-        bool hasMetadata
+        byte hop
     ) =>
-        new(
-            hasMetadata ? (byte)1 : (byte)0,
-            default,
-            default,
-            new(sourceGeneration),
-            new(original),
-            new("source-spot"),
-            new(hop),
-            new(
-                new(new(target.SpotId), new(target.Generation)),
-                new(target.NodeRid),
-                new(target.NodeGeneration),
-                new(target.AuthorityOwnerGeneration),
-                new(target.OwnerLeaseGeneration)
-            ),
-            default,
-            default
-        );
+        new()
+        {
+            InstanceSpotFollow = new()
+            {
+                SourceNodeGeneration = sourceGeneration,
+                SourceNodeRid = ByteString.CopyFrom(original.ToBytes()),
+                SourceSpotId = "source-spot",
+                MessageFollowHopCount = hop,
+                TargetSpot = new()
+                {
+                    SpotId = target.SpotId,
+                    SpotObjectGeneration = target.Generation,
+                    TargetNodeRid = ByteString.CopyFrom(target.NodeRid.ToBytes()),
+                    TargetNodeGeneration = target.NodeGeneration,
+                    ExpectedAuthorityOwnerGeneration = target.AuthorityOwnerGeneration,
+                    ExpectedOwnerLeaseGeneration = target.OwnerLeaseGeneration,
+                },
+                PayloadDescriptor = new()
+                {
+                    PacketName = ServiceWireValidator.CONSTANTS.frameworkMultipartPacketName,
+                    ContentType = ServiceWireValidator.CONSTANTS.frameworkMultipartContentType,
+                },
+            },
+        };
 
     private static async Task AdmitForwarderAsync(
         IDealerSocket forwarder,
@@ -588,7 +582,7 @@ public sealed class InstanceSpotReadyFollowTests
         var advertised = $"inproc://follow-forwarder-{id}";
         using var hello = Message.From(
             ZLinkServiceWireCodec.EncodeRouteAdmission(
-                ServiceWireConstants.Command.Hello,
+                WireCommand.Hello,
                 mesh,
                 advertised,
                 lifecycleGeneration: 11,

@@ -42,28 +42,4 @@ internal sealed partial class ZLinkInMemoryLocationStore
         });
     }
 
-    public ValueTask<IReadOnlyList<ZLinkRelocationReplyRow>> ReadRelocationRepliesAsync(
-        Guid relocationId,
-        CancellationToken cancellationToken
-    )
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        return _lane.RunAsync<IReadOnlyList<ZLinkRelocationReplyRow>>(() =>
-        {
-            var now = _time.GetUtcNow();
-            var prefix = ZLinkRelocationReplyRow.Prefix(relocationId);
-            foreach (
-                var key in _relocationReplies
-                    .Where(pair => pair.Value.ExpiresAt <= now)
-                    .Select(static pair => pair.Key)
-                    .ToArray()
-            )
-                _relocationReplies.Remove(key);
-            return _relocationReplies
-                .Where(pair => pair.Key.StartsWith(prefix, StringComparison.Ordinal))
-                .OrderBy(static pair => pair.Key, StringComparer.Ordinal)
-                .Select(static pair => pair.Value.Row)
-                .ToArray();
-        });
-    }
 }

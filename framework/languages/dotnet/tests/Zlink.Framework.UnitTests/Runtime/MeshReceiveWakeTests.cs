@@ -1,10 +1,12 @@
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Collections.Concurrent;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Xunit.Abstractions;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
+using Zlink.Framework.Runtime.Spots;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -901,7 +903,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
             1,
             1,
             (uint)RequestResult.Ok,
-            ServiceWireConstants.FrameworkErrorCode.None
+            Pb.FrameworkErrorCode.Unspecified
         );
 
     private sealed class RegistrationFailureTimeProvider : TimeProvider
@@ -1556,9 +1558,16 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
             var samples = 0;
             var key = MeshMailboxKey.ForNode(MeshReadyDomains.Application);
             var readyMap = new ConcurrentDictionary<MeshMailboxKey, bool>();
+            using var payload = Message.From(new byte[] { 1 });
+            var payloadBytes = ZLinkApplicationPayloadEnvelopeCodec.GetMultipartPayloadLength([payload]);
+            var head = ZLinkServiceWireCodec.EncodeApplicationRecord(
+                WireCommand.NodeSend, 0, null, default, payloadBytes
+            );
             // The baseline retains the one uncontended source lane turn that reads
-            // route currency and generation together, and the existing
-            // record/mailbox containers without fixed byte sizes.
+            // route currency and generation together, the shared ServiceRecord
+            // parser, and the existing record/mailbox containers.
+            // The ready callback runs within ingress and owns a separate warm record.
+            var baselineScratch = new Pb.ServiceRecord();
             var mailbox = baselineMailbox = new ZLinkMeshNodeOwnedMailbox(
                 static _ => { },
                 static _ => { },
@@ -1570,6 +1579,11 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
                 // properties; both counters run on this same receive thread.
                 lastActual = GC.GetAllocatedBytesForCurrentThread() - router.RecordStart;
                 var start = GC.GetAllocatedBytesForCurrentThread();
+                baselineScratch.Clear();
+                if (!ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                    head, 2, out var baselineWire, out _, payloadBytes, scratch: baselineScratch
+                ) || baselineWire.NodeSend is null)
+                    throw new InvalidOperationException("Baseline NodeSend header was rejected.");
                 _ = lane.RunAsync(static value => value, 0).GetAwaiter().GetResult();
                 if (
                     !mailbox.TryEnqueue(
@@ -1583,7 +1597,6 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
                 ready.TrySetResult();
                 return domains;
             });
-            using var payload = Message.From(new byte[] { 1 });
             using var readyBatch = new MeshReadyBatch();
             using var received = new MeshReceiveBatch();
             using var baselineReceived = new MeshReceiveBatch();
@@ -1721,15 +1734,11 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
             if (ReceiveRealRecords)
             {
                 var accepted = inner.Recv(result, flags);
-                if (accepted && result.Parts.Count != 0)
+                if (accepted && result.Parts.Count == 2 && result.MessageType == ReceivedMessageType.Raw)
                 {
-                    var head = result.Parts[0].AsReadOnlySpan();
-                    if (head.Length >= 5 && head[3] == (byte)ServiceWireConstants.Command.NodeSend)
-                    {
-                        _ = result.RoutingId;
-                        RecordPause = GC.GetTotalPauseDuration();
-                        RecordStart = GC.GetAllocatedBytesForCurrentThread();
-                    }
+                    _ = result.RoutingId;
+                    RecordPause = GC.GetTotalPauseDuration();
+                    RecordStart = GC.GetAllocatedBytesForCurrentThread();
                 }
                 return accepted;
             }

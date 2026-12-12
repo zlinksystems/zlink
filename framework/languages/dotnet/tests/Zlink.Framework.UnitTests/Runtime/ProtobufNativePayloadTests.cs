@@ -1,8 +1,9 @@
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Buffers.Binary;
 using Google.Protobuf;
 using Google.Protobuf.Reflection;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Google.Protobuf.WellKnownTypes;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Codecs.Protobuf;
 using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Messaging;
@@ -24,11 +25,11 @@ public sealed class ProtobufNativePayloadTests
             ZLinkEnvelopeReplyDecoder.Decode<BytesValue>(parts, "empty", "error", codecs)
         );
         Assert.Equal(ZLinkFrameworkErrorKind.ProtocolError, failure.Kind);
-        using var packed = ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage(
+        using var packed = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage(
             parts
         );
         Assert.True(
-            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipartView(
+            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(
                 packed,
                 out var view
             )
@@ -67,11 +68,11 @@ public sealed class ProtobufNativePayloadTests
         var parts = ZLinkEnvelopeCodec.EncodeParts(header, value, typeof(BytesValue), codecs);
         try
         {
-            using var packed = ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage(
+            using var packed = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage(
                 parts
             );
             Assert.True(
-                ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipartView(
+                ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(
                     packed,
                     out var view
                 )
@@ -118,11 +119,11 @@ public sealed class ProtobufNativePayloadTests
         using var header = Message.From(Convert.FromHexString(headerHex));
         using var body = Message.From(bytes);
         IReadOnlyList<Message> parts = new[] { header, body };
-        using var packed = ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage(
+        using var packed = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage(
             parts
         );
         Assert.True(
-            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipartView(
+            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(
                 packed,
                 out var view
             )
@@ -171,7 +172,9 @@ public sealed class ProtobufNativePayloadTests
                     RoutingId.From("missing"),
                     [payload],
                     SendFlags.None,
-                    metadata ? new byte[] { 42 } : default,
+                    metadata
+                        ? ZLinkMeshMetadataCodec.CreateWireMetadata(new Dictionary<string, string> { ["trace"] = "value" })
+                        : default,
                     TimeSpan.FromSeconds(5),
                     cancelled.Token
                 )
@@ -179,7 +182,7 @@ public sealed class ProtobufNativePayloadTests
             Assert.Equal(0, counts.GetValueOrDefault("packed-array"));
             Assert.Equal(1, counts.GetValueOrDefault("packed-write"));
             Assert.Equal(1, counts.GetValueOrDefault("wire-list"));
-            Assert.Equal(metadata ? 3 : 2, disposed);
+            Assert.Equal(2, disposed);
         }
         finally
         {
@@ -199,39 +202,32 @@ public sealed class ProtobufNativePayloadTests
     [MemberData(nameof(RequestWireCases))]
     public void Native_request_matches_packed_wire(bool metadata, int count, int size)
     {
-        var parts = Enumerable
-            .Range(0, count)
-            .Select(i => Message.From(new byte[size + i]))
-            .ToArray();
-        var meta = metadata ? new byte[] { 0, 42, 255 } : Array.Empty<byte>();
+        var inputs = Enumerable.Range(0, count).Select(i => new byte[size + i]).ToArray();
+        var parts = inputs.Select(static bytes => Message.From(bytes)).ToArray();
+        var meta = metadata
+            ? ZLinkMeshMetadataCodec.CreateWireMetadata(new Dictionary<string, string> { ["trace"] = "value" })
+            : null;
         try
         {
-            var expected = new List<byte[]>
-            {
-                ZLinkServiceWireCodec.EncodeApplication(
-                    ServiceWireConstants.Command.NodeRequest,
-                    ulong.MaxValue,
-                    null,
-                    metadata
-                ),
-            };
-            if (metadata)
-                expected.Add(meta);
-            expected.Add(ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(parts));
+            // Independent protoc ServiceRecord bytes. The payload size is validation context only.
+            var head = Convert.FromHexString(metadata
+                ? "8a015608ffffffffffffffff7f12100a0e0a057472616365120576616c75651a380a175a4c696e6b4672616d65776f726b4d756c746970617274121d6170706c69636174696f6e2f782d7a6c696e6b2d6d756c746970617274"
+                : "8a014408ffffffffffffffff7f1a380a175a4c696e6b4672616d65776f726b4d756c746970617274121d6170706c69636174696f6e2f782d7a6c696e6b2d6d756c746970617274");
+            byte[][] expected = [head, MessagingHotPathWireTests.ReferenceMultipartPayload(inputs)];
             var actual = ZLinkManagedMeshNode.CreateApplicationWire(
-                ServiceWireConstants.Command.NodeRequest,
-                ulong.MaxValue,
+                WireCommand.NodeRequest,
+                long.MaxValue,
                 null,
                 parts,
                 meta
             );
             try
             {
-                Assert.Equal(expected.Count, actual.Count);
+                Assert.Equal(expected.Length, actual.Count);
                 for (var i = 0; i < actual.Count; i++)
                     Assert.Equal(expected[i], actual[i].ToArray());
                 Assert.True(
-                    ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipartView(
+                    ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(
                         actual[^1],
                         out var view
                     )
@@ -259,75 +255,84 @@ public sealed class ProtobufNativePayloadTests
     public void Native_multipart_rejects_invalid_count_and_lengths(int field)
     {
         using var part = Message.From("body");
-        using var packed = ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage([
+        using var packed = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage([
             part,
         ]);
         var bytes = packed.ToArray();
-        var offset = 5;
-        offset += 1 + bytes[offset];
-        offset += 1 + bytes[offset];
-        var payloadStart = offset + 4;
         var at = field switch
         {
-            0 => 1,
-            1 => offset,
-            2 => payloadStart,
-            _ => payloadStart + 4,
+            0 => 0,
+            1 => 4,
+            2 => 0,
+            _ => 4,
         };
-        BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(at), uint.MaxValue);
+        BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(at), field < 2 ? uint.MaxValue : 0);
         using var invalid = Message.From(bytes);
-        Assert.False(
-            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipartView(invalid, out _)
-        );
-        Assert.False(
-            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipart(bytes, out _)
-        );
-        Assert.False(
-            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipart(invalid, out _)
-        );
+        Assert.False(ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(invalid, out _));
+        Assert.False(ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipart(bytes, out _));
+        Assert.False(ZLinkApplicationPayloadEnvelopeCodec.TrySliceMultipartPayload(bytes, out _));
     }
 
     [Theory]
-    [InlineData((byte)ServiceWireConstants.Command.NodeSend, 0UL, null)]
-    [InlineData((byte)ServiceWireConstants.Command.NodeRequest, ulong.MaxValue, null)]
-    [InlineData((byte)ServiceWireConstants.Command.ChannelSend, 0UL, "채널")]
-    [InlineData((byte)ServiceWireConstants.Command.ChannelRequest, 1UL, "channel")]
-    public void Native_application_header_shares_the_byte_writer(
+    [InlineData((byte)Pb.ServiceRecord.CommandOneofCase.NodeSend, 0UL, null, "82013A1238", "82014D0A110A0F0A0674656E616E741205616C7068611238")]
+    [InlineData((byte)Pb.ServiceRecord.CommandOneofCase.NodeRequest, (ulong)long.MaxValue, null, "8A014408FFFFFFFFFFFFFFFF7F1A38", "8A015708FFFFFFFFFFFFFFFF7F12110A0F0A0674656E616E741205616C7068611A38")]
+    [InlineData((byte)Pb.ServiceRecord.CommandOneofCase.ChannelSend, 0UL, "채널", "9201420A06ECB184EB84901238", "9201420A06ECB184EB84901238")]
+    [InlineData((byte)Pb.ServiceRecord.CommandOneofCase.ChannelRequest, 1UL, "channel", "9A0145080112076368616E6E656C1A38", "9A0145080112076368616E6E656C1A38")]
+    public void Native_application_header_matches_protoc_bytes(
         byte commandValue,
         ulong correlation,
-        string? channel
+        string? channel,
+        string plainPrefix,
+        string metadataPrefix
     )
     {
-        var command = (ServiceWireConstants.Command)commandValue;
-        foreach (var metadata in new[] { false, true })
+        const string descriptor = "0A175A4C696E6B4672616D65776F726B4D756C746970617274121D6170706C69636174696F6E2F782D7A6C696E6B2D6D756C746970617274";
+        var command = (WireCommand)commandValue;
+        using var part = ZLinkEnvelopeCodec.EncodeHeader(new(
+            ZLinkMessageKind.Request, channel ?? "route", "packet", "application/json",
+            "corr", null, null, null, null));
+        var metadata = new Pb.MetadataFrame
         {
-            using var header = ZLinkServiceWireCodec.EncodeApplicationMessage(
-                command,
-                correlation,
-                channel,
-                metadata
-            );
-            Assert.Equal(
-                ZLinkServiceWireCodec.EncodeApplication(command, correlation, channel, metadata),
-                header.ToArray()
-            );
+            Items = { new Pb.MetadataEntry { Key = "tenant", Value = "alpha" } },
+        };
+        foreach (var (frame, goldenPrefix) in new[]
+        {
+            ((Pb.MetadataFrame?)null, plainPrefix),
+            (metadata, metadataPrefix),
+        })
+        {
+            var expected = Convert.FromHexString(goldenPrefix + descriptor);
+            var native = ZLinkManagedMeshNode.CreateApplicationWire(command, correlation, channel, [part], frame);
+            try
+            {
+                Assert.Equal(expected, native[0].ToArray());
+                Assert.Equal(expected, ZLinkServiceWireCodec.EncodeApplicationRecord(
+                    command, correlation, channel, frame, native[1].Size));
+                Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                    native[0].AsReadOnlySpan(), native.Count, out var decoded, out _, native[1].Size));
+                Assert.Equal(correlation, decoded.NodeRequest?.Correlation ?? decoded.ChannelRequest?.Correlation ?? 0);
+            }
+            finally
+            {
+                ZLinkMessageParts.DisposeAll(native);
+            }
         }
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            ZLinkServiceWireCodec.EncodeApplicationMessage(
-                command,
-                correlation == 0 ? 1UL : 0UL,
-                channel,
-                false
-            )
-        );
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            ZLinkServiceWireCodec.EncodeApplication(
-                command,
-                correlation == 0 ? 1UL : 0UL,
-                channel,
-                false
-            )
-        );
+
+        if (correlation == 0)
+        {
+            // The schema has no correlation field on one-way records.
+            Assert.DoesNotContain(
+                Pb.ServiceRecord.Descriptor.FindFieldByNumber(commandValue).MessageType.Fields.InFieldNumberOrder(),
+                field => field.Name == "correlation");
+        }
+        else
+        {
+            Assert.Throws<ArgumentException>(() =>
+                ZLinkMessageParts.DisposeAll(
+                    ZLinkManagedMeshNode.CreateApplicationWire(command, 0, channel, [part], null)));
+            Assert.Throws<ArgumentException>(() =>
+                ZLinkServiceWireCodec.EncodeApplicationRecord(command, 0, channel, null, 1));
+        }
     }
 
     [Theory]
@@ -559,14 +564,14 @@ public sealed class ProtobufNativePayloadTests
         var value = new BytesValue { Value = ByteString.CopyFrom(new byte[payloadSize]) };
         using var header = Message.From("header");
         using var body = ZLinkEnvelopeCodec.EncodeBody(value, typeof(BytesValue), codecs);
-        using var frame = ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage([
+        using var frame = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage([
             header,
             body,
         ]);
         for (var index = 0; index < iterations; index++)
         {
             Assert.True(
-                ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipartView(
+                ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(
                     frame,
                     out var warmup
                 )
@@ -584,7 +589,7 @@ public sealed class ProtobufNativePayloadTests
         for (var index = 0; index < iterations; index++)
         {
             if (
-                !ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipartView(
+                !ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(
                     frame,
                     out var view
                 )

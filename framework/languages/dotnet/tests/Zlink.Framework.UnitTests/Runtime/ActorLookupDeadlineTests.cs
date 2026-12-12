@@ -1,3 +1,6 @@
+using System.Text.Json.Nodes;
+using Zlink.Framework.Runtime.Actors;
+using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.LocationProvider;
 
 namespace Zlink.Framework.UnitTests.Runtime;
@@ -58,6 +61,75 @@ public sealed partial class EntrySpotActorDispatchTests
         finally
         {
             held?.Release.TrySetResult();
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Theory]
+    [InlineData("truncatedPayload")]
+    [InlineData("corruptJson")]
+    [InlineData("wrongMagic")]
+    public async Task Actor_lookup_reports_data_lost_and_preserves_unreadable_authority(
+        string corruption
+    )
+    {
+        IZLinkLocationStore? provider = null;
+        var (runtime, actor) = await CreateStartedRuntimeAsync(
+            new CapturingSpotNode(),
+            locationStoreWrapper: store => provider = store
+        );
+        var store = Assert.IsAssignableFrom<IZLinkLocationStore>(provider);
+        var key = ZLinkProviderLocationRepository.AuthorityMetaKey(
+            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actor.ActorId)
+        );
+        var original = Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(key)).Value;
+        var row = JsonNode.Parse(original.Bytes.Span)!.AsObject();
+        var payload = corruption == "wrongMagic" ? "XLAU"u8.ToArray() : "ZLAU"u8.ToArray();
+        row["payload"] = Convert.ToBase64String(payload);
+        var corrupt = corruption == "corruptJson"
+            ? "{"u8.ToArray()
+            : System.Text.Encoding.UTF8.GetBytes(row.ToJsonString());
+        var written = Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await store.WriteAsync(
+                new(
+                    [new ZLinkStoreCondition.Version(key, original.Version)],
+                    [new ZLinkStoreMutation.Put(key, corrupt, null)]
+                )
+            )
+        );
+        try
+        {
+            var repository = new ZLinkProviderLocationRepository(store);
+            var resolver = new ZLinkStoreLocationResolvers(
+                repository, new ZLinkOwnerLeaseTracker(repository, new ZLinkLocationOptions())
+            );
+            var routeFailure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                resolver.ResolveActorRowAsync(new ZLinkActorLocationKey(actor.ActorId)).AsTask()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.DataLost, routeFailure.Kind);
+            var manager = new ZLinkActorManagerService(runtime);
+            var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                manager.FindAsync(actor.ActorId).AsTask()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.DataLost, failure.Kind);
+            var destroyFailure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                manager
+                    .DestroyAsync(new ActorRef(actor.ActorId, actor.Generation, "entry", actor.NodeRid))
+                    .AsTask()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.DataLost, destroyFailure.Kind);
+            var retained = Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(key)).Value;
+            Assert.Equal(written.PutVersions[key], retained.Version);
+            Assert.Equal(corrupt, retained.Bytes.ToArray());
+        }
+        finally
+        {
+            _ = await store.WriteAsync(
+                new(
+                    [new ZLinkStoreCondition.Version(key, written.PutVersions[key])],
+                    [new ZLinkStoreMutation.Put(key, original.Bytes, null)]
+                )
+            );
             await runtime.StopAsync(CancellationToken.None);
         }
     }

@@ -1,5 +1,3 @@
-using System.Buffers.Binary;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Locations;
 
 namespace Zlink.Framework.Runtime.Actors;
@@ -41,17 +39,12 @@ internal static class ZLinkCanonicalActorRelocationWriter
         var accepted = participant
             .AcceptedJobs.OrderBy(static job => job.AcceptedSequence)
             .ToList();
-        // Older in-process roots carried the routed-join recovery in ZLRP.
-        // The frozen kind-1 body cannot carry that private field, so project a
-        // valid record into saved-work before serialization. New producers
-        // already do this in CreateImmutableRoot and are left byte-for-byte
-        // unchanged.
         if (
             !participant.RecoveryPayload.IsEmpty
             && !accepted.Any(static job =>
-                ZLinkActorRemoteJoinRecoverySavedWork.TryDecode(job.Payload.Span, out _, out _)
+                job.IsJoinRecovery
             )
-            && TryReadLegacyRemoteJoinRecovery(
+            && TryReadParticipantJoinRecovery(
                 participant.RecoveryPayload.Span,
                 out var source,
                 out var remote
@@ -66,49 +59,23 @@ internal static class ZLinkCanonicalActorRelocationWriter
                 )
             );
         }
-        var savedWork = new List<ServiceWirePilotCodec.RelocationSavedWork>(accepted.Count);
-        foreach (var job in accepted)
+        using var stream = new MemoryStream();
+        var projection = new ZLinkRelocationEnvelopeCodec.CanonicalStreamProjection();
+        ZLinkRelocationEnvelopeCodec.WriteStreamRoot(stream, inventory.AggregateId,
+            new((byte)ZLinkPlacementObjectKind.Actor, string.Empty, actorId, participant.ObjectGeneration,
+                participant.AuthorityOwnerGeneration), applicationVersion, projection);
+        ZLinkRelocationEnvelopeCodec.WriteStreamRecord(stream, new()
         {
-            if (!ZLinkRelocationEnvelopeCodec.TryValidateCanonicalFrozenRecord(job.Payload.Span))
-                throw new ZLinkRelocationDataLostException(
-                    "Standalone Actor saved work contains a malformed frozen record."
-                );
-            savedWork.Add(
-                new ServiceWirePilotCodec.RelocationSavedWork(
-                    ParticipantId: ParticipantId,
-                    job.AcceptedSequence,
-                    job.Payload.ToArray()
-                )
-            );
-        }
-        var aggregateId = inventory.AggregateId.ToByteArray(bigEndian: true);
-        var encoded = ServiceWirePilotCodec.EncodeRelocationEnvelopeV1(
-            new(
-                BinaryPrimitives.ReadUInt64BigEndian(aggregateId.AsSpan(0, 8)),
-                BinaryPrimitives.ReadUInt64BigEndian(aggregateId.AsSpan(8, 8)),
-                new ServiceWirePilotCodec.RelocationActorIdentity(
-                    actorId,
-                    participant.ObjectGeneration,
-                    participant.AuthorityOwnerGeneration
-                ),
-                applicationVersion,
-                [
-                    new ServiceWirePilotCodec.RelocationApplicationState(
-                        ParticipantId: ParticipantId,
-                        HasState: true,
-                        participant.ApplicationState.ToArray()
-                    ),
-                ],
-                savedWork,
-                [],
-                [],
-                participant.SessionBinding is { } binding
-                    ? [binding with { ParticipantId = ParticipantId }]
-                    : []
-            )
-        );
-        using var stream = new MemoryStream(encoded, writable: false);
-        var canonical = ZLinkRelocationEnvelopeCodec.Decode(stream, inventory.InventoryDigest);
+            ApplicationState = new() { ParticipantId = ParticipantId, ApplicationState = new() },
+        }, participant.ApplicationState, projection);
+        foreach (var job in accepted)
+            ZLinkRelocationEnvelopeCodec.WriteStreamSavedWork(stream, ParticipantId, job, projection);
+        if (participant.SessionBinding is { } binding)
+            ZLinkRelocationEnvelopeCodec.WriteStreamBinding(stream, ParticipantId, binding, projection);
+        var canonical = projection.Complete(inventory.InventoryDigest) with
+        {
+            CanonicalLogicalStream = new(stream.ToArray()),
+        };
         var projected = canonical.Participants.Single() with
         {
             AuthorityKey = participant.AuthorityKey,
@@ -125,7 +92,7 @@ internal static class ZLinkCanonicalActorRelocationWriter
         };
     }
 
-    private static bool TryReadLegacyRemoteJoinRecovery(
+    private static bool TryReadParticipantJoinRecovery(
         ReadOnlySpan<byte> encoded,
         out ZLinkActorRelocationSourceFence source,
         out ReadOnlyMemory<byte> remote
@@ -137,15 +104,8 @@ internal static class ZLinkCanonicalActorRelocationWriter
         {
             var recovery = ZLinkCanonicalParticipantRecoveryCodec.Decode(encoded);
             source = ZLinkActorRelocationSourceFenceCodec.Decode(recovery.MembershipMutation.Span);
-            if (recovery.OperationRecovery.IsEmpty && source.LegacyRemoteJoinRecovery.IsEmpty)
-                return false;
-            remote = ZLinkActorRemoteJoinRecoveryCodec.Encode(
-                ZLinkActorRemoteJoinRecoveryCodec.Decode(
-                    recovery.OperationRecovery.Span,
-                    source.LegacyRemoteJoinRecovery.Span
-                )
-            );
-            return true;
+            remote = recovery.OperationRecovery;
+            return !remote.IsEmpty;
         }
         catch (Exception error)
             when (error

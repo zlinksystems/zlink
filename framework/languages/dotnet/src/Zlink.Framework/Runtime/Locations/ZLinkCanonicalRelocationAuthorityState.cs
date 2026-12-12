@@ -1,3 +1,6 @@
+using Zlink.Framework.Runtime.Service;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using System.Buffers.Binary;
 using System.Text;
 using Systems.Zlink.Framework.Runtime.Protocol;
@@ -117,11 +120,15 @@ internal sealed record ZLinkCanonicalRelocationAuthorityProjection(
             state
         ) { }
 
+    internal Pb.RelocationPhase RuntimePhase =>
+        ZLinkServiceWireCodec.FromPersistedRelocationPhase(Phase);
+
     internal ulong AggregateGeneration { get; init; }
 }
 
 internal static class ZLinkCanonicalRelocationAuthorityStateCodec
 {
+    // The Location Store retains the authority-payload-v1 (ZLAU) layout and bound.
     internal static ReadOnlySpan<byte> AuthorityMagic => "ZLAU"u8;
     internal const byte AuthorityVersion = 1;
     internal const int MaximumPayloadBytes = (int)ServiceWireConstants.AuthorityEnvelopeBytes;
@@ -602,7 +609,7 @@ internal static class ZLinkCanonicalRelocationAuthorityStateCodec
     {
         var bytes = StrictUtf8.GetBytes(value);
         if (
-            bytes.Length is < 1 or > (int)ServiceWireConstants.RelocationReferenceBytes
+            bytes.Length is < 1 or > (int)ServiceWireValidator.BOUNDS.relocationReferenceBytes
             || bytes.AsSpan().Contains((byte)0)
         )
             throw new ArgumentOutOfRangeException(nameof(value));

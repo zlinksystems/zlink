@@ -1,7 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Spots;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Locations;
 
@@ -98,7 +98,7 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
             );
         var relocation = new ZLinkAuthorityRelocation(
             envelope.AggregateId,
-            ServiceWireCodec.RelocationPhase.Prepared,
+            Pb.RelocationPhase.Prepared,
             request.Source.Identity,
             new(
                 request.TargetDescriptor.Rid.ToHex(),
@@ -429,7 +429,7 @@ internal sealed class ZLinkAggregateRelocationCoordinator(
                                 is ZLinkAuthorityReadResult.Found
                                 {
                                     Snapshot.Relocation:
-                                    { Phase: ServiceWireCodec.RelocationPhase.Prepared } prepared,
+                                    { Phase: Pb.RelocationPhase.Prepared } prepared,
                                 }
                             && prepared.RelocationId == relocation.RelocationId
                             && prepared.Target is { } preparedTarget

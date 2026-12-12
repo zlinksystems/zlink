@@ -29,27 +29,7 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
 
     private const byte Version = 1;
     internal const string CreationPacketName = "ZLinkFrameworkCreationRequest";
-    private const string MultipartPacketName = Systems
-        .Zlink
-        .Framework
-        .Runtime
-        .Protocol
-        .ServiceWireConstants
-        .FrameworkMultipartPacketName;
-    private const string MultipartContentType = Systems
-        .Zlink
-        .Framework
-        .Runtime
-        .Protocol
-        .ServiceWireConstants
-        .FrameworkMultipartContentType;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
-    private static readonly byte[] MultipartPacketNameUtf8 = StrictUtf8.GetBytes(
-        MultipartPacketName
-    );
-    private static readonly byte[] MultipartContentTypeUtf8 = StrictUtf8.GetBytes(
-        MultipartContentType
-    );
 
     internal static byte[] Encode(string packetName, string contentType, ReadOnlySpan<byte> payload)
     {
@@ -147,151 +127,34 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
         return result;
     }
 
-    internal static byte[] EncodeFrameworkMultipart(IReadOnlyList<Message> parts)
+    internal static byte[] EncodeMultipartPayload(IReadOnlyList<Message> parts)
     {
-        ArgumentNullException.ThrowIfNull(parts);
-        return EncodeFrameworkMultipartCore(parts);
+        var length = GetMultipartPayloadLength(parts);
+        EnsureRepresentableEncodedLength(length);
+        var result = new byte[checked((int)length)];
+        WriteMultipartPayload(result, 0, parts);
+        return result;
     }
 
-    internal static byte[] EncodeFrameworkMultipart(IReadOnlyList<ReadOnlyMemory<byte>> parts)
+    internal static Message EncodeMultipartPayloadMessage(IReadOnlyList<Message> parts)
     {
-        ArgumentNullException.ThrowIfNull(parts);
-        return EncodeFrameworkMultipartCore(parts);
-    }
-
-    internal static Message EncodeFrameworkMultipartMessage(IReadOnlyList<Message> parts)
-    {
-        ArgumentNullException.ThrowIfNull(parts);
-        var encodedLength = GetFrameworkMultipartEncodedLength(parts);
-        EnsureRepresentableEncodedLength(encodedLength);
-        var result = Message.Allocate(checked((int)encodedLength));
+        var length = GetMultipartPayloadLength(parts);
+        EnsureRepresentableEncodedLength(length);
+        var message = Message.Allocate(checked((int)length));
         try
         {
-            WriteFrameworkMultipartEnvelope(result.AsSpan(), parts, encodedLength);
-            return result;
+            ObserveEncoding("packed-write");
+            WriteMultipartPayload(message.AsSpan(), 0, parts);
+            return message;
         }
         catch
         {
-            result.Dispose();
+            message.Dispose();
             throw;
         }
     }
 
-    internal static long GetFrameworkMultipartEncodedLength(IReadOnlyList<Message> parts)
-    {
-        ArgumentNullException.ThrowIfNull(parts);
-        return GetEnvelopeLength(GetMultipartPayloadLength(parts));
-    }
-
-    internal static long GetFrameworkMultipartEncodedLength(
-        IReadOnlyList<ReadOnlyMemory<byte>> parts
-    )
-    {
-        ArgumentNullException.ThrowIfNull(parts);
-        return GetEnvelopeLength(GetMultipartPayloadLength(parts));
-    }
-
-    internal static bool TryDecodeFrameworkMultipart(
-        ReadOnlyMemory<byte> frame,
-        out Message[] parts
-    )
-    {
-        parts = [];
-        return TryDecode(frame, out var envelope)
-            && TryDecodeFrameworkMultipart(envelope, out parts);
-    }
-
-    internal static bool TryDecodeFrameworkMultipart(
-        ZLinkApplicationPayloadEnvelope envelope,
-        out Message[] parts
-    )
-    {
-        parts = [];
-        return string.Equals(envelope.PacketName, MultipartPacketName, StringComparison.Ordinal)
-            && string.Equals(envelope.ContentType, MultipartContentType, StringComparison.Ordinal)
-            && TryDecodeMultipart(envelope.Payload.Span, out parts);
-    }
-
-    internal static bool TryDecodeFrameworkMultipart(Message frame, out Message[] parts)
-    {
-        ArgumentNullException.ThrowIfNull(frame);
-        parts = [];
-        var span = frame.AsReadOnlySpan();
-        if (!TryGetFrameworkMultipartPayloadOffset(span, out var offset))
-            return false;
-        return TryDecodeMultipart(span.Slice(offset), out parts);
-    }
-
-    internal static bool TryDecodeFrameworkMultipartView(
-        Message frame,
-        out ZLinkMultipartPayloadView parts
-    )
-    {
-        ArgumentNullException.ThrowIfNull(frame);
-        parts = default;
-        var span = frame.AsReadOnlySpan();
-        if (!TryGetFrameworkMultipartPayloadOffset(span, out var offset))
-            return false;
-        return TryDecodeMultipartView(frame, span, offset, out parts);
-    }
-
-    private static bool TryGetFrameworkMultipartPayloadOffset(
-        ReadOnlySpan<byte> span,
-        out int offset
-    )
-    {
-        offset = 0;
-        if (span.Length < 11 || span[0] != Version)
-            return false;
-        var bodyLength = BinaryPrimitives.ReadUInt32BigEndian(span.Slice(1, sizeof(uint)));
-        if (bodyLength != span.Length - 1 - sizeof(uint))
-            return false;
-
-        offset = 1 + sizeof(uint);
-        var packetLength = span[offset++];
-        if (
-            packetLength != MultipartPacketNameUtf8.Length
-            || span.Length - offset < packetLength + 1
-            || !span.Slice(offset, packetLength).SequenceEqual(MultipartPacketNameUtf8)
-        )
-            return false;
-        offset += packetLength;
-
-        var typeLength = span[offset++];
-        if (
-            typeLength != MultipartContentTypeUtf8.Length
-            || span.Length - offset < typeLength + sizeof(uint)
-            || !span.Slice(offset, typeLength).SequenceEqual(MultipartContentTypeUtf8)
-        )
-            return false;
-        offset += typeLength;
-
-        var payloadLength = BinaryPrimitives.ReadUInt32BigEndian(span.Slice(offset, sizeof(uint)));
-        offset += sizeof(uint);
-        return payloadLength == span.Length - offset;
-    }
-
-    private static byte[] EncodeFrameworkMultipartCore(IReadOnlyList<Message> parts)
-    {
-        var encodedLength = GetFrameworkMultipartEncodedLength(parts);
-        EnsureRepresentableEncodedLength(encodedLength);
-        ObserveEncoding("packed-array");
-        var result = new byte[checked((int)encodedLength)];
-        WriteFrameworkMultipartEnvelope(result, parts, encodedLength);
-        return result;
-    }
-
-    private static byte[] EncodeFrameworkMultipartCore(IReadOnlyList<ReadOnlyMemory<byte>> parts)
-    {
-        var encodedLength = GetFrameworkMultipartEncodedLength(parts);
-        EnsureRepresentableEncodedLength(encodedLength);
-        ObserveEncoding("packed-array");
-        var result = new byte[checked((int)encodedLength)];
-        WriteFrameworkMultipartEnvelope(result, parts, encodedLength);
-        return result;
-    }
-
-    private static long GetMultipartPayloadLength(IReadOnlyList<Message> parts)
+    internal static long GetMultipartPayloadLength(IReadOnlyList<Message> parts)
     {
         EnsureParts(parts);
         long size = sizeof(uint);
@@ -307,19 +170,6 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
         for (var index = 0; index < parts.Count; index++)
             size = checked(size + sizeof(uint) + parts[index].Length);
         return size;
-    }
-
-    private static long GetEnvelopeLength(long multipartPayloadLength)
-    {
-        var bodyLength = checked(
-            1
-            + MultipartPacketNameUtf8.Length
-            + 1
-            + MultipartContentTypeUtf8.Length
-            + sizeof(uint)
-            + multipartPayloadLength
-        );
-        return checked(1 + sizeof(uint) + bodyLength);
     }
 
     private static void EnsureParts<T>(IReadOnlyList<T> parts)
@@ -340,39 +190,20 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
             );
     }
 
-    private static void WriteFrameworkMultipartEnvelope(
-        Span<byte> result,
-        IReadOnlyList<Message> parts,
-        long encodedLength
-    )
-    {
-        var payloadOffset = WriteFrameworkMultipartHeader(result, encodedLength);
-        WriteMultipartPayload(result, payloadOffset, parts);
-    }
-
-    private static void WriteFrameworkMultipartEnvelope(
-        Span<byte> result,
-        IReadOnlyList<ReadOnlyMemory<byte>> parts,
-        long encodedLength
-    )
-    {
-        var payloadOffset = WriteFrameworkMultipartHeader(result, encodedLength);
-        WriteMultipartPayload(result, payloadOffset, parts);
-    }
-
-    internal static Message EncodeFrameworkMultipartMessage(
+    internal static Message EncodeMultipartPayloadMessage(
         ZLinkEnvelopeCodec.EncodedHeader header,
         ReadOnlySpan<byte> body
     )
     {
         var headerSize = header.Size;
-        var encodedLength = GetEnvelopeLength(3L * sizeof(uint) + headerSize + body.Length);
+        var encodedLength = 3L * sizeof(uint) + headerSize + body.Length;
         EnsureRepresentableEncodedLength(encodedLength);
         var result = Message.Allocate(checked((int)encodedLength));
         try
         {
             var destination = result.AsSpan();
-            var offset = WriteFrameworkMultipartHeader(destination, encodedLength);
+            ObserveEncoding("packed-write");
+            var offset = 0;
             BinaryPrimitives.WriteUInt32BigEndian(destination[offset..], 2);
             offset += sizeof(uint);
             header.WriteTo(WritePartLength(destination, ref offset, headerSize));
@@ -384,17 +215,6 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
             result.Dispose();
             throw;
         }
-    }
-
-    private static int WriteFrameworkMultipartHeader(Span<byte> result, long encodedLength)
-    {
-        ObserveEncoding("packed-write");
-        WriteEnvelopeHeader(result, checked((int)encodedLength));
-        return WriteMultipartEnvelopeFields(
-            result,
-            1 + sizeof(uint),
-            checked((uint)(encodedLength - GetEnvelopeLength(0)))
-        );
     }
 
     private static Span<byte> WritePartLength(Span<byte> result, scoped ref int offset, int size)
@@ -415,22 +235,6 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
             result.Slice(1, sizeof(uint)),
             checked((uint)(encodedLength - 1 - sizeof(uint)))
         );
-    }
-
-    private static int WriteMultipartEnvelopeFields(
-        Span<byte> result,
-        int offset,
-        uint payloadLength
-    )
-    {
-        result[offset++] = checked((byte)MultipartPacketNameUtf8.Length);
-        MultipartPacketNameUtf8.CopyTo(result.Slice(offset));
-        offset += MultipartPacketNameUtf8.Length;
-        result[offset++] = checked((byte)MultipartContentTypeUtf8.Length);
-        MultipartContentTypeUtf8.CopyTo(result.Slice(offset));
-        offset += MultipartContentTypeUtf8.Length;
-        BinaryPrimitives.WriteUInt32BigEndian(result.Slice(offset, sizeof(uint)), payloadLength);
-        return offset + sizeof(uint);
     }
 
     private static void WriteMultipartPayload(
@@ -472,44 +276,21 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
     internal static bool TryDecodeMultipart(ReadOnlySpan<byte> span, out Message[] parts)
     {
         parts = [];
-        if (span.Length < sizeof(uint))
-            return false;
-
-        var count = BinaryPrimitives.ReadUInt32BigEndian(span);
-        if (
-            count == 0
-            || count > int.MaxValue
-            || count > (span.Length - sizeof(uint)) / sizeof(uint)
-        )
-            return false;
-
-        var partCount = checked((int)count);
-        var offset = sizeof(uint);
-        for (var index = 0; index < partCount; index++)
-        {
-            if (span.Length - offset < sizeof(uint))
-                return false;
-            var length = BinaryPrimitives.ReadUInt32BigEndian(span.Slice(offset, sizeof(uint)));
-            offset += sizeof(uint);
-            if (length > (uint)(span.Length - offset))
-                return false;
-            offset += checked((int)length);
-        }
-        if (offset != span.Length)
+        if (!TryReadMultipartRanges(span, out var partCount, out var first, out var second, out var ranges))
             return false;
 
         var decoded = new Message[partCount];
         var created = 0;
-        offset = sizeof(uint);
         try
         {
             for (var index = 0; index < decoded.Length; index++)
             {
-                var length = BinaryPrimitives.ReadUInt32BigEndian(span.Slice(offset, sizeof(uint)));
-                offset += sizeof(uint);
-                decoded[index] = Message.From(span.Slice(offset, checked((int)length)));
+                var offset = index * ZLinkMultipartPayloadView.RangeWidth;
+                var (start, length) = ranges is null
+                    ? index == 0 ? first : second
+                    : (ranges[offset], ranges[offset + 1]);
+                decoded[index] = Message.From(span.Slice(start, length));
                 created++;
-                offset += checked((int)length);
             }
 
             parts = decoded;
@@ -523,33 +304,68 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
         }
     }
 
-    private static bool TryDecodeMultipartView(
+    internal static bool TrySliceMultipartPayload(
+        ReadOnlyMemory<byte> payload,
+        out IReadOnlyList<ReadOnlyMemory<byte>> parts
+    )
+    {
+        parts = [];
+        if (!TryReadMultipartRanges(payload.Span, out var count, out var first, out var second, out var ranges))
+            return false;
+        if (ranges is null)
+        {
+            var firstPart = payload.Slice(first.Offset, first.Length);
+            parts = count == 1 ? [firstPart] : [firstPart, payload.Slice(second.Offset, second.Length)];
+            return true;
+        }
+        var result = new ReadOnlyMemory<byte>[count];
+        for (var index = 0; index < count; index++)
+        {
+            var offset = index * ZLinkMultipartPayloadView.RangeWidth;
+            result[index] = payload.Slice(ranges[offset], ranges[offset + 1]);
+        }
+        parts = result;
+        return true;
+    }
+
+    internal static bool TryDecodeMultipartView(
         Message frame,
-        ReadOnlySpan<byte> span,
-        int payloadOffset,
         out ZLinkMultipartPayloadView parts
     )
     {
         parts = default;
-        if (span.Length - payloadOffset < sizeof(uint))
+        if (!TryReadMultipartRanges(frame.AsReadOnlySpan(), out var count, out var first, out var second, out var ranges))
+            return false;
+        parts = new ZLinkMultipartPayloadView(frame, count, first, second, ranges);
+        return true;
+    }
+
+    private static bool TryReadMultipartRanges(
+        ReadOnlySpan<byte> span,
+        out int count,
+        out (int Offset, int Length) first,
+        out (int Offset, int Length) second,
+        out int[]? ranges
+    )
+    {
+        count = 0;
+        first = second = default;
+        ranges = null;
+        if (span.Length < sizeof(uint))
             return false;
 
-        var count = BinaryPrimitives.ReadUInt32BigEndian(span.Slice(payloadOffset, sizeof(uint)));
+        var declaredCount = BinaryPrimitives.ReadUInt32BigEndian(span);
         if (
-            count == 0
-            || count > int.MaxValue / 2
-            || count > (span.Length - payloadOffset - sizeof(uint)) / sizeof(uint)
+            declaredCount == 0
+            || declaredCount > int.MaxValue / 2
+            || declaredCount > (span.Length - sizeof(uint)) / sizeof(uint)
         )
             return false;
-
-        var ranges =
-            count > ZLinkMultipartPayloadView.InlinePartCount
-                ? new int[checked((int)count * ZLinkMultipartPayloadView.RangeWidth)]
-                : null;
-        (int Offset, int Length) first = default;
-        (int Offset, int Length) second = default;
-        var offset = payloadOffset + sizeof(uint);
-        for (var index = 0; index < checked((int)count); index++)
+        count = checked((int)declaredCount);
+        if (count > ZLinkMultipartPayloadView.InlinePartCount)
+            ranges = new int[checked(count * ZLinkMultipartPayloadView.RangeWidth)];
+        var offset = sizeof(uint);
+        for (var index = 0; index < count; index++)
         {
             if (span.Length - offset < sizeof(uint))
                 return false;
@@ -572,7 +388,6 @@ internal static class ZLinkApplicationPayloadEnvelopeCodec
         if (offset != span.Length)
             return false;
 
-        parts = new ZLinkMultipartPayloadView(frame, checked((int)count), first, second, ranges);
         return true;
     }
 }

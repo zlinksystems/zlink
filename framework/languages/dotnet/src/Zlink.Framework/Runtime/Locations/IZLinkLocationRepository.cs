@@ -1,3 +1,5 @@
+using Zlink.Framework.Runtime.Locations;
+
 namespace Zlink.Framework.Contracts.Locations;
 
 /// <summary>
@@ -94,6 +96,26 @@ internal interface IZLinkLocationRepository
         ZLinkAuthorityKey key,
         CancellationToken cancellationToken = default
     );
+
+    async ValueTask<ZLinkAuthorityReadResult> ReadTypedAuthorityAsync(
+        ZLinkAuthorityKey key,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var result = await ReadAuthorityAsync(key, cancellationToken).ConfigureAwait(false);
+        if (
+            result is ZLinkAuthorityReadResult.Found { Snapshot: var snapshot }
+            && snapshot.Allocation.State == ZLinkPlacementAllocationState.Active
+            && !ZLinkLocationStoreFailure.CanReadTypedAuthorityPayload(
+                snapshot.Payload.Span, snapshot.Allocation.ObjectKind
+            )
+        )
+            throw ZLinkLocationStoreFailure.UnreadableAuthority(
+                key, new ZLinkStoreKey(key.Value),
+                new InvalidDataException("The authority payload is invalid.")
+            );
+        return result;
+    }
 
     ValueTask<bool> CleanupDiscardedAuthorityAsync(
         ZLinkAuthorityKey key,
@@ -212,11 +234,6 @@ internal interface IZLinkLocationRepository
     ValueTask<ZLinkRelocationReplyRow?> UpdateRelocationReplyAsync(
         ZLinkRelocationReplyRow identity,
         ZLinkRelocationReplyRow next,
-        CancellationToken cancellationToken
-    ) => throw new NotSupportedException("This repository does not support relocation reply rows.");
-
-    ValueTask<IReadOnlyList<ZLinkRelocationReplyRow>> ReadRelocationRepliesAsync(
-        Guid relocationId,
         CancellationToken cancellationToken
     ) => throw new NotSupportedException("This repository does not support relocation reply rows.");
 

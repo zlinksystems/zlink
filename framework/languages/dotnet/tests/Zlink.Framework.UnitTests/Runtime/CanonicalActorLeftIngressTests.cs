@@ -1,4 +1,4 @@
-using Systems.Zlink.Framework.Runtime.Protocol;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Service;
 
@@ -41,12 +41,14 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
         var protocolErrors = monitor.Status().ProtocolErrors;
         await source.SendCanonicalActorLeftAsync(
             recipient.RoutingId,
-            new ServiceWireCodec.ActorLeft29(
-                0,
-                new(new("actor"), new(1)),
-                new(new(new("previous-spot"), new(1))),
-                new(2)
-            ),
+            new Pb.ActorLeft
+            {
+                ActorId = "actor",
+                ActorObjectGeneration = 1,
+                PreviousMembershipSpotId = "previous-spot",
+                PreviousMembershipSpotObjectGeneration = 1,
+                CurrentAuthorityOwnerGeneration = 2,
+            },
             CancellationToken.None
         );
         await WaitUntilAsync(() => monitor.Status().ProtocolErrors > protocolErrors);

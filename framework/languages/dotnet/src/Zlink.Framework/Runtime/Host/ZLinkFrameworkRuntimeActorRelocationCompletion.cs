@@ -1,5 +1,5 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Collections.Concurrent;
-using Systems.Zlink.Framework.Runtime.Protocol;
 
 namespace Zlink.Framework.Runtime.Host;
 
@@ -177,17 +177,14 @@ internal sealed partial class ZLinkFrameworkRuntime
         IReadOnlyList<byte[]>? payload
     )
     {
-        var header = ZLinkServiceWireCodec.EncodeReplyRelay(relay);
+        var rawPayload = payload is null
+            ? null
+            : ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
+                payload.Select(static part => (ReadOnlyMemory<byte>)part).ToArray()
+            );
+        var header = ZLinkServiceWireCodec.EncodeReplyRelay(relay, rawPayload?.Length);
         var reply = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
-            payload is null
-                ? [header]
-                :
-                [
-                    header,
-                    ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(
-                        payload.Select(static part => (ReadOnlyMemory<byte>)part).ToArray()
-                    ),
-                ]
+            rawPayload is null ? [header] : [header, rawPayload]
         );
         return new(
             key.Value,
@@ -237,12 +234,8 @@ internal sealed partial class ZLinkFrameworkRuntime
         void OnOwnerLeaseRenewed(ZLinkOwnerLeaseRenewal _) =>
             RunDetached(
                 "renew accepted relocation reply rows",
-                async token =>
-                {
-                    var store = new ZLinkRelocationCompletionStore(repository);
-                    foreach (var row in acceptedRows)
-                        await store.RenewAsync(row, token).ConfigureAwait(false);
-                }
+                token => new ZLinkRelocationCompletionStore(repository)
+                    .RenewWriterRowsAsync(acceptedRows, token)
             );
     }
 
@@ -304,9 +297,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                                 relay with
                                 {
                                     TerminalResult = (uint)RequestResult.InternalError,
-                                    FailureCode = ServiceWireConstants
-                                        .FrameworkErrorCode
-                                        .RequestFailed,
+                                    FailureCode = Pb.FrameworkErrorCode.RequestFailed,
                                 },
                                 sourceFence,
                                 null
@@ -420,13 +411,13 @@ internal sealed partial class ZLinkFrameworkRuntime
                 || !ZLinkServiceWireCodec.TryDecodeReplyRelay(
                     wire[0].AsReadOnlySpan(),
                     out var relay,
-                    out _
+                    out _,
+                    wire.Length == 2 ? wire[1].Size : null
                 )
                 || entry.OperationId != $"{relay.OperationId.High:x16}{relay.OperationId.Low:x16}"
                 || entry.ReplyRouteId != relay.ReplyRouteId
                 || row.RelocationId.ToString("N")
                     != $"{relay.RelocationId.High:x16}{relay.RelocationId.Low:x16}"
-                || wire.Length == 2 && relay.TerminalResult != 0
             )
                 throw new ZLinkRelocationDataLostException(
                     "Stored relocation reply does not match its request fence."
@@ -434,8 +425,8 @@ internal sealed partial class ZLinkFrameworkRuntime
             if (wire.Length == 1)
                 return (relay, []);
             if (
-                !ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipart(
-                    wire[1],
+                !ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipart(
+                    wire[1].AsReadOnlySpan(),
                     out var payload
                 )
             )

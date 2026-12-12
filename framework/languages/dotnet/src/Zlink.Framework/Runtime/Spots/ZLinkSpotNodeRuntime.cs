@@ -1,5 +1,4 @@
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
@@ -7,6 +6,8 @@ using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Timers;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
+
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Spots;
 
@@ -239,7 +240,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                             .Select(static participant =>
                                 (
                                     Rid: RoutingId.From(
-                                        participant.SessionBinding!.SessionOwnerNodeRid
+                                        participant.SessionBinding!.SessionOwnerNodeRid.Span
                                     ),
                                     Generation: participant
                                         .SessionBinding
@@ -450,7 +451,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         IReadOnlyList<ReadOnlyMemory<byte>> payload,
         bool request,
         ulong deadlineUnixMs,
-        ReadOnlyMemory<byte>? metadata,
+        Pb.MetadataFrame? metadata,
         CancellationToken cancellationToken,
         ZLinkRequestAdmission? requestAdmission = null
     )
@@ -530,7 +531,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
             : ValueTask.FromResult(
                 new InstanceSpotActivationTerminal(
                     RequestResult.Ok,
-                    ServiceWireConstants.FrameworkErrorCode.None,
+                    Pb.FrameworkErrorCode.Unspecified,
                     Array.Empty<ReadOnlyMemory<byte>>()
                 )
             );
@@ -538,7 +539,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
 
     internal async ValueTask<(
         ActorCreateCompletion Completion,
-        IReadOnlyList<Message> Reply
+        ZLinkMessage? Reply
     )> CreateActorLocalAsync(
         string actorId,
         string stableType,
@@ -600,9 +601,9 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                     + $"'{terminal.FailureCode}'."
             );
 
-        var reply = terminal.ReplyParts is null
-            ? Array.Empty<Message>()
-            : ZLinkRawRouterServicePort.CreateMessages(terminal.ReplyParts);
+        var reply = terminal.Reply is { } retained
+            ? ZLinkMessage.FromEncoded(retained.Descriptor.ContentType, retained.Bytes.Memory, _runtime.Registration.Codecs)
+            : null;
         return (terminal.Completion, reply);
     }
 
@@ -688,7 +689,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         RoutingId targetNodeRid,
         IReadOnlyList<Message> parts,
         CancellationToken cancellationToken,
-        ReadOnlyMemory<byte> metadata = default
+        Pb.MetadataFrame? metadata = default
     )
     {
         if (targetNodeRid == Node.RoutingId)
@@ -726,7 +727,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
     private ValueTask<ZLinkOneWaySubmitResult> SubmitToLocalNodeAsync(
         IReadOnlyList<Message> parts,
         CancellationToken cancellationToken,
-        ReadOnlyMemory<byte> metadata
+        Pb.MetadataFrame? metadata
     )
     {
         try
@@ -746,8 +747,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                     new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.TargetNotFound)
                 );
             }
-            if (!ZLinkMeshMetadataCodec.TryDecode(metadata.Span, out var decodedMetadata))
-                throw new ArgumentException("Application metadata is malformed.", nameof(metadata));
+            ZLinkMeshMetadataCodec.ValidateWireMetadata(metadata);
 
             var received = new ZLinkBackendRouteReceived(
                 parts,
@@ -755,7 +755,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                 spotId: null,
                 requestSeq: null,
                 reply: null,
-                metadata: decodedMetadata
+                wireMetadata: metadata
             );
             if (_nodeRouteDispatcher.TryDispatch(received))
                 return ValueTask.FromResult(
@@ -855,7 +855,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         CancellationToken cancellationToken,
         Func<ZLinkBackendRouteReceived, TReply> decodeReply,
         Func<Exception?, Exception?> receive,
-        ReadOnlyMemory<byte> metadata = default,
+        Pb.MetadataFrame? metadata = default,
         ZLinkRequestAdmission? requestAdmission = null
     )
     {
@@ -1495,10 +1495,8 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
             _taskRunner
         );
         if (_nodeRouteDispatcher is not null)
-        {
             Node.OnNodeRoute(_nodeRouteDispatcher.DispatchBatchAsync, _taskRunner);
-            Node.OnOrderedNodeRelay(_nodeRouteDispatcher.DispatchOrderedNodeRelayAsync);
-        }
+        Node.OnBoundSessionSend(_runtime.ReceiveRemoteSessionPushAsync);
     }
 
     private bool ShouldAttachActorDispatchPump()

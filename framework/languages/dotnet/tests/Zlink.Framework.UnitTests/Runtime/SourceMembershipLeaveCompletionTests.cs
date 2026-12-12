@@ -52,8 +52,8 @@ public sealed partial class EntrySpotActorDispatchTests
 
         var notice = SourceNotice() with
         {
-            ActorRef = new(new(sourceRef.ActorId), new(sourceRef.Generation)),
-            PreviousMembership = new(new(new(activation.SpotId), new(activation.ObjectGeneration))),
+            ActorRef = (sourceRef.ActorId, sourceRef.Generation),
+            PreviousMembership = (activation.SpotId, activation.ObjectGeneration),
             Actor = actor,
             UserSpot = activation,
         };
@@ -175,8 +175,8 @@ public sealed partial class EntrySpotActorDispatchTests
 
         var notice = SourceNotice() with
         {
-            ActorRef = new(new(actorRef.ActorId), new(actorRef.Generation)),
-            PreviousMembership = new(new(new(activation.SpotId), new(activation.ObjectGeneration))),
+            ActorRef = (actorRef.ActorId, actorRef.Generation),
+            PreviousMembership = (activation.SpotId, activation.ObjectGeneration),
             Actor = actor,
             UserSpot = activation,
         };
@@ -393,12 +393,12 @@ public sealed partial class EntrySpotActorDispatchTests
             runtime.ErrorSink.UnhandledCallbackException += failures.ReportHandlerException;
             var relocationId = Guid.NewGuid();
             var request = ZLinkRemoteActorJoinPackets.CreateJoinRequest(
-                notice.ActorRef.ActorId.Value,
+                notice.ActorRef.ActorId,
                 "probe",
                 relocationId.ToString("N"),
-                notice.PreviousMembership.Spot.SpotId.Value,
+                notice.PreviousMembership.SpotId,
                 RoutingId.From("source-node"),
-                notice.ActorRef.ObjectGeneration.Value,
+                notice.ActorRef.ObjectGeneration,
                 notice.PreviousAuthorityOwnerGeneration,
                 null,
                 default,

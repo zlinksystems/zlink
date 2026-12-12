@@ -1,11 +1,11 @@
 using System.Text.Json;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -45,6 +45,16 @@ public sealed partial class EntrySpotActorDispatchTests
             .RootElement.GetProperty("authorityFollowCases")
             .EnumerateArray()
             .Single(row => row.GetProperty("name").GetString() == name);
+        // The cross-language fixture pins legacy fault IDs and the resulting behavior.
+        var wireFailure = scenario.TryGetProperty("failureCode", out var sourceCode)
+            ? sourceCode.GetInt32() switch
+            {
+                21 => Pb.FrameworkErrorCode.ActorLocationStale,
+                33 => Pb.FrameworkErrorCode.SpotGenerationStale,
+                18 => Pb.FrameworkErrorCode.WorkerQueueFull,
+                _ => throw new InvalidDataException("Unknown fixture failure code."),
+            }
+            : Pb.FrameworkErrorCode.SpotMoving;
         var refusals = scenario.GetProperty("refusals").GetInt32();
         var intent = scenario.GetProperty("intent").GetBoolean();
         var missing = scenario.GetProperty("authority").GetString() == "Missing";
@@ -137,20 +147,14 @@ public sealed partial class EntrySpotActorDispatchTests
                 }
                 if (refusals < 0 || attempts <= refusals)
                     throw new ZLinkFrameworkException(
-                        scenario.TryGetProperty("failureCode", out var code)
-                        && code.GetInt32() == 33
+                        wireFailure == Pb.FrameworkErrorCode.SpotGenerationStale
                             ? ZLinkFrameworkErrorKind.InvalidOperation
                             : ZLinkFrameworkErrorKind.Unavailable,
                         "pre-admission owner fence"
                     )
                     {
                         Origin = ZLinkErrorOrigin.Framework,
-                        FrameworkFailureCode = scenario.TryGetProperty(
-                            "failureCode",
-                            out var failureCode
-                        )
-                            ? failureCode.GetInt32()
-                            : 34,
+                        FrameworkFailureCode = (int)wireFailure,
                     };
                 Assert.Equal(RoutingId.From("new-owner"), node.SpotRequests.Last().NodeRid);
                 return new ZLinkBackendRouteReceived(

@@ -1061,7 +1061,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                         : IsOwnerAdmissionOpen
                 )
             )
-                throw NotAcceptingOperations("owner admission is closed");
+                throw _locationRuntime!.OwnerAdmissionClosed();
             return countAsRequest
                 ? AdmitNestedRequestAsync()
                 : ValueTask.FromResult(default(ZLinkRuntimeOperationAdmission));
@@ -1873,7 +1873,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 Origin = ZLinkErrorOrigin.Framework,
             };
         if (ownerAdmissionOpen == false)
-            throw NotAcceptingOperations("owner admission is closed");
+            throw _locationRuntime!.OwnerAdmissionClosed();
         CountOperation(countAsRequest);
         return state;
     }
@@ -1885,9 +1885,6 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         if (countAsRequest)
             Interlocked.Increment(ref _activeRequests);
     }
-
-    private static InvalidOperationException NotAcceptingOperations(string refusal) =>
-        new($"ZLink framework runtime is not accepting operations ({refusal}).");
 
     // Runs outside the state lane: the ownership/lease allocation and the AsyncLocal
     // write (an execution-context copy) touch only caller-local state, and the

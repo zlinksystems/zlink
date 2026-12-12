@@ -7,6 +7,7 @@ using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.UnitTests.Runtime;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -321,14 +322,7 @@ public sealed class AuthorityAggregateRelocationTests
         {
             Relocation = snapshot.Relocation! with
             {
-                Phase = Systems
-                    .Zlink
-                    .Framework
-                    .Runtime
-                    .Protocol
-                    .ServiceWireCodec
-                    .RelocationPhase
-                    .Prepared,
+                Phase = Pb.RelocationPhase.Prepared,
                 Target = new(
                     exactTarget.Target.NodeRid.ToHex(),
                     exactTarget.Target.NodeGeneration,

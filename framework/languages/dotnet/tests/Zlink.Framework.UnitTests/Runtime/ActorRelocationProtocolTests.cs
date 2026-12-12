@@ -1,6 +1,5 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.Runtime.Actors;
@@ -26,7 +25,7 @@ public sealed class ActorRelocationProtocolTests
             1,
             new("source", 1, source, 1, "v1"),
             new(target, 1, "target", 1),
-            1,
+            ZLinkRelocationRole.Source,
             new(1, "Actor", "actor", 1, 1),
             source,
             1,
@@ -95,7 +94,7 @@ public sealed class ActorRelocationProtocolTests
     }
 
     [Fact]
-    public void Legacy_participant_recovery_preserves_remote_join_payload()
+    public void Legacy_participant_recovery_rejects_embedded_remote_join_payload()
     {
         var recovery = CreateCanonicalParticipantRecovery(
             ZLinkObjectMaintenancePolicyKind.Recreate
@@ -127,12 +126,11 @@ public sealed class ActorRelocationProtocolTests
         Array.Resize(ref encoded, encoded.Length - sizeof(uint) - sizeof(byte));
 
         var restored = ZLinkCanonicalParticipantRecoveryCodec.Decode(encoded);
-        var restoredFence = ZLinkActorRelocationSourceFenceCodec.Decode(
-            restored.MembershipMutation.Span
-        );
-
         Assert.True(restored.OperationRecovery.IsEmpty);
-        Assert.Equal(remoteJoin, restoredFence.LegacyRemoteJoinRecovery.ToArray());
+        Assert.Equal(versionTwoFence, restored.MembershipMutation.ToArray());
+        Assert.Throws<InvalidDataException>(() =>
+            ZLinkActorRelocationSourceFenceCodec.Decode(restored.MembershipMutation.Span)
+        );
     }
 
     [Fact]
@@ -171,7 +169,7 @@ public sealed class ActorRelocationProtocolTests
         var requestPayload = Enumerable.Repeat((byte)0x5a, maximumMessageBytes).ToArray();
         var replyPayload = Enumerable.Repeat((byte)0xa5, maximumMessageBytes).ToArray();
         var recovery = CreateRecovery(requestPayload, replyPayload);
-        var remoteJoinRecovery = ZLinkActorRemoteJoinRecoveryCodec.Encode(recovery);
+        var remoteJoinRecovery = ActorRemoteJoinRecoveryCodecBoundaryTests.EncodeSavedWork(recovery);
         Assert.True(remoteJoinRecovery.Length > 2 * maximumMessageBytes);
 
         var sourceRid = RoutingId.From("source-node");
@@ -211,13 +209,11 @@ public sealed class ActorRelocationProtocolTests
             ]
         );
         var canonical = ZLinkCanonicalActorRelocationWriter.CreateInitial(inventory, 0);
-        var restored = ZLinkRelocationEnvelopeCodec.Decode(
-            ZLinkRelocationEnvelopeCodec.Encode(canonical)
-        );
+        var restored = GeneratedRelocationCodecConformanceTests.DecodeWriterOutput(canonical);
         var restoredParticipant = Assert.Single(restored.Participants);
         Assert.True(
-            ZLinkActorRemoteJoinRecoverySavedWork.TryDecode(
-                Assert.Single(restoredParticipant.AcceptedJobs).Payload.Span,
+            ZLinkActorRemoteJoinRecoverySavedWork.TryReadUnique(
+                restoredParticipant,
                 out _,
                 out var restoredRecovery
             )
@@ -225,6 +221,15 @@ public sealed class ActorRelocationProtocolTests
 
         Assert.Equal(requestPayload, restoredRecovery.Request.Request);
         Assert.Equal(replyPayload, restoredRecovery.Reply);
+
+        var job = Assert.Single(restoredParticipant.AcceptedJobs);
+        var duplicate = inventory with
+        {
+            Participants = [inventory.Participants[0] with { AcceptedJobs = [job, job] }],
+        };
+        var failure = Assert.Throws<ArgumentException>(() =>
+            ZLinkCanonicalActorRelocationWriter.CreateInitial(duplicate, 0));
+        Assert.Contains("Accepted job sequences must be strictly increasing", failure.Message);
     }
 
     [Fact]
@@ -453,36 +458,27 @@ public sealed class ActorRelocationProtocolTests
         bool withPayload
     )
     {
-        var frames = ServiceWirePilotCodec.EncodeActorJoin28(
-            new(
-                42,
-                new ServiceWirePilotCodec.Fence(
-                    "actor-1",
-                    7,
-                    RoutingId.From("source-node").ToBytes().ToArray(),
-                    11,
-                    3,
-                    5
-                ),
-                false,
-                new ServiceWirePilotCodec.Fence(
-                    "target-spot",
-                    9,
-                    RoutingId.From("target-node").ToBytes().ToArray(),
-                    12,
-                    4,
-                    6
-                ),
-                withPayload
-                    ? new ServiceWirePilotCodec.ApplicationPayloadEnvelopeV1(
-                        "JoinRequest",
-                        "application/json",
-                        [1, 2, 3]
-                    )
-                    : null
-            )
+        var request = new ActorJoinRequest(
+            42,
+            new ActorRef("actor-1", 7, "mesh", RoutingId.From("source-node")),
+            11,
+            3,
+            5,
+            false,
+            "target-spot",
+            9,
+            RoutingId.From("target-node"),
+            12,
+            4,
+            6
         );
-        var parts = frames.Select(Message.From).ToArray();
+        ZLinkApplicationPayloadEnvelope? application = withPayload
+            ? new("JoinRequest", "application/json", new byte[] { 1, 2, 3 })
+            : null;
+        var head = ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinHead(request, application);
+        Message[] parts = application is { } payload
+            ? [Message.From(head), Message.From(payload.Payload)]
+            : [Message.From(head)];
         try
         {
             var canonical = ZLinkMeshRecordAdapters.TryDecodeCanonicalActorJoin(parts, "mesh");
@@ -510,7 +506,7 @@ public sealed class ActorRelocationProtocolTests
     [Fact]
     public void Malformed_canonical_actor_join_falls_back_without_dropping_legacy_dispatch()
     {
-        using var malformed = Message.From(new byte[] { 90, 77, 1, 28, 0, 0 });
+        using var malformed = Message.From(new byte[] { 0xe2, 0x01, 0x02, 0x08 });
 
         Assert.Null(ZLinkMeshRecordAdapters.TryDecodeCanonicalActorJoin([malformed], "mesh"));
     }
@@ -722,7 +718,8 @@ public sealed class ActorRelocationProtocolTests
             19,
             41,
             ZLinkEnvelopeCodec.DefaultContentType,
-            replyPayload
+            replyPayload,
+            CompletionRequested: true
         );
     }
 
@@ -737,8 +734,8 @@ public sealed class ActorRelocationProtocolTests
             RoutingId.From("session-node").ToBytes().ToArray(),
             RoutingId.From("session").ToBytes().ToArray(),
             ZLinkRemoteActorJoinPackets.SnapshotRelocationContentType,
-            "root-1",
-            17,
+            ZLinkStandaloneActorRelocationPrecommitCoordinator.DirectTransferReference,
+            0,
             aggregateId,
             3,
             new byte[32],
@@ -771,10 +768,11 @@ public sealed class ActorRelocationProtocolTests
             11,
             5,
             4,
-            0,
+            1,
             0,
             null,
-            []
+            [],
+            CompletionRequested: false
         );
         var sourceRid = RoutingId.From("source-node");
         var source = new ZLinkAuthoritySnapshot(
@@ -825,19 +823,10 @@ public sealed class ActorRelocationProtocolTests
             new byte[] { 2 },
             [],
             default,
-            ZLinkActorRemoteJoinRecoveryCodec.Encode(recovery)
+            recovery
         );
-        var initialEnvelope = ZLinkRelocationTransferPayload.DecodeEnvelope(
-            ZLinkRelocationTransferPayload
-                .Create(
-                    ZLinkCanonicalActorRelocationWriter.CreateInitial(
-                        envelope,
-                        applicationVersion: 1
-                    ),
-                    effectiveChunkLimit: 1024
-                )
-                .Encoded
-        );
+        var initialEnvelope = GeneratedRelocationCodecConformanceTests.DecodeWriterOutput(
+            ZLinkCanonicalActorRelocationWriter.CreateInitial(envelope, applicationVersion: 1));
         var matchingWire = request with
         {
             RelocationAggregateGeneration = initialEnvelope.AggregateGeneration,
@@ -860,8 +849,10 @@ public sealed class ActorRelocationProtocolTests
         Assert.False(error.RetryAdvice != ZLinkRetryAdvice.DoNotRetry);
     }
 
-    [Fact]
-    public void Handoff_completion_envelope_preserves_the_current_flow()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Handoff_completion_envelope_preserves_the_current_flow(bool deferred)
     {
         using var flow = ZLinkFlowContext.Enter(null, null, true, ZLinkFlowOrigin.Lifecycle);
         var expected = Assert.IsType<ZLinkFlowValue>(ZLinkFlowContext.Current);
@@ -879,7 +870,7 @@ public sealed class ActorRelocationProtocolTests
             "source-spot",
             RoutingId.From("source-node"),
             "target-spot",
-            new ZLinkActorJoinOperationId(11, 29),
+            deferred ? new ZLinkActorJoinOperationId(11, 29) : null,
             new ZLinkRemoteActorAdmissionReply(
                 true,
                 ZLinkEnvelopeCodec.DefaultContentType,
@@ -895,9 +886,19 @@ public sealed class ActorRelocationProtocolTests
             Assert.Equal(expected.FlowId, decoded.FlowId);
             Assert.Equal(expected.Origin, decoded.FlowOrigin);
             var completion = ZLinkRemoteActorJoinPackets.DecodeHandoffCompletionRequest(parts);
-            Assert.Equal((ulong)11, completion.OperationIdHigh);
-            Assert.Equal((ulong)29, completion.OperationIdLow);
-            Assert.Equal([1, 2, 3], completion.Reply);
+            Assert.True((completion.OperationIdHigh | completion.OperationIdLow) != 0);
+            Assert.Equal(deferred, completion.CompletionRequested);
+            if (deferred)
+            {
+                Assert.Equal((ulong)11, completion.OperationIdHigh);
+                Assert.Equal((ulong)29, completion.OperationIdLow);
+                Assert.Equal([1, 2, 3], completion.Reply);
+            }
+            else
+            {
+                Assert.Null(completion.ReplyContentType);
+                Assert.Null(completion.Reply);
+            }
         }
         finally
         {

@@ -1,6 +1,6 @@
 using System.Buffers.Binary;
 using System.Text;
-using Systems.Zlink.Framework.Runtime.Protocol;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
 
 namespace Zlink.Framework.Runtime.Locations;
 
@@ -30,7 +30,7 @@ internal static partial class ZLinkRelocationTreeStore
         try
         {
             long sourceLength;
-            if (envelope.CanonicalLogicalStream.IsEmpty)
+            if (envelope.CanonicalLogicalStream.IsEmpty || !envelope.CanonicalLogicalStream.IsSingleSegment)
             {
                 logicalPath = Path.GetTempFileName();
                 await using (
@@ -108,7 +108,7 @@ internal static partial class ZLinkRelocationTreeStore
             {
                 using var source = logicalPath is null
                     ? CreateMemorySliceSource(
-                        envelope.CanonicalLogicalStream,
+                        envelope.CanonicalLogicalStream.First,
                         sourceLength,
                         componentCount,
                         componentIndex
@@ -128,9 +128,7 @@ internal static partial class ZLinkRelocationTreeStore
                     var dataLength = checked(
                         (int)Math.Min(ChunkBytes, input.Length - input.Position)
                     );
-                    var encodedLength = checked(
-                        FrameHeaderBytes + ChunkBodyPrefixBytes + dataLength + FrameChecksumBytes
-                    );
+                    var encodedLength = MeasureChunkEncodedLength(checked((uint)globalOrder), dataLength);
                     if (
                         pending.Count == MaxConcurrentComponentIo
                         || pending.Count != 0 && pendingBytes > MaxComponentIoBytes - encodedLength
@@ -142,9 +140,7 @@ internal static partial class ZLinkRelocationTreeStore
                     var dataChecksum = ZLinkCrc32C.Compute(data);
                     ZLinkCrc32C.Append(ref componentCrcState, data);
                     ZLinkCrc32C.Append(ref logicalCrcState, data);
-                    var encoded = ServiceWirePilotCodec.EncodeRelocationDataChunkV1(
-                        new(checked((uint)globalOrder), data)
-                    );
+                    var encoded = EncodeChunk(checked((uint)globalOrder), data);
                     pending.Add(
                         new ParticipantEncodedChunk(
                             source.Order,
@@ -339,7 +335,8 @@ internal static partial class ZLinkRelocationTreeStore
                             ref componentCrcStates[item.ParticipantOrder],
                             chunk.Data.Span
                         );
-                        ZLinkCrc32C.Append(ref logicalCrcState, chunk.Data.Span);
+                        if (!manifest.CanonicalSlices)
+                            ZLinkCrc32C.Append(ref logicalCrcState, chunk.Data.Span);
                         logicalLength = checked(logicalLength + (uint)chunk.Data.Length);
                     }
                     firstIndex += count;
@@ -348,8 +345,8 @@ internal static partial class ZLinkRelocationTreeStore
             }
 
             if (
-                logicalLength != manifest.LogicalLength
-                || ~logicalCrcState != manifest.LogicalChecksumCrc32c
+                !manifest.CanonicalSlices
+                && (logicalLength != manifest.LogicalLength || ~logicalCrcState != manifest.LogicalChecksumCrc32c)
             )
                 throw DataLost("Relocation participant component stream is invalid.");
 
@@ -370,7 +367,7 @@ internal static partial class ZLinkRelocationTreeStore
             }
             if (manifest.CanonicalSlices)
             {
-                var decoded = ZLinkRelocationEnvelopeCodec.Decode(input, manifest.InventoryDigest);
+                var decoded = ZLinkRelocationEnvelopeCodec.Decode(input, manifest.InventoryDigest, (manifest.LogicalLength, manifest.LogicalChecksumCrc32c));
                 if (
                     decoded.AggregateId != manifest.AggregateId
                     || !decoded.InventoryDigest.Span.SequenceEqual(manifest.InventoryDigest.Span)
@@ -379,7 +376,7 @@ internal static partial class ZLinkRelocationTreeStore
                 return new ZLinkRelocationTreeRead(
                     decoded,
                     checked((long)logicalLength),
-                    ~logicalCrcState,
+                    manifest.LogicalChecksumCrc32c,
                     chunks.Length
                 );
             }
@@ -393,7 +390,8 @@ internal static partial class ZLinkRelocationTreeStore
                 );
                 var decoded = ZLinkRelocationEnvelopeCodec.Decode(
                     componentInput,
-                    manifest.InventoryDigest
+                    manifest.InventoryDigest,
+                    (checked((ulong)component.LogicalLength), component.LogicalChecksumCrc32c)
                 );
                 if (
                     decoded.AggregateId != manifest.AggregateId
@@ -417,6 +415,10 @@ internal static partial class ZLinkRelocationTreeStore
                 ~logicalCrcState,
                 chunks.Length
             );
+        }
+        catch (Exception error) when (error is InvalidDataException or EndOfStreamException or OverflowException)
+        {
+            throw DataLost("Relocation participant component stream is malformed.", error);
         }
         finally
         {

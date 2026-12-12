@@ -275,10 +275,13 @@ internal static class ZLinkAggregateInventory
         bool membership
     ) =>
         new(
-            KeyPrefix(prefix, fence)
-                + FormattableString.Invariant($"participant:{index}:")
+            ParticipantPrefix(prefix, fence)
+                + FormattableString.Invariant($"{index}:")
                 + (membership ? "membershipMutation" : "authorityPayload")
         );
+
+    private static string ParticipantPrefix(string prefix, ZLinkAggregateFence fence) =>
+        KeyPrefix(prefix, fence) + "participant:";
 
     internal static Participant[] PreparePublication(
         IReadOnlyList<ZLinkAggregateParticipant> participants
@@ -595,11 +598,13 @@ internal static class ZLinkAggregateInventory
         IZLinkLocationStore store,
         string prefix,
         ZLinkAggregateFence fence,
-        string expectedDigest,
-        CancellationToken cancellationToken
+        string? expectedDigest,
+        CancellationToken cancellationToken,
+        Dictionary<ZLinkStoreKey, ZLinkStoreVersion>? verifiedRecords
     )
     {
-        var root = await ReadJsonAsync<Root>(store, RootKey(prefix, fence), cancellationToken)
+        var key = RootKey(prefix, fence);
+        var (root, version) = await ReadJsonAsync<Root>(store, key, cancellationToken)
             .ConfigureAwait(false);
         if (
             root.TotalCount < 0
@@ -619,10 +624,11 @@ internal static class ZLinkAggregateInventory
                     || root.TopPages[0].EntryCount != root.TotalCount
                 )
             )
-            || !string.Equals(root.DigestSha256, expectedDigest, StringComparison.Ordinal)
+            || (expectedDigest is not null && root.DigestSha256 != expectedDigest)
             || root.DigestSha256 != RootDigest(root.TopLevel, root.TopPages, root.TotalCount)
         )
-            throw DataLost(RootKey(prefix, fence));
+            throw DataLost(key);
+        verifiedRecords?.Add(key, version);
         return root;
     }
 
@@ -669,23 +675,26 @@ internal static class ZLinkAggregateInventory
         IZLinkLocationStore store,
         string prefix,
         ZLinkAggregateFence fence,
-        string expectedDigest,
-        CancellationToken cancellationToken
+        string? expectedDigest,
+        CancellationToken cancellationToken,
+        Dictionary<ZLinkStoreKey, ZLinkStoreVersion>? verifiedRecords = null
     )
     {
-        var root = await ReadRootAsync(store, prefix, fence, expectedDigest, cancellationToken)
-            .ConfigureAwait(false);
+        var root = await ReadRootAsync(
+            store, prefix, fence, expectedDigest, cancellationToken, verifiedRecords
+        ).ConfigureAwait(false);
         var entries = new List<Entry>();
         foreach (var reference in root.TopPages)
             await ReadEntriesAsync(reference).ConfigureAwait(false);
-        if (entries.Count != root.TotalCount || Build(entries).Root.DigestSha256 != expectedDigest)
+        if (entries.Count != root.TotalCount || Build(entries).Root.DigestSha256 != root.DigestSha256)
             throw DataLost(RootKey(prefix, fence));
         return entries;
 
         async ValueTask ReadEntriesAsync(Reference reference)
         {
-            var page = await ReadPageAsync(store, prefix, fence, reference, cancellationToken)
-                .ConfigureAwait(false);
+            var page = await ReadPageAsync(
+                store, prefix, fence, reference, cancellationToken, verifiedRecords
+            ).ConfigureAwait(false);
             foreach (var entry in page.Entries)
             {
                 if (
@@ -711,11 +720,12 @@ internal static class ZLinkAggregateInventory
         string prefix,
         ZLinkAggregateFence fence,
         Reference reference,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        Dictionary<ZLinkStoreKey, ZLinkStoreVersion>? verifiedRecords
     )
     {
         var key = PageKey(prefix, fence, reference.Level, reference.Index);
-        var page = await ReadJsonAsync<Page>(store, key, cancellationToken, reference.Sha256)
+        var (page, version) = await ReadJsonAsync<Page>(store, key, cancellationToken, reference.Sha256)
             .ConfigureAwait(false);
         if (
             page.Level != reference.Level
@@ -763,6 +773,7 @@ internal static class ZLinkAggregateInventory
             if (next != (long)page.StartIndex + page.EntryCount)
                 throw DataLost(key);
         }
+        verifiedRecords?.Add(key, version);
         return page;
     }
 
@@ -783,15 +794,12 @@ internal static class ZLinkAggregateInventory
                 cancellationToken
             )
             .ConfigureAwait(false);
-        var mutationKey = ParticipantKey(prefix, fence, entry.Index, true);
-        var mutation = await ReadBytesAsync(store, mutationKey, cancellationToken)
+        var mutation = await ReadParticipantRecordAsync(
+                store, prefix, fence, entry.Index, membership: true,
+                entry.MembershipMutationSha256, allowMissing: false, cancellationToken
+            )
             .ConfigureAwait(false);
-        if (
-            !ValidMembershipMutationLength(mutation.Length)
-            || ZLinkRelocationInventoryHash.Compute(mutation.Span) != entry.MembershipMutationSha256
-        )
-            throw DataLost(mutationKey);
-        return new Participant(entry, payload, mutation);
+        return new Participant(entry, payload, mutation!.Bytes);
     }
 
     internal static async ValueTask<ReadOnlyMemory<byte>> ReadPayloadAsync(
@@ -801,29 +809,99 @@ internal static class ZLinkAggregateInventory
         int index,
         string hash,
         CancellationToken cancellationToken
+    ) =>
+        (await ReadParticipantRecordAsync(
+            store, prefix, fence, index, membership: false, hash,
+            allowMissing: false, cancellationToken
+        ).ConfigureAwait(false))!.Bytes;
+
+    internal static async ValueTask<ReadOnlyMemory<byte>?[]> VerifyParticipantRecordsAsync(
+        IZLinkLocationStore store,
+        string prefix,
+        ZLinkAggregateFence fence,
+        IReadOnlyList<Entry> entries,
+        int concurrency,
+        CancellationToken cancellationToken,
+        Dictionary<ZLinkStoreKey, ZLinkStoreVersion> verifiedRecords,
+        bool retainPayloads
     )
     {
-        var key = ParticipantKey(prefix, fence, index, false);
-        var payload = await ReadBytesAsync(store, key, cancellationToken).ConfigureAwait(false);
+        var versions = new (ZLinkStoreVersion? Payload, ZLinkStoreVersion? Mutation)[entries.Count];
+        ReadOnlyMemory<byte>?[] payloads = retainPayloads ? new ReadOnlyMemory<byte>?[entries.Count] : [];
+        await Parallel.ForEachAsync(
+            entries,
+            new ParallelOptions
+            {
+                MaxDegreeOfParallelism = concurrency,
+                CancellationToken = cancellationToken,
+            },
+            async (entry, token) =>
+            {
+                var payload = await ReadParticipantRecordAsync(
+                    store, prefix, fence, entry.Index, membership: false,
+                    entry.AuthorityPayloadSha256, allowMissing: true, token
+                ).ConfigureAwait(false);
+                var mutation = await ReadParticipantRecordAsync(
+                    store, prefix, fence, entry.Index, membership: true,
+                    entry.MembershipMutationSha256, allowMissing: true, token
+                ).ConfigureAwait(false);
+                versions[entry.Index] = (payload?.Version, mutation?.Version);
+                if (retainPayloads)
+                    payloads[entry.Index] = payload?.Bytes;
+            }
+        ).ConfigureAwait(false);
+
+        for (var index = 0; index < versions.Length; index++)
+        {
+            var (payload, mutation) = versions[index];
+            if (payload is { } payloadVersion)
+                verifiedRecords.Add(ParticipantKey(prefix, fence, index, false), payloadVersion);
+            if (mutation is { } mutationVersion)
+                verifiedRecords.Add(ParticipantKey(prefix, fence, index, true), mutationVersion);
+        }
+        return payloads;
+    }
+
+    private static async ValueTask<ZLinkStoreValue?> ReadParticipantRecordAsync(
+        IZLinkLocationStore store,
+        string prefix,
+        ZLinkAggregateFence fence,
+        int index,
+        bool membership,
+        string hash,
+        bool allowMissing,
+        CancellationToken cancellationToken
+    )
+    {
+        var key = ParticipantKey(prefix, fence, index, membership);
+        if (await store.ReadAsync(key, cancellationToken).ConfigureAwait(false)
+            is not ZLinkStoreReadResult.Found found)
+            return allowMissing ? null : throw MissingRecord(key);
+        var bytes = found.Value.Bytes;
         if (
-            payload.Length > MaxPageBytes
-            || ZLinkRelocationInventoryHash.Compute(payload.Span) != hash
+            (membership ? !ValidMembershipMutationLength(bytes.Length) : bytes.Length > MaxPageBytes)
+            || ZLinkRelocationInventoryHash.Compute(bytes.Span) != hash
         )
             throw DataLost(key);
-        return payload;
+        return found.Value;
     }
 
     private static bool ValidMembershipMutationLength(int length) =>
         length is >= 1 and <= MaxMembershipMutationBytes;
 
-    private static async ValueTask<T> ReadJsonAsync<T>(
+    private static async ValueTask<(T Record, ZLinkStoreVersion Version)> ReadJsonAsync<T>(
         IZLinkLocationStore store,
         ZLinkStoreKey key,
         CancellationToken cancellationToken,
         string? expectedHash = null
     )
     {
-        var bytes = await ReadBytesAsync(store, key, cancellationToken).ConfigureAwait(false);
+        if (
+            await store.ReadAsync(key, cancellationToken).ConfigureAwait(false)
+            is not ZLinkStoreReadResult.Found found
+        )
+            throw MissingRecord(key);
+        var bytes = found.Value.Bytes;
         if (
             bytes.Length > MaxPageBytes
             || (
@@ -834,7 +912,7 @@ internal static class ZLinkAggregateInventory
             throw DataLost(key);
         try
         {
-            return Decode<T>(bytes);
+            return (Decode<T>(bytes), found.Value.Version);
         }
         catch (Exception error)
             when (error
@@ -856,15 +934,11 @@ internal static class ZLinkAggregateInventory
         return record;
     }
 
-    private static async ValueTask<ReadOnlyMemory<byte>> ReadBytesAsync(
-        IZLinkLocationStore store,
-        ZLinkStoreKey key,
-        CancellationToken cancellationToken
-    ) =>
-        await store.ReadAsync(key, cancellationToken).ConfigureAwait(false)
-            is ZLinkStoreReadResult.Found found
-            ? found.Value.Bytes
-            : throw DataLost(key);
+    internal static ZLinkRelocationDataLostException MissingRecord(ZLinkStoreKey key) =>
+        new($"Aggregate inventory record '{key.Value}' is missing.")
+        {
+            IsMissingInventoryRecord = true,
+        };
 
     internal static byte[] Encode<T>(T record) =>
         JsonSerializer.SerializeToUtf8Bytes(record, ZLinkCanonicalJson.Options);

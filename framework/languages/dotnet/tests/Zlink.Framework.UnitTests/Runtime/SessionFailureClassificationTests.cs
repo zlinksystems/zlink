@@ -1,3 +1,4 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.Contracts.Messaging;
@@ -7,6 +8,7 @@ using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Host;
+using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Streams;
 
@@ -65,28 +67,19 @@ public sealed partial class EntrySpotActorDispatchTests
                 sessionOwnerId: "session-owner",
                 sessionOwnerLeaseGeneration: 1
             );
-            var identity = new ZLinkRemoteSessionPushRelay(
-                actor.ActorId,
-                actor.Generation,
-                "entry",
-                actor.NodeRid.ToHex(),
-                1,
-                1,
-                1,
-                7,
-                11,
-                stream.SessionId,
-                ZLinkStreamFrameCodec.Encode(
-                    ZLinkStreamProtocolDefaults.EncodeHeader(CreateHeader("push-terminal")).Span,
-                    [1]
-                )
+            var send = new Pb.BoundSessionSend
+            {
+                Actor = ZLinkServiceWireCodec.ToWireActorRouteFence(
+                    actor.ActorId, actor.Generation, actor.NodeRid, 1, 1, 1
+                ),
+                ExpectedBindingGeneration = 7,
+            };
+            var frame = ZLinkStreamFrameCodec.Encode(
+                ZLinkStreamProtocolDefaults.EncodeHeader(CreateHeader("push-terminal")).Span,
+                [1]
             );
             var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
-                await runtime.AdmitRemoteSessionPushOneWayAsync(
-                    identity,
-                    node.RoutingId,
-                    CancellationToken.None
-                )
+                await runtime.AdmitRemoteSessionPushAsync(send, frame)
             );
             Assert.Same(transportFailure, failure.InnerException);
             Assert.Equal(
@@ -100,48 +93,11 @@ public sealed partial class EntrySpotActorDispatchTests
                     new InvalidOperationException("application failure")
                 )
             );
-            var runner = new ZLinkRuntimeTaskRunner(
-                runtime.ErrorSink,
-                CancellationToken.None,
-                runtime.ExecutionOwner
-            );
-            var dispatcher = Assert.IsType<ZLinkMeshNodeRouteDispatcher>(
-                ZLinkMeshNodeRouteDispatcher.Create(
-                    runtime.Services,
-                    runtime.Registration,
-                    runtime.Registration.SpotNodes["entry"],
-                    runtime,
-                    runner
-                )
-            );
-            var envelope = ZLinkClientCallCodec.CreateEnvelope(
-                TimeProvider.System,
-                ZLinkMessageKind.Command,
-                "entry",
-                ZLinkRemoteSessionPushProtocol.PacketName
-            );
-            await dispatcher.DispatchBatchAsync(
-                [
-                    new ZLinkBackendRouteReceived(
-                        ZLinkEnvelopeCodec.EncodeParts(
-                            envelope,
-                            identity,
-                            typeof(ZLinkRemoteSessionPushRelay),
-                            runtime.Registration.Codecs
-                        ),
-                        node.RoutingId,
-                        null,
-                        null,
-                        null
-                    ),
-                ],
-                CancellationToken.None
-            );
-            await runner.StopAsync();
+            var previousEvents = flow.Events.Count;
+            await runtime.ReceiveRemoteSessionPushAsync(send, frame);
             var diagnostic = Assert.Single(
-                flow.Events,
-                item =>
-                    item.PacketName == ZLinkRemoteSessionPushProtocol.PacketName
+                flow.Events.Skip(previousEvents),
+                item => item.PacketName == Pb.BoundSessionSend.Descriptor.Name
                     && item.Action == "drop"
             );
             Assert.Equal(reason, diagnostic.Reason);
@@ -295,7 +251,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 sessionOwnerId: "session-owner",
                 sessionOwnerLeaseGeneration: 1
             );
-            node.NodeSendResults.Enqueue(SubmitResult.Terminated);
+            node.ActorPacketResults.Enqueue(SubmitResult.Terminated);
             await context.ActorCoordinator.CleanupAsync(context, CancellationToken.None);
             var failure = Assert.Single(
                 flow.Events,
@@ -305,7 +261,7 @@ public sealed partial class EntrySpotActorDispatchTests
             Assert.NotNull(failure.ErrorType);
             Assert.NotNull(failure.ErrorMessage);
             Assert.Empty(context.Actors.Bound);
-            Assert.Single(node.NodeSendAttempts);
+            Assert.Single(node.ActorPacketAttempts);
         }
         finally
         {

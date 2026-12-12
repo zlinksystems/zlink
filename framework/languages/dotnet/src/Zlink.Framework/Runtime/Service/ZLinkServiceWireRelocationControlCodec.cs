@@ -1,5 +1,7 @@
-using Systems.Zlink.Framework.Runtime.Protocol;
+using Google.Protobuf;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Service;
 
@@ -23,16 +25,15 @@ internal static partial class ZLinkServiceWireCodec
     //  Schema bounds relocationLogicalBytes / relocationChunkCount /
     //  relocationChunkBytes (service-wire-v1.schema.json) — the payload
     //  manifest and state-chunk fields must stay within these limits.
-    internal const ulong RelocationLogicalBytesBound = ServiceWireConstants.RelocationLogicalBytes;
-    internal const uint RelocationChunkCountBound = (uint)ServiceWireConstants.RelocationChunkCount;
-    internal const uint RelocationChunkBytesBound = (uint)ServiceWireConstants.RelocationChunkBytes;
+    internal const uint RelocationChunkCountBound = Protocol.ServiceWire.ServiceWireValidator.BOUNDS.relocationChunkCount;
+    internal const uint RelocationChunkBytesBound = Protocol.ServiceWire.ServiceWireValidator.BOUNDS.relocationChunkBytes;
 
     internal sealed record RelocationPrepareRecord(
         RelocationWireId RelocationId,
         ulong TargetAttemptGeneration,
         RelocationCoordinatorFence Coordinator,
         RelocationTargetRecord Target,
-        byte InitiatorRole,
+        ZLinkRelocationRole InitiatorRole,
         RelocationObjectRecord Object,
         RoutingId SourceNodeRid,
         ulong SourceNodeGeneration,
@@ -49,7 +50,7 @@ internal static partial class ZLinkServiceWireCodec
         RelocationCoordinatorFence Coordinator,
         RelocationTargetRecord Target,
         RelocationObjectRecord Object,
-        byte SenderRole
+        ZLinkRelocationRole SenderRole
     );
 
     internal sealed record RelocationFailedRecord(
@@ -58,37 +59,34 @@ internal static partial class ZLinkServiceWireCodec
         RelocationCoordinatorFence Coordinator,
         RelocationTargetRecord Target,
         RelocationObjectRecord Object,
-        byte SenderRole,
-        ServiceWireConstants.FrameworkErrorCode FailureCode
+        ZLinkRelocationRole SenderRole,
+        Pb.FrameworkErrorCode FailureCode
     );
 
-    internal sealed record FrozenRelocationControlRecord(
-        RequestSourceFence Source,
-        MeshOperationId OperationId,
-        byte Phase,
-        byte Role,
-        RelocationWireId RelocationId,
-        RelocationObjectRecord Object,
-        uint TerminalResult,
-        ServiceWireConstants.FrameworkErrorCode FailureCode
-    );
+    internal sealed record FrozenRecord(Pb.FrozenRecord Head, ReadOnlyMemory<byte>? Payload)
+    {
+        internal ReadOnlyMemory<byte>? ReceivedBytes { get; init; }
 
-    internal sealed record FrozenRecord(ReadOnlyMemory<byte> Encoded);
+        internal int MeasureLength() => checked(Head.CalculateSize() + Payload.GetValueOrDefault().Length);
+    }
 
     internal sealed record RelocationDataRecord(
         RelocationWireId RelocationId,
         ulong TargetAttemptGeneration,
         RelocationCoordinatorFence Coordinator,
-        byte SenderRole,
+        ZLinkRelocationRole SenderRole,
         RelocationObjectRecord Object,
         FrozenRecord FrozenRecord
-    );
+    )
+    {
+        internal IReadOnlyList<ReadOnlyMemory<byte>>? EncodedParts { get; init; }
+    }
 
     internal sealed record RelocationCutoverRecord(
         RelocationWireId RelocationId,
         ulong TargetAttemptGeneration,
         RelocationCoordinatorFence Coordinator,
-        byte SenderRole,
+        ZLinkRelocationRole SenderRole,
         RelocationObjectRecord Object,
         ulong BoundaryRecordCount,
         uint BoundaryChecksumCrc32c
@@ -98,694 +96,347 @@ internal static partial class ZLinkServiceWireCodec
         RelocationWireId RelocationId,
         ulong TargetAttemptGeneration,
         RelocationCoordinatorFence Coordinator,
-        byte SenderRole,
+        ZLinkRelocationRole SenderRole,
         RelocationObjectRecord Object,
         uint ChunkOrdinal,
         ReadOnlyMemory<byte> ChunkData
     );
 
-    internal static byte[] EncodeRelocationPrepare(RelocationPrepareRecord record)
-    {
-        ValidateRelocationCommon(
-            record.RelocationId,
-            record.TargetAttemptGeneration,
-            record.Coordinator
-        );
-        ValidateTarget(record.Target);
-        if (record.InitiatorRole != 1)
-            throw new ArgumentOutOfRangeException(nameof(record));
-        _ = ToGenerated(record.Object);
-        if (
-            record.SourceNodeRid.IsEmpty
-            || record.DeadlineUnixMs == 0
-            || record.SourceNodeGeneration == 0
-            || record.ApplicationVersion > long.MaxValue
-            || record.PayloadTotalLength > RelocationLogicalBytesBound
-            || record.PayloadChunkCount > RelocationChunkCountBound
-        )
-            throw new ArgumentOutOfRangeException(nameof(record));
-        return ServiceWirePilotCodec.EncodeRelocationPrepare40(
-            new(
-                ToGenerated(record.RelocationId),
-                record.TargetAttemptGeneration,
-                ToGenerated(record.Coordinator),
-                ToGenerated(record.Target),
-                ServiceWirePilotCodec.RelocationRole.Source,
-                ToGenerated(record.Object),
-                record.SourceNodeRid.ToBytes().ToArray(),
-                record.SourceNodeGeneration,
-                record.PayloadTotalLength,
-                record.PayloadChunkCount,
-                record.PayloadChecksumCrc32c,
-                checked((long)record.ApplicationVersion),
-                record.DeadlineUnixMs
-            )
-        );
-    }
+    internal static byte[] EncodeRelocationPrepare(RelocationPrepareRecord record) =>
+        CreateRelocationPrepare(record).ToByteArray();
 
-    internal static byte[] EncodeRelocationReady(RelocationReadyRecord record)
+    internal static Pb.ServiceRecord CreateRelocationPrepare(RelocationPrepareRecord record)
     {
-        ValidateRelocationCommon(
-            record.RelocationId,
-            record.TargetAttemptGeneration,
-            record.Coordinator
-        );
-        ValidateTarget(record.Target);
-        if (record.SenderRole != 2)
-            throw new ArgumentOutOfRangeException(nameof(record));
-        _ = ToGenerated(record.Object);
-        return ServiceWirePilotCodec.EncodeRelocationReady30(
-            new(
-                ToGenerated(record.RelocationId),
-                record.TargetAttemptGeneration,
-                ToGenerated(record.Coordinator),
-                ToGenerated(record.Target),
-                ToGenerated(record.Object),
-                ServiceWirePilotCodec.RelocationRole.Target
-            )
-        );
-    }
-
-    internal static byte[] EncodeRelocationFailed(RelocationFailedRecord record)
-    {
-        ValidateRelocationCommon(
-            record.RelocationId,
-            record.TargetAttemptGeneration,
-            record.Coordinator
-        );
-        ValidateTarget(record.Target);
-        if (
-            record.SenderRole != 2
-            || record.FailureCode == ServiceWireConstants.FrameworkErrorCode.None
-        )
-            throw new ArgumentOutOfRangeException(nameof(record));
-        _ = ToGenerated(record.Object);
-        try
+        var prepare = new Pb.RelocationPrepare
         {
-            return ServiceWirePilotCodec.EncodeRelocationFailed53(
-                new(
-                    ToGenerated(record.RelocationId),
-                    record.TargetAttemptGeneration,
-                    ToGenerated(record.Coordinator),
-                    ToGenerated(record.Target),
-                    ToGenerated(record.Object),
-                    ServiceWirePilotCodec.RelocationRole.Target,
-                    (uint)record.FailureCode
-                )
-            );
-        }
-        catch (InvalidDataException error)
-        {
-            throw new ArgumentOutOfRangeException(nameof(record), error);
-        }
+            Relocation = new() { High = record.RelocationId.High, Low = record.RelocationId.Low },
+            TargetAttemptGeneration = record.TargetAttemptGeneration,
+            Coordinator = ToWireRelocationCoordinator(record.Coordinator),
+            Target = ToWireRelocationTarget(record.Target),
+            InitiatorRole = RelocationRoles.ToWire(record.InitiatorRole),
+            Object = ToWireRelocationObject(record.Object),
+            SourceNodeRid = ByteString.CopyFrom(record.SourceNodeRid.ToBytes()),
+            SourceNodeGeneration = record.SourceNodeGeneration,
+            PayloadTotalLength = record.PayloadTotalLength,
+            PayloadChunkCount = record.PayloadChunkCount,
+            PayloadChecksumCrc32C = record.PayloadChecksumCrc32c,
+            ApplicationVersion = unchecked((long)record.ApplicationVersion),
+            DeadlineUnixMs = record.DeadlineUnixMs,
+        };
+        var wire = new Pb.ServiceRecord { RelocationPrepare = prepare };
+        if (ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = 1 }) is { } error)
+            throw new ArgumentOutOfRangeException(nameof(record), $"{error.Rule}: {error.Field}");
+        return wire;
     }
 
-    internal static byte[] EncodeRelocationData(RelocationDataRecord record)
+    internal static Pb.RelocationCoordinatorFence ToWireRelocationCoordinator(RelocationCoordinatorFence value) => new()
     {
-        ValidateRelocationCommon(
-            record.RelocationId,
-            record.TargetAttemptGeneration,
-            record.Coordinator
-        );
-        if (record.SenderRole != 1)
-            throw new ArgumentOutOfRangeException(nameof(record));
-        var frozen = record.FrozenRecord.Encoded;
-        if (!ZLinkRelocationEnvelopeCodec.TryValidateCanonicalFrozenRecord(frozen.Span))
-            throw new ArgumentOutOfRangeException(nameof(record));
-        var context = ZLinkRelocationEnvelopeCodec.FrozenWireContext(int.MaxValue);
-        return ServiceWireCodec.EncodeRelocationData31Header(
-            new(
-                0,
-                new(new(record.RelocationId.High), new(record.RelocationId.Low)),
-                new(record.TargetAttemptGeneration),
-                new(
-                    new(record.Coordinator.OwnerId),
-                    new(record.Coordinator.LeaseGeneration),
-                    new(record.Coordinator.NodeRid),
-                    new(record.Coordinator.NodeGeneration),
-                    new(record.Coordinator.ExpectedAuthorityStoreVersion)
-                ),
-                ServiceWireCodec.RelocationRole.Source,
-                ToCanonicalObject(record.Object),
-                ServiceWireCodec.DecodeFrozenRecord(frozen.ToArray(), context)
-            ),
-            context
-        );
-    }
+        CoordinatorOwnerId = value.OwnerId,
+        CoordinatorLeaseGeneration = value.LeaseGeneration,
+        CoordinatorNodeRid = ByteString.CopyFrom(value.NodeRid.ToBytes()),
+        CoordinatorNodeGeneration = value.NodeGeneration,
+        ExpectedAuthorityStoreVersion = value.ExpectedAuthorityStoreVersion,
+    };
 
-    private static ServiceWireCodec.RelocationObjectIdentity ToCanonicalObject(
-        RelocationObjectRecord value
-    ) =>
-        ToGenerated(value) switch
+    internal static Pb.RelocationObjectIdentity ToWireRelocationObject(RelocationObjectRecord value) =>
+        value.Kind switch
         {
-            ServiceWirePilotCodec.RelocationActorIdentity actor =>
-                new ServiceWireCodec.RelocationObjectIdentityCase0(
-                    ServiceWireCodec.StatefulObjectKind.Actor,
-                    new(new(actor.ActorId), new(actor.ObjectGeneration)),
-                    new(actor.ExpectedAuthorityOwnerGeneration)
-                ),
-            ServiceWirePilotCodec.RelocationUserSpotIdentity spot =>
-                new ServiceWireCodec.RelocationObjectIdentityCase1(
-                    ServiceWireCodec.StatefulObjectKind.UserSpot,
-                    new(new(spot.SpotId), new(spot.ObjectGeneration)),
-                    new(spot.ExpectedAuthorityOwnerGeneration)
-                ),
-            ServiceWirePilotCodec.RelocationInstanceSpotIdentity spot =>
-                new ServiceWireCodec.RelocationObjectIdentityCase2(
-                    ServiceWireCodec.StatefulObjectKind.InstanceSpot,
-                    new(spot.InstanceType),
-                    new(spot.SpotId),
-                    new(spot.ObjectGeneration)
-                ),
-            _ => throw new InvalidDataException("Unknown relocation object identity."),
+            1 => new()
+            {
+                Case1 = new()
+                {
+                    ActorId = value.ObjectId,
+                    ActorObjectGeneration = value.ObjectGeneration,
+                    ExpectedAuthorityOwnerGeneration = value.ExpectedAuthorityOwnerGeneration,
+                },
+            },
+            2 => new()
+            {
+                Case2 = new()
+                {
+                    SpotId = value.ObjectId,
+                    SpotObjectGeneration = value.ObjectGeneration,
+                    ExpectedAuthorityOwnerGeneration = value.ExpectedAuthorityOwnerGeneration,
+                },
+            },
+            3 when value.ExpectedAuthorityOwnerGeneration == 0 => new()
+            {
+                Case3 = new()
+                {
+                    InstanceType = value.StableType,
+                    SpotId = value.ObjectId,
+                    ObjectGeneration = value.ObjectGeneration,
+                },
+            },
+            _ => throw new ArgumentOutOfRangeException(nameof(value)),
         };
 
-    internal static RelocationObjectRecord FromCanonicalObject(
-        ServiceWireCodec.RelocationObjectIdentity value
-    ) =>
-        value switch
+    private static Pb.RelocationTargetFence ToWireRelocationTarget(RelocationTargetRecord target) =>
+        new()
         {
-            ServiceWireCodec.RelocationObjectIdentityCase0 actor => new(
-                (byte)actor.ObjectKind,
-                string.Empty,
-                actor.Actor.ActorId.Value,
-                actor.Actor.ObjectGeneration.Value,
-                actor.ExpectedAuthorityOwnerGeneration.Value
-            ),
-            ServiceWireCodec.RelocationObjectIdentityCase1 spot => new(
-                (byte)spot.ObjectKind,
-                string.Empty,
-                spot.Spot.SpotId.Value,
-                spot.Spot.ObjectGeneration.Value,
-                spot.ExpectedAuthorityOwnerGeneration.Value
-            ),
-            ServiceWireCodec.RelocationObjectIdentityCase2 spot => new(
-                (byte)spot.ObjectKind,
-                spot.InstanceType.Value,
-                spot.SpotId.Value,
-                spot.ObjectGeneration.Value,
-                0
-            ),
-            _ => throw new InvalidDataException("Unknown relocation object identity."),
+            TargetNodeRid = ByteString.CopyFrom(target.NodeRid.ToBytes()),
+            TargetNodeGeneration = target.NodeGeneration,
+            TargetOwnerId = target.OwnerId,
+            TargetOwnerLeaseGeneration = target.OwnerLeaseGeneration,
         };
+
+    internal static byte[] EncodeRelocationReady(RelocationReadyRecord record) =>
+        EncodeRelocationTerminal(new()
+        {
+            RelocationReady = new()
+            {
+                Relocation = new() { High = record.RelocationId.High, Low = record.RelocationId.Low },
+                TargetAttemptGeneration = record.TargetAttemptGeneration,
+                Coordinator = ToWireRelocationCoordinator(record.Coordinator),
+                Target = ToWireRelocationTarget(record.Target),
+                Object = ToWireRelocationObject(record.Object),
+                SenderRole = RelocationRoles.ToWire(record.SenderRole),
+            },
+        });
+
+    internal static byte[] EncodeRelocationFailed(RelocationFailedRecord record) =>
+        EncodeRelocationTerminal(new()
+        {
+            RelocationFailed = new()
+            {
+                Relocation = new() { High = record.RelocationId.High, Low = record.RelocationId.Low },
+                TargetAttemptGeneration = record.TargetAttemptGeneration,
+                Coordinator = ToWireRelocationCoordinator(record.Coordinator),
+                Target = ToWireRelocationTarget(record.Target),
+                Object = ToWireRelocationObject(record.Object),
+                SenderRole = RelocationRoles.ToWire(record.SenderRole),
+                FailureCode = record.FailureCode,
+            },
+        });
+
+    private static byte[] EncodeRelocationTerminal(Pb.ServiceRecord wire)
+    {
+        if (ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = 1 }) is { } error)
+            throw new ArgumentOutOfRangeException(nameof(wire), $"{error.Rule}: {error.Field}");
+        return wire.ToByteArray();
+    }
+
+    internal static IReadOnlyList<ReadOnlyMemory<byte>> EncodeRelocationData(RelocationDataRecord record)
+    {
+        if (record.EncodedParts is { } encoded)
+            return encoded;
+        var wire = new Pb.ServiceRecord
+        {
+            RelocationData = new()
+            {
+                Relocation = new() { High = record.RelocationId.High, Low = record.RelocationId.Low },
+                TargetAttemptGeneration = record.TargetAttemptGeneration,
+                Coordinator = ToWireRelocationCoordinator(record.Coordinator),
+                SenderRole = RelocationRoles.ToWire(record.SenderRole),
+                Object = ToWireRelocationObject(record.Object),
+                Record = record.FrozenRecord.Head,
+            },
+        };
+        var payload = record.FrozenRecord.Payload;
+        var context = new ValidatorContext
+        {
+            FrameCount = payload.HasValue ? 2 : 1,
+            PayloadBytes = payload?.Length,
+        };
+        if (ServiceWireValidator.Validate(wire, context) is { } error)
+            throw new ArgumentOutOfRangeException(nameof(record), $"{error.Rule}: {error.Field}");
+        var head = wire.ToByteArray();
+        return payload is { } bytes ? [head, bytes] : [head];
+    }
 
     internal static byte[] EncodeRelocationCutover(RelocationCutoverRecord record)
     {
-        ValidateRelocationCommon(
-            record.RelocationId,
-            record.TargetAttemptGeneration,
-            record.Coordinator
-        );
-        if (record.SenderRole != 1)
-            throw new ArgumentOutOfRangeException(nameof(record));
-        _ = ToGenerated(record.Object);
-        if (record.BoundaryRecordCount > long.MaxValue)
-            throw new ArgumentOutOfRangeException(nameof(record));
-        return ServiceWirePilotCodec.EncodeRelocationCutover34(
-            new(
-                ToGenerated(record.RelocationId),
-                record.TargetAttemptGeneration,
-                ToGenerated(record.Coordinator),
-                ServiceWirePilotCodec.RelocationRole.Source,
-                ToGenerated(record.Object),
-                record.BoundaryRecordCount,
-                record.BoundaryChecksumCrc32c
-            )
-        );
+        var wire = new Pb.ServiceRecord
+        {
+            RelocationCutover = new()
+            {
+                Relocation = new() { High = record.RelocationId.High, Low = record.RelocationId.Low },
+                TargetAttemptGeneration = record.TargetAttemptGeneration,
+                Coordinator = ToWireRelocationCoordinator(record.Coordinator),
+                SenderRole = RelocationRoles.ToWire(record.SenderRole),
+                Object = ToWireRelocationObject(record.Object),
+                BoundaryRecordCount = record.BoundaryRecordCount,
+                BoundaryChecksumCrc32C = record.BoundaryChecksumCrc32c,
+            },
+        };
+        if (ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = 1 }) is { } error)
+            throw new ArgumentOutOfRangeException(nameof(record), $"{error.Rule}: {error.Field}");
+        return wire.ToByteArray();
     }
 
     internal static byte[] EncodeRelocationState(RelocationStateRecord record)
     {
-        ValidateRelocationCommon(
-            record.RelocationId,
-            record.TargetAttemptGeneration,
-            record.Coordinator
-        );
-        if (record.SenderRole != 1)
-            throw new ArgumentOutOfRangeException(nameof(record));
-        _ = ToGenerated(record.Object);
-        if (record.ChunkData.Length > RelocationChunkBytesBound)
-            throw new ArgumentOutOfRangeException(nameof(record));
-        return ServiceWirePilotCodec.EncodeRelocationState52(
-            new(
-                ToGenerated(record.RelocationId),
-                record.TargetAttemptGeneration,
-                ToGenerated(record.Coordinator),
-                ServiceWirePilotCodec.RelocationRole.Source,
-                ToGenerated(record.Object),
-                record.ChunkOrdinal,
-                record.ChunkData.ToArray()
-            )
-        );
-    }
-
-    internal static bool TryDecodeRelocationPrepare(
-        ReadOnlySpan<byte> bytes,
-        out RelocationPrepareRecord record,
-        out DecodeError error
-    )
-    {
-        record = null!;
-        if (
-            !TryDecodeGenerated(
-                bytes,
-                ServiceWireConstants.Command.RelocationPrepare,
-                ServiceWirePilotCodec.DecodeRelocationPrepare40,
-                out var generated,
-                out error
-            )
-        )
-            return false;
-        record = new RelocationPrepareRecord(
-            FromGenerated(generated.Relocation),
-            generated.TargetAttemptGeneration,
-            FromGenerated(generated.Coordinator),
-            FromGenerated(generated.Target),
-            FromGeneratedRole(generated.InitiatorRole),
-            FromGenerated(generated.Object),
-            RoutingId.From(generated.SourceNodeRid),
-            generated.SourceNodeGeneration,
-            generated.PayloadTotalLength,
-            generated.PayloadChunkCount,
-            generated.PayloadChecksumCrc32c,
-            checked((ulong)generated.ApplicationVersion),
-            generated.DeadlineUnixMs
-        );
-        return true;
-    }
-
-    internal static bool TryDecodeRelocationReady(
-        ReadOnlySpan<byte> bytes,
-        out RelocationReadyRecord record,
-        out DecodeError error
-    )
-    {
-        record = null!;
-        if (
-            !TryDecodeGenerated(
-                bytes,
-                ServiceWireConstants.Command.RelocationReady,
-                ServiceWirePilotCodec.DecodeRelocationReady30,
-                out var generated,
-                out error
-            )
-        )
-            return false;
-        record = new RelocationReadyRecord(
-            FromGenerated(generated.Relocation),
-            generated.TargetAttemptGeneration,
-            FromGenerated(generated.Coordinator),
-            FromGenerated(generated.Target),
-            FromGenerated(generated.Object),
-            FromGeneratedRole(generated.SenderRole)
-        );
-        return true;
-    }
-
-    internal static bool TryDecodeRelocationFailed(
-        ReadOnlySpan<byte> bytes,
-        out RelocationFailedRecord record,
-        out DecodeError error
-    )
-    {
-        record = null!;
-        if (
-            !TryDecodeGenerated(
-                bytes,
-                ServiceWireConstants.Command.RelocationFailed,
-                ServiceWirePilotCodec.DecodeRelocationFailed53,
-                out var generated,
-                out error
-            )
-        )
-            return false;
-        record = new RelocationFailedRecord(
-            FromGenerated(generated.Relocation),
-            generated.TargetAttemptGeneration,
-            FromGenerated(generated.Coordinator),
-            FromGenerated(generated.Target),
-            FromGenerated(generated.Object),
-            FromGeneratedRole(generated.SenderRole),
-            (ServiceWireConstants.FrameworkErrorCode)generated.FailureCode
-        );
-        return true;
-    }
-
-    internal static bool TryDecodeRelocationData(
-        ReadOnlySpan<byte> bytes,
-        out RelocationDataRecord record,
-        out DecodeError error
-    )
-    {
-        record = null!;
-        if (
-            !TryDecodeGenerated(
-                bytes,
-                ServiceWireConstants.Command.RelocationData,
-                static frame =>
-                    ServiceWireCodec.DecodeRelocationData31Header(
-                        frame,
-                        ZLinkRelocationEnvelopeCodec.FrozenWireContext(frame.Length)
-                    ),
-                out var generated,
-                out error
-            )
-        )
+        var wire = new Pb.ServiceRecord
         {
-            if (error == DecodeError.TrailingByte)
-                error = DecodeError.InvalidField;
-            return false;
-        }
-        var relocation = new RelocationWireId(
-            generated.Relocation.High.Value,
-            generated.Relocation.Low.Value
+            RelocationState = new()
+            {
+                Relocation = new() { High = record.RelocationId.High, Low = record.RelocationId.Low },
+                TargetAttemptGeneration = record.TargetAttemptGeneration,
+                Coordinator = ToWireRelocationCoordinator(record.Coordinator),
+                SenderRole = RelocationRoles.ToWire(record.SenderRole),
+                Object = ToWireRelocationObject(record.Object),
+                ChunkOrdinal = record.ChunkOrdinal,
+                ChunkData = UnsafeByteOperations.UnsafeWrap(record.ChunkData),
+            },
+        };
+        if (ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = 1 }) is { } error)
+            throw new ArgumentOutOfRangeException(nameof(record), $"{error.Rule}: {error.Field}");
+        return wire.ToByteArray();
+    }
+
+    internal static RelocationPrepareRecord ProjectRelocationPrepare(Pb.RelocationPrepare prepare) =>
+        new(
+            new(prepare.Relocation.High, prepare.Relocation.Low),
+            prepare.TargetAttemptGeneration,
+            ProjectRelocationCoordinator(prepare.Coordinator),
+            ProjectRelocationTarget(prepare.Target),
+            RelocationRoles.FromWire(prepare.InitiatorRole),
+            ProjectRelocationObject(prepare.Object),
+            RoutingId.From(prepare.SourceNodeRid.Span),
+            prepare.SourceNodeGeneration,
+            prepare.PayloadTotalLength,
+            prepare.PayloadChunkCount,
+            prepare.PayloadChecksumCrc32C,
+            checked((ulong)prepare.ApplicationVersion),
+            prepare.DeadlineUnixMs
         );
-        if (relocation.IsEmpty || generated.SenderRole != ServiceWireCodec.RelocationRole.Source)
-        {
-            error = DecodeError.InvalidField;
-            return false;
-        }
-        var coordinator = generated.Coordinator;
-        record = new RelocationDataRecord(
-            relocation,
-            generated.TargetAttemptGeneration.Value,
-            new RelocationCoordinatorFence(
-                coordinator.CoordinatorOwnerId.Value,
-                coordinator.CoordinatorLeaseGeneration.Value,
-                coordinator.CoordinatorNodeRid.RoutingId,
-                coordinator.CoordinatorNodeGeneration.Value,
-                coordinator.ExpectedAuthorityStoreVersion.Value
-            ),
-            (byte)generated.SenderRole,
-            FromCanonicalObject(generated.Object),
-            new FrozenRecord(
-                ServiceWireCodec.EncodeFrozenRecord(
-                    generated.Record,
-                    ZLinkRelocationEnvelopeCodec.FrozenWireContext(bytes.Length)
-                )
-            )
+
+    internal static RelocationCoordinatorFence ProjectRelocationCoordinator(Pb.RelocationCoordinatorFence value) =>
+        new(
+            value.CoordinatorOwnerId,
+            value.CoordinatorLeaseGeneration,
+            RoutingId.From(value.CoordinatorNodeRid.Span),
+            value.CoordinatorNodeGeneration,
+            value.ExpectedAuthorityStoreVersion
         );
-        return true;
-    }
 
-    internal static bool TryDecodeRelocationCutover(
-        ReadOnlySpan<byte> bytes,
-        out RelocationCutoverRecord record,
-        out DecodeError error
-    )
-    {
-        record = null!;
-        if (
-            !TryDecodeGenerated(
-                bytes,
-                ServiceWireConstants.Command.RelocationCutover,
-                ServiceWirePilotCodec.DecodeRelocationCutover34,
-                out var generated,
-                out error
-            )
-        )
-            return false;
-        record = new RelocationCutoverRecord(
-            FromGenerated(generated.Relocation),
-            generated.TargetAttemptGeneration,
-            FromGenerated(generated.Coordinator),
-            FromGeneratedRole(generated.SenderRole),
-            FromGenerated(generated.Object),
-            generated.BoundaryRecordCount,
-            generated.BoundaryChecksumCrc32c
+    internal static RelocationObjectRecord ProjectRelocationObject(Pb.RelocationObjectIdentity value) =>
+        value switch
+        {
+            { Case1: { } actor } => new(1, string.Empty, actor.ActorId,
+                actor.ActorObjectGeneration, actor.ExpectedAuthorityOwnerGeneration),
+            { Case2: { } spot } => new(2, string.Empty, spot.SpotId,
+                spot.SpotObjectGeneration, spot.ExpectedAuthorityOwnerGeneration),
+            { Case3: { } instance } => new(3, instance.InstanceType, instance.SpotId,
+                instance.ObjectGeneration, 0),
+            _ => throw new InvalidDataException("Unknown relocation object identity."),
+        };
+
+    private static RelocationTargetRecord ProjectRelocationTarget(Pb.RelocationTargetFence target) =>
+        new(
+            RoutingId.From(target.TargetNodeRid.Span),
+            target.TargetNodeGeneration,
+            target.TargetOwnerId,
+            target.TargetOwnerLeaseGeneration
         );
-        return true;
-    }
 
-    internal static bool TryDecodeRelocationState(
-        ReadOnlySpan<byte> bytes,
-        out RelocationStateRecord record,
-        out DecodeError error
-    )
-    {
-        record = null!;
-        if (
-            !TryDecodeGenerated(
-                bytes,
-                ServiceWireConstants.Command.RelocationState,
-                ServiceWirePilotCodec.DecodeRelocationState52,
-                out var generated,
-                out error
-            )
-        )
-            return false;
-        record = new RelocationStateRecord(
-            FromGenerated(generated.Relocation),
-            generated.TargetAttemptGeneration,
-            FromGenerated(generated.Coordinator),
-            FromGeneratedRole(generated.SenderRole),
-            FromGenerated(generated.Object),
-            generated.ChunkOrdinal,
-            generated.ChunkData
+    internal static RelocationReadyRecord ProjectRelocationReady(Pb.RelocationReady ready) =>
+        new(
+            new(ready.Relocation.High, ready.Relocation.Low),
+            ready.TargetAttemptGeneration,
+            ProjectRelocationCoordinator(ready.Coordinator),
+            ProjectRelocationTarget(ready.Target),
+            ProjectRelocationObject(ready.Object),
+            RelocationRoles.FromWire(ready.SenderRole)
         );
-        return true;
-    }
 
-    private static void WriteRelocationId(WireWriter writer, RelocationWireId id)
-    {
-        if (id.IsEmpty)
-            throw new ArgumentOutOfRangeException(nameof(id));
-        writer.U64(id.High);
-        writer.U64(id.Low);
-    }
-
-    private static void WriteRelocationObject(WireWriter writer, RelocationObjectRecord value)
-    {
-        if (
-            value.Kind is < 1 or > 3
-            || value.ObjectGeneration == 0
-            || string.IsNullOrEmpty(value.ObjectId)
-            || value.Kind != 3 && value.ExpectedAuthorityOwnerGeneration == 0
-            || value.Kind == 3
-                && (
-                    string.IsNullOrEmpty(value.StableType)
-                    || value.ExpectedAuthorityOwnerGeneration != 0
-                )
-        )
-            throw new ArgumentOutOfRangeException(nameof(value));
-        var body = new WireWriter();
-        if (value.Kind == 3)
-        {
-            body.Text8(value.StableType);
-            body.Text8(value.ObjectId);
-            body.U64(value.ObjectGeneration);
-        }
-        else
-        {
-            body.Text8(value.ObjectId);
-            body.U64(value.ObjectGeneration);
-            body.U64(value.ExpectedAuthorityOwnerGeneration);
-        }
-        writer.U8(value.Kind);
-        writer.U16(checked((ushort)body.Count));
-        writer.Bytes(body.ToArray());
-    }
-
-    private static bool TryRelocationObject(ref WireReader reader, out RelocationObjectRecord value)
-    {
-        value = null!;
-        if (
-            !reader.TryU8(out var kind)
-            || kind is < 1 or > 3
-            || !reader.TryU16(out var length)
-            || !reader.TrySlice(length, out var bytes)
-        )
-            return false;
-        var body = new WireReader(bytes);
-        string stable = string.Empty;
-        string id;
-        ulong generation;
-        ulong expected = 0;
-        if (kind == 3)
-        {
-            if (
-                !body.TryText8(out stable)
-                || !body.TryText8(out id)
-                || string.IsNullOrEmpty(stable)
-                || string.IsNullOrEmpty(id)
-                || !body.TryU64(out generation)
-                || generation == 0
-            )
-                return false;
-        }
-        else if (
-            !body.TryText8(out id)
-            || string.IsNullOrEmpty(id)
-            || !body.TryU64(out generation)
-            || generation == 0
-            || !body.TryU64(out expected)
-            || expected == 0
-        )
-        {
-            return false;
-        }
-        if (body.Remaining != 0)
-            return false;
-        value = new RelocationObjectRecord(kind, stable, id, generation, expected);
-        return true;
-    }
-
-    private static void WriteFrozenRelocationControl(
-        WireWriter writer,
-        FrozenRelocationControlRecord record
-    )
-    {
-        ValidateRequestSource(record.Source);
-        if (
-            record.OperationId.High != 0
-            || record.OperationId.Low != 0
-            || record.Phase > (byte)ServiceWireCodec.RelocationPhase.Aborted
-            || !IsRole(record.Role)
-            || !IsTerminalFailureValid(record.TerminalResult, record.FailureCode)
-        )
-            throw new ArgumentOutOfRangeException(nameof(record));
-        writer.U8((byte)ServiceWireCodec.MeshRecordKind.RelocationControl);
-        var source = new WireWriter();
-        source.Rid(record.Source.NodeRid);
-        source.U64(record.Source.NodeGeneration);
-        source.Text8(record.Source.OwnerId);
-        source.U64(record.Source.LeaseGeneration);
-        writer.U8((byte)ServiceWireCodec.FrozenSourceKind.Node);
-        writer.U16(checked((ushort)source.Count));
-        writer.Bytes(source.ToArray());
-        writer.U8(0);
-        WriteOperationId(writer, record.OperationId);
-        writer.U32((uint)ServiceWireCodec.MeshOperationKind.None);
-        writer.U16(0);
-        writer.U8(record.Phase);
-        writer.U8(record.Role);
-        WriteRelocationId(writer, record.RelocationId);
-        WriteRelocationObject(writer, record.Object);
-        writer.U32(record.TerminalResult);
-        writer.U32((uint)record.FailureCode);
-    }
-
-    internal static FrozenRecord EncodeFrozenRelocationControl(FrozenRelocationControlRecord record)
-    {
-        var writer = new WireWriter();
-        WriteFrozenRelocationControl(writer, record);
-        return new FrozenRecord(writer.ToArray());
-    }
-
-    internal static bool TryDecodeFrozenRelocationControl(
-        FrozenRecord frozen,
-        out FrozenRelocationControlRecord record
-    )
-    {
-        var reader = new WireReader(frozen.Encoded.Span);
-        return TryFrozenRelocationControl(ref reader, out record) && reader.Remaining == 0;
-    }
-
-    private static bool TryFrozenRelocationControl(
-        ref WireReader reader,
-        out FrozenRelocationControlRecord record
-    )
-    {
-        record = null!;
-        if (
-            !reader.TryU8(out var recordKind)
-            || recordKind != (byte)ServiceWireCodec.MeshRecordKind.RelocationControl
-            || !reader.TryU8(out var sourceKind)
-            || sourceKind != (byte)ServiceWireCodec.FrozenSourceKind.Node
-            || !reader.TryU16(out var sourceLength)
-            || !reader.TrySlice(sourceLength, out var sourceBytes)
-        )
-            return false;
-        var sourceReader = new WireReader(sourceBytes);
-        if (
-            !sourceReader.TryRid(out var sourceRid)
-            || sourceRid.IsEmpty
-            || !sourceReader.TryU64(out var sourceGeneration)
-            || sourceGeneration == 0
-            || !sourceReader.TryText8(out var sourceOwner)
-            || string.IsNullOrEmpty(sourceOwner)
-            || !sourceReader.TryU64(out var sourceLease)
-            || sourceLease == 0
-            || sourceReader.Remaining != 0
-            || !reader.TryU8(out var metadata)
-            || metadata != 0
-            || !reader.TryU64(out var operationHigh)
-            || !reader.TryU64(out var operationLow)
-            || operationHigh != 0
-            || operationLow != 0
-            || !reader.TryU32(out var operationKind)
-            || operationKind != (uint)ServiceWireCodec.MeshOperationKind.None
-            || !reader.TryU16(out var replyLength)
-            || replyLength != 0
-            || !reader.TryU8(out var phase)
-            || phase > (byte)ServiceWireCodec.RelocationPhase.Aborted
-            || !reader.TryU8(out var role)
-            || !IsRole(role)
-            || !TryRelocationId(ref reader, out var id)
-            || !TryRelocationObject(ref reader, out var relocationObject)
-            || !reader.TryU32(out var terminal)
-            || !reader.TryU32(out var failureValue)
-            || !IsTerminalFailureValid(
-                terminal,
-                (ServiceWireConstants.FrameworkErrorCode)failureValue
-            )
-        )
-            return false;
-        record = new FrozenRelocationControlRecord(
-            new RequestSourceFence(sourceOwner, sourceLease, sourceRid, sourceGeneration),
-            new MeshOperationId(operationHigh, operationLow),
-            phase,
-            role,
-            id,
-            relocationObject,
-            terminal,
-            (ServiceWireConstants.FrameworkErrorCode)failureValue
+    internal static RelocationFailedRecord ProjectRelocationFailed(Pb.RelocationFailed failed) =>
+        new(
+            new(failed.Relocation.High, failed.Relocation.Low),
+            failed.TargetAttemptGeneration,
+            ProjectRelocationCoordinator(failed.Coordinator),
+            ProjectRelocationTarget(failed.Target),
+            ProjectRelocationObject(failed.Object),
+            RelocationRoles.FromWire(failed.SenderRole),
+            failed.FailureCode
         );
-        return true;
-    }
 
-    private static bool End(ref WireReader reader, out DecodeError error)
+    internal static RelocationDataRecord ProjectRelocationData(
+        Pb.RelocationData data, ReadOnlyMemory<byte>? payload, ReadOnlyMemory<byte> receivedHead
+    ) =>
+        new(
+            new(data.Relocation.High, data.Relocation.Low),
+            data.TargetAttemptGeneration,
+            ProjectRelocationCoordinator(data.Coordinator),
+            RelocationRoles.FromWire(data.SenderRole),
+            ProjectRelocationObject(data.Object),
+            new(data.Record, payload) { ReceivedBytes = ReadFrozenRecordField(receivedHead) }
+        );
+
+    internal static ReadOnlyMemory<byte> ReadFrozenRecordField(ReadOnlyMemory<byte> head)
     {
-        if (reader.Remaining != 0)
+        ReadOnlyMemory<byte> first = default;
+        System.Buffers.ArrayBufferWriter<byte>? merged = null;
+        foreach (var data in LengthDelimitedFields(head, Pb.ServiceRecord.RelocationDataFieldNumber))
         {
-            error = DecodeError.TrailingByte;
-            return false;
+            foreach (var record in LengthDelimitedFields(data, Pb.RelocationData.RecordFieldNumber))
+            {
+                if (first.IsEmpty)
+                {
+                    first = record;
+                    continue;
+                }
+                if (merged is null)
+                {
+                    merged = new(first.Length + record.Length);
+                    first.Span.CopyTo(merged.GetSpan(first.Length));
+                    merged.Advance(first.Length);
+                }
+                record.Span.CopyTo(merged.GetSpan(record.Length));
+                merged.Advance(record.Length);
+            }
         }
-        error = DecodeError.None;
-        return true;
+        return merged?.WrittenMemory ?? first;
     }
 
-    private static bool DecodeFailure(ref WireReader reader, out DecodeError error)
-    {
-        error = reader.Truncated ? DecodeError.TruncatedField : DecodeError.InvalidField;
-        return false;
-    }
-
-    private static void ValidateRelocationCommon(
-        RelocationWireId id,
-        ulong attempt,
-        RelocationCoordinatorFence coordinator
+    private static IEnumerable<ReadOnlyMemory<byte>> LengthDelimitedFields(
+        ReadOnlyMemory<byte> message,
+        int fieldNumber
     )
     {
-        if (id.IsEmpty || attempt == 0)
-            throw new ArgumentOutOfRangeException(nameof(id));
-        ValidateCoordinator(coordinator);
+        if (!System.Runtime.InteropServices.MemoryMarshal.TryGetArray(message, out var bytes))
+            bytes = new ArraySegment<byte>(message.ToArray());
+
+        var tag = WireFormat.MakeTag(fieldNumber, WireFormat.WireType.LengthDelimited);
+        while (bytes.Count != 0)
+        {
+            using var input = new CodedInputStream(bytes.Array!, bytes.Offset, bytes.Count);
+            var field = input.ReadTag();
+            while (field != 0 && field != tag)
+            {
+                input.SkipLastField();
+                field = input.ReadTag();
+            }
+            if (field == 0)
+                yield break;
+
+            var length = input.ReadLength();
+            var offset = checked((int)input.Position);
+            yield return bytes.Array!.AsMemory(offset, length);
+            bytes = new(bytes.Array, offset + length, bytes.Offset + bytes.Count - offset - length);
+        }
     }
 
-    private static void ValidateTarget(RelocationTargetRecord target)
-    {
-        ArgumentNullException.ThrowIfNull(target);
-        ArgumentException.ThrowIfNullOrEmpty(target.OwnerId);
-        if (
-            target.NodeRid.IsEmpty
-            || target.NodeGeneration == 0
-            || target.OwnerLeaseGeneration == 0
-        )
-            throw new ArgumentOutOfRangeException(nameof(target));
-    }
+    internal static RelocationCutoverRecord ProjectRelocationCutover(Pb.RelocationCutover cutover) =>
+        new(
+            new(cutover.Relocation.High, cutover.Relocation.Low),
+            cutover.TargetAttemptGeneration,
+            ProjectRelocationCoordinator(cutover.Coordinator),
+            RelocationRoles.FromWire(cutover.SenderRole),
+            ProjectRelocationObject(cutover.Object),
+            cutover.BoundaryRecordCount,
+            cutover.BoundaryChecksumCrc32C
+        );
 
-    private static bool IsRole(byte role) =>
-        role
-            is >= (byte)ServiceWireCodec.RelocationRole.Source
-                and <= (byte)ServiceWireCodec.RelocationRole.Coordinator;
+    internal static RelocationStateRecord ProjectRelocationState(Pb.RelocationState state) =>
+        new(
+            new(state.Relocation.High, state.Relocation.Low),
+            state.TargetAttemptGeneration,
+            ProjectRelocationCoordinator(state.Coordinator),
+            RelocationRoles.FromWire(state.SenderRole),
+            ProjectRelocationObject(state.Object),
+            state.ChunkOrdinal,
+            state.ChunkData.Memory
+        );
+
 }

@@ -1,9 +1,9 @@
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Spots;
 
@@ -526,7 +526,7 @@ internal sealed class ZLinkSpotRuntimeManager(
                     );
                 if (
                     current.Allocation.State == ZLinkPlacementAllocationState.Active
-                    && relocation.Phase >= (byte)ServiceWireCodec.RelocationPhase.Committed
+                    && relocation.RuntimePhase >= Pb.RelocationPhase.Committed
                     && !string.IsNullOrWhiteSpace(relocation.State.TargetNodeRid)
                 )
                     return new ZLinkSpotCreateResult(

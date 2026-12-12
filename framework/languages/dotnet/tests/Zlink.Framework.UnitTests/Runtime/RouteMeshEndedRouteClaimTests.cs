@@ -1,7 +1,7 @@
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Diagnostics;
 using System.Threading.Channels;
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Xunit.Abstractions;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
@@ -79,20 +79,20 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
         await using var replacement = fixture.Connect();
         await WaitUntilAsync(() => fixture.Route.SelectedGeneration != 0);
         SendChannel(replacement, "before-hello");
-        fixture.SendAdmission(replacement, ServiceWireConstants.Command.Hello);
+        fixture.SendAdmission(replacement, WireCommand.Hello);
         await WaitUntilAsync(() =>
             fixture.Node.PeerChannels(fixture.PeerRid, Lifecycle).Length != 0
         );
         Assert.NotEqual(generation, fixture.Route.SelectedGeneration);
         Assert.Equal(0UL, fixture.Route.ReadyGeneration);
-        Assert.True(fixture.Claims(generation, ServiceWireConstants.Command.ChannelSend));
-        Assert.False(fixture.Claims(generation, ServiceWireConstants.Command.ReplyRelay));
+        Assert.True(fixture.Claims(generation, WireCommand.ChannelSend));
+        Assert.False(fixture.Claims(generation, WireCommand.ReplyRelay));
         SendChannel(replacement, "locally-admitted");
         Assert.Equal("locally-admitted", await fixture.NextDeliveryAsync());
 
-        fixture.SendAdmission(replacement, ServiceWireConstants.Command.Admit);
+        fixture.SendAdmission(replacement, WireCommand.Admit);
         await WaitUntilAsync(() => fixture.Route.ReadyGeneration != 0);
-        Assert.False(fixture.Claims(generation, ServiceWireConstants.Command.ChannelSend));
+        Assert.False(fixture.Claims(generation, WireCommand.ChannelSend));
         SendChannel(replacement, "replacement");
         Assert.Equal(new[] { "replacement" }, await fixture.DeliveriesThroughReplacementAsync());
     }
@@ -108,9 +108,9 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
         foreach (
             var command in new[]
             {
-                ServiceWireConstants.Command.Hello,
-                ServiceWireConstants.Command.Admit,
-                ServiceWireConstants.Command.Reject,
+                WireCommand.Hello,
+                WireCommand.Admit,
+                WireCommand.Reject,
             }
         )
         {
@@ -126,9 +126,9 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
         var generation = await fixture.AdmitAndCloseAsync();
 
         fixture.Node.RemovePeerExpectation(fixture.PeerRid, fixture.PeerEndpoint + "-other");
-        Assert.True(fixture.Claims(generation, ServiceWireConstants.Command.ChannelSend));
+        Assert.True(fixture.Claims(generation, WireCommand.ChannelSend));
         fixture.Node.RemovePeerExpectation(fixture.PeerRid, fixture.PeerEndpoint);
-        Assert.False(fixture.Claims(generation, ServiceWireConstants.Command.ChannelSend));
+        Assert.False(fixture.Claims(generation, WireCommand.ChannelSend));
     }
 
     [Fact]
@@ -143,14 +143,14 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
             ZLinkServiceSecurityIdentity.Plaintext,
             Lifecycle
         );
-        Assert.True(fixture.Claims(generation, ServiceWireConstants.Command.ChannelSend));
+        Assert.True(fixture.Claims(generation, WireCommand.ChannelSend));
         fixture.Node.SetPeerExpectation(
             fixture.PeerRid,
             fixture.PeerEndpoint,
             ZLinkServiceSecurityIdentity.Plaintext,
             Lifecycle + 1
         );
-        Assert.False(fixture.Claims(generation, ServiceWireConstants.Command.ChannelSend));
+        Assert.False(fixture.Claims(generation, WireCommand.ChannelSend));
     }
 
     [Fact]
@@ -159,25 +159,19 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
         await using var fixture = new Fixture();
         var generation = await fixture.AdmitAndCloseAsync();
         await using var replacement = fixture.Connect();
-        fixture.SendAdmission(replacement, ServiceWireConstants.Command.Hello);
+        fixture.SendAdmission(replacement, WireCommand.Hello);
         await WaitUntilAsync(() =>
             fixture.Node.PeerChannels(fixture.PeerRid, Lifecycle).Length != 0
         );
-        Assert.True(fixture.Claims(generation, ServiceWireConstants.Command.ChannelSend));
+        Assert.True(fixture.Claims(generation, WireCommand.ChannelSend));
 
         var expiredAt = Stopwatch.GetTimestamp() + Stopwatch.Frequency * 60;
         fixture.Node.ProcessInfrastructure(expiredAt);
-        Assert.False(fixture.Claims(generation, ServiceWireConstants.Command.ChannelSend));
+        Assert.False(fixture.Claims(generation, WireCommand.ChannelSend));
     }
 
     private static void SendChannel(IDealerSocket dealer, string value)
     {
-        using var head = ZLinkServiceWireCodec.EncodeApplicationMessage(
-            ServiceWireConstants.Command.ChannelSend,
-            0,
-            ChannelName,
-            false
-        );
         var envelope = new ZLinkEnvelopeHeader(
             ZLinkMessageKind.Command,
             ChannelName,
@@ -192,9 +186,17 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
         var parts = ZLinkEnvelopeCodec.EncodeParts(envelope, new Order(value), typeof(Order), null);
         try
         {
-            using var payload =
-                ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage(parts);
-            dealer.Send().Message(head).Message(payload).Submit();
+            var wire = ZLinkManagedMeshNode.CreateApplicationWire(
+                WireCommand.ChannelSend, 0, ChannelName, parts, default
+            );
+            try
+            {
+                dealer.Send().Messages(wire).Submit();
+            }
+            finally
+            {
+                ZLinkMessageParts.DisposeAll(wire);
+            }
         }
         finally
         {
@@ -311,7 +313,7 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
             return dealer;
         }
 
-        internal void SendAdmission(IDealerSocket dealer, ServiceWireConstants.Command command)
+        internal void SendAdmission(IDealerSocket dealer, WireCommand command)
         {
             using var head = Message.From(
                 ZLinkServiceWireCodec.EncodeRouteAdmission(
@@ -328,8 +330,8 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
 
         internal async Task<ulong> AdmitAsync(IDealerSocket dealer)
         {
-            SendAdmission(dealer, ServiceWireConstants.Command.Hello);
-            SendAdmission(dealer, ServiceWireConstants.Command.Admit);
+            SendAdmission(dealer, WireCommand.Hello);
+            SendAdmission(dealer, WireCommand.Admit);
             await WaitUntilAsync(() => Route.ReadyGeneration != 0);
             return Route.ReadyGeneration;
         }
@@ -343,7 +345,7 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
             return generation;
         }
 
-        internal bool Claims(ulong routeGeneration, ServiceWireConstants.Command command) =>
+        internal bool Claims(ulong routeGeneration, WireCommand command) =>
             Node.TryClaimIngressSource(PeerRid, routeGeneration, command, out _);
 
         internal Task<string> NextDeliveryAsync() =>
@@ -433,13 +435,11 @@ public sealed class RouteMeshEndedRouteClaimTests(ITestOutputHelper output)
                 return false;
             if (
                 hold is null
-                && ZLinkServiceWireCodec.TryDecodePrefix(
-                    result.FirstPart().AsReadOnlySpan(),
-                    out var command,
-                    out _,
-                    out _
+                && ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                    result.FirstPart().AsReadOnlySpan(), result.Parts.Count, out var wire, out _,
+                    result.Parts.Count == 2 ? result.Parts[1].Size : null
                 )
-                && command == ServiceWireConstants.Command.ChannelSend
+                && wire.ChannelSend is not null
             )
                 Volatile.Write(ref _readCurrentData, true);
             if (hold is not null && result.RoutingId == peer)

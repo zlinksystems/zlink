@@ -1,5 +1,5 @@
-using Systems.Zlink.Framework.Runtime.Protocol;
-using FailureCode = Systems.Zlink.Framework.Runtime.Protocol.ServiceWireConstants.FrameworkErrorCode;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+using FailureCode = Zlink.Framework.Runtime.Protocol.ServiceWireV1.FrameworkErrorCode;
 
 namespace Zlink.Framework.Runtime.Messaging;
 
@@ -201,7 +201,7 @@ internal static class ZLinkRequestFailureMapper
         ),
         new(
             ZLinkFrameworkErrorKind.ShuttingDown,
-            FailureCode.None,
+            FailureCode.Unspecified,
             RequestResult.Terminated,
             false,
             true,
@@ -209,7 +209,7 @@ internal static class ZLinkRequestFailureMapper
         ),
         new(
             ZLinkFrameworkErrorKind.InvalidOperation,
-            FailureCode.None,
+            FailureCode.Unspecified,
             RequestResult.InvalidState,
             false,
             true,
@@ -236,7 +236,7 @@ internal static class ZLinkRequestFailureMapper
         var cause = framework;
         while (cause is not null)
         {
-            if (cause.FrameworkFailureCode != (int)FailureCode.None)
+            if (cause.FrameworkFailureCode != (int)FailureCode.Unspecified)
                 foreach (var row in WireFailureMappings)
                     if (
                         row.Receive
@@ -298,7 +298,7 @@ internal static class ZLinkRequestFailureMapper
     }
 
     //  Ownership-aware remote-reply mapper. A remote request reply may carry a
-    //  Framework fine failure code (ServiceWireConstants.FrameworkErrorCode) that
+    //  Framework fine failure code (Pb.FrameworkErrorCode) that
     //  refines the coarse terminal (spec 32-framework-error-model:81-118). This
     //  overload is REMOTE-only, exactly like the string-only overload below: every
     //  caller translates a peer reply header (C++ reply_header_exception), never a

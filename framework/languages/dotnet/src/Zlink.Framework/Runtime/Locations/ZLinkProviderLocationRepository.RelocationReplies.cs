@@ -135,45 +135,6 @@ internal sealed partial class ZLinkProviderLocationRepository
         }
     }
 
-    public ValueTask<IReadOnlyList<ZLinkRelocationReplyRow>> ReadRelocationRepliesAsync(
-        Guid relocationId,
-        CancellationToken cancellationToken
-    ) => ScanRelocationRepliesAsync(relocationId, cancellationToken);
-
-    private async ValueTask<IReadOnlyList<ZLinkRelocationReplyRow>> ScanRelocationRepliesAsync(
-        Guid relocationId,
-        CancellationToken cancellationToken
-    )
-    {
-        var prefix = ZLinkRelocationReplyRow.Prefix(relocationId);
-        var rows = new List<ZLinkRelocationReplyRow>();
-        ZLinkStoreScanCursor? cursor = null;
-        do
-        {
-            var scan = await _provider
-                .ScanAsync(
-                    new ZLinkStoreScanRequest(
-                        prefix,
-                        cursor,
-                        ZLinkLocationStoreLimits.MaximumPageItems
-                    ),
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-            if (scan is ZLinkStoreScanResult.Expired)
-            {
-                rows.Clear();
-                cursor = null;
-                continue;
-            }
-            var page = ((ZLinkStoreScanResult.Page)scan).Value;
-            foreach (var item in page.Items)
-                rows.Add(ZLinkRelocationReplyRow.Decode(item.Key, item.Value.Bytes));
-            cursor = page.NextCursor;
-            if (cursor is null)
-                return rows;
-        } while (true);
-    }
 }
 
 internal sealed class ZLinkRelocationReplyBatchLimitException()

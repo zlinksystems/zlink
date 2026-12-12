@@ -1,8 +1,8 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Buffers.Binary;
 using System.Diagnostics.Metrics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.LocationProvider;
@@ -161,10 +161,10 @@ public sealed partial class SessionActorCoordinatorTests
                 CancellationToken.None
             );
             var bytes = ZLinkServiceWireCodec.EncodeSessionRelocationSealed(response!.Value);
-            Assert.Equal(
-                ServiceWirePilotCodec.SessionSealResult.BindingAbsent,
-                ServiceWirePilotCodec.DecodeSessionRelocationSealed43(bytes).SealResult
+            Assert.True(
+                ServiceWireIngressTestDecoders.TryDecodeSessionRelocationSealed(bytes, out var decoded, out _)
             );
+            Assert.Equal(Pb.SessionSealResult.BindingAbsent, decoded.SealResult);
         }
         finally
         {
@@ -190,7 +190,7 @@ public sealed partial class SessionActorCoordinatorTests
         var context = CreateSessionContext(runtime, "absent-current");
         var seal = BindingAbsentSeal("absent-actor", context);
         var absent = (await table.SealCanonicalRouteAsync(seal, CancellationToken.None))!.Value;
-        Assert.Equal(ServiceWirePilotCodec.SessionSealResult.BindingAbsent, absent.SealResult);
+        Assert.Equal(Pb.SessionSealResult.BindingAbsent, absent.SealResult);
         Assert.Equal(0, time.ActiveTimerCount);
         await Assert.ThrowsAsync<InvalidDataException>(async () =>
             await table.SealCanonicalRouteAsync(
@@ -210,7 +210,7 @@ public sealed partial class SessionActorCoordinatorTests
         var otherResult = (
             await table.SealCanonicalRouteAsync(other, CancellationToken.None)
         )!.Value;
-        Assert.Equal(ServiceWirePilotCodec.SessionSealResult.Sealed, otherResult.SealResult);
+        Assert.Equal(Pb.SessionSealResult.Sealed, otherResult.SealResult);
         Assert.Equal(1, time.ActiveTimerCount);
         await BindSealParticipantAsync(
             table,
@@ -275,7 +275,7 @@ public sealed partial class SessionActorCoordinatorTests
         var update = commit
             ? BindingAbsentAbort(seal) with
             {
-                SenderRole = 2,
+                SenderRole = ZLinkRelocationRole.Target,
                 Route = ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord.Commit(
                     13,
                     14,
@@ -328,7 +328,7 @@ public sealed partial class SessionActorCoordinatorTests
         Assert.True(await table.RouteCanonicalAsync(BindingAbsentAbort(next), default));
         await table.UnbindAsync("closed-actor", binding.Context, binding.BindingToken);
         var absent = (await table.SealCanonicalRouteAsync(next, CancellationToken.None))!.Value;
-        Assert.Equal(ServiceWirePilotCodec.SessionSealResult.BindingAbsent, absent.SealResult);
+        Assert.Equal(Pb.SessionSealResult.BindingAbsent, absent.SealResult);
         await table.ResetGenerationAsync();
     }
 
@@ -470,7 +470,7 @@ public sealed partial class SessionActorCoordinatorTests
         new(
             new(1, 3),
             new("source", 17, RoutingId.From("actor-node"), 3, "v1"),
-            1,
+            ZLinkRelocationRole.Source,
             new(new(actorId, 11), RoutingId.From("actor-node"), 3, 13, 17),
             new(
                 RoutingId.From("session-owner"),
@@ -490,7 +490,7 @@ public sealed partial class SessionActorCoordinatorTests
         new(
             seal.RelocationId,
             seal.Coordinator,
-            1,
+            ZLinkRelocationRole.Source,
             seal.Actor.Actor,
             seal.Session,
             ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord.Abort(13)
@@ -2051,53 +2051,29 @@ public sealed partial class SessionActorCoordinatorTests
             "actors",
             RoutingId.From("actor-node-a")
         );
-        var sender = RoutingId.From("actor-node-b");
         _ = await BindWithDescriptorFixtureAsync(context, source, CancellationToken.None);
         Assert.True(runtime.TryGetSessionActorBinding(source.ActorId, context, out var identity));
 
-        // 04-session/02-session-actor-binding §3 item 3, §8.1: the route copy
-        // and the owner lifecycle fields differ from the registered binding,
-        // but only SessionRid, binding generation, ActorId and ObjectGeneration
-        // decide admission.
-        var relay = new ZLinkRemoteSessionPushRelay(
-            source.ActorId,
-            source.ObjectGeneration,
-            identity.MeshName,
-            RoutingId.From("actor-node-c").ToHex(),
-            TargetNodeGeneration: identity.TargetNodeGeneration + 5,
-            AuthorityOwnerGeneration: identity.AuthorityOwnerGeneration + 3,
-            OwnerLeaseGeneration: identity.OwnerLeaseGeneration + 2,
-            identity.BindingGeneration,
-            identity.SessionOwnerNodeGeneration,
-            identity.Context.RoutingId!.Value.ToHex(),
-            ActorFrame([1, 2, 3])
-        );
-        await runtime.DeliverRemoteSessionPushAsync(
-            relay,
-            relay.Frame,
-            sender,
-            CancellationToken.None
-        );
+        // The MeshNode has authenticated the sender. The Session owner uses the
+        // Actor identity and binding generation to select its current Session.
+        var send = new Pb.BoundSessionSend
+        {
+            Actor = ZLinkServiceWireCodec.ToWireActorRouteFence(
+                source.ActorId, source.ObjectGeneration, RoutingId.From("actor-node-b"),
+                identity.TargetNodeGeneration + 5, identity.AuthorityOwnerGeneration + 3,
+                identity.OwnerLeaseGeneration + 2
+            ),
+            ExpectedBindingGeneration = identity.BindingGeneration,
+        };
+        await runtime.AdmitRemoteSessionPushAsync(send, ActorFrame([1, 2, 3]));
         Assert.Equal(new byte[] { 1, 2, 3 }, Assert.Single(stream.Writes).Payload);
 
-        await runtime.DeliverRemoteSessionPushAsync(
-            relay with
-            {
-                BindingGeneration = identity.BindingGeneration + 1,
-            },
-            ActorFrame([4, 5, 6]),
-            sender,
-            CancellationToken.None
-        );
-        await runtime.DeliverRemoteSessionPushAsync(
-            relay with
-            {
-                ObjectGeneration = source.ObjectGeneration + 1,
-            },
-            ActorFrame([7, 8, 9]),
-            sender,
-            CancellationToken.None
-        );
+        var wrongBinding = send.Clone();
+        wrongBinding.ExpectedBindingGeneration++;
+        await runtime.AdmitRemoteSessionPushAsync(wrongBinding, ActorFrame([4, 5, 6]));
+        var wrongActor = send.Clone();
+        wrongActor.Actor.ActorObjectGeneration++;
+        await runtime.AdmitRemoteSessionPushAsync(wrongActor, ActorFrame([7, 8, 9]));
         Assert.Single(stream.Writes);
     }
 
@@ -2191,7 +2167,7 @@ public sealed partial class SessionActorCoordinatorTests
                 identity.TargetNodeGeneration,
                 "store-canonical-push"
             ),
-            1,
+            ZLinkRelocationRole.Source,
             new ZLinkServiceWireCodec.SessionActorRouteFenceRecord(
                 new ZLinkServiceWireCodec.SessionActorIdentityRecord(
                     source.ActorId,
@@ -2226,26 +2202,18 @@ public sealed partial class SessionActorCoordinatorTests
         var targetAuthority = targetAuthoritySnapshot.AuthorityOwnerGeneration;
         var targetOwnerLease = checked((ulong)targetOwner.LeaseGeneration);
         Assert.True(targetAuthority > identity.AuthorityOwnerGeneration);
-        var relay = new ZLinkRemoteSessionPushRelay(
-            source.ActorId,
-            source.ObjectGeneration,
-            identity.MeshName,
-            targetNode.ToHex(),
-            targetNodeGeneration,
-            targetAuthority,
-            targetOwnerLease,
-            identity.BindingGeneration,
-            identity.SessionOwnerNodeGeneration,
-            identity.Context.RoutingId.Value.ToHex(),
-            ActorFrame([7, 8, 9])
-        );
+        var send = new Pb.BoundSessionSend
+        {
+            Actor = ZLinkServiceWireCodec.ToWireActorRouteFence(
+                source.ActorId, source.ObjectGeneration, targetNode, targetNodeGeneration,
+                targetAuthority, targetOwnerLease
+            ),
+            ExpectedBindingGeneration = identity.BindingGeneration,
+        };
+        var frame = ActorFrame([7, 8, 9]);
 
         if (pushBeforeRoute)
-            await runtime.AdmitRemoteSessionPushOneWayAsync(
-                relay,
-                targetNode,
-                CancellationToken.None
-            );
+            await runtime.AdmitRemoteSessionPushAsync(send, frame);
         // Actor-to-Session push uses the current binding during a seal.
         Assert.Equal(pushBeforeRoute ? 1 : 0, stream.Writes.Count);
 
@@ -2257,7 +2225,7 @@ public sealed partial class SessionActorCoordinatorTests
                     OwnerId = "different-coordinator",
                 }
                 : seal.Coordinator,
-            2,
+            ZLinkRelocationRole.Target,
             seal.Actor.Actor,
             seal.Session,
             ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord.Commit(
@@ -2294,12 +2262,7 @@ public sealed partial class SessionActorCoordinatorTests
         }
 
         if (!pushBeforeRoute)
-            await runtime.DeliverRemoteSessionPushAsync(
-                relay,
-                relay.Frame,
-                targetNode,
-                CancellationToken.None
-            );
+            await runtime.AdmitRemoteSessionPushAsync(send, frame);
         Assert.Single(stream.Writes);
         Assert.Equal(new byte[] { 7, 8, 9 }, stream.Writes[0].Payload);
 
@@ -2463,7 +2426,7 @@ public sealed partial class SessionActorCoordinatorTests
                 route.TargetNodeGeneration,
                 "store-timeout"
             ),
-            1,
+            ZLinkRelocationRole.Source,
             new ZLinkServiceWireCodec.SessionActorRouteFenceRecord(
                 new ZLinkServiceWireCodec.SessionActorIdentityRecord(
                     route.Ref.ActorId,
@@ -2527,7 +2490,7 @@ public sealed partial class SessionActorCoordinatorTests
         var late = new ZLinkServiceWireCodec.SessionRelocationRouteRecord(
             seal.RelocationId,
             seal.Coordinator,
-            1,
+            ZLinkRelocationRole.Source,
             seal.Actor.Actor,
             seal.Session,
             ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord.Abort(
@@ -3271,6 +3234,66 @@ public sealed partial class SessionActorCoordinatorTests
             sessionOwnerLeaseGeneration: 1,
             beforePublish: beforePublish
         );
+
+    [Fact]
+    public async Task Stored_V1_Binding_Token_Is_Unavailable_For_The_Current_Session()
+    {
+        // ZLAP v6 with an independently computed SHA-256 of the v1 binding bytes and CRC-32C.
+        var stored = Convert.FromHexString(
+            "5a4c415006000102030405060708090a0b0c0d0e0f1001011a666978747572652d736573"
+                + "73696f6e2d6f776e65722d6e6f64650b73657373696f6e2d726964400039413343324445"
+                + "313632323339443732343930433746384237344142313145434435344241413838443432"
+                + "363930394635383037424138443233353730383832010000000000000001000000000000"
+                + "00010000000000000006006163746f727301000000000000000100000000000000030000"
+                + "000000000000000000000000001a00666978747572652d73657373696f6e2d6f776e6572"
+                + "2d686f73740500000000000000420000005a4c4155010000000000340001001001410142"
+                + "010143000000000000000201014400000000000000030145014600000000000000040000"
+                + "00000000000000b23747978cb5da00"
+        );
+        Assert.True(ZLinkActorRelocationAuthorityPayloadCodec.TryDecode(stored, out var authority));
+        var route = authority.BoundSessionRoute;
+        var directory = new MissingActorDirectory();
+        var runtime = CreateRuntime(actorDirectory: directory);
+        var context = CreateSessionContext(runtime, "session-rid");
+        var actor = new ActorRef("actor-1", 1, "actors", RoutingId.From("actor-node"));
+        var bound = Assert.IsType<ZLinkSessionActor>(
+            await BindWithDescriptorFixtureAsync(context, actor, CancellationToken.None)
+        );
+        var restored = new ZLinkSessionActor(
+            context,
+            actor.ActorId,
+            route.SessionRid!.Value,
+            route.BindingToken!,
+            bound.Slot
+        );
+        using var payload = Message.From(new byte[] { 1, 2, 3 });
+        var header = new ZlinkStreamHeader(
+            ZlinkStreamMessageKind.Request,
+            ZlinkStreamCodec.Json,
+            ZlinkStreamHeaderFlags.HasRequestSeq,
+            new ZlinkStreamRequestSeq(1),
+            "ActorPingReq",
+            ZlinkStreamMetadata.Empty
+        );
+
+        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await context.ActorCoordinator.RelayToActorAsync(
+                restored,
+                header,
+                payload,
+                static (_, _, _) => ValueTask.CompletedTask,
+                CancellationToken.None
+            )
+        );
+
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
+        Assert.Equal(0, directory.Calls);
+        Assert.Same(bound, Assert.Single(context.Actors.Bound));
+        Assert.Equal(
+            "C76B7F175D3AB4AF09B742D54AFAB24CC06DC6D3526E2CDE4C9B2DB02108230E",
+            bound.BindingToken
+        );
+    }
 
     [Fact]
     public async Task Conditional_Bound_Session_Send_Reports_SkippedNotBound_For_A_Stale_Token()

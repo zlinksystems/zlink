@@ -1,3 +1,5 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+
 namespace Zlink.Framework.Runtime.Spots;
 
 internal sealed class ZLinkSpotOutboundTransport(
@@ -11,7 +13,7 @@ internal sealed class ZLinkSpotOutboundTransport(
         string channelName,
         string topic,
         IReadOnlyList<Message> parts,
-        ReadOnlyMemory<byte> metadata = default
+        Pb.MetadataFrame? metadata = default
     )
     {
         nativeSpot.Publish(channelName, topic, parts, SendFlags.None, metadata);
@@ -28,7 +30,7 @@ internal sealed class ZLinkSpotOutboundTransport(
         ulong authorityOwnerGeneration,
         ulong ownerLeaseGeneration,
         IReadOnlyList<Message> parts,
-        ReadOnlyMemory<byte> metadata = default
+        Pb.MetadataFrame? metadata = default
     )
     {
         ObserveSpotAuthority(
@@ -61,8 +63,8 @@ internal sealed class ZLinkSpotOutboundTransport(
         ulong ownerLeaseGeneration,
         IReadOnlyList<Message> parts,
         CancellationToken cancellationToken,
-        ReadOnlyMemory<byte> metadata = default,
-        Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.InstanceRouteV1Case0? readyRoute =
+        Pb.MetadataFrame? metadata = default,
+        Pb.InstanceRouteV1.Types.Case1? readyRoute =
             null
     )
     {
@@ -115,7 +117,7 @@ internal sealed class ZLinkSpotOutboundTransport(
         byte messageFollowHopCount,
         IReadOnlyList<Message> parts,
         CancellationToken cancellationToken,
-        ReadOnlyMemory<byte> metadata = default
+        Pb.MetadataFrame? metadata = default
     )
     {
         try
@@ -206,7 +208,7 @@ internal sealed class ZLinkSpotOutboundTransport(
         string channelName,
         IReadOnlyList<Message> parts,
         CancellationToken cancellationToken,
-        ReadOnlyMemory<byte> metadata = default
+        Pb.MetadataFrame? metadata = default
     )
     {
         try
@@ -239,7 +241,7 @@ internal sealed class ZLinkSpotOutboundTransport(
         IReadOnlyList<Message> parts,
         TimeSpan timeout,
         CancellationToken cancellationToken,
-        ReadOnlyMemory<byte> metadata = default,
+        Pb.MetadataFrame? metadata = default,
         ZLinkRequestAdmission? requestAdmission = null
     )
     {
@@ -284,8 +286,8 @@ internal sealed class ZLinkSpotOutboundTransport(
         IReadOnlyList<Message> parts,
         TimeSpan timeout,
         CancellationToken cancellationToken,
-        ReadOnlyMemory<byte> metadata = default,
-        Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.InstanceRouteV1Case0? readyRoute =
+        Pb.MetadataFrame? metadata = default,
+        Pb.InstanceRouteV1.Types.Case1? readyRoute =
             null,
         ZLinkRequestAdmission? requestAdmission = null
     )

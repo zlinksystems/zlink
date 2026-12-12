@@ -1,5 +1,5 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Zlink.Framework.Runtime.Service;
-using Wire = Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -51,14 +51,21 @@ public sealed partial class StatefulServiceRuntimeTests
         const string spotId = "ready-room";
         _ = owner.GetOrCreateReservedSpot(spotId, 17, 19, out _);
         caller.ObserveSpotAuthority(owner.RoutingId, spotId, 17, ownerGeneration, 19, 23);
-        var readyRoute = new Wire.InstanceRouteV1Case0(
-            Wire.InstanceRouteKind.Ready,
-            new(owner.RoutingId),
-            new(ownerGeneration),
-            new(spotId),
-            new(new(17), new("spot-owner"), new(19), new(23), new("ready-version")),
-            Wire.Bool8.True
-        );
+        var readyRoute = new Pb.InstanceRouteV1.Types.Case1
+        {
+            TargetNodeRid = Google.Protobuf.ByteString.CopyFrom(owner.RoutingId.ToBytes()),
+            TargetNodeGeneration = ownerGeneration,
+            TargetSpotId = spotId,
+            Authority = new()
+            {
+                ObjectGeneration = 17,
+                OwnerId = "spot-owner",
+                AuthorityOwnerGeneration = 19,
+                LeaseGeneration = 23,
+                StoreVersion = "ready-version",
+            },
+            InstanceIntent = true,
+        };
 
         using var request = Message.From(new byte[] { 3 });
         var response = caller

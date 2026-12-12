@@ -1,6 +1,6 @@
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Backend.Contracts;
 
 namespace Zlink.Framework.UnitTests;
@@ -138,17 +138,17 @@ public sealed partial class StatefulServiceRuntimeTests
             // authenticates that ingress; no binding internals are used.
             using (
                 var header = Message.From(
-                    ZLinkServiceWireCodec.EncodeApplication(
-                        ServiceWireConstants.Command.NodeSend,
+                    ZLinkServiceWireCodec.EncodeApplicationRecord(
+                        WireCommand.NodeSend,
                         0,
                         null,
-                        false
+                        default, 4 + 4 + "reverse-before-ready"u8.Length
                     )
                 )
             )
             using (
                 var payload = Message.From(
-                    ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(
+                    ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
                         new ReadOnlyMemory<byte>[] { "reverse-before-ready"u8.ToArray() }
                     )
                 )

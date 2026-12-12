@@ -1,16 +1,19 @@
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
 using Google.Protobuf;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Runtime.Protocol;
+using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Execution;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 using ProtoChannelHeader = Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.ChannelHeader;
 using ProtoChannelKind = Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.ChannelKind;
 using ProtoFlowOrigin = Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.FlowOrigin;
 using ProtoMetadataEntry = Zlink.Framework.Runtime.Protocol.ChannelHeaderV1.MetadataEntry;
+
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Messaging;
 
@@ -130,8 +133,7 @@ internal sealed class ZLinkEnvelopeProtocolException(ZLinkEnvelopeHeader header,
 internal static class ZLinkEnvelopeCodec
 {
     private const int MaximumCorrelationIdBytes = 64;
-    private const string JsonContentType = "application/json";
-    public static string DefaultContentType => JsonContentType;
+    public static string DefaultContentType => ZLinkMessage.DefaultContentType;
 
     public static IReadOnlyList<Message> EncodeParts(
         ZLinkEnvelopeHeader header,
@@ -188,6 +190,42 @@ internal static class ZLinkEnvelopeCodec
         return ZLinkMessageParts.Create(EncodeHeader(header), body);
     }
 
+    internal static Message? AttachRouteMetadata(
+        ref IReadOnlyList<Message> parts, Pb.MetadataFrame? encodedMetadata
+    )
+    {
+        ZLinkMeshMetadataCodec.ValidateWireMetadata(encodedMetadata);
+        var header = ProjectRouteMetadata(parts, encodedMetadata);
+        if (header is null)
+            return null;
+        var projected = parts.ToArray();
+        var encoded = Message.From(header.ToByteArray());
+        projected[0] = encoded;
+        parts = projected;
+        return encoded;
+    }
+
+    internal static long MeasureRouteMetadataSizeDelta(
+        IReadOnlyList<Message> parts, Pb.MetadataFrame? encodedMetadata
+    ) =>
+        ProjectRouteMetadata(parts, encodedMetadata) is { } header
+            ? header.CalculateSize() - parts[0].Size
+            : 0;
+
+    private static ProtoChannelHeader? ProjectRouteMetadata(
+        IReadOnlyList<Message> parts, Pb.MetadataFrame? encodedMetadata
+    )
+    {
+        if (encodedMetadata is null)
+            return null;
+
+        var header = ProtoChannelHeader.Parser.ParseFrom(parts[0].AsReadOnlySpan());
+        header.Metadata.Clear();
+        foreach (var entry in encodedMetadata.Items)
+            header.Metadata.Add(new ProtoMetadataEntry { Key = entry.Key, Value = entry.Value });
+        return header;
+    }
+
     public static Message EncodeHeader(ZLinkEnvelopeHeader header) =>
         EncodeHeader(header, header.ContentType);
 
@@ -225,7 +263,7 @@ internal static class ZLinkEnvelopeCodec
             ref contentType
         );
         if (body is null && bodyType != typeof(ZLinkMessage) || bodyType is null)
-            return ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage(
+            return ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage(
                 PrepareHeader(header, contentType),
                 ReadOnlySpan<byte>.Empty
             );
@@ -233,14 +271,14 @@ internal static class ZLinkEnvelopeCodec
         if (serializer is null && bodyType != typeof(Message) && bodyType != typeof(ZLinkMessage))
         {
             using var payload = ZLinkFrameworkJsonPayloadCodec.SerializePooled(body, bodyType);
-            return ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage(
+            return ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage(
                 PrepareHeader(header, contentType),
                 payload.WrittenSpan
             );
         }
 
         using var bodyMessage = EncodeBody(body, bodyType, serializer, codecs, ref contentType);
-        return ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage(
+        return ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage(
             PrepareHeader(header, contentType),
             bodyMessage.AsReadOnlySpan()
         );
@@ -524,16 +562,18 @@ internal static class ZLinkEnvelopeCodec
         if (header.Topic is not null)
             proto.Topic = header.Topic;
         if (header.Metadata is { Count: > 0 } metadata)
-        {
-            foreach (
-                var (key, value) in metadata.OrderBy(
-                    pair => pair.Key,
-                    ZLinkMeshMetadataCodec.Utf8ByteComparer
-                )
-            )
-                proto.Metadata.Add(new ProtoMetadataEntry { Key = key, Value = value });
-        }
+            WriteMetadata(proto, metadata);
         return proto;
+    }
+
+    private static void WriteMetadata(
+        ProtoChannelHeader header, IReadOnlyDictionary<string, string> metadata
+    )
+    {
+        foreach (var (key, value) in metadata.OrderBy(
+            static pair => pair.Key, ZLinkMeshMetadataCodec.Utf8ByteComparer
+        ))
+            header.Metadata.Add(new ProtoMetadataEntry { Key = key, Value = value });
     }
 
     private static ZLinkEnvelopeHeader FromProto(
@@ -758,7 +798,7 @@ internal static class ZLinkEnvelopeCodec
     )
     {
         var resolver = codecs ?? ZLinkCodecRegistrySnapshot.Empty;
-        var resolvedContentType = contentType ?? JsonContentType;
+        var resolvedContentType = contentType ?? DefaultContentType;
         if (resolver.TryGetSerializer(resolvedContentType, out var serializer))
             return serializer;
 
@@ -811,7 +851,7 @@ internal static class ZLinkEnvelopeCodec
         )
             return serializer;
 
-        contentType = JsonContentType;
+        contentType = DefaultContentType;
         return null;
     }
 
@@ -865,7 +905,7 @@ internal static class ZLinkEnvelopeCodec
         ValidateHeaderString(header, flowId, validateUnicode);
         if (header.Metadata is { Count: > 0 } metadata)
         {
-            var remaining = ServiceWireConstants.MetadataBytes;
+            var remaining = ServiceWireValidator.BOUNDS.metadataBytes;
             foreach (var (key, value) in metadata)
             {
                 if (string.IsNullOrEmpty(key) || value is null)
@@ -884,7 +924,7 @@ internal static class ZLinkEnvelopeCodec
                 )
                     throw new ZLinkEnvelopeProtocolException(
                         header,
-                        $"ZLink envelope metadata exceeds the {ServiceWireConstants.MetadataBytes}-byte limit."
+                        $"ZLink envelope metadata exceeds the {ServiceWireValidator.BOUNDS.metadataBytes}-byte limit."
                     );
             }
         }

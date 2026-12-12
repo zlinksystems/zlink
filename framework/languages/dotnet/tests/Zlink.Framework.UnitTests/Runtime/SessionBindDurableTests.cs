@@ -1,3 +1,5 @@
+using Zlink.Framework.Runtime.Service;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
@@ -95,27 +97,20 @@ public sealed partial class EntrySpotActorDispatchTests
             attempts++;
             Assert.Equal(1, attempts);
             Assert.True(timeout > TimeSpan.Zero);
-            var frames =
-                Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.EncodeBoundSessionBind38(
-                    request,
-                    Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.DecodeContext.Empty
-                );
-            Assert.Equal(38, frames[0][3]);
-            var decoded =
-                Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.DecodeBoundSessionBind38(
-                    frames,
-                    Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.DecodeContext.Empty
-                );
-            Assert.Equal("actor-a", decoded.Actor.Actor.ActorId.Value);
+            var frame = ZLinkServiceWireCodec.EncodeBoundSessionBind(request);
+            Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(frame, 1, out var wire, out _));
+            Assert.Equal(Pb.ServiceRecord.CommandOneofCase.BoundSessionBind, wire.CommandCase);
+            var decoded = wire.BoundSessionBind;
+            Assert.Equal("actor-a", decoded.Actor.ActorId);
             return rejected
-                ? ValueTask.FromException<Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.RequestSpecificTailCase2?>(
+                ? ValueTask.FromException<Pb.RequestSpecificTail.Types.Case3?>(
                     new ZLinkFrameworkException(
                         ZLinkFrameworkErrorKind.Unavailable,
                         "Bind refused."
                     )
                 )
-                : ValueTask.FromResult<Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.RequestSpecificTailCase2?>(
-                    new(new(1), request.Actor.ExpectedAuthorityOwnerGeneration)
+                : ValueTask.FromResult<Pb.RequestSpecificTail.Types.Case3?>(
+                    new() { BindingGeneration = 1, AuthorityOwnerGeneration = request.Actor.ExpectedAuthorityOwnerGeneration }
                 );
         };
         var (runtime, actor) = await CreateStartedRuntimeAsync(node);
@@ -155,11 +150,11 @@ public sealed partial class EntrySpotActorDispatchTests
     public async Task SessionBind_FenceDescribesTheSubmittedActorRef_NotAStaleCachedRoute()
     {
         var node = new CapturingSpotNode();
-        Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.BoundSessionBind38? sent = null;
+        Pb.BoundSessionBind? sent = null;
         node.CanonicalBindHandler = (request, _, _) =>
         {
             sent = request;
-            return ValueTask.FromException<Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.RequestSpecificTailCase2?>(
+            return ValueTask.FromException<Pb.RequestSpecificTail.Types.Case3?>(
                 new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, "Captured.")
             );
         };
@@ -213,17 +208,17 @@ public sealed partial class EntrySpotActorDispatchTests
             );
 
             Assert.NotNull(sent);
-            var fence = sent.Value.Actor;
-            Assert.Equal(newOwner, RoutingId.From(fence.TargetNodeRid.Value));
-            Assert.Equal(current.ObjectGeneration, fence.Actor.ObjectGeneration.Value);
-            Assert.Equal(newOwnerNodeGeneration, fence.TargetNodeGeneration.Value);
+            var fence = sent.Actor;
+            Assert.Equal(newOwner, RoutingId.From(fence.TargetNodeRid.Span));
+            Assert.Equal(current.ObjectGeneration, fence.ActorObjectGeneration);
+            Assert.Equal(newOwnerNodeGeneration, fence.TargetNodeGeneration);
             Assert.Equal(
                 current.AuthorityOwnerGeneration,
-                fence.ExpectedAuthorityOwnerGeneration.Value
+                fence.ExpectedAuthorityOwnerGeneration
             );
             Assert.Equal(
                 checked((ulong)current.OwnerLeaseGeneration),
-                fence.ExpectedOwnerLeaseGeneration.Value
+                fence.ExpectedOwnerLeaseGeneration
             );
         }
         finally
@@ -239,11 +234,11 @@ public sealed partial class EntrySpotActorDispatchTests
     public async Task SessionBind_FenceCarriesCurrentAuthority_AfterReturningToTheSameNode()
     {
         var node = new CapturingSpotNode();
-        Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.BoundSessionBind38? sent = null;
+        Pb.BoundSessionBind? sent = null;
         node.CanonicalBindHandler = (request, _, _) =>
         {
             sent = request;
-            return ValueTask.FromException<Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.RequestSpecificTailCase2?>(
+            return ValueTask.FromException<Pb.RequestSpecificTail.Types.Case3?>(
                 new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, "Captured.")
             );
         };
@@ -310,7 +305,7 @@ public sealed partial class EntrySpotActorDispatchTests
             Assert.NotNull(sent);
             Assert.Equal(
                 current.AuthorityOwnerGeneration,
-                sent.Value.Actor.ExpectedAuthorityOwnerGeneration.Value
+                sent.Actor.ExpectedAuthorityOwnerGeneration
             );
         }
         finally
@@ -333,7 +328,7 @@ public sealed partial class EntrySpotActorDispatchTests
         node.CanonicalBindHandler = (_, _, _) =>
         {
             sentCount++;
-            return ValueTask.FromException<Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.RequestSpecificTailCase2?>(
+            return ValueTask.FromException<Pb.RequestSpecificTail.Types.Case3?>(
                 new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, "Not expected.")
             );
         };

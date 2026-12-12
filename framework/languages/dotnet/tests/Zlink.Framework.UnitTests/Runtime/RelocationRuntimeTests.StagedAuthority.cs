@@ -1,10 +1,12 @@
 using System.Collections.Concurrent;
+using Google.Protobuf;
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Spots;
+
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -30,42 +32,48 @@ public sealed partial class RelocationRuntimeTests
             spot.ObjectGeneration,
             spot.AuthorityOwnerGeneration
         );
-        var frozenRecord = CreateMinimalCanonicalFrozenRecord();
+        // protoc --encode=zlink.framework.service.v1.FrozenRecord, pinned schema.
+        var frozenRecord = Convert.FromHexString(
+            "0a130a110a016e1101000000000000001a016f200132210a1f0a1d0a017012186170706c69636174696f6e2f6f637465742d73747265616d"
+        );
         var data = new ZLinkServiceWireCodec.RelocationDataRecord(
             relocationId,
             stage.TargetAttemptGeneration,
             coordinator,
-            1,
+            ZLinkRelocationRole.Source,
             subject,
-            new(frozenRecord)
+            new(Pb.FrozenRecord.Parser.ParseFrom(frozenRecord), ReadOnlyMemory<byte>.Empty)
+            {
+                ReceivedBytes = frozenRecord,
+            }
         );
         await stage.AppendCanonicalInboundDataAsync(data);
         var cutover = new ZLinkServiceWireCodec.RelocationCutoverRecord(
             relocationId,
             stage.TargetAttemptGeneration,
             coordinator,
-            1,
+            ZLinkRelocationRole.Source,
             subject,
             1,
-            ZLinkRelocationBoundaryBatch.ComputeChecksum([data.FrozenRecord.Encoded])
+            0x0598222eU
         );
 
         stage.ValidateBoundary(cutover);
         Assert.Throws<InvalidDataException>(() =>
             stage.ValidateBoundary(cutover with { BoundaryRecordCount = 2 })
         );
-        var changed = CreateMinimalCanonicalFrozenRecord("q");
         Assert.Throws<InvalidDataException>(() =>
             stage.ValidateBoundary(
                 cutover with
                 {
-                    BoundaryChecksumCrc32c = ZLinkRelocationBoundaryBatch.ComputeChecksum([
-                        changed,
-                    ]),
+                    // Independent CRC-32C for packet name "q" in the same frozen record.
+                    BoundaryChecksumCrc32c = 0x5ba6b08eU,
                 }
             )
         );
-        Assert.Equal(frozenRecord, Assert.Single(stage.SnapshotHeldRecords()).Payload.ToArray());
+        var held = Assert.Single(stage.SnapshotHeldRecords()).RequireFrozenRecord();
+        Assert.Equal(frozenRecord, held.ReceivedBytes!.Value.ToArray());
+        Assert.Empty(held.Payload!.Value.ToArray());
     }
 
     [Theory]

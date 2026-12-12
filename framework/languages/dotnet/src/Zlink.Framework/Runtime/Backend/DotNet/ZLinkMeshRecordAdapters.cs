@@ -1,8 +1,10 @@
-using Systems.Zlink.Framework.Runtime.Protocol;
+using Google.Protobuf;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Backend.DotNet.Mappings;
 using Zlink.Framework.Runtime.Spots;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Backend.DotNet;
 
@@ -10,10 +12,60 @@ namespace Zlink.Framework.Runtime.Backend.DotNet;
 // the actor/lifecycle/join plane already consumes.
 internal static class ZLinkMeshRecordAdapters
 {
-    // Command 28's generated codec owns its wire body.  These adapters only
-    // translate between its generated DTO and the framework's admission DTO.
-    internal static byte[] EncodeCanonicalActorJoinHead(ActorJoinRequest request) =>
-        ServiceWirePilotCodec.EncodeActorJoin28(ToGeneratedActorJoin(request))[0];
+    internal static IReadOnlyList<Message> EncodeCanonicalActorJoinFrames(
+        ActorJoinRequest request,
+        ZLinkApplicationPayloadEnvelope? application
+    )
+    {
+        var head = EncodeCanonicalActorJoinHead(request, application);
+        return application is { } payload
+            ? [Message.From(head), Message.From(payload.Payload)]
+            : [Message.From(head)];
+    }
+
+    internal static byte[] EncodeCanonicalActorJoinHead(
+        ActorJoinRequest request,
+        ZLinkApplicationPayloadEnvelope? application = null
+    )
+    {
+        var wire = new Pb.ServiceRecord
+        {
+            ActorJoin = new()
+            {
+                Correlation = request.Correlation,
+                Actor = new()
+                {
+                    ActorId = request.Actor.ActorId,
+                    ActorObjectGeneration = request.Actor.ObjectGeneration,
+                    TargetNodeRid = ByteString.CopyFrom(request.Actor.NodeRid.ToBytes()),
+                    TargetNodeGeneration = request.ActorNodeGeneration,
+                    ExpectedAuthorityOwnerGeneration = request.ActorAuthorityOwnerGeneration,
+                    ExpectedOwnerLeaseGeneration = request.ActorOwnerLeaseGeneration,
+                },
+                Entry = request.Entry,
+                TargetSpot = new()
+                {
+                    SpotId = request.TargetSpotId,
+                    SpotObjectGeneration = request.TargetSpotGeneration,
+                    TargetNodeRid = ByteString.CopyFrom(request.TargetNodeRid.ToBytes()),
+                    TargetNodeGeneration = request.TargetNodeGeneration,
+                    ExpectedAuthorityOwnerGeneration = request.TargetAuthorityOwnerGeneration,
+                    ExpectedOwnerLeaseGeneration = request.TargetOwnerLeaseGeneration,
+                },
+                PayloadDescriptor = application is { } payload
+                    ? new() { PacketName = payload.PacketName, ContentType = payload.ContentType }
+                    : null,
+            },
+        };
+        var context = new ValidatorContext
+        {
+            FrameCount = application is null ? 1 : 2,
+            PayloadBytes = application?.Payload.Length,
+        };
+        if (ServiceWireValidator.Validate(wire, context) is { } error)
+            throw new ArgumentException($"Invalid Actor Join at {error.Field} ({error.Rule}).");
+        return wire.ToByteArray();
+    }
 
     public static ZLinkBackendActorJoinRequest ToActorJoinRequest(
         MeshReceiveBatch batch,
@@ -53,87 +105,60 @@ internal static class ZLinkMeshRecordAdapters
         string meshName
     )
     {
-        if (parts.Count is < 1 or > 2)
+        if (
+            parts.Count == 0
+            || !ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                parts[0].AsReadOnlySpan(), parts.Count, out var wire, out _,
+                parts.Count == 2 ? parts[1].Size : null
+            )
+            || wire.ActorJoin is not { } body
+            || !TryProjectCanonicalActorJoin(body, meshName, out var request)
+        )
             return null;
 
-        try
-        {
-            // Only the generated multipart decoder recognizes canonical
-            // command 28 traffic.
-            var decoded = ServiceWirePilotCodec.DecodeActorJoin28(
-                parts.Select(static part => part.AsReadOnlyMemory().ToArray()).ToArray()
-            );
-            var request = ToActorJoinRequestRecord(decoded, meshName);
-            ZLinkApplicationPayloadEnvelope? payload = decoded.Payload is { } value
-                ? new ZLinkApplicationPayloadEnvelope(
-                    value.PacketName,
-                    value.ContentType,
-                    value.Payload
-                )
-                : null;
-            return new ZLinkCanonicalActorJoin(request, payload);
-        }
-        catch (Exception error)
-            when (error
-                    is InvalidDataException
-                        or EndOfStreamException
-                        or ArgumentException
-                        or OverflowException
-            )
-        {
-            return null;
-        }
+        ZLinkApplicationPayloadEnvelope? application = body.PayloadDescriptor is { } descriptor
+            ? new(descriptor.PacketName, descriptor.ContentType, parts[1].AsReadOnlyMemory())
+            : null;
+        return new(request, application);
     }
 
-    private static ServiceWirePilotCodec.ActorJoin28 ToGeneratedActorJoin(
-        ActorJoinRequest request
-    ) =>
-        new(
-            request.Correlation,
-            new ServiceWirePilotCodec.Fence(
-                request.Actor.ActorId,
-                request.Actor.ObjectGeneration,
-                request.Actor.NodeRid.ToBytes().ToArray(),
-                request.ActorNodeGeneration,
-                request.ActorAuthorityOwnerGeneration,
-                request.ActorOwnerLeaseGeneration
-            ),
-            request.Entry,
-            new ServiceWirePilotCodec.Fence(
-                request.TargetSpotId,
-                request.TargetSpotGeneration,
-                request.TargetNodeRid.ToBytes().ToArray(),
-                request.TargetNodeGeneration,
-                request.TargetAuthorityOwnerGeneration,
-                request.TargetOwnerLeaseGeneration
-            )
-        );
-
-    private static ZLinkServiceWireCodec.ActorJoinRequestRecord ToActorJoinRequestRecord(
-        ServiceWirePilotCodec.ActorJoin28 decoded,
-        string meshName
-    ) =>
-        new(
-            new ActorJoinRequest(
-                decoded.Correlation,
-                new ActorRef(
-                    decoded.Actor.Id,
-                    decoded.Actor.Generation,
-                    meshName,
-                    RoutingId.From(decoded.Actor.TargetNodeRid)
-                ),
-                decoded.Actor.TargetNodeGeneration,
-                decoded.Actor.ExpectedAuthorityOwnerGeneration,
-                decoded.Actor.ExpectedOwnerLeaseGeneration,
-                decoded.Entry,
-                decoded.TargetSpot.Id,
-                decoded.TargetSpot.Generation,
-                RoutingId.From(decoded.TargetSpot.TargetNodeRid),
-                decoded.TargetSpot.TargetNodeGeneration,
-                decoded.TargetSpot.ExpectedAuthorityOwnerGeneration,
-                decoded.TargetSpot.ExpectedOwnerLeaseGeneration
-            )
-        );
+    internal static bool TryProjectCanonicalActorJoin(
+        Pb.ActorJoin body,
+        string meshName,
+        out ZLinkServiceWireCodec.ActorJoinRequestRecord request
+    )
+    {
+        request = default;
+        try
+        {
+            request = new(
+                new ActorJoinRequest(
+                    body.Correlation,
+                    new ActorRef(
+                        body.Actor.ActorId,
+                        body.Actor.ActorObjectGeneration,
+                        meshName,
+                        RoutingId.From(body.Actor.TargetNodeRid.Span)
+                    ),
+                    body.Actor.TargetNodeGeneration,
+                    body.Actor.ExpectedAuthorityOwnerGeneration,
+                    body.Actor.ExpectedOwnerLeaseGeneration,
+                    body.Entry,
+                    body.TargetSpot.SpotId,
+                    body.TargetSpot.SpotObjectGeneration,
+                    RoutingId.From(body.TargetSpot.TargetNodeRid.Span),
+                    body.TargetSpot.TargetNodeGeneration,
+                    body.TargetSpot.ExpectedAuthorityOwnerGeneration,
+                    body.TargetSpot.ExpectedOwnerLeaseGeneration
+                )
+            );
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
 
     public static ZLinkBackendSpotActorLifecycleEvent? ToLifecycleEvent(ActorControlRecord control)
     {
@@ -176,12 +201,20 @@ internal static class ZLinkMeshRecordAdapters
         if (partCount == 0)
             return Array.Empty<ZLinkBackendActorPart>();
 
-        // Session-relayed sends leave the record's SourceActor empty (the sender
-        // is an external session, not an actor); the target actor is the claim
-        // owner's identity from the ready record.
-        var actorRef = record.SourceActor.ActorId is { Length: > 0 }
-            ? record.SourceActor
-            : ownerActor;
+        var packet = record.ActorPacket;
+        var send = packet as Pb.ActorSend;
+        var request = packet as Pb.ActorRequest;
+        var boundSession = send?.BoundSessionTail ?? request?.BoundSessionTail;
+        // A first-hop Actor client addresses the current mailbox. Bound
+        // Session and followed packets retain the exact incoming incarnation.
+        var target = boundSession is not null || record.MessageFollowHopCount != 0
+            ? send?.TargetActor ?? request?.TargetActor
+            : null;
+        var actorRef = target is not null
+            ? new ActorRef(target.ActorId, target.ActorObjectGeneration, ownerActor.MeshName, ownerActor.NodeRid)
+            : packet is null && record.SourceActor.ActorId is { Length: > 0 }
+                ? record.SourceActor
+                : ownerActor;
         if (actorRef.ActorId is not { Length: > 0 })
             return Array.Empty<ZLinkBackendActorPart>();
 
@@ -189,9 +222,11 @@ internal static class ZLinkMeshRecordAdapters
         // RequestId is the source-allocated reply route (wire correlation).
         // OperationId remains the independent durable dedupe identity.
         var flags = record.Kind == MeshRecordKind.ActorRequest ? 1u : 0u;
-        var sourceSpotId = string.IsNullOrEmpty(record.SourceSpotId)
-            ? default
-            : ZLinkSpotId.ToNativeRoutingId(record.SourceSpotId);
+        var sourceSession = boundSession is not null
+            ? RoutingId.From(boundSession.SourceSessionRid.Span)
+            : string.IsNullOrEmpty(record.SourceSpotId)
+                ? default
+                : ZLinkSpotId.ToNativeRoutingId(record.SourceSpotId);
         var routeContext = new ZLinkBackendActorRouteContext(
             record.OperationId,
             record.MessageFollowHopCount,
@@ -202,15 +237,20 @@ internal static class ZLinkMeshRecordAdapters
             flags,
             // Core uses ulong.MaxValue for an unbounded operation.
             // Framework wire contracts use 0 for the same meaning.
-            DeadlineUnixMs: NormalizeDeadline(record.DeadlineUnixMs)
-        );
+            DeadlineUnixMs: NormalizeDeadline(record.DeadlineUnixMs),
+            IsBoundSessionRoute: boundSession is not null,
+            BoundSession: boundSession
+        )
+        {
+            WireMetadata = record.ApplicationMetadata ?? send?.Metadata ?? request?.Metadata,
+        };
         var parts = new ZLinkBackendActorPart[partCount];
         var messages = batch.TakeMessage(index);
         for (var i = 0; i < parts.Length; i++)
             parts[i] = new ZLinkBackendActorPart(
                 actor,
                 record.SourceNodeRid,
-                sourceSpotId,
+                sourceSession,
                 requestId,
                 flags,
                 messages[i],
@@ -218,8 +258,7 @@ internal static class ZLinkMeshRecordAdapters
                 RouteContext: routeContext,
                 SourceNodeGeneration: record.SourceBindingGeneration,
                 RequestSource: requestSource,
-                DirectReply: i == 0 ? directReply : null,
-                ApplicationMetadata: record.ApplicationMetadata ?? ReadOnlyMemory<byte>.Empty
+                DirectReply: i == 0 ? directReply : null
             );
         return parts;
     }

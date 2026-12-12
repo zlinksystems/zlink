@@ -1,6 +1,9 @@
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
+using Google.Protobuf;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Reflection;
 using System.Text.Json;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Dispatch;
 
@@ -29,19 +32,11 @@ public sealed class ServiceWireSessionRelocationCodecTests
         node.SetFlowTracer(new ZLinkMessageFlowTracer(options));
 
         var sourceRid = RoutingId.From("malformed-command-42-source");
-        var malformed = new byte[] { 0x5a, 0x4d, 0x01, 42, 0x00 };
-        var handled = node.ProcessInfrastructureControl(
-            sourceRid,
-            1UL,
-            1UL,
-            null,
-            [Systems.Zlink.Message.From(malformed)],
-            malformed,
-            null!,
-            null!
-        );
-
-        Assert.Equal(false, handled);
+        var malformed = Pb.ServiceRecord.Parser.ParseFrom(ReadGolden("sessionRelocationSeal"));
+        malformed.SessionRelocationSeal.TargetNodeGeneration = 0;
+        Assert.False(ZLinkServiceWireCodec.TryDecodeServiceRecord(
+            malformed.ToByteArray(), 1, out var decoded, out _));
+        node.ObserveInvalidServiceRecord(sourceRid, decoded);
         global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
         var error = Assert.Single(
             activities.Where(item => Equals(item.GetTagItem("event_id"), "zlink.dispatch_error"))
@@ -104,14 +99,11 @@ public sealed class ServiceWireSessionRelocationCodecTests
     {
         var record = Seal() with { TargetNodeGeneration = ulong.MaxValue };
         var encoded = ZLinkServiceWireCodec.EncodeSessionRelocationSeal(record);
-        Assert.Equal(
-            ulong.MaxValue,
-            System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(encoded.AsSpan(^8))
-        );
-        var rid = record.TargetNodeRid.ToBytes().ToArray();
-        Assert.Equal(rid, encoded.AsSpan(encoded.Length - 8 - rid.Length, rid.Length).ToArray());
+        var wire = Pb.ServiceRecord.Parser.ParseFrom(encoded);
+        Assert.Equal(ulong.MaxValue, wire.SessionRelocationSeal.TargetNodeGeneration);
+        Assert.Equal(record.TargetNodeRid.ToBytes().ToArray(), wire.SessionRelocationSeal.TargetNodeRid.ToByteArray());
         Assert.True(
-            ZLinkServiceWireCodec.TryDecodeSessionRelocationSeal(encoded, out var decoded, out _)
+            ServiceWireIngressTestDecoders.TryDecodeSessionRelocationSeal(encoded, out var decoded, out _)
         );
         Assert.Equal(record, decoded);
         Assert.Throws<ArgumentOutOfRangeException>(() =>
@@ -130,9 +122,10 @@ public sealed class ServiceWireSessionRelocationCodecTests
                 }
             )
         );
-        encoded.AsSpan(^8).Clear();
+        wire.SessionRelocationSeal.TargetNodeGeneration = 0;
+        encoded = wire.ToByteArray();
         Assert.False(
-            ZLinkServiceWireCodec.TryDecodeSessionRelocationSeal(encoded, out _, out var error)
+            ServiceWireIngressTestDecoders.TryDecodeSessionRelocationSeal(encoded, out _, out var error)
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.InvalidField, error);
     }
@@ -143,11 +136,11 @@ public sealed class ServiceWireSessionRelocationCodecTests
     public async Task Participant_uses_first_command43_and_ignores_later_results(bool absentFirst)
     {
         var first = absentFirst
-            ? ServiceWirePilotCodec.SessionSealResult.BindingAbsent
-            : ServiceWirePilotCodec.SessionSealResult.Sealed;
+            ? Pb.SessionSealResult.BindingAbsent
+            : Pb.SessionSealResult.Sealed;
         var later = absentFirst
-            ? ServiceWirePilotCodec.SessionSealResult.Sealed
-            : ServiceWirePilotCodec.SessionSealResult.BindingAbsent;
+            ? Pb.SessionSealResult.Sealed
+            : Pb.SessionSealResult.BindingAbsent;
         var seal = Seal();
         var pending = new ZLinkManagedMeshNode.PendingSessionRelocationSeal(
             System.Security.Cryptography.SHA256.HashData(
@@ -235,7 +228,7 @@ public sealed class ServiceWireSessionRelocationCodecTests
             request.Session.SessionOwnerNodeRid,
             response with
             {
-                SealResult = ServiceWirePilotCodec.SessionSealResult.BindingAbsent,
+                SealResult = Pb.SessionSealResult.BindingAbsent,
             }
         );
         Assert.Equal(0UL, monitor.Status().ProtocolErrors);
@@ -267,19 +260,17 @@ public sealed class ServiceWireSessionRelocationCodecTests
     [Fact]
     public void Commands_42_through_44_match_the_shared_golden_vectors()
     {
-        var golden = ServiceWirePilotCodec.DecodeSessionRelocationSeal42(
-            ReadGolden("sessionRelocationSeal")
-        );
+        var golden = Pb.ServiceRecord.Parser.ParseFrom(ReadGolden("sessionRelocationSeal")).SessionRelocationSeal;
         var seal = Seal() with
         {
-            TargetNodeRid = RoutingId.From(golden.TargetNodeRid),
+            TargetNodeRid = RoutingId.From(golden.TargetNodeRid.Span),
             TargetNodeGeneration = golden.TargetNodeGeneration,
         };
         AssertGoldenRoundTrip(
             "sessionRelocationSeal",
             seal,
             ZLinkServiceWireCodec.EncodeSessionRelocationSeal,
-            ZLinkServiceWireCodec.TryDecodeSessionRelocationSeal
+            ServiceWireIngressTestDecoders.TryDecodeSessionRelocationSeal
         );
 
         AssertGoldenRoundTrip(
@@ -291,13 +282,13 @@ public sealed class ServiceWireSessionRelocationCodecTests
                 seal.Session
             ),
             ZLinkServiceWireCodec.EncodeSessionRelocationSealed,
-            ZLinkServiceWireCodec.TryDecodeSessionRelocationSealed
+            ServiceWireIngressTestDecoders.TryDecodeSessionRelocationSealed
         );
 
         AssertGoldenRoundTrip(
             "sessionRelocationRouteCommit",
             Route(
-                2,
+                ZLinkRelocationRole.Target,
                 ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord.Commit(
                     11,
                     12,
@@ -307,14 +298,14 @@ public sealed class ServiceWireSessionRelocationCodecTests
                 )
             ),
             ZLinkServiceWireCodec.EncodeSessionRelocationRoute,
-            ZLinkServiceWireCodec.TryDecodeSessionRelocationRoute
+            ServiceWireIngressTestDecoders.TryDecodeSessionRelocationRoute
         );
 
         AssertGoldenRoundTrip(
             "sessionRelocationRouteAbort",
-            Route(1, ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord.Abort(11)),
+            Route(ZLinkRelocationRole.Source, ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord.Abort(11)),
             ZLinkServiceWireCodec.EncodeSessionRelocationRoute,
-            ZLinkServiceWireCodec.TryDecodeSessionRelocationRoute
+            ServiceWireIngressTestDecoders.TryDecodeSessionRelocationRoute
         );
     }
 
@@ -345,14 +336,14 @@ public sealed class ServiceWireSessionRelocationCodecTests
     {
         var seal = Seal();
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            ZLinkServiceWireCodec.EncodeSessionRelocationSeal(seal with { SenderRole = 3 })
+            ZLinkServiceWireCodec.EncodeSessionRelocationSeal(seal with { SenderRole = ZLinkRelocationRole.Coordinator })
         );
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            ZLinkServiceWireCodec.EncodeSessionRelocationSeal(seal with { SenderRole = 2 })
+            ZLinkServiceWireCodec.EncodeSessionRelocationSeal(seal with { SenderRole = ZLinkRelocationRole.Target })
         );
 
         var commit = Route(
-            2,
+            ZLinkRelocationRole.Target,
             ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord.Commit(
                 11,
                 12,
@@ -362,34 +353,39 @@ public sealed class ServiceWireSessionRelocationCodecTests
             )
         );
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            ZLinkServiceWireCodec.EncodeSessionRelocationRoute(commit with { SenderRole = 3 })
+            ZLinkServiceWireCodec.EncodeSessionRelocationRoute(commit with { SenderRole = ZLinkRelocationRole.Coordinator })
         );
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            ZLinkServiceWireCodec.EncodeSessionRelocationRoute(commit with { SenderRole = 1 })
+            ZLinkServiceWireCodec.EncodeSessionRelocationRoute(commit with { SenderRole = ZLinkRelocationRole.Source })
         );
 
-        var abort = Route(1, ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord.Abort(11));
+        var abort = Route(ZLinkRelocationRole.Source, ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord.Abort(11));
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            ZLinkServiceWireCodec.EncodeSessionRelocationRoute(abort with { SenderRole = 3 })
+            ZLinkServiceWireCodec.EncodeSessionRelocationRoute(abort with { SenderRole = ZLinkRelocationRole.Coordinator })
         );
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            ZLinkServiceWireCodec.EncodeSessionRelocationRoute(abort with { SenderRole = 2 })
+            ZLinkServiceWireCodec.EncodeSessionRelocationRoute(abort with { SenderRole = ZLinkRelocationRole.Target })
         );
     }
 
     [Fact]
     public void Reserved_command_45_is_not_accepted_as_session_route()
     {
-        var encoded = ReadGolden("sessionRelocationRouteCommit");
-        encoded[3] = 45;
+        var route = Pb.ServiceRecord.Parser.ParseFrom(ReadGolden("sessionRelocationRouteCommit")).SessionRelocationRoute;
+        using var stream = new MemoryStream();
+        using var writer = new CodedOutputStream(stream);
+        writer.WriteTag(45, WireFormat.WireType.LengthDelimited);
+        writer.WriteMessage(route);
+        writer.Flush();
+        var encoded = stream.ToArray();
 
         Assert.False(
-            ZLinkServiceWireCodec.TryDecodeSessionRelocationRoute(encoded, out _, out var error)
+            ServiceWireIngressTestDecoders.TryDecodeSessionRelocationRoute(encoded, out _, out var error)
         );
-        Assert.Equal(ZLinkServiceWireCodec.DecodeError.UnknownCommand, error);
+        Assert.Equal(ZLinkServiceWireCodec.DecodeError.InvalidField, error);
         Assert.DoesNotContain(
             "SessionRelocationRouted",
-            Enum.GetNames<ServiceWireConstants.Command>()
+            Enum.GetNames<WireCommand>()
         );
     }
 
@@ -416,12 +412,12 @@ public sealed class ServiceWireSessionRelocationCodecTests
         Assert.False(decode(encoded[..^1], out _, out var truncated));
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.TruncatedField, truncated);
         Assert.False(decode([.. encoded, 0], out _, out var trailing));
-        Assert.Equal(ZLinkServiceWireCodec.DecodeError.TrailingByte, trailing);
+        Assert.Equal(ZLinkServiceWireCodec.DecodeError.TruncatedField, trailing);
 
-        var forbiddenFlag = encoded.ToArray();
-        forbiddenFlag[4] = 1;
-        Assert.False(decode(forbiddenFlag, out _, out var flagError));
-        Assert.Equal(ZLinkServiceWireCodec.DecodeError.ForbiddenFlag, flagError);
+        using var head = Message.From(encoded);
+        using var extra = Message.From(new byte[] { 1 });
+        Assert.True(ZLinkManagedMeshNode.TryDecodeIngressRecord([head], out _));
+        Assert.False(ZLinkManagedMeshNode.TryDecodeIngressRecord([head, extra], out _));
     }
 
     private static string[] PublicPropertyNames<T>() =>
@@ -442,7 +438,7 @@ public sealed class ServiceWireSessionRelocationCodecTests
                 2,
                 "store-v17"
             ),
-            1,
+            ZLinkRelocationRole.Source,
             new ZLinkServiceWireCodec.SessionActorRouteFenceRecord(
                 actor,
                 RoutingId.From("source"),
@@ -464,7 +460,7 @@ public sealed class ServiceWireSessionRelocationCodecTests
     }
 
     private static ZLinkServiceWireCodec.SessionRelocationRouteRecord Route(
-        byte senderRole,
+        ZLinkRelocationRole senderRole,
         ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord route
     )
     {
@@ -485,28 +481,19 @@ public sealed class ServiceWireSessionRelocationCodecTests
     public void SealResult_RuntimeRoundTripsBothResults(string name, string result)
     {
         var bytes = ReadGolden(name);
-        var context = ServiceWireCodec.DecodeContext.Empty;
-        var generated = ServiceWireCodec.DecodeSessionRelocationSealed43(bytes, context);
-        Assert.Equal(
-            result == "sealed"
-                ? ServiceWireCodec.SessionSealResult.Sealed
-                : ServiceWireCodec.SessionSealResult.BindingAbsent,
-            generated.SealResult
-        );
-        Assert.Equal(
-            bytes,
-            ServiceWireCodec.EncodeSessionRelocationSealed43(generated, context)[0]
-        );
-        var pilot = ServiceWirePilotCodec.DecodeSessionRelocationSealed43(bytes);
-        Assert.Equal(bytes, ServiceWirePilotCodec.EncodeSessionRelocationSealed43(pilot));
-        var accepted = ZLinkServiceWireCodec.TryDecodeSessionRelocationSealed(
+        var generated = Pb.ServiceRecord.Parser.ParseFrom(bytes);
+        Assert.Null(ServiceWireValidator.Validate(generated, new() { FrameCount = 1 }));
+        var expected = result == "sealed" ? Pb.SessionSealResult.Sealed : Pb.SessionSealResult.BindingAbsent;
+        Assert.Equal(expected, generated.SessionRelocationSealed.SealResult);
+        Assert.Equal(bytes, generated.ToByteArray());
+        var accepted = ServiceWireIngressTestDecoders.TryDecodeSessionRelocationSealed(
             bytes,
             out var runtimeRecord,
             out var error
         );
         Assert.True(accepted);
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
-        Assert.Equal(pilot.SealResult, runtimeRecord.SealResult);
+        Assert.Equal(expected, runtimeRecord.SealResult);
         Assert.Equal(bytes, ZLinkServiceWireCodec.EncodeSessionRelocationSealed(runtimeRecord));
     }
 
@@ -517,29 +504,43 @@ public sealed class ServiceWireSessionRelocationCodecTests
     [InlineData("trailingSealResult")]
     public void SealResult_MalformedBytesAreRejected(string name)
     {
-        var bytes = ReadGolden(name, "malformed");
-        Assert.ThrowsAny<Exception>(() =>
-            ServiceWireCodec.DecodeSessionRelocationSealed43(
-                bytes,
-                ServiceWireCodec.DecodeContext.Empty
-            )
-        );
-        Assert.ThrowsAny<Exception>(() =>
-            ServiceWirePilotCodec.DecodeSessionRelocationSealed43(bytes)
-        );
-        Assert.False(ZLinkServiceWireCodec.TryDecodeSessionRelocationSealed(bytes, out _, out _));
+        var bytes = name == "zeroSealResult" ? ExplicitZeroSealResult() : ReadGolden(name, "reject");
+        if (name == "trailingSealResult")
+            Assert.Throws<InvalidProtocolBufferException>(() => Pb.ServiceRecord.Parser.ParseFrom(bytes));
+        else
+            Assert.NotNull(ServiceWireValidator.Validate(Pb.ServiceRecord.Parser.ParseFrom(bytes),
+                new() { FrameCount = 1 }));
+        Assert.False(ServiceWireIngressTestDecoders.TryDecodeSessionRelocationSealed(bytes, out _, out _));
+    }
+
+    private static byte[] ExplicitZeroSealResult()
+    {
+        var missing = Pb.ServiceRecord.Parser.ParseFrom(ReadGolden("missingSealResult", "reject"));
+        using var body = new MemoryStream();
+        missing.SessionRelocationSealed.WriteTo(body);
+        using (var field = new CodedOutputStream(body, leaveOpen: true))
+        {
+            field.WriteTag(Pb.SessionRelocationSealed.SealResultFieldNumber, WireFormat.WireType.Varint);
+            field.WriteEnum(0);
+        }
+        using var output = new MemoryStream();
+        using var record = new CodedOutputStream(output);
+        record.WriteTag(Pb.ServiceRecord.SessionRelocationSealedFieldNumber, WireFormat.WireType.LengthDelimited);
+        record.WriteBytes(ByteString.CopyFrom(body.ToArray()));
+        record.Flush();
+        return output.ToArray();
     }
 
     private static byte[] ReadGolden(string name, string section = "canonical")
     {
         var fixturePath = Common.FrameworkTestEnvironment.GetWirePath(
-            "golden/session-relocation-barrier-v1.json"
+            "golden/session-relocation-barrier-v2.json"
         );
         using var document = JsonDocument.Parse(File.ReadAllText(fixturePath));
         var fixture = document
             .RootElement.GetProperty(section)
             .EnumerateArray()
             .Single(item => item.GetProperty("name").GetString() == name);
-        return Convert.FromHexString(fixture.GetProperty("hex").GetString()!);
+        return Convert.FromHexString(fixture.GetProperty("framesHex")[0].GetString()!);
     }
 }

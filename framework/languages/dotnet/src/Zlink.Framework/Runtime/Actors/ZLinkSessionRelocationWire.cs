@@ -1,3 +1,5 @@
+using Google.Protobuf;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Buffers.Binary;
 using Zlink.Framework.Runtime.Service;
 
@@ -51,19 +53,20 @@ internal readonly record struct ZLinkSessionRelocationContext(
 
 internal static class ZLinkSessionRelocationWire
 {
-    internal static Systems.Zlink.Framework.Runtime.Protocol.ServiceWirePilotCodec.RelocationSessionBinding? CaptureBinding(
+    internal static Pb.RelocationSessionBinding? CaptureBinding(
         ZLinkRemoteActorBoundSessionRoute route
     ) =>
         route.IsBound
-            ? new(
-                ZLinkCanonicalActorRelocationWriter.ParticipantId,
-                route.NodeRid!.Value.ToBytes().ToArray(),
-                route.SessionOwnerNodeGeneration,
-                route.SessionOwnerId!,
-                route.SessionOwnerLeaseGeneration,
-                route.SessionRid!.Value.ToBytes().ToArray(),
-                route.BindingGeneration
-            )
+            ? new()
+            {
+                ParticipantId = ZLinkCanonicalActorRelocationWriter.ParticipantId,
+                SessionOwnerNodeRid = ByteString.CopyFrom(route.NodeRid!.Value.ToBytes()),
+                SessionOwnerNodeGeneration = route.SessionOwnerNodeGeneration,
+                SessionOwnerId = route.SessionOwnerId!,
+                SessionOwnerLeaseGeneration = route.SessionOwnerLeaseGeneration,
+                SessionRid = ByteString.CopyFrom(route.SessionRid!.Value.ToBytes()),
+                BindingGeneration = route.BindingGeneration,
+            }
             : null;
 
     internal static ZLinkRemoteActorBoundSessionRoute RestoreBinding(
@@ -75,8 +78,8 @@ internal static class ZLinkSessionRelocationWire
     {
         if (participant.SessionBinding is not { } binding)
             return default;
-        var sessionRid = RoutingId.From(binding.SessionRid);
-        var ownerNodeRid = RoutingId.From(binding.SessionOwnerNodeRid);
+        var sessionRid = RoutingId.From(binding.SessionRid.Span);
+        var ownerNodeRid = RoutingId.From(binding.SessionOwnerNodeRid.Span);
         return new(
             ownerNodeRid,
             sessionRid,
@@ -157,7 +160,7 @@ internal static class ZLinkSessionRelocationWire
         return new ZLinkServiceWireCodec.SessionRelocationSealRecord(
             context.RelocationId,
             context.Coordinator,
-            1,
+            ZLinkRelocationRole.Source,
             new ZLinkServiceWireCodec.SessionActorRouteFenceRecord(
                 new ZLinkServiceWireCodec.SessionActorIdentityRecord(
                     actorId,
@@ -191,7 +194,7 @@ internal static class ZLinkSessionRelocationWire
         return new ZLinkServiceWireCodec.SessionRelocationRouteRecord(
             pending.WireContext.RelocationId,
             pending.WireContext.Coordinator,
-            2,
+            ZLinkRelocationRole.Target,
             new ZLinkServiceWireCodec.SessionActorIdentityRecord(actorId, route.ObjectGeneration),
             CreateSessionFence(route),
             ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord.Commit(
@@ -239,7 +242,7 @@ internal static class ZLinkSessionRelocationWire
         return new ZLinkServiceWireCodec.SessionRelocationRouteRecord(
             context.RelocationId,
             context.Coordinator,
-            1,
+            ZLinkRelocationRole.Source,
             new ZLinkServiceWireCodec.SessionActorIdentityRecord(actorId, route.ObjectGeneration),
             CreateSessionFence(route),
             ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord.Abort(

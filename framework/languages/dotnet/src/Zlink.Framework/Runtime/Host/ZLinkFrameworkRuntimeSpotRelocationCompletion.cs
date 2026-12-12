@@ -1,4 +1,3 @@
-using Systems.Zlink.Framework.Runtime.Protocol;
 
 namespace Zlink.Framework.Runtime.Host;
 

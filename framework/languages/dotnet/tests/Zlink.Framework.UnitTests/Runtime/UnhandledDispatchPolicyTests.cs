@@ -11,6 +11,8 @@ using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Handlers;
 using Zlink.Framework.Runtime.Messaging;
 
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+
 namespace Zlink.Framework.UnitTests;
 
 public sealed partial class UnhandledDispatchPolicyTests
@@ -1251,7 +1253,7 @@ public sealed partial class UnhandledDispatchPolicyTests
             ZLinkBackendRequestCallback callback,
             SendFlags flags,
             TimeSpan? timeout,
-            ReadOnlyMemory<byte> metadata
+            Pb.MetadataFrame? metadata
         )
         {
             return false;
@@ -1263,7 +1265,7 @@ public sealed partial class UnhandledDispatchPolicyTests
             ZLinkBackendRequestCallback callback,
             SendFlags flags,
             TimeSpan? timeout,
-            ReadOnlyMemory<byte> metadata
+            Pb.MetadataFrame? metadata
         )
         {
             return false;
@@ -1273,7 +1275,7 @@ public sealed partial class UnhandledDispatchPolicyTests
             string channelName,
             Message message,
             SendFlags flags,
-            ReadOnlyMemory<byte> metadata
+            Pb.MetadataFrame? metadata
         )
         {
             return SubmitResult.Backpressured;
@@ -1283,7 +1285,7 @@ public sealed partial class UnhandledDispatchPolicyTests
             string channelName,
             IReadOnlyList<Message> parts,
             SendFlags flags,
-            ReadOnlyMemory<byte> metadata
+            Pb.MetadataFrame? metadata
         )
         {
             return SubmitResult.Backpressured;
@@ -1294,7 +1296,7 @@ public sealed partial class UnhandledDispatchPolicyTests
             string topic,
             Message message,
             SendFlags flags,
-            ReadOnlyMemory<byte> metadata
+            Pb.MetadataFrame? metadata
         ) { }
 
         public void Publish(
@@ -1302,7 +1304,7 @@ public sealed partial class UnhandledDispatchPolicyTests
             string topic,
             IReadOnlyList<Message> parts,
             SendFlags flags,
-            ReadOnlyMemory<byte> metadata
+            Pb.MetadataFrame? metadata
         ) { }
 
         public SubmitResult SendToSpot(
@@ -1311,7 +1313,7 @@ public sealed partial class UnhandledDispatchPolicyTests
             ulong spotGeneration,
             Message message,
             SendFlags flags,
-            ReadOnlyMemory<byte> metadata
+            Pb.MetadataFrame? metadata
         )
         {
             return SubmitResult.Backpressured;
@@ -1323,7 +1325,7 @@ public sealed partial class UnhandledDispatchPolicyTests
             ulong spotGeneration,
             IReadOnlyList<Message> parts,
             SendFlags flags,
-            ReadOnlyMemory<byte> metadata
+            Pb.MetadataFrame? metadata
         )
         {
             return SubmitResult.Backpressured;
@@ -1337,7 +1339,7 @@ public sealed partial class UnhandledDispatchPolicyTests
             ZLinkBackendRequestCallback callback,
             SendFlags flags,
             TimeSpan? timeout,
-            ReadOnlyMemory<byte> metadata
+            Pb.MetadataFrame? metadata
         )
         {
             return false;
@@ -1351,7 +1353,7 @@ public sealed partial class UnhandledDispatchPolicyTests
             ZLinkBackendRequestCallback callback,
             SendFlags flags,
             TimeSpan? timeout,
-            ReadOnlyMemory<byte> metadata
+            Pb.MetadataFrame? metadata
         )
         {
             return false;

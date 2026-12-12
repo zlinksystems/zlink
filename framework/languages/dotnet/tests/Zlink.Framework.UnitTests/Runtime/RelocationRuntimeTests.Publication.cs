@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Spots;
@@ -18,6 +19,25 @@ public sealed partial class RelocationRuntimeTests
             relocation
         );
         var request = CreateRequest(CreateEnvelope());
+        var allocation = TestAllocation();
+        request = request with
+        {
+            ApplicationAuthorityPayload = ZLinkActorAuthorityPayloadCodec.Encode(
+                new(
+                    ZLinkActorAuthorityState.Ready,
+                    allocation.StableType,
+                    "room",
+                    "spot",
+                    1,
+                    ZLinkSpotKind.User,
+                    request.Target.OwnerId,
+                    request.Target.OwnerLeaseGeneration,
+                    allocation.Descriptor.MeshName,
+                    RoutingId.FromHex(request.Target.NodeRid),
+                    request.Target.NodeGeneration
+                )
+            ),
+        };
 
         var published = await coordinator.PublishAsync(request);
         using var services = new ServiceCollection().BuildServiceProvider();

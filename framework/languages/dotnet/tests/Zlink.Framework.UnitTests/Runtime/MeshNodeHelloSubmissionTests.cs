@@ -1,5 +1,7 @@
+using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Diagnostics;
-using Systems.Zlink.Framework.Runtime.Protocol;
+using Google.Protobuf;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -25,7 +27,7 @@ public sealed class MeshNodeHelloSubmissionTests
         poller.Add(peer, PollEventFlags.PollIn, 1);
         node.SetRoutingId(RoutingId.From($"snapshot-local-{suffix}"));
         var bytes = ZLinkServiceWireCodec.EncodeRouteAdmission(
-            ServiceWireConstants.Command.Hello,
+            WireCommand.Hello,
             MeshName,
             endpoint,
             17,
@@ -43,7 +45,7 @@ public sealed class MeshNodeHelloSubmissionTests
                 node.ProcessAdmission(
                     peerRid,
                     node.ObservePeerRoute(peerRid).SelectedGeneration,
-                    ServiceWireConstants.Command.Hello,
+                    WireCommand.Hello,
                     hello,
                     node._socket!.Send(peerRid)
                 );
@@ -52,7 +54,7 @@ public sealed class MeshNodeHelloSubmissionTests
                     node.ProcessAdmission(
                         peerRid,
                         node.ObservePeerRoute(peerRid).SelectedGeneration,
-                        ServiceWireConstants.Command.Admit,
+                        WireCommand.Admit,
                         hello,
                         null
                     );
@@ -62,44 +64,44 @@ public sealed class MeshNodeHelloSubmissionTests
         node.Start();
         node.ConnectPeer(endpoint, peerRid);
         var admit = ReceiveAdmission(peer, poller);
-        Assert.Equal(ServiceWireConstants.Command.Admit, admit.Command);
+        Assert.Equal(WireCommand.Admit, admit.Command);
         Assert.Equal(1UL, admit.Record.DescriptorRevision);
         if (!admitBeforeHello)
         {
             var firstHello = ReceiveAdmission(peer, poller);
-            Assert.Equal(ServiceWireConstants.Command.Hello, firstHello.Command);
+            Assert.Equal(WireCommand.Hello, firstHello.Command);
             Assert.Equal(1UL, firstHello.Record.DescriptorRevision);
             Assert.Equal(
                 admit.Bytes,
                 ZLinkServiceWireCodec.EncodeRouteAdmission(
-                    ServiceWireConstants.Command.Admit,
+                    WireCommand.Admit,
                     firstHello.Record
                 )
             );
             node.ProcessAdmission(
                 peerRid,
                 node.ObservePeerRoute(peerRid).SelectedGeneration,
-                ServiceWireConstants.Command.Admit,
+                WireCommand.Admit,
                 hello,
                 null
             );
         }
         var update = ReceiveAdmission(peer, poller);
-        Assert.Equal(ServiceWireConstants.Command.Update, update.Command);
+        Assert.Equal(WireCommand.Update, update.Command);
         Assert.Equal(2UL, update.Record.DescriptorRevision);
         node.ProcessAdmission(
             peerRid,
             node.ObservePeerRoute(peerRid).SelectedGeneration,
-            ServiceWireConstants.Command.Hello,
+            WireCommand.Hello,
             hello,
             node._socket!.Send(peerRid)
         );
         var duplicateResponse = ReceiveAdmission(peer, poller);
-        Assert.Equal(ServiceWireConstants.Command.Admit, duplicateResponse.Command);
+        Assert.Equal(WireCommand.Admit, duplicateResponse.Command);
         Assert.Equal(2UL, duplicateResponse.Record.DescriptorRevision);
         node.AddChannel("after-admission");
         var laterUpdate = ReceiveAdmission(peer, poller);
-        Assert.Equal(ServiceWireConstants.Command.Update, laterUpdate.Command);
+        Assert.Equal(WireCommand.Update, laterUpdate.Command);
         Assert.Equal(3UL, laterUpdate.Record.DescriptorRevision);
         await CompleteSubmissions(node);
     }
@@ -119,7 +121,7 @@ public sealed class MeshNodeHelloSubmissionTests
         poller.Add(peer, PollEventFlags.PollIn, 1);
         node.SetRoutingId(RoutingId.From($"first-local-{suffix}"));
         var bytes = ZLinkServiceWireCodec.EncodeRouteAdmission(
-            ServiceWireConstants.Command.Hello,
+            WireCommand.Hello,
             MeshName,
             endpoint,
             17,
@@ -137,7 +139,7 @@ public sealed class MeshNodeHelloSubmissionTests
                 node.ProcessAdmission(
                     peerRid,
                     node.ObservePeerRoute(peerRid).SelectedGeneration,
-                    ServiceWireConstants.Command.Hello,
+                    WireCommand.Hello,
                     hello,
                     null
                 );
@@ -145,7 +147,7 @@ public sealed class MeshNodeHelloSubmissionTests
         });
         node.Start();
         node.ConnectPeer(endpoint, peerRid);
-        Assert.Equal(ServiceWireConstants.Command.Hello, ReceiveAdmission(peer, poller).Command);
+        Assert.Equal(WireCommand.Hello, ReceiveAdmission(peer, poller).Command);
         Assert.Equal(1, injected);
         Assert.Equal(0U, node.Status().AdmittedPeerCount);
         await CompleteSubmissions(node);
@@ -185,12 +187,12 @@ public sealed class MeshNodeHelloSubmissionTests
         {
             node.ConnectPeer(endpoint, peerRid);
             var firstHello = ReceiveAdmission(peer, poller);
-            Assert.Equal(ServiceWireConstants.Command.Hello, firstHello.Command);
+            Assert.Equal(WireCommand.Hello, firstHello.Command);
             firstHelloBytes = firstHello.Bytes;
             await CompleteSubmissions(node);
         }
         var helloBytes = ZLinkServiceWireCodec.EncodeRouteAdmission(
-            ServiceWireConstants.Command.Hello,
+            WireCommand.Hello,
             MeshName,
             endpoint,
             17,
@@ -199,7 +201,7 @@ public sealed class MeshNodeHelloSubmissionTests
         );
         using (var hello = Message.From(helloBytes))
             await peer.Send(localRid).Message(hello).Async().EnsureAcceptedAsync();
-        Assert.Equal(ServiceWireConstants.Command.Admit, ReceiveAdmission(peer, poller).Command);
+        Assert.Equal(WireCommand.Admit, ReceiveAdmission(peer, poller).Command);
         await CompleteSubmissions(node);
         Assert.Equal(0U, node.Status().AdmittedPeerCount);
         Assert.Equal(0UL, monitor.Status().PeerAdmitted);
@@ -244,7 +246,7 @@ public sealed class MeshNodeHelloSubmissionTests
         if (listenOnly)
         {
             var firstHello = ReceiveAdmission(peer, poller);
-            Assert.Equal(ServiceWireConstants.Command.Hello, firstHello.Command);
+            Assert.Equal(WireCommand.Hello, firstHello.Command);
             firstHelloBytes = firstHello.Bytes;
             await CompleteSubmissions(node);
         }
@@ -276,7 +278,7 @@ public sealed class MeshNodeHelloSubmissionTests
             ManagementTurn(node);
             await CompleteSubmissions(node);
             var retry = ReceiveAdmission(peer, poller);
-            Assert.Equal(ServiceWireConstants.Command.Hello, retry.Command);
+            Assert.Equal(WireCommand.Hello, retry.Command);
             Assert.Equal(firstHelloBytes, retry.Bytes);
             await CompleteSubmissions(node);
             Assert.Equal(0U, node.Status().AdmittedPeerCount);
@@ -294,7 +296,7 @@ public sealed class MeshNodeHelloSubmissionTests
             node.ProcessAdmission(
                 peerRid,
                 generation,
-                ServiceWireConstants.Command.Admit,
+                WireCommand.Admit,
                 admission,
                 null
             );
@@ -364,7 +366,7 @@ public sealed class MeshNodeHelloSubmissionTests
         node.Start();
         node.ConnectPeer(endpoint, peerRid);
         var hello = ReceiveAdmission(peer, poller);
-        Assert.Equal(ServiceWireConstants.Command.Hello, hello.Command);
+        Assert.Equal(WireCommand.Hello, hello.Command);
         Assert.Equal(1UL, hello.Record.DescriptorRevision);
         await CompleteSubmissions(node);
         if (changeDescriptor)
@@ -373,7 +375,7 @@ public sealed class MeshNodeHelloSubmissionTests
         using (
             var message = Message.From(
                 ZLinkServiceWireCodec.EncodeRouteAdmission(
-                    ServiceWireConstants.Command.Hello,
+                    WireCommand.Hello,
                     MeshName,
                     endpoint,
                     17,
@@ -384,9 +386,9 @@ public sealed class MeshNodeHelloSubmissionTests
         )
             await peer.Send(localRid).Message(message).Async().EnsureAcceptedAsync();
         var response = ReceiveAdmission(peer, poller);
-        Assert.Equal(ServiceWireConstants.Command.Admit, response.Command);
+        Assert.Equal(WireCommand.Admit, response.Command);
         Assert.Equal(hello.Record.DescriptorRevision, response.Record.DescriptorRevision);
-        Assert.Equal(hello.Record.DescriptorBytes, response.Record.DescriptorBytes);
+        Assert.Equal(hello.Record.Descriptor!.ToByteArray(), response.Record.Descriptor!.ToByteArray());
         Assert.Equal(
             ZLinkServiceAdmissionDecision.Idempotent,
             ZLinkServiceAdmissionGuard.Evaluate(hello.Record, response.Command, response.Record)
@@ -395,7 +397,7 @@ public sealed class MeshNodeHelloSubmissionTests
         using (
             var message = Message.From(
                 ZLinkServiceWireCodec.EncodeRouteAdmission(
-                    ServiceWireConstants.Command.Admit,
+                    WireCommand.Admit,
                     MeshName,
                     endpoint,
                     17,
@@ -408,9 +410,9 @@ public sealed class MeshNodeHelloSubmissionTests
         if (changeDescriptor)
         {
             var update = ReceiveAdmission(peer, poller);
-            Assert.Equal(ServiceWireConstants.Command.Update, update.Command);
+            Assert.Equal(WireCommand.Update, update.Command);
             Assert.Equal(2UL, update.Record.DescriptorRevision);
-            Assert.Equal((byte)2, update.Record.RuntimeState);
+            Assert.Equal(ZLinkFrameworkRuntimeState.Draining, update.Record.RuntimeState);
         }
     }
 
@@ -450,9 +452,9 @@ public sealed class MeshNodeHelloSubmissionTests
         }
         await CompleteSubmissions(node);
         var first = ReceiveAdmission(peer, poller);
-        Assert.Equal(ServiceWireConstants.Command.Hello, first.Command);
+        Assert.Equal(WireCommand.Hello, first.Command);
         Assert.Equal(1UL, first.Record.DescriptorRevision);
-        Assert.Equal((byte)1, first.Record.RuntimeState);
+        Assert.Equal(ZLinkFrameworkRuntimeState.Serving, first.Record.RuntimeState);
 
         // A completed send remains owned until admission/route termination. A
         // management turn must not re-encode it with the newer descriptor.
@@ -467,7 +469,7 @@ public sealed class MeshNodeHelloSubmissionTests
         }
 
         var admitBytes = ZLinkServiceWireCodec.EncodeRouteAdmission(
-            ServiceWireConstants.Command.Admit,
+            WireCommand.Admit,
             MeshName,
             endpoint,
             17,
@@ -481,13 +483,13 @@ public sealed class MeshNodeHelloSubmissionTests
             node._selectedRoutes.GenerationOf(peerRid)
         );
         Assert.NotEqual(0UL, generation);
-        node.ProcessAdmission(peerRid, generation, ServiceWireConstants.Command.Admit, admit, null);
+        node.ProcessAdmission(peerRid, generation, WireCommand.Admit, admit, null);
         Assert.Equal(1U, node.Status().AdmittedPeerCount);
         await CompleteSubmissions(node);
         var update = ReceiveAdmission(peer, poller);
-        Assert.Equal(ServiceWireConstants.Command.Update, update.Command);
+        Assert.Equal(WireCommand.Update, update.Command);
         Assert.Equal(2UL, update.Record.DescriptorRevision);
-        Assert.Equal((byte)2, update.Record.RuntimeState);
+        Assert.Equal(ZLinkFrameworkRuntimeState.Draining, update.Record.RuntimeState);
     }
 
     [Theory]
@@ -517,7 +519,7 @@ public sealed class MeshNodeHelloSubmissionTests
             if (changeDescriptor)
                 node.PublishDraining();
             var bytes = ZLinkServiceWireCodec.EncodeRouteAdmission(
-                ServiceWireConstants.Command.Admit,
+                WireCommand.Admit,
                 MeshName,
                 endpoint,
                 17,
@@ -537,7 +539,7 @@ public sealed class MeshNodeHelloSubmissionTests
                 node.ProcessAdmissionCore(
                     peerRid,
                     generation,
-                    ServiceWireConstants.Command.Admit,
+                    WireCommand.Admit,
                     admit,
                     null
                 );
@@ -583,7 +585,7 @@ public sealed class MeshNodeHelloSubmissionTests
         node.Start();
         var intent = node.ConnectPeer(endpoint, peerRid);
         var first = ReceiveAdmission(peer, poller);
-        Assert.Equal(ServiceWireConstants.Command.Hello, first.Command);
+        Assert.Equal(WireCommand.Hello, first.Command);
         await CompleteSubmissions(node);
         node.PublishDraining();
 
@@ -600,7 +602,7 @@ public sealed class MeshNodeHelloSubmissionTests
             ManagementTurn(node);
             await CompleteSubmissions(node);
             var retry = ReceiveAdmission(peer, poller);
-            Assert.Equal(ServiceWireConstants.Command.Hello, retry.Command);
+            Assert.Equal(WireCommand.Hello, retry.Command);
             Assert.Equal(first.Bytes, retry.Bytes);
             submissions++;
             ManagementTurn(node);
@@ -613,7 +615,7 @@ public sealed class MeshNodeHelloSubmissionTests
         if (receiveAdmit)
         {
             var admitBytes = ZLinkServiceWireCodec.EncodeRouteAdmission(
-                ServiceWireConstants.Command.Admit,
+                WireCommand.Admit,
                 MeshName,
                 endpoint,
                 17,
@@ -635,7 +637,7 @@ public sealed class MeshNodeHelloSubmissionTests
                 node.ProcessAdmission(
                     peerRid,
                     generation,
-                    ServiceWireConstants.Command.Admit,
+                    WireCommand.Admit,
                     admit,
                     null
                 );
@@ -656,7 +658,7 @@ public sealed class MeshNodeHelloSubmissionTests
                 Admit();
             await CompleteSubmissions(node);
             Assert.Equal(
-                ServiceWireConstants.Command.Update,
+                WireCommand.Update,
                 ReceiveAdmission(peer, poller).Command
             );
         }
@@ -704,11 +706,11 @@ public sealed class MeshNodeHelloSubmissionTests
         node.Start();
         var intent = node.ConnectPeer(endpoint, knownRoutingId ? peerRid : null);
         var firstHello = ReceiveAdmission(peer, poller);
-        Assert.Equal(ServiceWireConstants.Command.Hello, firstHello.Command);
+        Assert.Equal(WireCommand.Hello, firstHello.Command);
         await CompleteSubmissions(node);
         var generation = node.ObservePeerRoute(peerRid).SelectedGeneration;
         var bytes = ZLinkServiceWireCodec.EncodeRouteAdmission(
-            ServiceWireConstants.Command.Hello,
+            WireCommand.Hello,
             MeshName,
             endpoint,
             17,
@@ -721,17 +723,17 @@ public sealed class MeshNodeHelloSubmissionTests
         node.ProcessAdmission(
             peerRid,
             generation,
-            ServiceWireConstants.Command.Hello,
+            WireCommand.Hello,
             descriptor,
             node._socket!.Send(peerRid)
         );
         await CompleteSubmissions(node);
-        Assert.Equal(ServiceWireConstants.Command.Admit, ReceiveAdmission(peer, poller).Command);
+        Assert.Equal(WireCommand.Admit, ReceiveAdmission(peer, poller).Command);
         if (admitted)
             node.ProcessAdmission(
                 peerRid,
                 generation,
-                ServiceWireConstants.Command.Admit,
+                WireCommand.Admit,
                 descriptor,
                 null
             );
@@ -741,10 +743,10 @@ public sealed class MeshNodeHelloSubmissionTests
             await node._lane.RunAsync(() => node._peersByRid[peerRid].Liveness is not null)
         );
 
-        var reject = ServiceWireCodec.EncodeReject3Header(
-            new ServiceWireCodec.Reject3(0, ServiceWireCodec.RejectReason.RuntimeNotServing),
-            ServiceWireCodec.DecodeContext.Empty
-        );
+        var reject = new Pb.ServiceRecord
+        {
+            Reject = new() { Reason = Pb.RejectReason.RuntimeNotServing },
+        }.ToByteArray();
         Assert.False(ProcessReject(node, peerRid, generation, reject[..^1]));
         Assert.False(ProcessReject(node, peerRid, generation, reject, extraPart: true));
         Assert.Equal(admitted, node.ObservePeerRoute(peerRid).ReadyGeneration != 0);
@@ -769,7 +771,7 @@ public sealed class MeshNodeHelloSubmissionTests
         await CompleteSubmissions(node);
         if (admitted)
             Assert.Equal(
-                ServiceWireConstants.Command.Hello,
+                WireCommand.Hello,
                 ReceiveAdmission(peer, poller).Command
             );
         else
@@ -782,7 +784,7 @@ public sealed class MeshNodeHelloSubmissionTests
         ManagementTurn(node);
         await CompleteSubmissions(node);
         var retry = ReceiveAdmission(peer, poller);
-        Assert.Equal(ServiceWireConstants.Command.Hello, retry.Command);
+        Assert.Equal(WireCommand.Hello, retry.Command);
         if (!admitted)
             Assert.Equal(firstHello.Bytes, retry.Bytes);
         // Repeated REJECT is idempotent and does not restart the existing cadence.
@@ -793,7 +795,7 @@ public sealed class MeshNodeHelloSubmissionTests
         node.ProcessAdmission(
             peerRid,
             generation,
-            ServiceWireConstants.Command.Admit,
+            WireCommand.Admit,
             descriptor,
             null
         );
@@ -827,10 +829,10 @@ public sealed class MeshNodeHelloSubmissionTests
         if (hasPeer)
             peers.Add(rid, current);
         await using var node = new ZLinkManagedMeshNode(context, MeshName, peersByRid: peers);
-        var reject = ServiceWireCodec.EncodeReject3Header(
-            new ServiceWireCodec.Reject3(0, ServiceWireCodec.RejectReason.RuntimeNotServing),
-            ServiceWireCodec.DecodeContext.Empty
-        );
+        var reject = new Pb.ServiceRecord
+        {
+            Reject = new() { Reason = Pb.RejectReason.RuntimeNotServing },
+        }.ToByteArray();
         Assert.True(ProcessReject(node, rid, 7, reject));
         await node._lane.RunAsync(() =>
         {
@@ -856,15 +858,16 @@ public sealed class MeshNodeHelloSubmissionTests
     )
     {
         using var message = Message.From(head);
+        if (!ZLinkServiceWireCodec.TryDecodeServiceRecord(head, extraPart ? 2 : 1, out var wire, out _))
+            return false;
         return node.ProcessInfrastructureControl(
             peerRid,
             generation,
             17,
-            null,
             extraPart ? [message, message] : [message],
-            head,
             () => throw new Xunit.Sdk.XunitException("REJECT must not capture a reply."),
-            () => throw new Xunit.Sdk.XunitException("REJECT must not capture a send.")
+            () => throw new Xunit.Sdk.XunitException("REJECT must not capture a send."),
+            wire
         );
     }
 
@@ -884,7 +887,7 @@ public sealed class MeshNodeHelloSubmissionTests
                     out _
                 )
             )
-                Assert.NotEqual(ServiceWireConstants.Command.Hello, command);
+                Assert.NotEqual(WireCommand.Hello, command);
         }
     }
 
@@ -900,7 +903,7 @@ public sealed class MeshNodeHelloSubmissionTests
     }
 
     private static (
-        ServiceWireConstants.Command Command,
+        WireCommand Command,
         ZLinkServiceWireCodec.AdmissionRecord Record,
         byte[] Bytes
     ) ReceiveAdmission(IRouterSocket peer, IPoller poller)
@@ -956,7 +959,7 @@ public sealed class MeshNodeHelloSubmissionTests
         node.Start();
         var intent = node.ConnectPeer(endpoint, knownRoutingId ? peerRid : null);
         var first = ReceiveAdmission(peer, poller);
-        Assert.Equal(ServiceWireConstants.Command.Hello, first.Command);
+        Assert.Equal(WireCommand.Hello, first.Command);
         await CompleteSubmissions(node);
         var route = Assert.Single(peer.RoutesSnapshot());
         var observed = node.ObservePeerRoute(peerRid).SelectedGeneration;
@@ -989,7 +992,7 @@ public sealed class MeshNodeHelloSubmissionTests
             ManagementTurn(node);
             await CompleteSubmissions(node);
             var beforeObservation = ReceiveAdmission(peer, poller);
-            Assert.Equal(ServiceWireConstants.Command.Hello, beforeObservation.Command);
+            Assert.Equal(WireCommand.Hello, beforeObservation.Command);
             Assert.Equal(first.Bytes, beforeObservation.Bytes);
             Assert.Equal(observed, node.ObservePeerRoute(peerRid).SelectedGeneration);
             Assert.NotEqual(
@@ -1003,7 +1006,7 @@ public sealed class MeshNodeHelloSubmissionTests
             releaseOwner.Set();
         }
         var replacement = ReceiveAdmission(peer, poller);
-        Assert.Equal(ServiceWireConstants.Command.Hello, replacement.Command);
+        Assert.Equal(WireCommand.Hello, replacement.Command);
         Assert.NotEqual(observed, node.ObservePeerRoute(peerRid).SelectedGeneration);
         Assert.Equal(first.Record.DescriptorRevision + 1, replacement.Record.DescriptorRevision);
         await CompleteSubmissions(node);

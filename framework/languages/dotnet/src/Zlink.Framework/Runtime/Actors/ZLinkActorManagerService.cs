@@ -1,8 +1,8 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Security.Cryptography;
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Backend.DotNet;
 using Zlink.Framework.Runtime.Backend.DotNet.Mappings;
 using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
@@ -65,19 +65,17 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                         )
                 )
                 : null;
+        var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
         var read = await store
-            .ReadAuthorityAsync(
-                ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId),
+            .ReadTypedAuthorityAsync(
+                key,
                 cancellationToken
             )
             .ConfigureAwait(false);
         if (
             read is not ZLinkAuthorityReadResult.Found found
             || found.Snapshot.Allocation.State != ZLinkPlacementAllocationState.Active
-            || !ZLinkActorAuthorityPayloadCodec.TryDecode(
-                found.Snapshot.Payload.Span,
-                out var authority
-            )
+            || !ZLinkActorAuthorityPayloadCodec.TryDecode(found.Snapshot.Payload.Span, out var authority)
             || authority.State != ZLinkActorAuthorityState.Ready
             || !await HasLiveOwnerAsync(found.Snapshot, cancellationToken).ConfigureAwait(false)
         )
@@ -112,19 +110,17 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                 return null;
             return await runtime.FindAsync(spotId, cancellationToken).ConfigureAwait(false);
         }
+        var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
         var read = await store
-            .ReadAuthorityAsync(
-                ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId),
+            .ReadTypedAuthorityAsync(
+                key,
                 cancellationToken
             )
             .ConfigureAwait(false);
         if (
             read is not ZLinkAuthorityReadResult.Found found
             || found.Snapshot.Allocation.State != ZLinkPlacementAllocationState.Active
-            || !ZLinkActorAuthorityPayloadCodec.TryDecode(
-                found.Snapshot.Payload.Span,
-                out var authority
-            )
+            || !ZLinkActorAuthorityPayloadCodec.TryDecode(found.Snapshot.Payload.Span, out var authority)
             || authority.State != ZLinkActorAuthorityState.Ready
             || !await HasLiveOwnerAsync(found.Snapshot, cancellationToken).ConfigureAwait(false)
         )
@@ -176,7 +172,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
 
         var authorityKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actor.ActorId);
         var read = await store
-            .ReadAuthorityAsync(authorityKey, cancellationToken)
+            .ReadTypedAuthorityAsync(authorityKey, cancellationToken)
             .ConfigureAwait(false);
         if (read is ZLinkAuthorityReadResult.Missing)
             return false;
@@ -189,7 +185,9 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         if (
             snapshot.Allocation.State != ZLinkPlacementAllocationState.Active
             || snapshot.Allocation.ObjectKind != ZLinkPlacementObjectKind.Actor
-            || !ZLinkActorAuthorityPayloadCodec.TryDecode(snapshot.Payload.Span, out var authority)
+            || !ZLinkActorAuthorityPayloadCodec.TryDecode(
+                snapshot.Payload.Span, out var authority
+            )
             || authority.State
                 is not (ZLinkActorAuthorityState.Ready or ZLinkActorAuthorityState.Closing)
         )
@@ -576,7 +574,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                             deadlineToken
                         )
                         .ConfigureAwait(false);
-                    return DecodeRemoteResult(local.Completion, local.Reply);
+                    return ProjectCreateResult(local.Completion, local.Reply);
                 }
 
                 var remaining = timeout - Stopwatch.GetElapsedTime(started);
@@ -615,6 +613,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                     var retained = await ReadCreationTerminalAsync(
                             store,
                             operationIdentity,
+                            actorId,
                             selectedMesh,
                             target.Rid
                         )
@@ -650,7 +649,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             is ZLinkFrameworkException
             {
                 FrameworkFailureCode: (int)
-                    ServiceWireConstants.FrameworkErrorCode.RouteNotConnected,
+                    Pb.FrameworkErrorCode.RouteNotConnected,
             };
 
     private static MeshOperationId CreateOperationId()
@@ -826,7 +825,11 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         {
             ZLinkMessageParts.DisposeAll(replyParts);
         }
-        return completion.Result switch
+        return ProjectCreateResult(completion, reply);
+    }
+
+    private static ZLinkActorCreateResult ProjectCreateResult(ActorCreateCompletion completion, ZLinkMessage? reply) =>
+        completion.Result switch
         {
             ActorCreateResult.Existing => new ZLinkActorCreateResult.Existing(completion.Actor),
             ActorCreateResult.Created => new ZLinkActorCreateResult.Created(
@@ -835,37 +838,24 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             ),
             _ => new ZLinkActorCreateResult.Rejected(reply),
         };
-    }
 
     private ZLinkActorCreateResult DecodeCreationTerminal(
         ZLinkCreationTerminalRecord record,
+        string actorId,
         string meshName,
         RoutingId targetNodeRid
     )
     {
-        if (
-            !ZLinkActorCreationTerminalCodec.TryDecode(
-                record.TerminalEnvelope,
-                runtime.Registration.Codecs,
-                out var terminal
-            )
-        )
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.ProtocolError,
-                "The retained Actor creation terminal is invalid.",
-                ZLinkRetryAdvice.DoNotRetry
-            );
-        if (terminal.Result != RequestResult.Ok || terminal.Completion is not { } retained)
+        var terminal = ZLinkActorCreationTerminalCodec.DecodeRetained(record, actorId);
+        var result = ZLinkActorCreationTerminalCodec.Result(terminal);
+        if (result != RequestResult.Ok
+            || ZLinkActorCreationTerminalCodec.ProjectCompletion(terminal.Creation) is not { } retained)
         {
-            var kind = ZLinkBackendSpotNodeWrapper.MapLifecycleFailure(
-                (int)terminal.Result,
-                (int)terminal.FailureCode
-            );
+            var failure = ZLinkActorCreationTerminalCodec.FailureCode(terminal);
+            var kind = ZLinkBackendSpotNodeWrapper.MapLifecycleFailure((int)result, (int)failure);
             throw new ZLinkFrameworkException(
                 kind,
-                $"Remote Actor create failed. result={(int)terminal.Result}; "
-                    + $"failure={terminal.FailureCode}.",
-                ZLinkBackendSpotNodeWrapper.RetryAdviceFor(kind)
+                $"Remote Actor create failed. result={(int)result}; failure={failure}."
             );
         }
         var completion = new ActorCreateCompletion(
@@ -874,15 +864,16 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                 ? default
                 : new ActorRef(retained.ActorId, retained.ObjectGeneration, meshName, targetNodeRid)
         );
-        var reply = terminal.ReplyParts is null
-            ? Array.Empty<Message>()
-            : ZLinkRawRouterServicePort.CreateMessages(terminal.ReplyParts);
-        return DecodeRemoteResult(completion, reply);
+        var reply = terminal.PayloadDescriptor is { } descriptor
+            ? ZLinkMessage.FromEncoded(descriptor.ContentType, terminal.Payload.Memory, runtime.Registration.Codecs)
+            : null;
+        return ProjectCreateResult(completion, reply);
     }
 
     private async ValueTask<ZLinkActorCreateResult?> ReadCreationTerminalAsync(
         IZLinkLocationRepository store,
         ZLinkCreationOperationId operation,
+        string actorId,
         string meshName,
         RoutingId targetNodeRid
     )
@@ -891,7 +882,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             .ReadCreationTerminalAsync(operation, CancellationToken.None)
             .ConfigureAwait(false);
         return replay is ZLinkCreationTerminalReadResult.Found found
-            ? DecodeCreationTerminal(found.Record, meshName, targetNodeRid)
+            ? DecodeCreationTerminal(found.Record, actorId, meshName, targetNodeRid)
             : null;
     }
 

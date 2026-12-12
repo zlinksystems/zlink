@@ -5,7 +5,6 @@ using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Streams;
-using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
 namespace Zlink.Framework.Runtime.Spots;
 
@@ -46,8 +45,6 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
     private readonly ZLinkDispatchErrorReporter _dispatchErrors;
     private readonly ZLinkFrameworkRuntime _runtime;
     private readonly ZLinkRuntimeTaskRunner _taskRunner;
-    private readonly ZLinkStateLane _orderedActorRelayLane = new();
-    private readonly Dictionary<ZLinkActorId, TaskCompletionSource> _orderedActorRelayTails = [];
 
     private ZLinkMeshNodeRouteDispatcher(
         ZLinkMeshName meshName,
@@ -85,16 +82,6 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
         var descriptors = BuildRouteDescriptors(spotNode);
         if (spotNode.Router is not null)
             descriptors = descriptors
-                .Append(
-                    ToRouteDescriptor(
-                        ZLinkHandlerScanner.CreateExplicitRouteInterfaceDescriptor(
-                            typeof(ZLinkRemoteActorFrameRelayHandler),
-                            typeof(IZLinkRouteSendHandler<ZLinkRemoteActorFrameRelay>),
-                            ZLinkMessageKind.Command,
-                            ZLinkRemoteActorFrameProtocol.PacketName
-                        )
-                    )
-                )
                 .Append(
                     ToRouteDescriptor(
                         ZLinkHandlerScanner.CreateExplicitRouteInterfaceDescriptor(
@@ -203,27 +190,7 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
         for (var index = 0; index < batch.Count; index++)
         {
             var received = batch[index];
-            ZLinkEnvelopeHeader? header = null;
-            if (received.PartCount > 0)
-            {
-                try
-                {
-                    header = received.ApplicationPayloadView is { } view
-                        ? ZLinkEnvelopeCodec.DecodeHeader(view, _dispatchErrors.Flow.CaptureEnabled)
-                        : ZLinkEnvelopeCodec.DecodeHeader(
-                            received.Parts,
-                            _dispatchErrors.Flow.CaptureEnabled
-                        );
-                }
-                catch
-                {
-                    // Normal dispatch owns malformed-frame reporting.
-                }
-            }
-
-            var invocation = header is not null
-                ? DispatchOrderedNodeRelayAsync(received, header, cancellationToken)
-                : DispatchAsync(received, null, cancellationToken);
+            var invocation = DispatchAsync(received, null, cancellationToken);
             if (invocation.IsCompletedSuccessfully)
                 invocation.GetAwaiter().GetResult();
             else
@@ -240,145 +207,10 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
             ct => DispatchBatchAsync([received], ct)
         );
 
-    internal ValueTask DispatchOrderedNodeRelayAsync(
-        ZLinkBackendRouteReceived received,
-        ZLinkEnvelopeHeader header,
-        CancellationToken cancellationToken
-    )
-    {
-        if (
-            received.ChannelName is null
-            && ZLinkRemoteActorFrameProtocol.IsFrameRelay(header)
-            && TryDecodeActorRelay(received, header, out var actorId, out var relay)
-        )
-            return DispatchOrderedActorRelayAsync(
-                actorId,
-                received,
-                header,
-                relay,
-                cancellationToken
-            );
-        return DispatchAsync(received, header, cancellationToken);
-    }
-
-    private bool TryDecodeActorRelay(
-        ZLinkBackendRouteReceived received,
-        ZLinkEnvelopeHeader header,
-        out ZLinkActorId actorId,
-        out ZLinkRemoteActorFrameRelay relay
-    )
-    {
-        actorId = default;
-        relay = null!;
-        if (received.PartCount < 2)
-            return false;
-
-        try
-        {
-            var decoded =
-                (
-                    received.ApplicationPayloadView is { } view
-                        ? ZLinkEnvelopeCodec.DecodeBody(
-                            view,
-                            typeof(ZLinkRemoteActorFrameRelay),
-                            header.ContentType,
-                            _codecs
-                        )
-                        : ZLinkEnvelopeCodec.DecodeBody(
-                            received.Parts,
-                            typeof(ZLinkRemoteActorFrameRelay),
-                            header.ContentType,
-                            _codecs
-                        )
-                ) as ZLinkRemoteActorFrameRelay;
-            if (string.IsNullOrWhiteSpace(decoded?.ActorId))
-                return false;
-
-            actorId = ZLinkActorId.FromBoundary(decoded.ActorId, nameof(decoded.ActorId));
-            relay = decoded;
-            return true;
-        }
-        catch
-        {
-            // Normal dispatch owns malformed-frame reporting.
-            return false;
-        }
-    }
-
-    private ValueTask DispatchOrderedActorRelayAsync(
-        ZLinkActorId actorId,
-        ZLinkBackendRouteReceived received,
-        ZLinkEnvelopeHeader header,
-        ZLinkRemoteActorFrameRelay relay,
-        CancellationToken cancellationToken
-    )
-    {
-        var completion = new TaskCompletionSource(
-            TaskCreationOptions.RunContinuationsAsynchronously
-        );
-        var prior = AwaitStateLane(
-            _orderedActorRelayLane.RunAsync(() =>
-            {
-                var prior = _orderedActorRelayTails.TryGetValue(actorId, out var tail)
-                    ? tail.Task
-                    : Task.CompletedTask;
-                _orderedActorRelayTails[actorId] = completion;
-                return prior;
-            })
-        );
-
-        return DispatchOrderedActorRelayAsync(
-            actorId,
-            received,
-            header,
-            relay,
-            prior,
-            completion,
-            cancellationToken
-        );
-    }
-
-    private async ValueTask DispatchOrderedActorRelayAsync(
-        ZLinkActorId actorId,
-        ZLinkBackendRouteReceived received,
-        ZLinkEnvelopeHeader header,
-        ZLinkRemoteActorFrameRelay relay,
-        Task prior,
-        TaskCompletionSource completion,
-        CancellationToken cancellationToken
-    )
-    {
-        try
-        {
-            await prior.ConfigureAwait(false);
-            await DispatchAsync(received, header, cancellationToken, relay).ConfigureAwait(false);
-        }
-        finally
-        {
-            CompleteOrderedActorRelay(actorId, completion);
-        }
-    }
-
-    private void CompleteOrderedActorRelay(ZLinkActorId actorId, TaskCompletionSource completion)
-    {
-        completion.TrySetResult();
-        AwaitStateLane(
-            _orderedActorRelayLane.RunAsync(() =>
-            {
-                if (
-                    _orderedActorRelayTails.TryGetValue(actorId, out var current)
-                    && ReferenceEquals(current, completion)
-                )
-                    _orderedActorRelayTails.Remove(actorId);
-            })
-        );
-    }
-
-    private async ValueTask DispatchAsync(
+    internal async ValueTask DispatchAsync(
         ZLinkBackendRouteReceived received,
         ZLinkEnvelopeHeader? decodedHeader,
-        CancellationToken cancellationToken,
-        ZLinkRemoteActorFrameRelay? actorRelay = null
+        CancellationToken cancellationToken
     )
     {
         using var applicationAdmission = received.ApplicationJobAdmission is { } queuedAdmission
@@ -422,13 +254,6 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
                 _dispatchErrors.Flow.CaptureEnabled,
                 ZLinkFlowOrigin.Inbound
             );
-
-            if (received.ChannelName is null && ZLinkRemoteSessionPushProtocol.IsPush(header))
-            {
-                await DispatchRemoteSessionPushAsync(received, header, cancellationToken)
-                    .ConfigureAwait(false);
-                return;
-            }
 
             if (
                 received.ChannelName is not null
@@ -509,8 +334,7 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
                             header,
                             received.Parts,
                             cancellationToken,
-                            payloadView,
-                            actorRelay
+                            payloadView
                         )
                         .ConfigureAwait(false);
                 else
@@ -518,8 +342,7 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
                             received,
                             header,
                             received.Parts,
-                            cancellationToken,
-                            actorRelay: actorRelay
+                            cancellationToken
                         )
                         .ConfigureAwait(false);
             }
@@ -532,58 +355,14 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
     ) =>
         received.ChannelName is null
         && header.Kind == ZLinkMessageKind.Command
-        && header.MessageName
-            is ZLinkRemoteActorFrameProtocol.PacketName
-                or ZLinkRemoteActorReplyProtocol.PacketName;
-
-    private async ValueTask DispatchRemoteSessionPushAsync(
-        ZLinkBackendRouteReceived received,
-        ZLinkEnvelopeHeader header,
-        CancellationToken cancellationToken
-    )
-    {
-        var scope = CreateScope(header, isRequest: false);
-        scope.Trace(_dispatchErrors, ZLinkMessageFlowOutcome.Received);
-        try
-        {
-            var relay = (ZLinkRemoteSessionPushRelay)
-                (
-                    received.ApplicationPayloadView is { } view
-                        ? ZLinkEnvelopeCodec.DecodeBody(
-                            view,
-                            typeof(ZLinkRemoteSessionPushRelay),
-                            header.ContentType,
-                            _codecs
-                        )
-                        : ZLinkEnvelopeCodec.DecodeBody(
-                            received.Parts,
-                            typeof(ZLinkRemoteSessionPushRelay),
-                            header.ContentType,
-                            _codecs
-                        )
-                )!;
-            await _runtime
-                .AdmitRemoteSessionPushOneWayAsync(
-                    relay,
-                    received.SourceNodeRid ?? default,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-            scope.Trace(_dispatchErrors, ZLinkMessageFlowOutcome.Dispatched);
-        }
-        catch (Exception error)
-        {
-            scope.DispatchFailure(_dispatchErrors, ZLinkDispatchErrorAction.Drop, error);
-        }
-    }
+        && header.MessageName == ZLinkRemoteActorReplyProtocol.PacketName;
 
     private async ValueTask DispatchNodeRouteAsync(
         ZLinkBackendRouteReceived received,
         ZLinkEnvelopeHeader header,
         IReadOnlyList<Message> parts,
         CancellationToken cancellationToken,
-        ZLinkMultipartPayloadView? payloadView = null,
-        ZLinkRemoteActorFrameRelay? actorRelay = null
+        ZLinkMultipartPayloadView? payloadView = null
     )
     {
         var isRequest = header.Kind == ZLinkMessageKind.Request;
@@ -635,7 +414,6 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
                         header,
                         parts,
                         payloadView,
-                        actorRelay,
                         cancellationToken,
                         received.Metadata,
                         received.ReceivedAt,
@@ -714,6 +492,9 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
         CancellationToken cancellationToken
     )
     {
+        var metadata = header.Metadata is { Count: > 0 } values
+            ? new ZLinkMessageMetadata(values)
+            : ZLinkMessageMetadata.Empty;
         switch (header.Kind)
         {
             case ZLinkMessageKind.Request:
@@ -741,7 +522,7 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
                                     s.cancellationToken
                                 ),
                             cancellationToken,
-                            received.Metadata,
+                            metadata,
                             received.SourceNodeRid,
                             received.ReceivedAt
                         )
@@ -770,7 +551,7 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
                                     s.cancellationToken
                                 ),
                             cancellationToken,
-                            received.Metadata,
+                            metadata,
                             received.SourceNodeRid,
                             received.ReceivedAt
                         )
@@ -784,7 +565,7 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
                             commandView,
                             header,
                             cancellationToken,
-                            received.Metadata,
+                            metadata,
                             received.SourceNodeRid,
                             received.ReceivedAt
                         )
@@ -796,7 +577,7 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
                             received.Parts,
                             header,
                             cancellationToken,
-                            received.Metadata,
+                            metadata,
                             received.SourceNodeRid,
                             received.ReceivedAt
                         )

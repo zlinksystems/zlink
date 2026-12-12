@@ -1,9 +1,9 @@
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Spots;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -80,7 +80,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         );
         var prepared = new ZLinkAuthorityRelocation(
             fence.AggregateId,
-            ServiceWireCodec.RelocationPhase.Prepared,
+            Pb.RelocationPhase.Prepared,
             sourceFence.Identity,
             new(
                 target.LocalNodeRid.ToHex(),
