@@ -4,6 +4,7 @@
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "runtime/diagnostics/listener_status_registry.hpp"
 #include "runtime/locations/location_repository.hpp"
+#include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include <zlink/framework.hpp>
 
@@ -40,7 +41,13 @@ class running_manual_client_server_app_t
     ~running_manual_client_server_app_t ()
     {
         _app.request_stop ();
-        _thread.join ();
+        join ();
+    }
+
+    void join ()
+    {
+        if (_thread.joinable ())
+            _thread.join ();
         assert (_exit_code == 0);
     }
 
@@ -163,6 +170,94 @@ bool verify_manual_client_server_listener_with_client (const char *client_channe
                            [&] (const auto &target) { return target.node_rid == external_rid; })
             == 1);
     return true;
+}
+
+struct drain_request_handler_t
+{
+    using request_type = request_t;
+    using reply_type = reply_t;
+
+    inline static std::promise<void> entered;
+    inline static zlink::framework::task_completion_source_t<reply_t> release;
+
+    zlink::framework::task_t<reply_t> handle (const request_t &)
+    {
+        entered.set_value ();
+        co_return co_await release.task ();
+    }
+};
+
+void verify_manual_client_server_drain (bool server_has_store)
+{
+    using namespace zlink::framework;
+
+    auto server = app_t::create ();
+    server.add_zlink_framework ([server_has_store] (zlink_framework_options_t &options) {
+        if (server_has_store)
+            options.add_location_store (std::make_shared<runtime::in_memory_location_store_t> ());
+        options.handlers ().group ("drain").add<drain_request_handler_t> ();
+        options.add_client_server_channel (server_channel)
+          .server ()
+          .listen ()
+          .add_handler_group ("drain");
+    });
+    auto server_services = server.advanced ().services ().build_provider ();
+    running_manual_client_server_app_t running_server (server);
+    const auto &framework = server_services.get_required<framework_runtime_t> ();
+    const auto endpoint =
+      framework.listener_status (listener_kind_t::client_server, server_channel).endpoint;
+    auto client = app_t::create ();
+    client.add_zlink_framework ([endpoint] (zlink_framework_options_t &options) {
+        options.add_client_server_channel (server_channel).client ().connect (endpoint);
+    });
+    auto client_services = client.advanced ().services ().build_provider ();
+    running_manual_client_server_app_t running_client (client);
+    const auto &client_runtime = client_services.get_required<client_server_runtime_t> ();
+    const auto ready_deadline = std::chrono::steady_clock::now () + 5s;
+    while (!client_runtime.is_ready (server_channel)
+           && std::chrono::steady_clock::now () < ready_deadline)
+        std::this_thread::sleep_for (1ms);
+    const auto ready = client_runtime.snapshot (server_channel);
+    assert (ready.is_ready && ready.targets.size () == 1);
+    const auto server_rid = ready.targets.front ().node_rid;
+    auto &channels = client_services.get_required<channel_client_t> ();
+    auto entered = drain_request_handler_t::entered.get_future ();
+    auto reply = channels.request_to_channel (server_channel, request_t{41}).async<reply_t> ();
+    assert (entered.wait_for (5s) == std::future_status::ready);
+
+    auto shutdown = server.shutdown ();
+    const auto drain_deadline = std::chrono::steady_clock::now () + 5s;
+    bool observed_draining = false;
+    do {
+        const auto snapshot = client_runtime.snapshot (server_channel);
+        observed_draining = snapshot.targets.size () == 1
+                            && snapshot.targets.front ().node_rid == server_rid
+                            && snapshot.targets.front ().state == peer_state_t::draining
+                            && snapshot.ready_target_count == 0 && !snapshot.is_ready;
+        if (!observed_draining)
+            std::this_thread::sleep_for (1ms);
+    } while (!observed_draining && std::chrono::steady_clock::now () < drain_deadline);
+    assert (observed_draining);
+    auto late_send = channels.send (server_channel, request_t{99}).async ();
+    const auto late_result = late_send.result_for (5s);
+    assert (late_result && !*late_result
+            && late_result->error_kind () == framework_error_kind_t::unavailable);
+    assert (!shutdown.await_ready ());
+
+    drain_request_handler_t::release.complete (result_t<reply_t>::success (reply_t{42}));
+    const auto result = reply.result_for (5s);
+    assert (result && result->value ().value == 42);
+    const auto stopped = shutdown.result_for (5s);
+    assert (stopped && stopped->value ().outcome == termination_outcome_t::stopped);
+    running_server.join ();
+    bool listener_removed = false;
+    try {
+        (void) framework.listener_status (listener_kind_t::client_server, server_channel);
+    }
+    catch (const framework_exception_t &error) {
+        listener_removed = error.kind () == framework_error_kind_t::not_configured;
+    }
+    assert (listener_removed);
 }
 
 void verify_manual_client_server_listener_snapshot ()
@@ -298,7 +393,7 @@ void verify_manual_client_server_concurrent_snapshots ()
 void verify_manual_snapshot_registry_raw_wait_cycle ()
 {
     using namespace zlink::framework::runtime;
-    auto executor = infrastructure_executor ();
+    offload_executor_t executor (1, "manual-snapshot-wait-cycle");
     protocol::client_server_server_admission_t descriptor{"manual-wait-cycle",
                                                           bytes ("manual-wait-cycle-server"),
                                                           1,
@@ -308,7 +403,7 @@ void verify_manual_snapshot_registry_raw_wait_cycle ()
                                                           "default",
                                                           16 * 1024 * 1024,
                                                           "tcp://127.0.0.1:12345"};
-    state_lane_t raw_lane (*executor);
+    state_lane_t raw_lane (executor);
     listener_status_registry_t registry;
     registry.update (
       zlink::framework::listener_kind_t::client_server, descriptor.channel_name,
@@ -319,7 +414,7 @@ void verify_manual_snapshot_registry_raw_wait_cycle ()
     std::atomic_bool release{false};
     std::promise<void> done;
     auto completed = done.get_future ();
-    executor->submit ([&] {
+    executor.submit ([&] {
         entered.store (true, std::memory_order_release);
         while (!release.load (std::memory_order_acquire))
             std::this_thread::yield ();
@@ -382,6 +477,14 @@ int main (int argc, char **argv)
     }
     if (argc == 2 && std::string (argv[1]) == "--manual-server-snapshot-wait-cycle") {
         verify_manual_snapshot_registry_raw_wait_cycle ();
+        return 0;
+    }
+    if (argc == 2 && std::string_view (argv[1]) == "--manual-server-drain") {
+        verify_manual_client_server_drain (false);
+        return 0;
+    }
+    if (argc == 2 && std::string_view (argv[1]) == "--store-server-manual-client-drain") {
+        verify_manual_client_server_drain (true);
         return 0;
     }
     return 2;

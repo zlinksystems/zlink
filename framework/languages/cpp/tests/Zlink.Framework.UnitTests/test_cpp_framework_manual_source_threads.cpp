@@ -91,13 +91,13 @@ try {
         std::cerr << "empty owner reported a next liveness activity\n";
         return 2;
     }
-    auto changed = owner->descriptor_task ().result ().value ();
-    ++changed.descriptor_revision;
-    changed.weight = 37;
-    owner->update_descriptor_task (changed).result ().value ();
-    const auto weight = owner->descriptor_task ().result ().value ().weight;
-    if (weight != 37) {
-        std::cerr << "descriptor update lost weight: expected=37 actual=" << weight << '\n';
+    const auto before_revision = owner->descriptor ();
+    const auto revised =
+      owner->revise_descriptor_task (before_revision.state, 37).result ().value ();
+    const auto stored = owner->descriptor ();
+    if (revised.weight != 37 || stored.weight != 37
+        || stored.descriptor_revision != before_revision.descriptor_revision + 1) {
+        std::cerr << "descriptor revision did not commit the new weight and revision\n";
         return 3;
     }
     (void) owner->tick_liveness (fw::runtime::mesh::service_liveness_registry_t::clock_t::now ())

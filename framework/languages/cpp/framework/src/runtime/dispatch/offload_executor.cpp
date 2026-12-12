@@ -245,8 +245,7 @@ bool offload_executor_t::drain_until (std::chrono::steady_clock::time_point dead
     wake_workers ();
     {
         std::unique_lock lock (_mutex);
-        if (!_empty.wait_until (lock, deadline,
-                                [this] { return _queue.empty () && _active == 0; })) {
+        if (!wait_for_idle_locked_until (lock, deadline)) {
             if (trace_enabled) {
                 std::cerr << "zlink-cpp-host-stop stage=offload-drain-timeout name=" << _thread_name
                           << std::endl;
@@ -262,6 +261,18 @@ bool offload_executor_t::drain_until (std::chrono::steady_clock::time_point dead
                   << std::endl;
     }
     return true;
+}
+
+bool offload_executor_t::wait_for_idle_until (std::chrono::steady_clock::time_point deadline)
+{
+    std::unique_lock lock (_mutex);
+    return wait_for_idle_locked_until (lock, deadline);
+}
+
+bool offload_executor_t::wait_for_idle_locked_until (std::unique_lock<std::mutex> &lock,
+                                                     std::chrono::steady_clock::time_point deadline)
+{
+    return _empty.wait_until (lock, deadline, [this] { return _queue.empty () && _active == 0; });
 }
 
 bool offload_executor_t::drained () const

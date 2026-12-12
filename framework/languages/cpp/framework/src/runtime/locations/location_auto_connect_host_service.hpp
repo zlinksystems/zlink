@@ -73,7 +73,8 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
       std::shared_ptr<client_server::client_server_location_runtime_t> client_server_runtime =
         nullptr,
       std::shared_ptr<fanout::fanout_location_runtime_t> fanout_runtime = nullptr,
-      std::shared_ptr<listener_status_registry_t> listener_statuses = nullptr) :
+      std::shared_ptr<listener_status_registry_t> listener_statuses = nullptr,
+      std::shared_ptr<client_server::server_owner_registry_t> server_owners = {}) :
         hosted_service_lifecycle_t (std::move (failures)),
         _bus (std::move (bus)),
         _channels (std::move (channels)),
@@ -87,6 +88,7 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
         _client_server (std::move (client_server_runtime)),
         _fanout (std::move (fanout_runtime)),
         _listener_statuses (std::move (listener_statuses)),
+        _server_owners (std::move (server_owners)),
         _republish_after_store_recovery (std::move (republish_after_store_recovery))
     {
     }
@@ -116,11 +118,6 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
 
     // Teardown completes this with false if initial publication has not finished.
     task_t<bool> descriptors_published () const { return _startup_publication.task (); }
-
-    bool serves_client_server (const channel_snapshot_t &channel) const noexcept
-    {
-        return _client_server && _client_server->serves (channel);
-    }
 
     bool participates_in_drain_propagation () const noexcept override { return true; }
 
@@ -176,7 +173,8 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
         if (!_client_server)
             _client_server = std::make_shared<client_server::client_server_location_runtime_t> (
               _bus, _channels, _runtime, _store, _store, services, *_serializers, *_handlers,
-              _framework_state, _client_server_advertise_hosts, _listener_statuses);
+              _framework_state, _client_server_advertise_hosts, _listener_statuses,
+              std::shared_ptr<application_job_queue_t>{}, _server_owners);
         _client_server->start ();
         _client_server_started = !_client_server->empty ();
 
@@ -905,6 +903,7 @@ class location_auto_connect_host_service_t final : public hosted_service_t,
     bool _client_server_started = false;
     std::shared_ptr<fanout::fanout_location_runtime_t> _fanout;
     std::shared_ptr<listener_status_registry_t> _listener_statuses;
+    std::shared_ptr<client_server::server_owner_registry_t> _server_owners;
     std::function<task_t<bool> (
       location_write_intent_t, std::stop_token, std::chrono::steady_clock::time_point)>
       _republish_after_store_recovery;

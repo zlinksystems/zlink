@@ -24,7 +24,7 @@ namespace zlink::framework::runtime::client_server
 struct client_server_location_runtime_t::server_entry_t
 {
     channel_capability_snapshot_t capability;
-    std::shared_ptr<raw_client_server_server_t> owner;
+    std::weak_ptr<raw_client_server_server_t> owner;
     std::optional<client_server_server_descriptor_t> published_descriptor;
     std::shared_ptr<pump_task_state_t> pump_task;
 };
@@ -33,7 +33,7 @@ struct client_server_location_runtime_t::client_connection_t
 {
     client_server_server_descriptor_t descriptor;
     std::shared_ptr<raw_client_server_client_t> owner;
-    bool selector_ready = false;
+    std::optional<mesh::service_node_state_t> admitted_state;
     std::shared_ptr<pump_task_state_t> pump_task;
 };
 
@@ -41,6 +41,7 @@ struct client_server_location_runtime_t::snapshot_connection_t
 {
     client_server_server_descriptor_t descriptor;
     std::shared_ptr<raw_client_server_client_t> owner;
+    bool manual;
     raw_client_server_client_t::snapshot_status_t transport{};
 };
 
@@ -50,8 +51,7 @@ struct client_server_location_runtime_t::snapshot_source_t
     client_server_role_t role = client_server_role_t::client;
     framework_runtime_state_t host_state = framework_runtime_state_t::preparing;
     std::vector<snapshot_connection_t> connections;
-    std::shared_ptr<raw_client_server_server_t> local_server;
-    std::optional<protocol::client_server_server_admission_t> local_admission;
+    listener_status_registry_t::client_server_descriptor_ptr_t local_admission;
     std::uint64_t sequence = 0;
 };
 
