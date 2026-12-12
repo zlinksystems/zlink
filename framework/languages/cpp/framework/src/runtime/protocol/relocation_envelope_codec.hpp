@@ -96,7 +96,6 @@ struct relocation_envelope_t
 // The source supplies records in stream order. A manifest checksum is accumulated as bytes are written.
 std::vector<std::uint8_t> encode_relocation_envelope (const relocation_envelope_t &envelope,
                                                       std::uint32_t *checksum = nullptr);
-std::string frozen_service_record_checksum_bytes (const frozen_record_t &record);
 
 // Records become visible to the relocation owner only after manifest validation.
 class relocation_stream_reader_t
