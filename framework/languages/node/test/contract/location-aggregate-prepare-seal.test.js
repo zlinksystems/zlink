@@ -3,6 +3,8 @@ const test = require('node:test');
 const {
   ZLinkFrameworkErrorKind,
   ZLinkInMemoryProviderLocationStore,
+  ZLinkAggregateInventoryStore,
+  ZLinkAggregateInventoryConflictError,
   ZLinkLocationStoreRepository,
   ZLinkLocationWriteIntent,
   ZLinkLocationWriteStatus
@@ -18,6 +20,79 @@ const fence = { aggregateId, aggregateGeneration: 1n };
 const inventoryPrefix = `zlink:v11:aggregate-inventory:${aggregateId.value}:1:`;
 const aggregateKey = { value: `zlink:v11:aggregate:${aggregateId.value}:1` };
 const inventoryRootKey = { value: `${inventoryPrefix}root` };
+
+function inventoryRequest(count, payloadBytes = 8) {
+  return {
+    aggregateId,
+    aggregateGeneration: 1n,
+    participants: Array.from({ length: count }, (_, index) => ({
+      authorityKey: { value: `zla1:a:4:${String(index).padStart(4, '0')}` },
+      expectedStoreVersion: { value: '1' },
+      ownerTransition: 'preserve',
+      authorityPayload: Buffer.alloc(payloadBytes, index % 251),
+      membershipMutation: Buffer.alloc(payloadBytes, 1)
+    }))
+  };
+}
+
+test('aggregate inventory participant writes split at 2,048 keys', async () => {
+  const store = new ZLinkInMemoryProviderLocationStore();
+  const writes = [];
+  const write = store.write.bind(store);
+  store.write = async (request, signal) => {
+    const participantMutations = request.mutations.filter((item) =>
+      item.key.value.includes(':participant:')
+    );
+    if (participantMutations.length) writes.push(participantMutations.length);
+    return write(request, signal);
+  };
+  await new ZLinkAggregateInventoryStore(store).plan(inventoryRequest(1025)).write();
+  assert.deepEqual(writes, [2048, 2]);
+});
+
+test('aggregate inventory participant writes split at the 4 MiB encoded request bound', async () => {
+  const store = new ZLinkInMemoryProviderLocationStore();
+  const writes = [];
+  const write = store.write.bind(store);
+  store.write = async (request, signal) => {
+    const participantMutations = request.mutations.filter((item) =>
+      item.key.value.includes(':participant:')
+    );
+    if (participantMutations.length) writes.push(participantMutations.length);
+    return write(request, signal);
+  };
+  await new ZLinkAggregateInventoryStore(store).plan(inventoryRequest(3, 1024 * 1024 - 50)).write();
+  assert.deepEqual(writes, [2, 2, 2]);
+});
+
+test('aggregate inventory retry preserves immutable conflict after a partial batch write', async () => {
+  const store = new ZLinkInMemoryProviderLocationStore();
+  const write = store.write.bind(store);
+  let interrupted = false;
+  store.write = async (request, signal) => {
+    const result = await write(request, signal);
+    if (
+      !interrupted &&
+      result.kind === 'applied' &&
+      request.mutations.some((item) => item.key.value.includes(':participant:'))
+    ) {
+      interrupted = true;
+      throw new Error('simulated interruption after first participant batch');
+    }
+    return result;
+  };
+  const plan = new ZLinkAggregateInventoryStore(store).plan(inventoryRequest(1025));
+  await assert.rejects(plan.write(), /simulated interruption/);
+  const conflictingKey = { value: `${inventoryPrefix}participant:1024:authorityPayload` };
+  await write({
+    conditions: [{ kind: 'missing', key: conflictingKey }],
+    mutations: [{ kind: 'put', key: conflictingKey, bytes: Buffer.from('different') }]
+  });
+  await assert.rejects(
+    plan.write(),
+    (error) => error instanceof ZLinkAggregateInventoryConflictError
+  );
+});
 
 for (const boundary of ['first page', 'inventory root', 'preparing claim']) {
   test(`aggregate prepare seals inventory before interruption after ${boundary}`, async (t) => {

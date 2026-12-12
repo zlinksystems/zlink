@@ -94,24 +94,19 @@ export function validateStoreWriteRequest(
 ): Set<string> {
   const conditionKeys = new Set<string>();
   const mutationKeys = new Set<string>();
-  let size = 0;
   function addKey(keys: Set<string>, value: string) {
     if (keys.has(value)) throw new RangeError('Duplicate Store write key.');
     keys.add(value);
-    size += textSize(value, ZLINK_PROVIDER_MAX_KEY_BYTES);
   }
   for (const condition of request.conditions) {
     switch (condition.kind) {
       case 'sumAtMost':
         for (const key of condition.keys) addKey(conditionKeys, key.value);
-        size += operandSize(condition.delta) + operandSize(condition.limit);
         break;
       case 'value':
-        size += valueSize(condition.expected);
         addKey(conditionKeys, condition.key.value);
         break;
       case 'version':
-        size += textSize(condition.expected.value, ZLINK_PROVIDER_MAX_VERSION_BYTES);
         addKey(conditionKeys, condition.key.value);
         break;
       case 'missing':
@@ -125,7 +120,7 @@ export function validateStoreWriteRequest(
     addKey(mutationKeys, mutation.key.value);
     switch (mutation.kind) {
       case 'put': {
-        size += valueSize(mutation.bytes);
+        valueSize(mutation.bytes);
         const retention = mutation.retentionMs;
         if (
           retention !== undefined &&
@@ -136,7 +131,7 @@ export function validateStoreWriteRequest(
         break;
       }
       case 'add':
-        size += operandSize(mutation.delta);
+        operandSize(mutation.delta);
         break;
       case 'delete':
         break;
@@ -145,6 +140,7 @@ export function validateStoreWriteRequest(
     }
   }
   const keys = new Set([...conditionKeys, ...mutationKeys]);
+  const size = storeWriteRequestSize(request);
   if (keys.size > ZLINK_PROVIDER_MAX_WRITE_KEYS) {
     throw new StoreBatchBoundError(
       `Store batch has ${keys.size.toLocaleString('en-US')} keys; maximum is ${ZLINK_PROVIDER_MAX_WRITE_KEYS.toLocaleString('en-US')}.`
@@ -156,4 +152,37 @@ export function validateStoreWriteRequest(
     );
   }
   return keys;
+}
+
+/** Encoded request size used by both providers and aggregate batch planning. */
+export function storeWriteRequestSize(request: ZLinkStoreWriteRequest): number {
+  let size = 0;
+  const addKey = (value: string) => {
+    size += textSize(value, ZLINK_PROVIDER_MAX_KEY_BYTES);
+  };
+  for (const condition of request.conditions) {
+    switch (condition.kind) {
+      case 'sumAtMost':
+        for (const key of condition.keys) addKey(key.value);
+        size += operandSize(condition.delta) + operandSize(condition.limit);
+        break;
+      case 'value':
+        size += valueSize(condition.expected);
+        addKey(condition.key.value);
+        break;
+      case 'version':
+        size += textSize(condition.expected.value, ZLINK_PROVIDER_MAX_VERSION_BYTES);
+        addKey(condition.key.value);
+        break;
+      case 'missing':
+        addKey(condition.key.value);
+        break;
+    }
+  }
+  for (const mutation of request.mutations) {
+    addKey(mutation.key.value);
+    if (mutation.kind === 'put') size += valueSize(mutation.bytes);
+    else if (mutation.kind === 'add') size += operandSize(mutation.delta);
+  }
+  return size;
 }

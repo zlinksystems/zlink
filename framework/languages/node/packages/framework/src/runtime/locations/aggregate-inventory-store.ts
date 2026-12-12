@@ -8,7 +8,11 @@ import {
 import { decodeAuthorityKey } from './authority-key-codec';
 import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
 import { aggregateKey } from './legacy-aggregate-record';
-import { deleteVersionedStoreItems, type VersionedStoreItem } from './provider-write-request';
+import {
+  deleteVersionedStoreItems,
+  storeWriteRequestSize,
+  type VersionedStoreItem
+} from './provider-write-request';
 import type {
   ZLinkAggregateFence,
   ZLinkAggregateParticipant,
@@ -233,6 +237,7 @@ export class ZLinkAggregateInventoryStore {
       digest: tree.root.digestSha256,
       entries,
       write: async (writeSignal?: AbortSignal) => {
+        let scannedParticipants: Map<string, Uint8Array> | undefined;
         const recordsPerParticipant = 2;
         const maxParticipantsPerWrite = Math.floor(
           ZLINK_PROVIDER_MAX_WRITE_KEYS / recordsPerParticipant
@@ -253,12 +258,15 @@ export class ZLinkAggregateInventoryStore {
                 bytes: participant.membershipMutation
               }
             ];
-            const participantBytes = participantRecords.reduce(
-              (total, record) =>
-                // The write bound counts one key for Missing and one for put.
-                total + Buffer.byteLength(record.key.value) * 2 + record.bytes.byteLength,
-              0
-            );
+            const participantRequest = {
+              conditions: participantRecords.map(({ key }) => ({ kind: 'missing' as const, key })),
+              mutations: participantRecords.map(({ key, bytes }) => ({
+                kind: 'put' as const,
+                key,
+                bytes
+              }))
+            };
+            const participantBytes = storeWriteRequestSize(participantRequest);
             if (
               batch.length > 0 &&
               batchBytes + participantBytes > ZLINK_PROVIDER_MAX_WRITE_BYTES
@@ -271,28 +279,54 @@ export class ZLinkAggregateInventoryStore {
             offset += 1;
           }
 
-          const result = await this.provider.write(
-            {
-              conditions: records.map(({ key }) => ({ kind: 'missing' as const, key })),
-              mutations: records.map(({ key, bytes }) => ({ kind: 'put' as const, key, bytes }))
-            },
-            writeSignal
-          );
+          const writeBatch = async (items: readonly { key: ZLinkStoreKey; bytes: Uint8Array }[]) =>
+            this.provider.write(
+              {
+                conditions: items.map(({ key }) => ({ kind: 'missing' as const, key })),
+                mutations: items.map(({ key, bytes }) => ({ kind: 'put' as const, key, bytes }))
+              },
+              writeSignal
+            );
+          const result = await writeBatch(records);
           if (result.kind !== 'applied') {
-            await parallelForEach(batch, async ({ entry, authorityPayload, membershipMutation }) => {
-              await this.putImmutable(
-                request,
-                participantKey(request, entry.index, 'authorityPayload'),
-                authorityPayload,
-                writeSignal
-              );
-              await this.putImmutable(
-                request,
-                participantKey(request, entry.index, 'membershipMutation'),
-                membershipMutation,
-                writeSignal
-              );
-            });
+            if (scannedParticipants === undefined) {
+              scannedParticipants = new Map();
+              let cursor: ZLinkStoreScanCursor | undefined;
+              for (;;) {
+                const page = await this.provider.scan(
+                  {
+                    prefix: `${aggregatePrefix(request)}participant:`,
+                    cursor,
+                    limit: 256
+                  },
+                  writeSignal
+                );
+                if (page.kind === 'expired') {
+                  scannedParticipants.clear();
+                  cursor = undefined;
+                  continue;
+                }
+                for (const item of page.value.items)
+                  scannedParticipants.set(item.key.value, Buffer.from(item.value.bytes));
+                cursor = page.value.nextCursor;
+                if (cursor === undefined) break;
+              }
+            }
+            const missing: { key: ZLinkStoreKey; bytes: Uint8Array }[] = [];
+            for (const record of records) {
+              const current = scannedParticipants.get(record.key.value);
+              if (current === undefined) missing.push(record);
+              else if (!Buffer.from(current).equals(record.bytes)) {
+                throw new ZLinkAggregateInventoryConflictError(
+                  `Aggregate '${request.aggregateId.value}:${request.aggregateGeneration}' inventory immutable value changed at '${record.key.value}'.`
+                );
+              }
+            }
+            if (missing.length > 0 && (await writeBatch(missing)).kind !== 'applied') {
+              for (const record of missing) {
+                await this.putImmutable(request, record.key, record.bytes, writeSignal);
+              }
+            }
           }
         }
         await parallelForEach(tree.pages, async ({ position, bytes }) => {
