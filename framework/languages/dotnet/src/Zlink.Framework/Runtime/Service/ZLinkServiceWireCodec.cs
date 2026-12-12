@@ -33,8 +33,7 @@ internal static partial class ZLinkServiceWireCodec
     internal readonly record struct ReplyRecord(
         ulong Correlation,
         int TerminalResult,
-        uint FailureCode,
-        byte[] Tail
+        uint FailureCode
     );
 
     internal readonly record struct StatefulRecord(
@@ -214,8 +213,7 @@ internal static partial class ZLinkServiceWireCodec
         reply = new(
             body.Correlation,
             (int)body.TerminalResult - 1,
-            body.HasFailureCode ? (uint)body.FailureCode - 1 : 0,
-            []
+            body.HasFailureCode ? (uint)body.FailureCode - 1 : 0
         );
         return true;
     }
@@ -741,8 +739,7 @@ internal static partial class ZLinkServiceWireCodec
         reply = new ReplyRecord(
             body.Correlation,
             (int)body.TerminalResult - 1,
-            body.HasFailureCode ? (uint)body.FailureCode - 1 : 0,
-            []
+            body.HasFailureCode ? (uint)body.FailureCode - 1 : 0
         );
         return true;
     }
