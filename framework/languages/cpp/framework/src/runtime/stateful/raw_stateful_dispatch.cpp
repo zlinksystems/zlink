@@ -1365,11 +1365,13 @@ task_t<stateful_error_t> raw_stateful_dispatch_t::stage_relocated (
               : protocol::decode_saved_record (turn.payload);
         turn.application_record.reset ();
         turn.payload.clear ();
-        if (!turn.application_payload_bytes)
-            turn.application_payload_bytes = protocol::saved_application_payload_bytes (*turn.frozen_record);
-        if (!turn.application_payload_bytes)
-            co_return stateful_error_t::invalid;
         frozen = protocol::project_saved_record_header (turn.frozen_record->record);
+        if (!frozen.application)
+            co_return stateful_error_t::invalid;
+        if (!turn.application_payload_bytes)
+            turn.application_payload_bytes = protocol::application_payload_hwm_bytes (
+              frozen.application->packet_name (), frozen.application->content_type (),
+              protocol::message_bytes (turn.frozen_record->payload));
         frozen.application.reset ();
     }
     catch (...) {
