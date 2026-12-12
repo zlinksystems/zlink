@@ -5,7 +5,6 @@
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include <zlink/framework/contracts/configuration/framework_options.hpp>
 #include <google/protobuf/wrappers.pb.h>
-#include <zlink/codecs/protobuf.hpp>
 #include <zlink/framework/contracts/dispatch/task.hpp>
 #include <zlink/framework/contracts/streams/stream.hpp>
 #include <atomic>
@@ -24,8 +23,6 @@ int generated_protobuf_bound_session_uses_typed_serializer_codec ()
 
     auto state = std::make_shared<actor_gateway_state_t> ();
     serializer_registry_t serializers;
-    codec_registration_context_t registration (serializers);
-    zlink::framework_codecs::protobuf ().register_framework_codecs (registration);
     state->serializers = &serializers;
     actor_gateway_runtime_t gateway (state);
     const auto actor = test_actor_ref ("actor-node", "player", "protobuf-bound-session", 7);

@@ -5,7 +5,6 @@
 #include "../common/binding_wire.hpp"
 #include "../common/game_message.hpp"
 #include "../common/bench_stats_server.hpp"
-#include <zlink/codecs/protobuf.hpp>
 #include <zlink/framework.hpp>
 #include <nlohmann/json.hpp>
 #include <filesystem>
@@ -740,8 +739,6 @@ class framework_driver_t final : public driver_t
     {
         auto &app = _host.app ();
         auto &config = app.add_zlink_framework ();
-        if (!uses_json_body ())
-            config.codecs ().use (zlink::framework_codecs::protobuf ());
         auto mesh = config.add_route_mesh ("bench");
         mesh.set_object_role (fw::object_role_t::none)
           .listen ("tcp://127.0.0.1:0")

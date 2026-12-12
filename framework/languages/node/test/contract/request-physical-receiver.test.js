@@ -835,9 +835,6 @@ for (const boundary of ['source', 'router', 'bridge']) {
         const {
           ZLinkSpotRouteBridgeTransport
         } = require('../../packages/framework/dist/runtime/channels/spot-route-bridge-transport');
-        const {
-          SPOT_DIRECT_ENVELOPE
-        } = require('../../packages/framework/dist/runtime/channels/spot-direct-envelope');
         let now = 0;
         t.mock.method(performance, 'now', () => now);
         t.mock.timers.enable({ apis: ['setTimeout'] });
@@ -905,39 +902,25 @@ for (const boundary of ['source', 'router', 'bridge']) {
             ]
           ])
         };
-        let parts;
-        if (boundary === 'source' && !raw)
-          parts = [
-            Buffer.from(
-              JSON.stringify({ marker: SPOT_DIRECT_ENVELOPE, ok: true, response: { answer: 42 } })
-            )
-          ];
-        else {
-          parts = encodeChannelReplyParts(
-            {
-              channelName: 'channel',
-              messageName: 'reply',
-              correlationId: '0123456789abcdef0123456789abcdef'
-            },
-            { answer: 42 }
-          );
-          const header = decodeProtobufChannelHeader(parts[0]);
-          header.contentType = CONTENT_TYPE;
-          parts[0] = encodeChannelHeader(header);
-        }
+        const parts = encodeChannelReplyParts(
+          {
+            channelName: 'channel',
+            messageName: 'reply',
+            correlationId: '0123456789abcdef0123456789abcdef'
+          },
+          { answer: 42 }
+        );
+        const header = decodeProtobufChannelHeader(parts[0]);
+        header.contentType = CONTENT_TYPE;
+        parts[0] = encodeChannelHeader(header);
         const messages = parts.map((part) => zlink.Message.from(part));
-        const originals = messages.map((message) => ({ close: message.close, data: message.data }));
+        const originals = messages.map((message) => message.close);
         const closes = messages.map(() => 0);
         messages.forEach((message, index) => {
           message.close = function () {
             closes[index]++;
-            originals[index].close.call(this);
+            originals[index].call(this);
           };
-          if (boundary === 'source' && !raw)
-            message.data = function () {
-              codecs++;
-              return originals[index].data.call(this);
-            };
         });
         const reason = new Error('cancel');
         try {
@@ -946,7 +929,18 @@ for (const boundary of ['source', 'router', 'bridge']) {
             const transport = new ZLinkSourceSpotRouter(50, runtime);
             pending = raw
               ? transport.requestRaw(socket, target, request, 50, controller.signal)
-              : transport.request(socket, target, 'request', {}, 50, controller.signal);
+              : transport.request(
+                  socket,
+                  target,
+                  'request',
+                  {},
+                  50,
+                  controller.signal,
+                  undefined,
+                  undefined,
+                  undefined,
+                  codecRegistry
+                );
           } else if (boundary === 'router') {
             const transport = new ZLinkRouterSocketSpotRouteTransport(
               {
@@ -1003,8 +997,7 @@ for (const boundary of ['source', 'router', 'bridge']) {
           assert.equal(runtime.registry.size, 0);
         } finally {
           messages.forEach((message, index) => {
-            message.close = originals[index].close;
-            message.data = originals[index].data;
+            message.close = originals[index];
             if (closes[index] === 0) message.close();
           });
           if (raw || boundary === 'source') request.close();
@@ -1020,9 +1013,6 @@ test('SourceSpot #2911 begins typed requests before payload serialization', asyn
   const {
     ZLinkSourceSpotRouter
   } = require('../../packages/framework/dist/runtime/channels/source-spot-router');
-  const {
-    SPOT_DIRECT_ENVELOPE
-  } = require('../../packages/framework/dist/runtime/channels/spot-direct-envelope');
   let now = 0;
   const clock = t.mock.method(performance, 'now', () => now);
   const target = {
@@ -1052,7 +1042,9 @@ test('SourceSpot #2911 begins typed requests before payload serialization', asyn
     let seenEntry, registryAtSource;
     let replyDataCalls = 0,
       replyCloseCalls = 0,
-      replyMessage;
+      replyMessage,
+      replyHeader,
+      replyHeaderClose;
     const physical = deferred();
     const adapterPromises = [];
     const builder = {
@@ -1116,15 +1108,17 @@ test('SourceSpot #2911 begins typed requests before payload serialization', asyn
         )
       );
       if (submits > 0) {
-        replyMessage = zlink.Message.from(
-          Buffer.from(
-            JSON.stringify({
-              marker: SPOT_DIRECT_ENVELOPE,
-              ok: true,
-              response: { answer: 42 }
-            })
-          )
+        const [header, body] = encodeChannelReplyParts(
+          {
+            channelName: 'channel',
+            messageName: 'packet',
+            correlationId: '0123456789abcdef0123456789abcdef'
+          },
+          { answer: 42 }
         );
+        replyHeader = zlink.Message.from(header);
+        replyHeaderClose = t.mock.method(replyHeader, 'close');
+        replyMessage = zlink.Message.from(body);
         originalReplyData = replyMessage.data;
         originalReplyClose = replyMessage.close;
         replyMessage.data = function (...dataArgs) {
@@ -1135,16 +1129,18 @@ test('SourceSpot #2911 begins typed requests before payload serialization', asyn
           replyCloseCalls++;
           return originalReplyClose.apply(this, closeArgs);
         };
-        physical.resolve([replyMessage]);
+        physical.resolve([replyHeader, replyMessage]);
       }
       outcome = await pending;
       await Promise.all(adapterPromises);
       if (entryObserved) entryOutcome = await entryObserved;
       if (outcome.error === undefined) replyValue = outcome.value;
       sizeBeforeCleanup = runtime.registry.size;
+      if (replyHeaderClose !== undefined) assert.equal(replyHeaderClose.mock.callCount(), 1);
     } finally {
       runtime.close();
       await adapter.dispose();
+      if (replyHeader !== undefined && replyHeaderClose.mock.callCount() === 0) replyHeader.close();
       if (replyMessage) {
         replyMessage.data = originalReplyData;
         replyMessage.close = originalReplyClose;
@@ -3968,9 +3964,6 @@ for (const cancelled of [false, true]) {
       ZLinkSourceSpotRouter
     } = require('../../packages/framework/dist/runtime/channels/source-spot-router');
     const {
-      SPOT_DIRECT_ENVELOPE
-    } = require('../../packages/framework/dist/runtime/channels/spot-direct-envelope');
-    const {
       ZLinkBufferMessage
     } = require('../../packages/framework/dist/runtime/backend/runtime-message');
     const runtime = new RequestRuntime();
@@ -3986,10 +3979,15 @@ for (const cancelled of [false, true]) {
         physical = receiver;
       }
     };
-    const reply = ZLinkBufferMessage.from(
-      JSON.stringify({ marker: SPOT_DIRECT_ENVELOPE, ok: true, response: { answer: 42 } })
-    );
-    const closed = t.mock.method(reply, 'close');
+    const reply = encodeChannelReplyParts(
+      {
+        channelName: 'route',
+        messageName: 'Probe',
+        correlationId: '0123456789abcdef0123456789abcdef'
+      },
+      { answer: 42 }
+    ).map((part) => ZLinkBufferMessage.from(part));
+    const closed = reply.map((part) => t.mock.method(part, 'close'));
     const result = router.request(
       source,
       { routerChannelId: 'route', targetNodeRid: 'peer', spotId: 'spot' },
@@ -4017,10 +4015,10 @@ for (const cancelled of [false, true]) {
         controller.abort(reason);
         assert.equal((await caller).error, reason);
       }
-      physical.operationCompleted(entry.id, [reply], undefined);
+      physical.operationCompleted(entry.id, reply, undefined);
       const actual = await caller;
       assert.equal(deliveries, 1);
-      assert.equal(closed.mock.callCount(), 1);
+      assert.deepEqual(closed.map((close) => close.mock.callCount()), [1, 1]);
       if (cancelled) assert.equal(actual.error, reason);
       else assert.deepEqual(actual.value, { answer: 42 });
       assert.equal(runtime.registry.size, 0);

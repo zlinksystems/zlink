@@ -47,19 +47,19 @@ endif()
 
 add_executable(sample_cpp_framework_bingo_api Server/Api/main.cpp)
 target_link_libraries(sample_cpp_framework_bingo_api PRIVATE
-  zlink::framework_locations_redis zlink::framework zlink::framework_codec_protobuf zlink_framework_bingo_proto)
+  zlink::framework_locations_redis zlink::framework zlink_framework_bingo_proto)
 
 add_executable(sample_cpp_framework_bingo_matchmaking Server/Matchmaking/main.cpp)
 target_link_libraries(sample_cpp_framework_bingo_matchmaking PRIVATE
-  zlink::framework_locations_redis zlink::framework zlink::framework_codec_protobuf zlink_framework_bingo_proto)
+  zlink::framework_locations_redis zlink::framework zlink_framework_bingo_proto)
 
 add_executable(sample_cpp_framework_bingo_play Server/Play/main.cpp)
 target_link_libraries(sample_cpp_framework_bingo_play PRIVATE
-  zlink::framework_locations_redis zlink::framework zlink::framework_codec_protobuf zlink_framework_bingo_proto)
+  zlink::framework_locations_redis zlink::framework zlink_framework_bingo_proto)
 
 add_executable(sample_cpp_framework_bingo_session Server/Session/main.cpp)
 target_link_libraries(sample_cpp_framework_bingo_session PRIVATE
-  zlink::framework_locations_redis zlink::framework zlink::framework_codec_protobuf zlink_framework_bingo_proto zlink::stream_connector)
+  zlink::framework_locations_redis zlink::framework zlink_framework_bingo_proto zlink::stream_connector)
 
 add_executable(sample_cpp_framework_bingo_client Client/main.cpp)
 target_link_libraries(sample_cpp_framework_bingo_client PRIVATE

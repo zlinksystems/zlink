@@ -58,6 +58,22 @@ on:
         required: false
         type: number
         default: 1
+      linux_test_regex:
+        # Flaky closing rule on Linux: the same shape as windows_test_regex. Set queue_checks_only to skip the Windows job.
+        description: Linux only - run just the ctest tests matching this regex instead of the PR test sets.
+        required: false
+        type: string
+        default: ''
+      linux_test_repeat:
+        description: Linux only - with linux_test_regex, repeat until the first failure up to this many runs.
+        required: false
+        type: number
+        default: 1
+      linux_gtest_filter:
+        description: Linux only - with linux_test_regex, the GoogleTest filter for the selected binaries (empty runs every case).
+        required: false
+        type: string
+        default: ''
   workflow_call:
     inputs:
       skip_tests:
@@ -120,13 +136,21 @@ jobs:
       # GitHub-hosted runners have 4 cores and 16 GB. The largest Framework test
       # translation units take up to about 5.6 GB each, so the self-hosted value
       # runs a hosted runner out of memory and GitHub loses the runner (#5177).
+      # A self-hosted machine also runs other work; its earlyoom killed cc1plus
+      # when the job's -j did not fit the memory left (ws2, 12-11). Cap the
+      # self-hosted value at one compile per 3 GiB available when the job starts.
       - name: Choose build parallelism for this runner
         shell: bash
         run: |
           if [[ "${RUNNER_ENVIRONMENT}" == github-hosted ]]; then
             echo "BUILD_PARALLEL=2" >> "${GITHUB_ENV}"
           else
-            echo "BUILD_PARALLEL=${BUILD_PARALLEL_SELF_HOSTED}" >> "${GITHUB_ENV}"
+            avail_kib=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+            by_memory=$(( avail_kib / (3 * 1024 * 1024) ))
+            parallel=$(( BUILD_PARALLEL_SELF_HOSTED < by_memory ? BUILD_PARALLEL_SELF_HOSTED : by_memory ))
+            (( parallel >= 1 )) || parallel=1
+            echo "BUILD_PARALLEL=${parallel} (variable ${BUILD_PARALLEL_SELF_HOSTED}, MemAvailable ${avail_kib} KiB)"
+            echo "BUILD_PARALLEL=${parallel}" >> "${GITHUB_ENV}"
           fi
 
       - name: Confirm unchanged language
@@ -316,6 +340,10 @@ jobs:
           ZLINK_SINGLE_WORKER: ${{ inputs.single_worker }}
           # The engine e2e and connector package tests run on schedule and nightly stress (#5865).
           ZLINK_CPP_NIGHTLY: ${{ inputs.single_worker }}
+          # Dispatch-only repeat of chosen tests; empty on every other trigger.
+          ZLINK_CPP_TEST_REGEX: ${{ inputs.linux_test_regex }}
+          ZLINK_CPP_TEST_REPEAT: ${{ inputs.linux_test_repeat }}
+          ZLINK_CPP_GTEST_FILTER: ${{ inputs.linux_gtest_filter }}
         run: bash ../../../scripts/ci/framework-cpp-test.sh
 
       # Nightly only (#4082): the etcd Location Store 4x4 cross-language
@@ -569,6 +597,9 @@ jobs:
             -Parallel $env:BUILD_PARALLEL `
             -IncludeTests
           if ($LASTEXITCODE -ne 0) { throw "Framework C++ build failed: $LASTEXITCODE" }
+          # The archive limit is 4 GiB (LNK1248, #110); keep its size in the log.
+          $frameworkLib = Join-Path $buildDir "Release\zlink_framework.lib"
+          "zlink_framework.lib bytes=$((Get-Item -LiteralPath $frameworkLib).Length)"
           sccache --show-stats
           if ($LASTEXITCODE -ne 0) { throw "sccache statistics failed: $LASTEXITCODE" }
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "FRAMEWORK_CPP_BUILD_DIR=$buildDir"

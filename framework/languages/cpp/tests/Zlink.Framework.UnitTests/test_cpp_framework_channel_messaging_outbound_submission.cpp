@@ -3,7 +3,6 @@
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
 #include <zlink/framework.hpp>
-#include <zlink/codecs/protobuf.hpp>
 #include "test_completion_poller_driver.hpp"
 #include "runtime/channels/channel_packet_dispatcher.hpp"
 #include "runtime/configuration/endpoint_connections.hpp"
@@ -162,12 +161,9 @@ int verify_outbound_submission (
     add_int_serializer<reply_t> (serializers, "application/x-zlink-test-reply");
     add_int_serializer<event_t> (serializers, "application/x-zlink-test-event");
 
-    // A generated protobuf type is selected through the extension marker, not
-    // a per-message registry entry. The ClientServer wire metadata must come
-    // from the same typed serializer that produced the bytes.
+    // The built-in serializer supplies both generated Protobuf bytes and
+    // ClientServer wire metadata.
     zlink::framework::serializer_registry_t protobuf_serializers;
-    zlink::framework::codec_registration_context_t protobuf_registration (protobuf_serializers);
-    zlink::framework_codecs::protobuf ().register_framework_codecs (protobuf_registration);
     for (const auto size : {0u, 1u, 1024u, 4096u}) {
         google::protobuf::StringValue value;
         value.set_value (std::string (size, 'x'));

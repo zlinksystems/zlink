@@ -20,6 +20,24 @@ struct i_engine;
 struct address_t;
 class zmp_decoder_t;
 
+#ifdef ZLINK_BUILD_TESTS
+enum accepted_progress_test_stage_t
+{
+    accepted_progress_test_disabled,
+    accepted_progress_test_hello_before_acquire,
+    accepted_progress_test_hello_after_acquire,
+    accepted_progress_test_ready_before_release,
+    accepted_progress_test_ready_after_release
+};
+
+// The hook runs on the accepted session's I/O thread.
+typedef void (*accepted_progress_test_hook_fn) (accepted_progress_test_stage_t,
+                                                socket_base_t *);
+void test_set_accepted_progress_hook (accepted_progress_test_hook_fn hook_);
+void invoke_accepted_progress_test_hook (accepted_progress_test_stage_t stage_,
+                                         socket_base_t *socket_);
+#endif
+
 class session_base_t : public own_t, public io_object_t, public i_pipe_events
 {
 #ifdef ZLINK_BUILD_TESTS
@@ -41,6 +59,9 @@ class session_base_t : public own_t, public io_object_t, public i_pipe_events
     void rollback ();
     void engine_error (bool handshaked_, zlink::i_engine::error_reason_t reason_);
     void engine_ready ();
+    //  Engine calls this once the READY finish (including the ROUTER peer
+    //  routing-id push and flush) is complete; returns the accepted lease.
+    void engine_ready_finished ();
     void connection_attempt_failed (
       int error_, uint32_t stage_, uint32_t kind_, uint32_t reason_, uint64_t connection_id_)
     {
@@ -91,6 +112,7 @@ class session_base_t : public own_t, public io_object_t, public i_pipe_events
                                  uint64_t generation_);
     int set_transport_lane_count (unsigned char lane_count_);
     int request_transport_pair_owner_decision (int peer_socket_type_);
+    int acquire_transport_pair_owner_progress ();
     bool claim_transport_pair_owner_request (uint64_t connection_id_,
                                              uint64_t pair_id_,
                                              uint64_t generation_);

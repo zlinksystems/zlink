@@ -12,6 +12,7 @@ import {
   ZLinkFrameworkException,
   ZLinkMessage
 } from '../../contracts';
+import { hasRuntimeMessageDecoder } from '../../contracts/Common/ZLinkMessage';
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../contracts/Configuration/Registration';
 import { awaitWithAbort, throwIfAborted } from '../abort';
 import type {
@@ -976,7 +977,9 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
     const nativeRequest = encodeFrameworkPayloadMessage(request, this.options.messageSerializers);
     return {
       nativeRequest,
-      callbackRequest: ZLinkMessage.fromEncoded(ZLinkEncodedPayload.from(nativeRequest.data()))
+      callbackRequest: hasRuntimeMessageDecoder(request)
+        ? request
+        : ZLinkMessage.fromEncoded(ZLinkEncodedPayload.from(nativeRequest.data()))
     };
   }
 

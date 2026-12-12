@@ -7,7 +7,6 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Zlink.Framework.AspNetCore;
-using Zlink.Framework.Codecs.Protobuf;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Dispatch;
@@ -60,7 +59,6 @@ public static class PlayServerHostFactory
             );
             options.ConfigureDispatch().Diagnostics.SetLevel(configuration.DiagnosticsLevel);
             options.AddHandlersFromAssemblyOf(typeof(PlayServerHostFactory));
-            options.Codecs.Use(ZLinkProtobufCodec.Default);
             var mesh = options
                 .AddRouteMesh(SampleNames.PlayMeshName)
                 .SetRoutingIdPrefix("play")

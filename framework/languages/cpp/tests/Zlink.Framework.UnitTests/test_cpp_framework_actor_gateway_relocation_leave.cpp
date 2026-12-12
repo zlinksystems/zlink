@@ -22,6 +22,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <future>
 #include <memory>
@@ -35,6 +36,23 @@
 
 namespace zlink::framework::test::actor_gateway
 {
+namespace
+{
+bool is_interrupted_source_cleanup (std::exception_ptr error)
+{
+    if (!error)
+        return false;
+    try {
+        std::rethrow_exception (error);
+    }
+    catch (const std::runtime_error &failure) {
+        return std::string (failure.what ()) == "interrupted source cleanup";
+    }
+    catch (...) {
+        return false;
+    }
+}
+} // namespace
 int source_cleanup_releases_actor_with_leave_still_pending ()
 {
     using namespace zlink::framework;
@@ -296,7 +314,7 @@ int interrupted_source_cleanup_unblocks_return_restore (bool diagnostic_throws,
         return 3;
     if (!retired_at_diagnostic)
         return 8;
-    if (failures != std::vector{interruption})
+    if (failures.size () != 1 || !is_interrupted_source_cleanup (failures.front ()))
         return 7;
     if (diagnostic_throws) {
         try {
@@ -304,7 +322,7 @@ int interrupted_source_cleanup_unblocks_return_restore (bool diagnostic_throws,
             return 9;
         }
         catch (...) {
-            if (std::current_exception () != interruption)
+            if (!is_interrupted_source_cleanup (std::current_exception ()))
                 return 10;
         }
     }

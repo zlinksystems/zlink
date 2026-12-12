@@ -3,6 +3,8 @@ package systems.zlink.framework.runtime.binding;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
+import com.google.protobuf.StringValue;
+
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -17,6 +19,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 
 import java.time.Duration;
 import java.util.Map;
+import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
@@ -32,6 +35,60 @@ final class ZLinkJavaMeshNodeIsolationTest {
     private static final Duration GUARD = Duration.ofSeconds(5);
     private static final RoutingId SOURCE = RoutingId.from("isolation-source");
     private static final RoutingId TARGET = RoutingId.from("isolation-target");
+    private static final ArrayBlockingQueue<StringValue> MESSAGE_LITE_RECEIVED =
+            new ArrayBlockingQueue<>(1);
+
+    @Test
+    void messageLiteUsesBuiltInCodecForSendRequestAndReplyWithoutRegistration() throws Exception {
+        MESSAGE_LITE_RECEIVED.clear();
+        var targetOptions = new DefaultZLinkFrameworkOptions();
+        targetOptions
+                .addRouteMesh(MESH_A)
+                .listen(LOOPBACK + 0)
+                .setRoutingId(TARGET)
+                .addRouteSendHandler(MessageLiteSink.class, StringValue.class)
+                .addRouteRequestHandler(MessageLiteEcho.class, StringValue.class, StringValue.class);
+        var targetNodes = new ConcurrentHashMap<String, ZLinkInternalMeshNode>();
+        try (var target =
+                ZLinkFrameworkRuntimeTestAccess.start(targetOptions, capturingNodes(targetNodes))) {
+            var sourceOptions = new DefaultZLinkFrameworkOptions();
+            var sourceNode =
+                    sourceOptions.addRouteMesh(MESH_A).listen(LOOPBACK + 0).setRoutingId(SOURCE);
+            sourceNode
+                    .peerConnections()
+                    .connect(TARGET, targetNodes.get(MESH_A).advertisedEndpoint());
+            try (var source =
+                    ZLinkFrameworkRuntimeTestAccess.start(
+                            sourceOptions, new ZLinkJavaBackendAdapterFactory())) {
+                await(
+                        () ->
+                                source.routeMeshRuntime().snapshot(MESH_A).readyPeerCount() == 1
+                                        && target.routeMeshRuntime()
+                                                        .snapshot(MESH_A)
+                                                        .readyPeerCount()
+                                                == 1);
+
+                var sent = StringValue.of("built-in-send");
+                source.route()
+                        .sendToNode(MESH_A, TARGET, sent)
+                        .submit()
+                        .toCompletableFuture()
+                        .join();
+                assertEquals(
+                        sent,
+                        MESSAGE_LITE_RECEIVED.poll(GUARD.toMillis(), TimeUnit.MILLISECONDS));
+
+                var request = StringValue.of("built-in-request");
+                assertEquals(
+                        request,
+                        source.route()
+                                .requestToNode(MESH_A, TARGET, request)
+                                .submit(StringValue.class)
+                                .toCompletableFuture()
+                                .get(GUARD.toMillis(), TimeUnit.MILLISECONDS));
+            }
+        }
+    }
 
     @Test
     void blockedNodeTurnDoesNotHoldAnotherNodesSubmissionOrReceivePump() throws Exception {
@@ -209,6 +266,24 @@ final class ZLinkJavaMeshNodeIsolationTest {
         @Override
         public CompletionStage<Void> handle(Probe message, ZLinkRouteMessageContext context) {
             return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    public static final class MessageLiteSink implements ZLinkRouteSendHandler<StringValue> {
+        @Override
+        public CompletionStage<Void> handle(
+                StringValue message, ZLinkRouteMessageContext context) {
+            MESSAGE_LITE_RECEIVED.offer(message);
+            return CompletableFuture.completedFuture(null);
+        }
+    }
+
+    public static final class MessageLiteEcho
+            implements ZLinkRouteRequestHandler<StringValue, StringValue> {
+        @Override
+        public CompletionStage<StringValue> handle(
+                StringValue request, ZLinkRouteMessageContext context) {
+            return CompletableFuture.completedFuture(request);
         }
     }
 }
