@@ -475,7 +475,7 @@ int known_generation_source_leave_claims_transfer ()
     entry_spot->spot_name = "entry";
     entry_spot->spot_instance = std::make_shared<int> (1);
     entry_spot->actor_count = 1;
-    auto native_spot = std::make_shared<service::spot_t> (
+    auto native_spot = std::make_shared<runtime::host::spot_t> (
       nullptr, stateful::object_ref_t{stateful::object_kind_t::user_spot, "actor-a-entry", 7, 0,
                                       "mesh", "actor-a"});
     entry_spot->native_spot = native_spot;
@@ -736,7 +736,7 @@ int early_actor_left_waits_for_source_transfer_completion (bool no_follow,
     runtime::serial_execution_queue_options_t serial_options;
     entry_spot->serial_queue = std::make_shared<runtime::serial_execution_queue_t> (
       *entry_spot->serial_executor, serial_options);
-    const auto native_entry_spot = std::make_shared<service::spot_t> (
+    const auto native_entry_spot = std::make_shared<runtime::host::spot_t> (
       nullptr, stateful::object_ref_t{stateful::object_kind_t::user_spot, "actor-a-entry", 7, 0,
                                       "mesh", "actor-a"});
     entry_spot->native_spot = native_entry_spot;

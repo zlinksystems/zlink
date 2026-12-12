@@ -689,7 +689,9 @@ TEST_F (ReceiveRecord, InstanceSpotFollowRejectsInvalidHopsAndReservedCommands)
         EXPECT_EQ (target.receive_next (turn, now ()),
                    mesh::raw_mesh_pump_result_t::protocol_error);
     };
-    for (const auto hop : {0u, wire::service_wire::BOUNDS.messageFollowHopCount + 1u}) {
+    const std::array<std::uint32_t, 2> invalid_hops{
+      0, wire::service_wire::BOUNDS.messageFollowHopCount + 1};
+    for (const auto hop : invalid_hops) {
         command.mutable_instance_spot_follow ()->set_message_follow_hop_count (hop);
         const auto invalid = command.SerializeAsString ();
         reject ({invalid.begin (), invalid.end ()});

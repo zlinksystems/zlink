@@ -923,13 +923,13 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
     const wire::relocation_data_t data{relocation,  stateful::first_target_attempt_generation,
                                        coordinator, wire::relocation_role_t::source,
                                        object,      request};
-    stateful::relocation_boundary_checksum_t checksum;
-    checksum.add (data);
+    stateful::relocation_boundary_checksum_t cutover_checksum;
+    cutover_checksum.add (data);
     const wire::relocation_cutover_t cutover{
       relocation,       stateful::first_target_attempt_generation,
       coordinator,      wire::relocation_role_t::source,
       object,           1,
-      checksum.value ()};
+      cutover_checksum.value ()};
     const wire::relocation_data_t duplicate_send{
       relocation,  stateful::first_target_attempt_generation,
       coordinator, wire::relocation_role_t::source,

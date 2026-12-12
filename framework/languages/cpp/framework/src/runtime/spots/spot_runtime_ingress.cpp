@@ -7,8 +7,6 @@
 namespace zlink::framework
 {
 
-namespace service = runtime::host;
-
 namespace
 {
 void report_actor_packet_rejection (const detail::spot_node_builder_state_t &state,
@@ -140,7 +138,7 @@ void settle_pending_handoff_request (
   const result_t<zlink::message_t> &completed)
 {
     auto terminal = handoff_reply_envelope (pending.request_header, completed);
-    (void) service::reply (*pending.reply_token, terminal.items ());
+    (void) runtime::host::reply (*pending.reply_token, terminal.items ());
 }
 
 task_t<bool> send_handoff_terminal (std::shared_ptr<detail::spot_node_builder_state_t> state,

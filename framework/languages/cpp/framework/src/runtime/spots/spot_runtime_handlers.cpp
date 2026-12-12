@@ -32,7 +32,6 @@
 
 namespace zlink::framework
 {
-namespace service = runtime::host;
 
 namespace
 {
@@ -114,7 +113,7 @@ spot_handler_registry_t &spot_handler_registry_t::add_handler_erased (spot_handl
     if (kind == spot_handler_kind_t::subscription) {
         const auto native =
           _state->node ? _state->node->lane.run ([&] { return _state->native_spot.lock (); }).get ()
-                       : std::shared_ptr<service::spot_t>{};
+                       : std::shared_ptr<runtime::host::spot_t>{};
         if (native) {
             native->set_subscription (channel_name, topic);
         }

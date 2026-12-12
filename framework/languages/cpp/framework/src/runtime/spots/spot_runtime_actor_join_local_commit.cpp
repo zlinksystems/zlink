@@ -69,8 +69,6 @@
 namespace zlink::framework
 {
 
-namespace service = runtime::host;
-
 namespace detail
 {
 
@@ -122,7 +120,7 @@ spot_node_runtime_t::commit_accepted_actor_join (
     struct commit_plan_t
     {
         std::optional<spot_context_t> previous_context;
-        std::shared_ptr<service::mesh_node_t> native_node;
+        std::shared_ptr<runtime::host::mesh_node_t> native_node;
         std::shared_ptr<void> target_spot_instance;
         serializer_registry_t *serializers = nullptr;
         std::string node_rid;
@@ -286,9 +284,9 @@ spot_node_runtime_t::commit_accepted_actor_join (
                                        ? location_updated.error ()->what ()
                                        : "actor committed location update failed");
     }
-    std::unique_ptr<service::actor_t> native_actor;
+    std::unique_ptr<runtime::host::actor_t> native_actor;
     if (plan.create_native_actor) {
-        native_actor = std::make_unique<service::actor_t> (plan.native_node->create_actor (
+        native_actor = std::make_unique<runtime::host::actor_t> (plan.native_node->create_actor (
           std::string (::zlink::framework::detail::actor_ref_access_t::actor_type (committed)),
           std::string (committed.actor_id ().value ())));
     }

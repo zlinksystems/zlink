@@ -6,6 +6,7 @@
 #include <zlink/json.hpp>
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/scope_exit.hpp"
+#include "../support/service_control_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
 
 #include "runtime/client_server/raw_client_server_owner.hpp"
@@ -1391,11 +1392,13 @@ void verify_invalid_metadata_never_dispatches (const std::string &endpoint)
     zlink::received_t probe;
     assert (source.recv (probe) == 0);
     assert (probe.parts ().size () == 1);
-    const auto liveness = protocol::decode_client_server_liveness (bytes (probe.parts ().front ().to_string ()));
+    const auto liveness = protocol::service_liveness (
+      zlink::framework::test::decode_service_control (
+        protocol::message_bytes (probe.parts ().front ())));
     assert (liveness.kind == protocol::command::livenessProbe && liveness.probe_id != 0);
     (void) source.send ()
       .message (zlink::message_t::from (
-        protocol::encode_client_server_liveness (protocol::command::livenessAck, liveness.probe_id)))
+        protocol::encode_liveness (protocol::command::livenessAck, liveness.probe_id)))
       .async ();
     zlink::framework::runtime::messaging::envelope_header_t valid_envelope;
     valid_envelope.kind = zlink::framework::runtime::messaging::message_kind_t::command;
