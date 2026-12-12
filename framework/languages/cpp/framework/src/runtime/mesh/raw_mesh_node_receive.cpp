@@ -119,6 +119,10 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
           return std::move (ingress);
       };
     try {
+#if defined(ZLINK_FRAMEWORK_TEST_CREATION_PROBE)
+        if (receive_path_probe)
+            ++receive_path_probe->classifications;
+#endif
         protocol::read_route_mesh_ingress (
           head, parts.size (), parts.size () > 1 ? std::optional{parts[1].size ()} : std::nullopt,
           reply_token.has_value (), service_ingress);
