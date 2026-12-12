@@ -21,6 +21,8 @@ import systems.zlink.contracts.sockets.SendFlags;
 import systems.zlink.contracts.sockets.Socket;
 import systems.zlink.contracts.eventing.ZlinkTimer;
 import systems.zlink.contracts.sockets.StreamSocket;
+import systems.zlink.runtime.eventing.NativePoller;
+import java.lang.foreign.MemorySegment;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.time.Duration;
@@ -343,6 +345,51 @@ public class SocketPollingContractTest {
             ZlinkConfigException failure = assertThrows(ZlinkConfigException.class,
                 () -> poller.wait(events, Duration.ZERO));
             assertEquals(ConfigResult.INVALID_ARGUMENT, failure.getResult());
+        }
+    }
+
+    @Test
+    public void deferredCloseFailurePreservesReadyEvent() throws Exception {
+        TestSupport.assumeNative();
+        try (ZlinkTimer timer = Zlink.createTimer();
+             Poller poller = Zlink.createPoller()) {
+            poller.add(timer, 11L);
+            var handle = NativePoller.class.getDeclaredField("handle");
+            handle.setAccessible(true);
+            var closeLock = NativePoller.class.getDeclaredField("closeLock");
+            closeLock.setAccessible(true);
+            Object lock = closeLock.get(poller);
+            Object originalHandle = handle.get(poller);
+            var events = new PollEvents(1);
+            var wait = new FutureTask<>(() -> poller.wait(events,
+                Duration.ofMillis(TestSupport.DEFAULT_TIMEOUT_MS)));
+            Thread.ofPlatform().daemon().start(wait);
+            try {
+                TestSupport.awaitCondition(() -> {
+                    try {
+                        poller.size();
+                        return false;
+                    } catch (ZlinkConfigException busy) {
+                        assertEquals(ConfigResult.BUSY, busy.getResult());
+                        return true;
+                    }
+                });
+                synchronized (lock) {
+                    poller.close();
+                    // Wait already captured its native handle. Only the deferred destroy sees NULL.
+                    handle.set(poller, MemorySegment.NULL);
+                }
+                timer.start(Duration.ofMillis(1), 1L);
+                assertEquals(1, wait.get(TestSupport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS));
+                assertEquals(1, events.readyCount());
+                assertEquals(11L, events.slot(0));
+                assertEquals(PollSourceKind.TIMER, events.sourceKind(0));
+            } finally {
+                synchronized (lock) {
+                    handle.set(poller, originalHandle);
+                }
+            }
+            assertEquals(1, poller.size());
         }
     }
 

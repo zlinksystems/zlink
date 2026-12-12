@@ -312,7 +312,15 @@ public final class NativePoller implements Poller {
                 if (activeWaits > 0) {
                     activeWaits--;
                 } else if (++activeWaits == 0) {
-                    destroyLocked(handle);
+                    try {
+                        destroyLocked(handle);
+                    } catch (ZlinkCloseException failure) {
+                        // Deferred close has already returned. Report a destroy failure
+                        // as a warning and preserve this wait's result or exception.
+                        System.getLogger(NativePoller.class.getName()).log(
+                            System.Logger.Level.WARNING, "Deferred poller close failed",
+                            failure);
+                    }
                 }
             }
         }
