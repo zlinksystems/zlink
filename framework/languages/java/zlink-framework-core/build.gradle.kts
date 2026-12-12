@@ -243,6 +243,15 @@ tasks.named("test") {
 }
 
 dependencies {
+    testImplementation(project(":zlink-framework-testkit"))
+    testImplementation(project(":zlink-http-client"))
+    testImplementation(project(":zlink-stream-connector"))
+    testImplementation(project(":zlink-framework-spring-boot-starter"))
+    testRuntimeOnly("io.micrometer:micrometer-core:1.15.8")
+    testImplementation(project(":zlink-framework-codec-msgpack"))
+    testImplementation(project(":zlink-framework-codec-protobuf"))
+    testImplementation(project(":zlink-framework-locations-redis"))
+    testImplementation(project(":zlink-framework-locations-etcd"))
     testFixturesImplementation("io.lettuce:lettuce-core:7.6.0.RELEASE")
     testFixturesImplementation("org.junit.jupiter:junit-jupiter-api:5.10.2")
     add("integrationTestImplementation", project(":zlink-framework-locations-redis"))
@@ -273,4 +282,15 @@ tasks.named<Test>("integrationTest") {
     // Redis is external state and can differ even for the same matrix namespace.
     outputs.upToDateWhen { !matrixMode.isPresent }
     outputs.doNotCacheIf("Inventory matrix reads and writes external Redis") { matrixMode.isPresent }
+}
+
+// Use evaluated publications so conditional and convention-applied publishers are counted.
+gradle.projectsEvaluated {
+    val published = rootProject.subprojects.flatMap { module ->
+        module.extensions.findByType<PublishingExtension>()?.publications
+            ?.withType<MavenPublication>()?.map { it.artifactId }.orEmpty()
+    }.sorted().joinToString(",")
+    tasks.named<Test>("test") {
+        systemProperty("zlink.framework.publishedPackages", published)
+    }
 }

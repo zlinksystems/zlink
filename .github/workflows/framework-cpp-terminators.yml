@@ -1,16 +1,23 @@
 name: Framework C++ Terminator Inventory
 
 on:
+  workflow_dispatch:
   pull_request:
     branches: [main]
     paths:
       - 'framework/doc/contract-inventory/terminators.json'
       - 'framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion.ko.md'
       - 'framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion.en.md'
+      # The inventory checks configured install roots against these source rules.
+      - 'framework/languages/cpp/CMakeLists.txt'
+      - 'framework/languages/cpp/connector/CMakeLists.txt'
       - 'framework/languages/cpp/framework/include/**'
+      - 'framework/languages/cpp/http-client/include/**'
+      - 'framework/languages/cpp/extensions/*/include/**'
       - 'framework/languages/cpp/common/include/**'
       - 'framework/languages/cpp/connector/core/include/**'
       - 'framework/languages/cpp/connector/e2e-client/include/**'
+      - 'framework/languages/cpp/connector/throwing-adapter/include/**'
       - 'framework/languages/cpp/tests/Zlink.Framework.ContractTests/terminator_inventory/**'
       - 'framework/languages/cpp/vcpkg.json'
       - 'bindings/cpp/include/**'
