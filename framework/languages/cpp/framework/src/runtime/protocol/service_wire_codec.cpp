@@ -1268,13 +1268,19 @@ std::size_t service_multipart_hwm_bytes (std::span<const std::uint8_t> bytes)
     return application_bytes;
 }
 
+std::size_t application_payload_hwm_bytes (std::string_view packet, std::string_view content,
+                                           std::span<const std::uint8_t> bytes)
+{
+    return framework_multipart_profile (packet, content)
+             ? service_multipart_hwm_bytes (bytes) : bytes.size ();
+}
+
 std::size_t application_payload_hwm_bytes (const application_payload_t &payload)
 {
-    if (!framework_multipart_profile (payload.packet_name (), payload.content_type ()))
-        return payload.payload_view ().size ();
     if (const auto *parts = payload.parts ())
         return parts->back ().size ();
-    return service_multipart_hwm_bytes (payload.payload_view ());
+    return application_payload_hwm_bytes (
+      payload.packet_name (), payload.content_type (), payload.payload_view ());
 }
 
 std::size_t application_payload_hwm_bytes (std::span<const std::uint8_t> bytes)
@@ -1319,6 +1325,11 @@ std::size_t application_payload_hwm_bytes (std::span<const std::uint8_t> bytes)
     }
 
     return service_multipart_hwm_bytes (application);
+}
+
+bool unsupported_service_hello_version (const service::v1::ServiceRecord &record) noexcept
+{
+    return record.has_hello () && record.hello ().wire_major () != service_wire::CONSTANTS.wireMajor;
 }
 
 bool parse_service_record_head (std::span<const std::uint8_t> head,
@@ -2158,15 +2169,6 @@ std::vector<std::uint8_t> encode_service_binding_reply (
     validate_application_reply (record, command::boundSessionBind, 1, std::nullopt, active);
     const auto bytes = record.SerializeAsString ();
     return {bytes.begin (), bytes.end ()};
-}
-
-operation_reply_t::operation_reply_t (operation_reply_value_t reply_value,
-                                      std::optional<application_payload_t> reply_application) :
-    value (std::move (reply_value)),
-    application (reply_application
-                   ? std::make_shared<application_payload_t> (std::move (*reply_application))
-                   : nullptr)
-{
 }
 
 operation_reply_t complete_service_infrastructure_reply (

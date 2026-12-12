@@ -2233,7 +2233,6 @@ task_t<actor_join_wire_outcome_t> raw_mesh_node_owner_t::request_actor_join (
     using reply_t = decltype (protocol::decode_actor_join_service_reply (0, {}));
     using completion_t = std::pair<terminal_t, std::optional<reply_t>>;
     auto completion = std::make_shared<task_completion_source_t<completion_t>> ();
-    auto accepted_reply = std::make_shared<std::optional<reply_t>> ();
     auto pending = completion->task ();
     foundation::call_id_t id{};
     {
@@ -2243,17 +2242,19 @@ task_t<actor_join_wire_outcome_t> raw_mesh_node_owner_t::request_actor_join (
     }
     if (!_operations->register_operation (
           id, deadline,
-          [completion, accepted_reply] (auto terminal, auto) {
-              completion->complete (result_t<completion_t>::success (
-                {terminal, terminal == terminal_t::completed ? std::move (*accepted_reply)
-                                                             : std::nullopt}));
-          },
+          foundation::completion_sink_t::with_reply (
+            [completion] (terminal_t terminal, foundation::completion_payload_t payload) {
+                std::optional<reply_t> reply;
+                if (auto *value = std::get_if<protocol::actor_join_reply_tail_t> (&payload.reply))
+                    reply.emplace (std::move (*value), std::move (payload.application));
+                completion->complete (result_t<completion_t>::success (
+                  {terminal, std::move (reply)}));
+            }),
           target_routing_id, {}, {}, detail::current_wait_owner ())) {
         outcome.failure = actor_join_wire_failure_t::unavailable;
         co_return outcome;
     }
-    auto observe = [operations = _operations, id, correlation = request.correlation,
-                    accepted_reply] (result_t<detail::backend::raw_request_completion_t> settled) {
+    auto observe = [operations = _operations, id, correlation = request.correlation] (result_t<detail::backend::raw_request_completion_t> settled) {
         if (!settled) {
             (void) operations->fail (id, terminal_t::transport_failed);
             return;
@@ -2266,12 +2267,10 @@ task_t<actor_join_wire_outcome_t> raw_mesh_node_owner_t::request_actor_join (
             return;
         }
         try {
-            auto reply = protocol::decode_actor_join_service_reply (correlation,
-                                                                   std::move (result.parts));
-            (void) operations->complete (id, zlink::message_t{},
-                                        [accepted_reply, reply = std::move (reply)] () mutable {
-                accepted_reply->emplace (std::move (reply));
-            });
+            auto [reply, application] = protocol::decode_actor_join_service_reply (
+              correlation, std::move (result.parts));
+            (void) operations->complete (
+              id, protocol::operation_reply_t{std::move (reply), std::move (application)});
         }
         catch (const protocol::service_wire_error_t &) {
             (void) operations->fail (id, terminal_t::protocol_error);
@@ -2624,61 +2623,66 @@ raw_mesh_node_owner_t::enqueue_received (service_mailbox_record_t record,
     detail::message_flow_tracer_t flow (_options.dispatch);
     std::function<void ()> admitted;
     std::optional<message_flow_event_t> event;
-    if (flow.enabled_for (message_flow_outcome_t::received)
-        && record.domain == service_mailbox_domain_t::application && record.parts ().size () >= 2) {
-        const auto wire = record.service_header ();
-        if (wire.kind == protocol::command::channelSend
-            || wire.kind == protocol::command::channelRequest) {
-            using part_view_t = std::span<const std::byte>;
-            alignas (part_view_t) std::array<std::byte, 2 * sizeof (part_view_t)> storage;
-            std::pmr::monotonic_buffer_resource resource (storage.data (), storage.size ());
-            const auto parts = protocol::decode_service_multipart_views (
-              protocol::message_bytes (record.parts ()[1]), &resource);
-            if (!parts.empty ()) {
-                auto decoded = messaging::envelope_codec_t{}.decode_header (parts.front (), true);
-                if (decoded) {
-                    auto &header = decoded.value ();
-                    auto scope =
-                      flow_context_t::enter (header.flow_id, header.flow_origin, flow.mode (),
-                                             flow_origin_t::inbound, std::nullopt);
-                    if (!header.flow_id && flow_context_t::current ()) {
-                        header.flow_id = flow_context_t::current ()->flow_id;
-                        header.flow_origin = flow_context_t::current ()->origin;
-                        record.envelope_header.flow_id = header.flow_id;
-                        record.envelope_header.flow_origin = header.flow_origin;
-                    }
-                    event.emplace (message_flow_event_t{
-                      message_flow_outcome_t::received,
-                      dispatch_error_surface_t::route_mesh_channel,
-                      wire.kind == protocol::command::channelRequest
-                        ? dispatch_message_kind_t::request
-                        : dispatch_message_kind_t::send,
-                      header.message_name, header.channel_name, header.topic, header.correlation_id,
-                      std::string (record.source_routing_id.begin (),
-                                   record.source_routing_id.end ()),
-                      std::nullopt, std::nullopt, std::nullopt});
-                    event->flow_id = header.flow_id;
-                    event->flow_origin = header.flow_origin;
-                    event->mesh_name = _options.descriptor.mesh_name;
-                    event->channel_route_kind = "route_mesh";
-                    if (flow.enabled_for (message_flow_outcome_t::received)) {
-                        flow.trace (message_flow_outcome_t::received,
-                                    event->flow_id ? std::string_view (*event->flow_id)
-                                                   : std::string_view{},
-                                    [&] { return *event; });
-                    }
-                    admitted = [&] {
-                        event->outcome = message_flow_outcome_t::admitted;
-                        if (flow.enabled_for (message_flow_outcome_t::admitted)) {
-                            flow.trace (message_flow_outcome_t::admitted,
+    try {
+        if (flow.enabled_for (message_flow_outcome_t::received)
+            && record.domain == service_mailbox_domain_t::application && record.parts ().size () >= 2) {
+            const auto wire = record.service_header ();
+            if (wire.kind == protocol::command::channelSend
+                || wire.kind == protocol::command::channelRequest) {
+                using part_view_t = std::span<const std::byte>;
+                alignas (part_view_t) std::array<std::byte, 2 * sizeof (part_view_t)> storage;
+                std::pmr::monotonic_buffer_resource resource (storage.data (), storage.size ());
+                const auto parts = protocol::decode_service_multipart_views (
+                  protocol::message_bytes (record.parts ()[1]), &resource);
+                if (!parts.empty ()) {
+                    auto decoded = messaging::envelope_codec_t{}.decode_header (parts.front (), true);
+                    if (decoded) {
+                        auto &header = decoded.value ();
+                        auto scope =
+                          flow_context_t::enter (header.flow_id, header.flow_origin, flow.mode (),
+                                                 flow_origin_t::inbound, std::nullopt);
+                        if (!header.flow_id && flow_context_t::current ()) {
+                            header.flow_id = flow_context_t::current ()->flow_id;
+                            header.flow_origin = flow_context_t::current ()->origin;
+                            record.envelope_header.flow_id = header.flow_id;
+                            record.envelope_header.flow_origin = header.flow_origin;
+                        }
+                        event.emplace (message_flow_event_t{
+                          message_flow_outcome_t::received,
+                          dispatch_error_surface_t::route_mesh_channel,
+                          wire.kind == protocol::command::channelRequest
+                            ? dispatch_message_kind_t::request
+                            : dispatch_message_kind_t::send,
+                          header.message_name, header.channel_name, header.topic, header.correlation_id,
+                          std::string (record.source_routing_id.begin (),
+                                       record.source_routing_id.end ()),
+                          std::nullopt, std::nullopt, std::nullopt});
+                        event->flow_id = header.flow_id;
+                        event->flow_origin = header.flow_origin;
+                        event->mesh_name = _options.descriptor.mesh_name;
+                        event->channel_route_kind = "route_mesh";
+                        if (flow.enabled_for (message_flow_outcome_t::received)) {
+                            flow.trace (message_flow_outcome_t::received,
                                         event->flow_id ? std::string_view (*event->flow_id)
                                                        : std::string_view{},
                                         [&] { return *event; });
                         }
-                    };
+                        admitted = [&] {
+                            event->outcome = message_flow_outcome_t::admitted;
+                            if (flow.enabled_for (message_flow_outcome_t::admitted)) {
+                                flow.trace (message_flow_outcome_t::admitted,
+                                            event->flow_id ? std::string_view (*event->flow_id)
+                                                           : std::string_view{},
+                                            [&] { return *event; });
+                            }
+                        };
+                    }
                 }
             }
         }
+    }
+    catch (const protocol::service_wire_error_t &) {
+        // Body parsing and rejection belong to the mailbox consumer.
     }
     if (_mailbox.try_enqueue (std::move (record), admitted))
         return accepted_result;
