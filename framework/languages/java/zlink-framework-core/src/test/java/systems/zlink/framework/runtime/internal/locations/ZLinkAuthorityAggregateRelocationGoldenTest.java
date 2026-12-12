@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.internal.locations;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -133,7 +135,7 @@ final class ZLinkAuthorityAggregateRelocationGoldenTest {
                                                                                 .asText())
                                                                 : 0;
                                                 var snapshot =
-                                                        new ZLinkAuthoritySnapshot(
+                                                        authoritySnapshot(
                                                                 "current-v2",
                                                                 decoded.payload(),
                                                                 decoded.objectGeneration(),

@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 
 import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
@@ -517,7 +519,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                         original.aggregateGeneration(),
                         2,
                         List.of(successorParticipant),
-                        ZLinkRelocationStreamFixture.receive(original.root()),
+                        ZLinkRelocationStreamFixture.receive(original.rootPayload().bytes()),
                         original.targetDescriptor(),
                         original.targetDescriptorLifecycleGeneration(),
                         original.capacityBundle(),
@@ -2700,7 +2702,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                                 "mesh",
                                 sourceRid,
                                 11);
-        return new ZLinkAuthoritySnapshot(
+        return authoritySnapshot(
                 "store-1",
                 payload,
                 3,

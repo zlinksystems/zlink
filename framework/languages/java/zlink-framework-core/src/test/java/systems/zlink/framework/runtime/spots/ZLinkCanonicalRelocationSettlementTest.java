@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_FAILED_VALUE;
 
 import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
@@ -719,7 +721,7 @@ final class ZLinkCanonicalRelocationSettlementTest {
         fixture.stage();
         var source = fixture.authority();
         fixture.authorityRead.set(
-                new ZLinkAuthoritySnapshot(
+                authoritySnapshot(
                         "next-owner-version",
                         source.payload(),
                         source.objectGeneration(),
@@ -746,7 +748,7 @@ final class ZLinkCanonicalRelocationSettlementTest {
         fixture.stage();
         var source = fixture.authority();
         fixture.authorityRead.set(
-                new ZLinkAuthoritySnapshot(
+                authoritySnapshot(
                         "replacement-version",
                         source.payload(),
                         source.objectGeneration() + 1,

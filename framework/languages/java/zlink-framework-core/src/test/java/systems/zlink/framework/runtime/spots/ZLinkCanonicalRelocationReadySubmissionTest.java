@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST_VALUE;
 
 import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
@@ -593,7 +595,7 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                                 "mesh",
                                 sourceRid,
                                 11);
-        return new ZLinkAuthoritySnapshot(
+        return authoritySnapshot(
                 "store-1",
                 payload,
                 3,

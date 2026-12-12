@@ -398,24 +398,20 @@ final class ZLinkProviderAuthorityRepository {
                                         mutation,
                                         opaqueCancellation);
                             }
+                            var currentSnapshot = snapshot(
+                                    current, found.value().version().value(), found.value().storeNow());
                             if (!(mutation instanceof ZLinkAuthorityRestore)
                                     && current.allocation().state()
                                             != ZLinkPlacementAllocationState.ACTIVE) {
-                                return projectRead(rowKey, read, opaqueCancellation)
-                                        .thenApply(
-                                                visible ->
-                                                        new ZLinkAuthorityConflict(
-                                                                visible,
-                                                                ZLinkFrameworkErrorKind
-                                                                        .UNAVAILABLE));
+                                return completed(new ZLinkAuthorityConflict(
+                                        currentSnapshot, ZLinkFrameworkErrorKind.UNAVAILABLE));
                             }
                             if (!(expectation instanceof ZLinkAuthorityExpectFound expected)
                                     || !found.value()
                                             .version()
                                             .value()
                                             .equals(expected.storeVersion())) {
-                                return projectRead(rowKey, read, opaqueCancellation)
-                                        .thenApply(visible -> new ZLinkAuthorityConflict(visible));
+                                return completed(new ZLinkAuthorityConflict(currentSnapshot));
                             }
                             List<ZLinkStoreCondition> conditions = new ArrayList<>();
                             conditions.add(
@@ -427,6 +423,7 @@ final class ZLinkProviderAuthorityRepository {
                                         rowKey,
                                         found,
                                         current,
+                                        currentSnapshot,
                                         move,
                                         conditions,
                                         opaqueCancellation);
@@ -461,7 +458,7 @@ final class ZLinkProviderAuthorityRepository {
                                                     if (!live) {
                                                         return completed(
                                                                 new ZLinkAuthorityConflict(
-                                                                        toRead(read)));
+                                                                        currentSnapshot));
                                                     }
                                                     var deltas = new ZLinkCapacityCounters();
                                                     var allocation = current.allocation();
@@ -489,12 +486,13 @@ final class ZLinkProviderAuthorityRepository {
                                 if (!current.ownerId().equals(restore.expectedOwner().ownerId())
                                         || current.ownerLeaseGeneration()
                                                 != restore.expectedOwner().leaseGeneration()) {
-                                    return completed(new ZLinkAuthorityConflict(toRead(read)));
+                                    return completed(new ZLinkAuthorityConflict(currentSnapshot));
                                 }
                                 AuthorityRecord next = current.withPayload(restore.payload());
                                 return put(
                                         rowKey,
                                         found,
+                                        currentSnapshot,
                                         next,
                                         conditions,
                                         cancellation,
@@ -503,7 +501,6 @@ final class ZLinkProviderAuthorityRepository {
                             }
                             if (mutation instanceof ZLinkAuthorityPut preserve
                                     && preserve.preserved() != null) {
-                                var currentSnapshot = snapshot(current, found.value().version().value(), found.value().storeNow());
                                 if (!preserve.matchesPreserved(currentSnapshot)
                                         || !currentSnapshot.steadyReady()
                                         || !preserve.replacementOwner()
@@ -511,7 +508,7 @@ final class ZLinkProviderAuthorityRepository {
                                                 .equals(current.ownerId())
                                         || preserve.replacementOwner().leaseGeneration()
                                                 == current.ownerLeaseGeneration())
-                                    return completed(new ZLinkAuthorityConflict(toRead(read)));
+                                    return completed(new ZLinkAuthorityConflict(currentSnapshot));
                                 return descriptors
                                         .readMeshNode(
                                                 current.allocation().descriptor(),
@@ -531,7 +528,7 @@ final class ZLinkProviderAuthorityRepository {
                                                                     .equals(current.ownerId()))
                                                         return completed(
                                                                 new ZLinkAuthorityConflict(
-                                                                        toRead(read)));
+                                                                        currentSnapshot));
                                                     return requireLiveOwner(
                                                                     preserve.replacementOwner(),
                                                                     conditions,
@@ -541,11 +538,11 @@ final class ZLinkProviderAuthorityRepository {
                                                                             !live
                                                                                     ? completed(
                                                                                             new ZLinkAuthorityConflict(
-                                                                                                    toRead(
-                                                                                                            read)))
+                                                                                                    currentSnapshot))
                                                                                     : put(
                                                                                             rowKey,
                                                                                             found,
+                                                                                            currentSnapshot,
                                                                                             current
                                                                                                     .withOwner(
                                                                                                             preserve
@@ -571,7 +568,7 @@ final class ZLinkProviderAuthorityRepository {
                                                 if (!live) {
                                                     return completed(
                                                             new ZLinkAuthorityConflict(
-                                                                    toRead(read),
+                                                                    currentSnapshot,
                                                                     ZLinkFrameworkErrorKind
                                                                             .UNAVAILABLE));
                                                 }
@@ -626,6 +623,7 @@ final class ZLinkProviderAuthorityRepository {
                                                 return put(
                                                         rowKey,
                                                         found,
+                                                        currentSnapshot,
                                                         current.withPayload(
                                                                         ((ZLinkAuthorityPut)
                                                                                         mutation)
@@ -652,10 +650,10 @@ final class ZLinkProviderAuthorityRepository {
             ZLinkStoreKey rowKey,
             ZLinkStoreReadFound found,
             AuthorityRecord current,
+            ZLinkAuthoritySnapshot snapshot,
             ZLinkAuthorityNewOwner move,
             List<ZLinkStoreCondition> conditions,
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
-        var snapshot = snapshot(current, found.value().version().value(), found.value().storeNow());
         if (!move.matches(snapshot)) return completed(new ZLinkAuthorityConflict(snapshot));
         var target = move.targetDescriptor();
         var allocation = current.allocation();
@@ -680,7 +678,7 @@ final class ZLinkProviderAuthorityRepository {
                         live -> {
                             if (!live) return completed(new ZLinkAuthorityConflict(snapshot));
                             return spotMembershipFailure(
-                                            current.payload(),
+                                            current.decodedAuthority().actor(),
                                             move.payload(),
                                             conditions,
                                             cancellation)
@@ -985,6 +983,7 @@ final class ZLinkProviderAuthorityRepository {
                                         visible.thenCompose(
                                                 ignored ->
                                                         projectRead(
+                                                                        item.key(),
                                                                         item.value(),
                                                                         record,
                                                                         adapt(cancellation))
@@ -1092,7 +1091,7 @@ final class ZLinkProviderAuthorityRepository {
                                                         });
                             }
                             if (reclaimVersion != null)
-                                return completed(new ZLinkObjectConflict(toRead(read)));
+                                return completed(new ZLinkObjectConflict(missingAuthority(read)));
                             List<ZLinkStoreCondition> conditions = new ArrayList<>();
                             conditions.add(new ZLinkStoreMissingCondition(key));
                             return requireLiveOwner(
@@ -1109,7 +1108,7 @@ final class ZLinkProviderAuthorityRepository {
                                                                     opaqueCancellation)
                                                             : completed(
                                                                     new ZLinkObjectConflict(
-                                                                            toRead(read))));
+                                                                            missingAuthority(read))));
                         });
     }
 
@@ -1246,7 +1245,7 @@ final class ZLinkProviderAuthorityRepository {
                                                 if (!live) {
                                                     return completed(
                                                             new ZLinkObjectConflict(
-                                                                    toRead(current)));
+                                                                    missingAuthority(current)));
                                                 }
                                                 return capacityAvailable(
                                                                 conditions, opaqueCancellation)
@@ -1325,13 +1324,17 @@ final class ZLinkProviderAuthorityRepository {
                         read -> {
                             if (!(read instanceof ZLinkStoreReadFound found))
                                 return completed(discarded != null);
-                            if (discarded != null
-                                    && !discarded.sameIncarnation(snapshot(found.value())))
-                                return completed(true);
-                            if ((discarded == null || expectedStoreVersion != null)
-                                    && !canRebuild(rowKey, read, expectedStoreVersion, null))
-                                return completed(false);
+                            boolean versionMatches =
+                                    canRebuild(rowKey, read, expectedStoreVersion, null);
+                            if (discarded == null && !versionMatches) return completed(false);
                             var current = decodeStored(rowKey, found.value().bytes());
+                            if (discarded != null) {
+                                if (!discarded.sameIncarnation(snapshot(
+                                        current, found.value().version().value(), found.value().storeNow())))
+                                    return completed(true);
+                                if (expectedStoreVersion != null && !versionMatches)
+                                    return completed(false);
+                            }
                             if (request != null
                                     && (current.allocation().objectKind() != request.objectKind()
                                             || !current.allocation()
@@ -1377,8 +1380,9 @@ final class ZLinkProviderAuthorityRepository {
             String discardedKey) {
         boolean discarded = discardedOwner != null;
         boolean active = current.allocation().state() == ZLinkPlacementAllocationState.ACTIVE;
-        boolean actorClosing =
-                ZLinkAuthoritySnapshot.actorClosing(current.payload(), current.allocation());
+        var currentSnapshot = snapshot(
+                current, authority.value().version().value(), authority.value().storeNow());
+        boolean actorClosing = currentSnapshot.actorClosing();
         if ((active
                         ? request == null && !discarded && !actorClosing
                         : discarded || current.pendingCreation().isEmpty())
@@ -1392,14 +1396,11 @@ final class ZLinkProviderAuthorityRepository {
         boolean steadyReady =
                 active
                         && current.aggregate() == null
-                        && current.relocation() == null
-                        && current.pendingCreation().isEmpty()
-                        && ZLinkAuthoritySnapshot.steadyReady(
-                                current.payload(), current.allocation());
+                        && currentSnapshot.steadyReady();
         CompletionStage<ZLinkAuthorityReadResult> evidence =
                 current.aggregate() == null
-                        ? completed(snapshot(current, authority.value().version().value(), authority.value().storeNow()))
-                        : projectRead(authorityKey, authority, cancellation);
+                        ? completed(currentSnapshot)
+                        : projectRead(authorityKey, authority.value(), current, cancellation);
         return evidence.thenCompose(
                 projected -> {
                     var ownerEvidence = (ZLinkAuthoritySnapshot) projected;
@@ -1632,6 +1633,7 @@ final class ZLinkProviderAuthorityRepository {
                                         pageRead.thenCompose(
                                                 ignored ->
                                                         projectRead(
+                                                                        item.key(),
                                                                         item.value(),
                                                                         record,
                                                                         cancellation)
@@ -2005,7 +2007,7 @@ final class ZLinkProviderAuthorityRepository {
                                             live ->
                                                     live && readyPayload != null
                                                             ? spotMembershipFailure(
-                                                                            current.payload(),
+                                                                            current.decodedAuthority().actor(),
                                                                             readyPayload,
                                                                             conditions,
                                                                             cancellation)
@@ -4139,13 +4141,14 @@ final class ZLinkProviderAuthorityRepository {
     private CompletionStage<ZLinkAuthorityWriteResult> put(
             ZLinkStoreKey key,
             ZLinkStoreReadFound found,
+            ZLinkAuthoritySnapshot current,
             AuthorityRecord next,
             List<ZLinkStoreCondition> conditions,
             ZLinkStoreCancellation cancellation,
             String authorityKey,
             ZLinkAuthorityMutation mutation) {
         return spotMembershipFailure(
-                        decodeStored(key, found.value().bytes()).payload(),
+                        current.decodedAuthority().actor(),
                         next.payload(),
                         conditions,
                         adapt(cancellation))
@@ -4154,7 +4157,7 @@ final class ZLinkProviderAuthorityRepository {
                             if (failure != null)
                                 return completed(
                                         new ZLinkAuthorityConflict(
-                                                snapshot(found.value()), failure));
+                                                current, failure));
                             return writeAuthority(
                                     key,
                                     found,
@@ -4168,7 +4171,7 @@ final class ZLinkProviderAuthorityRepository {
     }
 
     private CompletionStage<ZLinkFrameworkErrorKind> spotMembershipFailure(
-            byte[] previousPayload,
+            ZLinkActorAuthorityPayloadCodec.ActorAuthority previous,
             byte[] payload,
             List<ZLinkStoreCondition> conditions,
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
@@ -4179,12 +4182,11 @@ final class ZLinkProviderAuthorityRepository {
             return completed(null);
         }
         var membership = actor.get();
-        var previous = new ZLinkActorAuthorityPayloadCodec().decode(previousPayload);
-        if (previous.isPresent()
-                && previous.get().state() == ZLinkActorAuthorityPayloadCodec.State.READY
-                && previous.get().currentSpotKind() == membership.currentSpotKind()
-                && previous.get().currentSpotId().equals(membership.currentSpotId())
-                && previous.get().currentSpotGeneration() == membership.currentSpotGeneration())
+        if (previous != null
+                && previous.state() == ZLinkActorAuthorityPayloadCodec.State.READY
+                && previous.currentSpotKind() == membership.currentSpotKind()
+                && previous.currentSpotId().equals(membership.currentSpotId())
+                && previous.currentSpotGeneration() == membership.currentSpotGeneration())
             return completed(null);
         var key = authorityKey(ZLinkAuthorityKeyCodec.spot(membership.currentSpotId()));
         return provider.read(key, cancellation)
@@ -4196,9 +4198,7 @@ final class ZLinkProviderAuthorityRepository {
                                     .thenCompose(
                                             projected -> {
                                                 var record = (ZLinkAuthoritySnapshot) projected;
-                                                var spot =
-                                                        new ZLinkServiceAuthorityPayloadCodec()
-                                                                .decode(record.payload());
+                                                var spot = record.decodedAuthority().spot();
                                                 if (!record.storeVersion()
                                                                 .equals(
                                                                         found.value()
@@ -4207,12 +4207,12 @@ final class ZLinkProviderAuthorityRepository {
                                                         || record.objectGeneration()
                                                                 != membership
                                                                         .currentSpotGeneration()
-                                                        || spot.isEmpty()
-                                                        || spot.get().user().isEmpty()
-                                                        || !spot.get()
+                                                        || spot == null
+                                                        || spot.user().isEmpty()
+                                                        || !spot
                                                                 .spotId()
                                                                 .equals(membership.currentSpotId())
-                                                        || spot.get().state()
+                                                        || spot.state()
                                                                 != ZLinkServiceAuthorityPayloadCodec
                                                                         .State.READY)
                                                     return completed(
@@ -4346,13 +4346,14 @@ final class ZLinkProviderAuthorityRepository {
                     continue;
                 }
             }
-            byte[] previousPayload = decodeStored(rows.get(index).key(), rows.get(index).value().bytes()).payload();
+            var row = rows.get(index);
+            var previousActor = decodeStored(row.key(), row.value().bytes()).decodedAuthority().actor();
             valid =
                     valid.thenCompose(
                             previous ->
                                     previous
                                             ? spotMembershipFailure(
-                                                            previousPayload,
+                                                            previousActor,
                                                             payload,
                                                             conditions,
                                                             cancellation)
@@ -4604,24 +4605,22 @@ final class ZLinkProviderAuthorityRepository {
                         false);
     }
 
-    private static ZLinkAuthorityReadResult toRead(ZLinkStoreReadResult result) {
-        return result instanceof ZLinkStoreReadMissing missing
-                ? new ZLinkAuthorityMissing(missing.storeNow())
-                : snapshot(((ZLinkStoreReadFound) result).value());
+    private static ZLinkAuthorityMissing missingAuthority(ZLinkStoreReadResult result) {
+        return new ZLinkAuthorityMissing(((ZLinkStoreReadMissing) result).storeNow());
     }
 
     private CompletionStage<ZLinkAuthorityReadResult> projectRead(
             ZLinkStoreKey key, ZLinkStoreReadResult result,
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
         if (!(result instanceof ZLinkStoreReadFound found)) {
-            return completed(new ZLinkAuthorityMissing(((ZLinkStoreReadMissing) result).storeNow()));
+            return completed(missingAuthority(result));
         }
         ZLinkStoreValue value = found.value();
-        return projectRead(value, decodeStored(key, value.bytes()), cancellation);
+        return projectRead(key, value, decodeStored(key, value.bytes()), cancellation);
     }
 
     private CompletionStage<ZLinkAuthorityReadResult> projectRead(
-            ZLinkStoreValue value, AuthorityRecord record,
+            ZLinkStoreKey key, ZLinkStoreValue value, AuthorityRecord record,
             systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
         AggregateParticipantMarker marker = record.aggregate();
         if (marker == null) {
@@ -4679,18 +4678,18 @@ final class ZLinkProviderAuthorityRepository {
                                                                 aggregate
                                                                         .targetDescriptorLifecycleGeneration(),
                                                                 aggregate.targetOwner(),
-                                                                record.pendingCreation());
+                                                                record.pendingCreation())
+                                                                .withDecodedAuthority(
+                                                                        ZLinkAuthoritySnapshot.DecodedAuthority.read(
+                                                                                committedPayload,
+                                                                                record.allocation().objectKind(),
+                                                                                decodeAuthorityKey(key)));
                                                 return snapshot(
                                                         projected,
                                                         value.version().value(),
                                                         value.storeNow());
                                             });
                         });
-    }
-
-    private static ZLinkAuthoritySnapshot snapshot(ZLinkStoreValue value) {
-        AuthorityRecord record = decode(value.bytes());
-        return snapshot(record, value.version().value(), value.storeNow());
     }
 
     private static ZLinkAuthoritySnapshot snapshot(

@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.params.ParameterizedTest;
@@ -486,7 +488,7 @@ final class ZLinkInstanceSpotStaleCacheTest {
     private static ZLinkAuthoritySnapshot snapshot(
             String owner, long generation, boolean creating) {
         var node = RoutingId.from(owner);
-        return new ZLinkAuthoritySnapshot(
+        return authoritySnapshot(
                 owner,
                 new ZLinkServiceAuthorityPayloadCodec()
                         .encodeInstance(

@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
@@ -417,7 +419,7 @@ final class ZLinkActorJoinLifecycleAdmissionTest {
                             REQUEST_TIMEOUT,
                             new ZLinkJsonMessageSerializer());
             var authority =
-                    new ZLinkAuthoritySnapshot(
+                    authoritySnapshot(
                             "v1",
                             new byte[0],
                             7L,

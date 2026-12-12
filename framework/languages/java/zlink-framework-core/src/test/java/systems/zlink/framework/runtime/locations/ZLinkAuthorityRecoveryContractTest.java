@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.locations;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.RepeatedTest;
@@ -354,7 +356,7 @@ final class ZLinkAuthorityRecoveryContractTest {
         for (int mismatch = 0; mismatch < 6; mismatch++) {
             var a = before.allocation();
             var fake =
-                    new ZLinkAuthoritySnapshot(
+                    authoritySnapshot(
                             mismatch == 0 ? "wrong" : before.storeVersion(),
                             before.payload(),
                             before.objectGeneration() + (mismatch == 1 ? 1 : 0),
@@ -391,7 +393,7 @@ final class ZLinkAuthorityRecoveryContractTest {
                 await(
                         f.repository.cleanupDiscarded(
                                 key,
-                                new ZLinkAuthoritySnapshot(
+                                authoritySnapshot(
                                         before.storeVersion(),
                                         before.payload(),
                                         before.objectGeneration() + 1,
@@ -406,7 +408,7 @@ final class ZLinkAuthorityRecoveryContractTest {
                 await(
                         f.repository.cleanupDiscarded(
                                 key,
-                                new ZLinkAuthoritySnapshot(
+                                authoritySnapshot(
                                         before.storeVersion(),
                                         before.payload(),
                                         before.objectGeneration(),

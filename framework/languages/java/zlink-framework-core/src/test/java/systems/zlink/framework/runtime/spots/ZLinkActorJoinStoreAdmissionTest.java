@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -385,7 +387,7 @@ final class ZLinkActorJoinStoreAdmissionTest {
 
     private static ZLinkLocationRepository store() {
         ZLinkAuthoritySnapshot row =
-                new ZLinkAuthoritySnapshot(
+                authoritySnapshot(
                         "v1",
                         new byte[0],
                         7L,

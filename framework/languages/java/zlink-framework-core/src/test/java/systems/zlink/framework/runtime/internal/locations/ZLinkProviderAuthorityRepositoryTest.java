@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.internal.locations;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 
 import static org.junit.jupiter.api.Assertions.assertAll;
@@ -759,7 +761,7 @@ final class ZLinkProviderAuthorityRepositoryTest {
         assertFalse(relocation.phase("completed").hasReached("aborted"));
         // advancePublished runs after the target owner generation advanced; model that read.
         var published =
-                new ZLinkAuthoritySnapshot(
+                authoritySnapshot(
                         committed.storeVersion(),
                         committed.payload(),
                         committed.objectGeneration(),

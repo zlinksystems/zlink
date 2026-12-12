@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.binding;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -404,7 +406,7 @@ final class ZLinkActorClientMessageFollowRuntimePortTest {
                                 "mesh",
                                 nodeRid,
                                 nodeGeneration);
-        return new ZLinkAuthoritySnapshot(
+        return authoritySnapshot(
                 storeVersion,
                 payload,
                 objectGeneration,

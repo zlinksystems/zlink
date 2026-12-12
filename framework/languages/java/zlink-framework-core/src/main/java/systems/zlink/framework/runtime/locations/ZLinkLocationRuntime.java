@@ -579,7 +579,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                     if (execution != null
                             && execution.cleanup.get() != null
                             && (outage == null || !outage.records.containsKey(execution)))
-                        execution.confirmed = snapshot(stored);
+                        execution.confirmed = snapshot(stored, ZLinkAuthoritySnapshot.DecodedAuthority.read(
+                                stored.payload(), stored.allocation().objectKind(), key));
                     return null;
                 });
     }
@@ -1756,7 +1757,7 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                                                     instanceof
                                                                     ZLinkAuthorityStored stored
                                                             ? CompletableFuture.completedFuture(
-                                                                    snapshot(stored))
+                                                                    snapshot(stored, preserved.decodedAuthority()))
                                                             : CompletableFuture
                                                                     .<ZLinkAuthoritySnapshot>
                                                                             failedFuture(
@@ -1941,7 +1942,8 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 || error instanceof RecoveryUnconfirmedException;
     }
 
-    private static ZLinkAuthoritySnapshot snapshot(ZLinkAuthorityStored stored) {
+    private static ZLinkAuthoritySnapshot snapshot(
+            ZLinkAuthorityStored stored, ZLinkAuthoritySnapshot.DecodedAuthority decoded) {
         return new ZLinkAuthoritySnapshot(
                 stored.storeVersion(),
                 stored.payload(),
@@ -1950,7 +1952,11 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                 stored.ownerId(),
                 stored.ownerLeaseGeneration(),
                 stored.allocation(),
-                stored.storeNow());
+                Optional.empty(),
+                stored.storeNow(),
+                null,
+                0,
+                decoded);
     }
 
     private static final class RecoveryUnconfirmedException extends RuntimeException {

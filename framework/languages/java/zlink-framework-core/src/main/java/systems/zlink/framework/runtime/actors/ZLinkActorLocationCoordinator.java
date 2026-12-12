@@ -348,9 +348,7 @@ final class ZLinkActorLocationCoordinator {
                             }
                             var released =
                                     snapshot.objectGeneration() == requested.objectGeneration()
-                                                    && ZLinkAuthoritySnapshot.actorClosing(
-                                                            snapshot.payload(),
-                                                            snapshot.allocation())
+                                                    && snapshot.actorClosing()
                                             ? lifecycle.releaseEndedActorClosing(
                                                     requested.actorId(), snapshot, cancellation)
                                             : CompletableFuture.completedFuture(false);
