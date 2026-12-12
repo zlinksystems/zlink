@@ -9,6 +9,7 @@
 #include "runtime/channels/channel_reply_writer.hpp"
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
+#include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/spot_address_resolvers.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
@@ -45,6 +46,142 @@ using namespace framework_instance_spot_activation_fixture;
 
 namespace
 {
+TEST (ZLinkFrameworkInstanceSpotActivation, MissingRequestRechecksPlacementBeforeReservation)
+{
+    using namespace std::chrono_literals;
+    namespace fw = zlink::framework;
+    namespace rt = fw::runtime;
+    const auto first_rid = zlink::routing_id_t::from ("placement-first");
+    const auto second_rid = zlink::routing_id_t::from ("placement-second");
+    class placement_repository_t final : public rt::in_memory_location_repository_t
+    {
+      public:
+        explicit placement_repository_t (zlink::routing_id_t first) : _first (std::move (first)) {}
+
+        fw::task_t<fw::location_page_t<fw::mesh_node_descriptor_t>>
+        list_mesh_nodes_core (std::string mesh, fw::location_page_request_t page) override
+        {
+            auto listed = co_await rt::in_memory_location_repository_t::list_mesh_nodes_core (
+              std::move (mesh), std::move (page));
+            if (stale_view) {
+                std::erase_if (listed.items, [&] (const auto &node) { return node.rid != _first; });
+                for (auto &node : listed.items)
+                    node.capacity.spots.active = 0;
+            }
+            co_return listed;
+        }
+
+        fw::task_t<fw::authority_read_result_t>
+        read_authority_core (fw::authority_key_t key, std::stop_token cancellation) override
+        {
+            if (key.value == rt::spot_authority_key ("placement-room").value)
+                stale_view = false;
+            return rt::in_memory_location_repository_t::read_authority_core (std::move (key),
+                                                                             cancellation);
+        }
+
+        fw::task_t<fw::object_reserve_result_t> reserve_core (fw::object_reserve_request_t request,
+                                                              std::stop_token cancellation) override
+        {
+            if (request.key.global_id == "placement-room"
+                && request.target.node_rid.value () == _first.to_string ())
+                ++stale_reservations;
+            return rt::in_memory_location_repository_t::reserve_core (std::move (request),
+                                                                      cancellation);
+        }
+
+        std::atomic_bool stale_view{false};
+        std::atomic_int stale_reservations{0};
+
+      private:
+        zlink::routing_id_t _first;
+    };
+    const auto store = std::make_shared<placement_repository_t> (first_rid);
+    const auto opaque = std::make_shared<rt::in_memory_location_store_t> ();
+    const auto make_app = [&] (const zlink::routing_id_t &rid) {
+        auto app = fw::app_t::create ();
+        auto &options = app.add_zlink_framework ();
+        options.configure_locations ().owner_lease_renew_interval = 10ms;
+        options.configure_locations ().owner_lease_fencing_margin = 1s;
+        options.configure_locations ().polling_interval = 10ms;
+        options.add_location_store (opaque);
+        options.add_relocation_store (std::make_shared<rt::in_memory_relocation_store_t> ());
+        app.advanced ().services ().add_factory<fw::location_repository_t> (
+          [store] (fw::service_provider_t &) {
+              return std::static_pointer_cast<fw::location_repository_t> (store);
+          },
+          fw::service_lifetime_t::singleton);
+        options.add_route_mesh ("placement-mesh")
+          .set_object_role (fw::object_role_t::server)
+          .set_routing_id (rid)
+          .set_spot_limit (1)
+          .listen ("tcp://127.0.0.1:0")
+          .add_instance_spot_factory<traced_instance_spot_t> (
+            "room",
+            [] (fw::instance_spot_context_t context) {
+                return std::make_shared<traced_instance_spot_t> (std::move (context));
+            },
+            [] (auto &factory) { factory.disable_relocation (); });
+        return app;
+    };
+    const auto wait_until_ready = [] (const fw::app_t &app) {
+        const auto deadline = std::chrono::steady_clock::now () + 5s;
+        while (!app.is_ready () && std::chrono::steady_clock::now () < deadline)
+            std::this_thread::yield ();
+        return app.is_ready ();
+    };
+    auto first = make_app (first_rid);
+    std::thread first_host ([&] { EXPECT_EQ (0, first.run (0, nullptr)); });
+    const auto first_cleanup =
+      std::unique_ptr<fw::app_t, std::function<void (fw::app_t *)>> (&first, [&] (auto *app) {
+          app->stop ();
+          first_host.join ();
+      });
+    ASSERT_TRUE (wait_until_ready (first));
+    auto services = first.advanced ().services ().build_provider ();
+    auto &client = services.get_required<fw::route_client_t> ();
+    const auto request = [&] (std::string_view spot_id) {
+        return client.request_to_spot (fw::spot_id_t (spot_id), traced_request_t{7})
+          .instance_spot ("room")
+          .in_mesh ("placement-mesh")
+          .timeout (3s)
+          .async<traced_reply_t> ()
+          .result ();
+    };
+    const auto occupied = request ("occupy-first-target");
+    ASSERT_TRUE (occupied) << (occupied.error () ? occupied.error ()->what () : "");
+
+    auto second = make_app (second_rid);
+    std::thread second_host ([&] { EXPECT_EQ (0, second.run (0, nullptr)); });
+    const auto second_cleanup =
+      std::unique_ptr<fw::app_t, std::function<void (fw::app_t *)>> (&second, [&] (auto *app) {
+          app->stop ();
+          second_host.join ();
+      });
+    ASSERT_TRUE (wait_until_ready (second));
+    // The source sees a Missing route and a stale candidate list. The receiver's
+    // authority read restores the current list before receiver-side placement.
+    fw::detail::channel_runtime_t::from (first.advanced ().zlink ().message_bus ())
+      .bind_spot_address_resolver (std::make_shared<resolver_t> ());
+    store->stale_view = true;
+    const auto stale = request ("placement-room");
+    ASSERT_FALSE (store->stale_view.load ()) << "The original target did not read authority.";
+    EXPECT_FALSE (stale);
+    EXPECT_EQ (fw::framework_error_kind_t::unavailable, stale.error_kind ());
+    EXPECT_EQ (0, store->stale_reservations.load ())
+      << "The receiving node must recheck placement before reserving a Missing Instance Spot.";
+
+    const auto placed = request ("placement-room");
+    ASSERT_TRUE (placed) << (placed.error () ? placed.error ()->what () : "");
+    EXPECT_EQ (8, placed.value ().value);
+    const auto authority =
+      store->read_authority (rt::spot_authority_key ("placement-room")).result ();
+    ASSERT_TRUE (authority);
+    const auto *snapshot = std::get_if<fw::authority_snapshot_t> (&authority.value ());
+    ASSERT_NE (nullptr, snapshot);
+    EXPECT_EQ (second_rid.to_string (), snapshot->allocation.target.node_rid.value ());
+}
+
 TEST (ZLinkFrameworkInstanceSpotActivation,
       MissingIntentActivatesOnceAndReadyOwnerIgnoresPlacementHints)
 {

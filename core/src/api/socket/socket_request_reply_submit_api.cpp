@@ -509,8 +509,10 @@ int send_public_router_reply_with_wait (
             const int rc = reqrep::send_completion_staged_frames_on_pipe (
               reply_transport, staged_parts_, staged_part_count_, final_part_,
               true, &last_admission);
-            if (rc == 0)
+            if (rc == 0) {
+                socket_->clear_public_send_recovery_state ();
                 return 0;
+            }
             if (last_admission != zlink::pipe_message_admission_hwm_full
                 && last_admission
                      != zlink::pipe_message_admission_transport_wait
@@ -527,6 +529,9 @@ int send_public_router_reply_with_wait (
         const std::chrono::steady_clock::time_point now =
           std::chrono::steady_clock::now ();
         if (!infinite && (timeout_ms_ == 0 || now >= deadline)) {
+            // BACKPRESSURED ending: raise POLLOUT when this RID's credit
+            // recovers (07-router.ko.md section 10). No token, no completion.
+            socket_->arm_send_recovery_after_backpressure (peer_rid_);
             errno = EAGAIN;
             return -1;
         }

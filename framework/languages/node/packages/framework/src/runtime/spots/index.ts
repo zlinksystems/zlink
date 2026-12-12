@@ -1,3 +1,4 @@
+import { scheduleDeadline } from '../execution/deadline-timer';
 import { currentZLinkActorExecution } from '../actors/actor-execution-context';
 import { inspectRuntime } from '../internal-observation';
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../contracts/Configuration/Registration';
@@ -74,7 +75,6 @@ import {
   type ReadyRecord,
   type ReceiveRecord
 } from '../foundation/service-runtime-contracts';
-import { zlinkMetadataByteLength, zlinkSerialWorkOptions } from '../execution/serial-work-size';
 import { ZLinkConfigurationException } from '../configuration';
 import { releaseApplicationJobPermitBeforeHandler } from '../application-jobs/application-job-queue-scope';
 import {
@@ -377,7 +377,7 @@ export class DefaultZLinkSpotManager {
   private readonly discardDisposals = new Map<string, Set<Promise<void>>>();
   private readonly pendingInstanceTerminalGenerations = new Map<string, Map<string, number>>();
   private readonly deferredInstanceAuthorityReleases = new Map<string, Set<bigint>>();
-  private idleSweepTimer?: ReturnType<typeof setTimeout>;
+  private idleSweepTimer?: ReturnType<typeof scheduleDeadline>;
   private idleSweepRunning = false;
 
   constructor(
@@ -1021,7 +1021,7 @@ export class DefaultZLinkSpotManager {
     );
     if (delays.length === 0) return;
     const delay = Math.max(1, Math.min(...delays));
-    const timer = setTimeout(() => {
+    const timer = scheduleDeadline(() => {
       this.idleSweepTimer = undefined;
       void this.runIdleSweep();
     }, delay);
@@ -1988,10 +1988,6 @@ export class DefaultZLinkSpotManager {
           }
         : {}),
       metadata: envelope.header.metadata,
-      workOptions: zlinkSerialWorkOptions(
-        envelope.payload.byteLength,
-        record.applicationMetadata?.byteLength ?? zlinkMetadataByteLength(envelope.header.metadata)
-      )
     };
     flowIfEnabled(tracer, ZLinkMessageFlowOutcome.Received, undefined, inboundFlow?.flowId)?.trace({
       outcome: ZLinkMessageFlowOutcome.Received,
@@ -2155,11 +2151,6 @@ export class DefaultZLinkSpotManager {
                       error
                     )
                 : undefined,
-            workOptions: zlinkSerialWorkOptions(
-              envelope.payload.byteLength,
-              record.applicationMetadata?.byteLength ??
-                zlinkMetadataByteLength(envelope.header.metadata)
-            )
           };
           // Spot messaging §7 step 3: an Instance intent request that reaches an
           // incarnation whose Close ended admission is refused before admission

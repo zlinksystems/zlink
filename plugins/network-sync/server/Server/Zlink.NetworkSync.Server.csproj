@@ -25,6 +25,7 @@
     <None Include="../README.md" Pack="true" PackagePath="/" />
     <Compile Include="../../connector/unity/com.zlink.network-sync/Runtime/NetworkSyncBinaryCodec.cs" Link="NetworkSyncBinaryCodec.cs" />
     <Compile Include="../../connector/unity/com.zlink.network-sync/Runtime/PayloadRejectionWarnings.cs" Link="PayloadRejectionWarnings.cs" />
+    <Compile Include="../../connector/unity/com.zlink.network-sync/Runtime/ObjectWire.cs" Link="ObjectWire.cs" />
     <Compile Include="../Simulation/*.cs" Link="Simulation/%(Filename)%(Extension)" />
     <InternalsVisibleTo Include="Zlink.NetworkSync.Server.Tests" />
     <InternalsVisibleTo Include="Zlink.NetworkSync.Interop.Tests" />

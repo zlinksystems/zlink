@@ -15,5 +15,11 @@ internal static class NetworkSyncMetrics
         "{action}",
         "One-shot actions dropped because their input arrived after the target tick (LateActionPolicy.Drop).");
 
+    private static readonly Counter<long> OversizedObjects = Meter.CreateCounter<long>(
+        "zlink.network_sync.objects.too_large", "{object}",
+        "Objects whose individual records exceeded the Core unreliable message size.");
+
+    internal static void RecordOversizedObject() => OversizedObjects.Add(1);
+
     internal static void RecordLateDroppedActions(long count) => LateDroppedActions.Add(count);
 }

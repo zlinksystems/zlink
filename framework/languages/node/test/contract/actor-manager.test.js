@@ -3252,7 +3252,6 @@ test('precommit abort reopens source admission and replays backlog before one-wa
               })),
             preparation: record.preparation,
             workOptions: {
-              payloadBytes: record.payloadBytes,
               onWithdrawable: record.onWithdrawable
             }
           }))

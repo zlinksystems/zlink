@@ -2,6 +2,7 @@
 #nullable enable
 using System;
 using System.Buffers;
+using System.Collections.Generic;
 using System.Text.Json;
 using Systems.Zlink.Stream.Connector.Contracts;
 
@@ -28,16 +29,16 @@ namespace Zlink.NetworkSync
     }
 
     /// <summary>Callbacks used by client-side prediction and reconciliation.</summary>
-    public interface INetworkSyncPredictor<TInput, TAction, TState>
+    public interface INetworkSyncPredictor<TInput, TAction, TObject>
     {
         /// <summary>Saves the state after a tick. The returned array is retained by the plugin; do not reuse it.</summary>
         byte[] Save();
         /// <summary>Restores the authoritative server state.</summary>
-        void Restore(TState? server);
+        void Restore(NetworkSyncObjectId id, TObject? server);
         /// <summary>Runs one simulation tick. The tick data is valid only during this callback.</summary>
         void RunTick(in NetworkSyncPredictionTick<TInput, TAction> tick);
         /// <summary>Compares an authoritative state with the saved prediction using the game's tolerance.</summary>
-        bool Matches(TState? server, byte[] predicted);
+        bool Matches(NetworkSyncObjectId id, TObject? server, byte[] predicted);
     }
 
     internal enum PredictionReconcileResult
@@ -49,7 +50,7 @@ namespace Zlink.NetworkSync
     }
 
     /// <summary>Runs a continuous local simulation and reconciles it with authoritative snapshots.</summary>
-    internal sealed class NetworkSyncPrediction<TInput, TAction, TState>
+    internal sealed class NetworkSyncPrediction<TInput, TAction, TObject>
     {
         internal const ulong RetentionSlackUs = 1_000_000;
         internal const int ReplayBudgetInTicks = 10;
@@ -58,7 +59,7 @@ namespace Zlink.NetworkSync
         private readonly ulong _tickRateUs;
         private readonly int _maxBytes;
         private readonly JsonSerializerOptions _jsonOptions = ZlinkStreamJsonCodec.SerializerOptions;
-        private readonly INetworkSyncPredictor<TInput, TAction, TState> _predictor;
+        private readonly INetworkSyncPredictor<TInput, TAction, TObject> _predictor;
         private Record?[] _records;
         private readonly ArrayBufferWriter<byte> _payloadBuffer;
         private readonly Utf8JsonWriter _payloadWriter;
@@ -73,7 +74,7 @@ namespace Zlink.NetworkSync
             ulong leadUs,
             ulong interpolationDelayUs,
             int maxBytes,
-            INetworkSyncPredictor<TInput, TAction, TState> predictor)
+            INetworkSyncPredictor<TInput, TAction, TObject> predictor)
         {
             if (tickUs == 0) throw new ArgumentOutOfRangeException(nameof(tickUs));
             if (maxBytes <= 0) throw new ArgumentOutOfRangeException(nameof(maxBytes));
@@ -131,7 +132,7 @@ namespace Zlink.NetworkSync
         }
 
         /// <summary>Compares a post-tick server snapshot and replays retained ticks when needed.</summary>
-        internal PredictionReconcileResult Reconcile(ulong snapshotTick, TState? serverState)
+        internal PredictionReconcileResult Reconcile(ulong snapshotTick, IReadOnlyList<(NetworkSyncObjectId Id, TObject? Value)> serverObjects)
         {
             if (!_firstPredictionTick.HasValue || snapshotTick < _firstPredictionTick.Value)
                 return PredictionReconcileResult.Ignored;
@@ -139,27 +140,32 @@ namespace Zlink.NetworkSync
             var record = Find(snapshotTick);
             if (snapshotTick > _tick || record is null)
             {
-                Reset(serverState, snapshotTick);
+                Reset(serverObjects, snapshotTick);
                 return PredictionReconcileResult.Reset;
             }
 
-            if (_predictor.Matches(serverState, record.State!))
+            List<(NetworkSyncObjectId Id, TObject? Value)>? mismatches = null;
+            foreach (var (id, value) in serverObjects)
+                if (!_predictor.Matches(id, value, record.State!))
+                    (mismatches ??= new()).Add((id, value));
+            if (mismatches is null)
                 return PredictionReconcileResult.Matched;
 
             var replayCount = _tick - snapshotTick;
             if (replayCount > ReplayBudgetInTicks)
             {
-                Reset(serverState, snapshotTick);
+                Reset(serverObjects, snapshotTick);
                 return PredictionReconcileResult.Reset;
             }
             for (var tick = snapshotTick + 1; tick <= _tick; tick++)
                 if (Find(tick) is null)
                 {
-                    Reset(serverState, snapshotTick);
+                    Reset(serverObjects, snapshotTick);
                     return PredictionReconcileResult.Reset;
                 }
 
-            _predictor.Restore(serverState);
+            foreach (var (id, value) in mismatches)
+                _predictor.Restore(id, value);
             for (var tick = snapshotTick + 1; tick <= _tick; tick++)
             {
                 record = Find(tick)!;
@@ -167,7 +173,7 @@ namespace Zlink.NetworkSync
                 var newSize = (long)record.PayloadSize + state.Length;
                 if (newSize > _maxBytes)
                 {
-                    Reset(serverState, snapshotTick);
+                    Reset(serverObjects, snapshotTick);
                     return PredictionReconcileResult.Reset;
                 }
                 record.State = state;
@@ -205,9 +211,10 @@ namespace Zlink.NetworkSync
             return _payloadBuffer.WrittenCount;
         }
 
-        internal void BeginPrediction(ulong serverTick, TState? serverState)
+        internal void BeginPrediction(ulong serverTick, IReadOnlyList<(NetworkSyncObjectId Id, TObject? Value)> serverObjects)
         {
-            _predictor.Restore(serverState);
+            foreach (var (id, value) in serverObjects)
+                _predictor.Restore(id, value);
             Clear();
             _tick = serverTick;
         }
@@ -250,9 +257,10 @@ namespace Zlink.NetworkSync
             _count = retained;
         }
 
-        private void Reset(TState? serverState, ulong tick)
+        private void Reset(IReadOnlyList<(NetworkSyncObjectId Id, TObject? Value)> serverObjects, ulong tick)
         {
-            _predictor.Restore(serverState);
+            foreach (var (id, value) in serverObjects)
+                _predictor.Restore(id, value);
             Clear();
             _tick = tick;
         }

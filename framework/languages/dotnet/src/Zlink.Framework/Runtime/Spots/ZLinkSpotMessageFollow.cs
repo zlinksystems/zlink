@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Zlink.Framework.Runtime.Service;
 
 namespace Zlink.Framework.Runtime.Spots;
@@ -86,9 +85,9 @@ internal sealed class ZLinkSpotMessageFollow(
 
     internal async ValueTask WaitForExpiryAndDrainAsync(CancellationToken cancellationToken)
     {
-        var remaining = ExpiresAt - Stopwatch.GetElapsedTime(0);
-        if (remaining > TimeSpan.Zero)
-            await Task.Delay(remaining, cancellationToken).ConfigureAwait(false);
+        await ZLinkDeadlineDelay
+            .WaitAsync(ExpiresAt, TimeProvider.System, cancellationToken)
+            .ConfigureAwait(false);
         await _admission.CloseAndWaitForEmptyAsync(cancellationToken).ConfigureAwait(false);
         _suppression.ExpireAll();
     }

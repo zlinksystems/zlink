@@ -447,13 +447,12 @@ func (p *Poller) Wait(events []PollEvent, timeout time.Duration) (int, error) {
 				if drainErr != nil {
 					return 0, drainErr
 				}
-				// A WRITABLE record advances a managed SEND retry but is not a
-				// successful-SEND completion. Keep PollCompletion caller-visible
-				// only when this drain also delivered a REQUEST completion.
-				if drained.requestCompletions == 0 {
-					revents &^= PollCompletion
-				} else {
+				// The binding async execution model (§4) defines PollCompletion as
+				// progress when the owner dequeues at least one native record.
+				if drained.processed > 0 {
 					revents |= PollCompletion
+				} else {
+					revents &^= PollCompletion
 				}
 			}
 		}

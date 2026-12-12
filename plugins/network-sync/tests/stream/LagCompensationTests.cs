@@ -20,6 +20,7 @@ public sealed class LagCompensationTests
         var (match, spot, client, shooter) = await StartAsync(profile);
         using (client)
         {
+            await client.Advance(TimeSpan.Zero, 0);
             ulong tick = 0;
             var fired = false;
             for (ulong at = 10_000; at <= 2_000_000 && !fired; at += 10_000)
@@ -27,12 +28,12 @@ public sealed class LagCompensationTests
                 while (match.TickDeadline(tick + 1) <= at)
                     await match.TickAsync(match.TickDeadline(++tick));
                 await match.AdvanceAsync(at);
-                await client.Update();
-                if (client.TryGetInterpolation(out var pair) && pair.FromTick < pair.ToTick)
+                if (await shooter.DrawAsync(client) is { IsHolding: false } pair)
                 {
                     var rendered = pair.From + (pair.To - pair.From) * pair.Ratio;
                     var aim = Math.Round(rendered);
-                    Assert.True(await client.SendInputAsync(0, [(int)aim]));
+                    client.Fire((int)aim);
+                    await client.Advance(TimeSpan.Zero, 0);
                     fired = true;
                 }
             }
@@ -183,7 +184,7 @@ public sealed class LagCompensationTests
         return (match, (LagMatch)match.Spot, peer);
     }
 
-    private static async Task<NetworkSyncSnapshotV1<int>> PrimeAsync(VirtualMatch match, VirtualMatch.Peer peer)
+    private static async Task<ReceivedObjects<int>> PrimeAsync(VirtualMatch match, VirtualMatch.Peer peer)
     {
         for (ulong tick = 1; tick <= 14; tick++)
         {
@@ -194,14 +195,13 @@ public sealed class LagCompensationTests
         return peer.Snapshots[^1];
     }
 
-    private static NetworkSyncInputV1<int, int> MakePacket(NetworkSyncSnapshotV1<int> snapshot,
+    private static NetworkSyncInputV1<int, int> MakePacket(ReceivedObjects<int> snapshot,
         ulong now, ulong actionId, NetworkSyncView view, ulong? t1Us = null) => new()
         {
             MatchId = MatchSettings.MatchId,
             Epoch = snapshot.Anchor.Epoch,
             TargetTick = snapshot.Anchor.Tick + 8,
             T1Us = t1Us ?? now,
-            LastSnapshotTick = snapshot.Anchor.Tick,
             Input = 0,
             Actions = [new NetworkSyncAction<int> { ActionId = actionId, Payload = 0, View = view }],
         };
@@ -306,6 +306,6 @@ public sealed class LagCompensationTests
             }
         }
 
-        public override int Capture() => (int)_positions[_positions.ContainsKey("target") ? "target" : _positions.Keys.First()];
+        public override void CaptureObjects(NetworkSyncObjectWriter<int> writer) => writer.Put(new(0), (int)_positions[_positions.ContainsKey("target") ? "target" : _positions.Keys.First()]);
     }
 }

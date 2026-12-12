@@ -6,11 +6,21 @@ import { resolve } from 'node:path';
 import { args, main, readJson } from './common.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
+export const specDirectory = 'framework/doc/framework/common/spec/server/05-location-relocation';
+export const requiredSections = [
+  { name: '07-location-store-etcd.ko.md', section: '12', override: 'etcd-spec' },
+  { name: '02-location-store-redis.ko.md', section: '10', override: 'spi-spec', allowExclusions: true },
+  { name: '03-relocation-store-redis.ko.md', section: '9', allowExclusions: true },
+  { name: '08-location-store-postgresql.ko.md', section: '13', override: 'postgresql-spec' },
+];
 const decode = (hex) => {
   assert.equal(typeof hex, 'string'); assert.match(hex, /^(?:[a-f0-9]{2})*$/);
   return Buffer.from(hex, 'hex');
 };
-export async function validateEtcdFixtures(options = {}) {
+export async function validateEtcdFixtures(
+  options = {},
+  fixtureFile = resolve(root, 'framework/runtime/conformance/location-store-provider-v1.json'),
+) {
   const golden = await readJson(options['golden-file'] ?? resolve(root, 'framework/runtime/wire/golden/location-store-etcd-v1.json'));
   assert.equal(golden.format, 'location-store-etcd-v1'); assert.equal(golden.version, 1);
   assert.ok(golden.keyVectors.length >= 9);
@@ -71,19 +81,34 @@ export async function validateEtcdFixtures(options = {}) {
       || metadata.readUInt32BE(10) !== payload.length || vector.metadataModRevision !== vector.payloadModRevision;
     assert.ok(broken, vector.name); assert.equal(vector.expected, 'storeFailure');
   }
-  const fixture = await readJson(resolve(root, 'framework/runtime/conformance/location-store-provider-v1.json'));
+  const fixture = await readJson(fixtureFile);
   assert.equal(fixture.fixture, 'zlink.framework.location-store-provider'); assert.equal(fixture.version, 1);
   assert.deepEqual(fixture.languages, golden.consumers);
   assert.equal(new Set(fixture.cases.map((v) => v.id)).size, fixture.cases.length);
+  for (const item of fixture.excludedRequirements) {
+    const { file, section } = item.spec;
+    assert.ok(
+      requiredSections.some((entry) =>
+        entry.allowExclusions && file === `${specDirectory}/${entry.name}` && section === entry.section),
+      `excluded requirement from unsupported section: ${file} section ${section}`,
+    );
+    assert.ok(item.reason);
+    assert.equal(item.id, undefined);
+  }
+  for (const item of fixture.cases) {
+    assert.match(item.id, /^(etcd|spi|postgresql|relocation)\.[a-z][a-z0-9-]+$/);
+    assert.ok(['unit', 'contract', 'cross-language', 'fault-injection'].includes(item.level));
+    assert.equal(item.requiresStoreManager, item.infrastructure.includes('store-manager-process'));
+  }
+  const requirements = [...fixture.cases, ...fixture.excludedRequirements];
   const specSections = new Map();
-  for (const [file, section] of [
-    ['07-location-store-etcd.ko.md', '12'], ['02-location-store-redis.ko.md', '10']
-  ]) {
-    const path = `framework/doc/framework/common/spec/server/05-location-relocation/${file}`;
-    const source = options[file.startsWith('07') ? 'etcd-spec' : 'spi-spec'] ?? resolve(root, path);
+  for (const { name, section, override } of requiredSections) {
+    const file = `${specDirectory}/${name}`;
+    const source = (override && options[override]) ?? resolve(root, file);
+    const reference = `${file} section ${section}`;
     const lines = (await readFile(source, 'utf8')).split(/\r?\n/);
     const start = lines.findIndex((line) => line.startsWith(`## ${section}.`));
-    assert.ok(start >= 0, `missing section: ${path} section ${section}`);
+    assert.ok(start >= 0, `missing section: ${reference}`);
     const bullets = [];
     for (let index = start + 1; index < lines.length; index++) {
       if (lines[index] === '---' || lines[index].startsWith('## ')) break;
@@ -93,24 +118,15 @@ export async function validateEtcdFixtures(options = {}) {
       bullets.push(text);
     }
     assert.ok(bullets.length > 0);
-    specSections.set(`${path} section ${section}`, { bullets, observations: [] });
+    specSections.set(reference, { bullets, observations: [] });
   }
-  for (const item of [...fixture.cases, ...fixture.excludedRequirements]) {
+  for (const item of requirements) {
     assert.deepEqual(Object.keys(item.spec).sort(), ['file', 'section']);
     const reference = `${item.spec.file} section ${item.spec.section}`;
     const section = specSections.get(reference);
     assert.ok(section, reference);
     assert.ok(section.bullets.includes(item.expectedObservation), `${reference}: unknown observation: ${item.expectedObservation}`);
     section.observations.push(item.expectedObservation);
-    if (item.reason) {
-      assert.ok(item.spec.file.endsWith('02-location-store-redis.ko.md'));
-      assert.equal(item.id, undefined);
-      continue;
-    }
-    assert.match(item.id, /^(etcd|spi)\.[a-z][a-z0-9-]+$/);
-    assert.ok(['unit', 'contract', 'cross-language', 'fault-injection'].includes(item.level));
-    assert.ok(item.infrastructure.includes('provider-adapter'));
-    assert.equal(item.requiresStoreManager, item.infrastructure.includes('store-manager-process'));
   }
   for (const [reference, { bullets, observations }] of specSections) {
     assert.equal(observations.length, bullets.length, reference);
@@ -120,4 +136,4 @@ export async function validateEtcdFixtures(options = {}) {
   }
   return { cases: fixture.cases.length, keyVectors: golden.keyVectors.length };
 }
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main(async () => console.log('etcd fixtures: PASS', await validateEtcdFixtures(args({ 'etcd-spec': 'string', 'spi-spec': 'string', 'golden-file': 'string' }))));
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main(async () => console.log('etcd fixtures: PASS', await validateEtcdFixtures(args({ 'etcd-spec': 'string', 'spi-spec': 'string', 'postgresql-spec': 'string', 'golden-file': 'string' }))));

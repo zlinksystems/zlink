@@ -577,7 +577,9 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                                 delivered.add(event);
                                 values.add(nativeCode);
                             };
-            stream.receiveMonitorEvents(eventMonitor, callback);
+            stream.receiveMonitorEvents(eventMonitor, callback)
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
             assertEquals(
                     List.of(MonitorEventType.CONNECTION_READY, MonitorEventType.DISCONNECTED),
                     delivered);
@@ -624,7 +626,9 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                                     });
             systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamErrorHandler
                     callback = (rid, event, nativeCode, message) -> {};
-            stream.receiveMonitorEvents(eventMonitor, callback);
+            stream.receiveMonitorEvents(eventMonitor, callback)
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
             assertEquals(injected, failure.get(5, TimeUnit.SECONDS));
         } finally {
             logger.removeHandler(logHandler);

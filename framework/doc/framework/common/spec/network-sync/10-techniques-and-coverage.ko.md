@@ -18,18 +18,18 @@ title: "기법과 적용 범위"
 
 | 기법 | 판정 | 현재 상태 | 상세 |
 |---|---|---|---|
-| 상태 동기화와 보간 | 채택 | 구현·시험 | [§3.1](#31-상태-동기화와-보간) |
+| 상태 동기화와 보간 | 채택 | 객체 단위 동기화는 0.37.0 구현 중(#6862) | [§3.1](#31-상태-동기화와-보간) |
 | 예측과 롤백 | 채택 | 구현·시험 | [§3.2](#32-예측과-롤백) |
 | 지연 보상 | 채택 | 구현·시험 | [§3.3](#33-지연-보상) |
 | 히트박스 기록 | 채택(기록 보관만) | 구현·시험 | [§3.4](#34-히트박스-기록) |
 | 재접속 | 채택 | 구현·시험(서버는 끊김 훅만) | [§3.5](#35-재접속) |
 | 결정론 lockstep | 제외 | 없음 | [§4.1](#41-결정론-lockstep) |
 | 물리 엔진 내장 | 제외 | 없음 | [§4.2](#42-물리-엔진-내장) |
-| 델타 스냅샷 | 채택(0.36.0) | 구현·시험(선택 인터페이스) | [§5.1](#51-델타-스냅샷) |
+| 델타 스냅샷 | 보류 | 없음(0.36.0 상태 델타는 지움) | [§5.1](#51-델타-스냅샷) |
 | 상태 정의 코드 생성 | 보류 | 없음 | [§5.2](#52-상태-정의-코드-생성) |
 | 서버 물리 연동 | 보류 | 없음 | [§5.3](#53-서버-물리-연동) |
 | UDP 비신뢰 전송 | 채택 | 구현·시험(실기기 미확인) | [§5.4](#54-udp-비신뢰-전송) |
-| 관심 영역 | 채택(0.36.0) | 구현·시험(선택 인터페이스) | [§5.5](#55-관심-영역) |
+| 관심 영역 | 채택 | 객체 선택 방식은 0.37.0 구현 중(#6863) | [§5.5](#55-관심-영역) |
 | desync 체크섬 | 필수 | 없음 | [§5.6](#56-desync-체크섬) |
 | 네트워크 조건 시뮬레이터 | 필수 | 없음 | [§5.7](#57-네트워크-조건-시뮬레이터) |
 | 공통 타입과 양자화 | 정하지 않음 | 일부(양자화는 `fraction_q16`만) | [§6](#6-판정이-없는-기법) |
@@ -46,10 +46,11 @@ title: "기법과 적용 범위"
 
 ### 3.1 상태 동기화와 보간
 
-- 정의: 서버가 정한 상태를 스냅샷으로 보내고, client가 스냅샷 사이를 이어 그린다.
+- 정의: 서버가 정한 객체 값을 스냅샷으로 보내고, client가 객체마다 스냅샷 사이를 이어 그린다.
 - 이유: 다른 플레이어를 부드럽게 보이게 하는 기본 기법이다.
-- 구현: 서버는 [`NetworkSyncSpot`](../../../../../../plugins/network-sync/server/Server/NetworkSyncSpot.cs)이 스냅샷을 보낼 때마다 전체 상태 하나를 만들어 모든 수신자의 전송 대기에 넣고(수신자마다 최신 하나만 대기하고 이전 전송이 끝나지 않았으면 건너뛴다), client는 [`NetworkSyncClient`](../../../../../../plugins/network-sync/connector/unity/com.zlink.network-sync/Runtime/NetworkSyncClient.cs)가 보간 비율을 계산한다. 시험은 [`TimelineTests`](../../../../../../plugins/network-sync/connector/unity/com.zlink.network-sync/Tests/Managed~/TimelineTests.cs)에 있다.
+- 구현: 서버는 [`NetworkSyncSpot`](../../../../../../plugins/network-sync/server/Server/NetworkSyncSpot.cs)이 스냅샷 기회마다 `CaptureObjects`로 객체 값을 한 번 인코딩하고, 수신자마다 객체 선택기가 우선순위로 골라 조각으로 보낸다([입력과 스냅샷 §4.1·4.2](05-input-and-snapshot.ko.md#41-객체-선택기)). client는 [`NetworkSyncClient`](../../../../../../plugins/network-sync/connector/unity/com.zlink.network-sync/Runtime/NetworkSyncClient.cs)가 보간 비율을 계산한다. 시험은 [`TimelineTests`](../../../../../../plugins/network-sync/connector/unity/com.zlink.network-sync/Tests/Managed~/TimelineTests.cs)에 있다.
 - 동작 문서: [입력과 스냅샷](05-input-and-snapshot.ko.md), [예측과 롤백 §3](06-prediction-and-rollback.ko.md#3-보간)
+- 성능 목표: 객체 1,000개·기회마다 절반 변경·수신자 100에서 스냅샷 기회 하나의 서버 스레드 CPU 평균이 33밀리초(초당 틱 30의 한 틱) 미만이다. 측정 방법과 결과와 함께 남기는 정보는 [gRPC bench README §7.1·7.2](../../../../../bench/grpc/README.ko.md)를 따르고, 측정 기록은 network-sync 시험 폴더에 남긴다. 기준선은 0.36.0 전체 상태 방식의 같은 조건 110.74밀리초(`bcfa208238`)이다.
 
 ### 3.2 예측과 롤백
 
@@ -95,21 +96,21 @@ title: "기법과 적용 범위"
 
 ## 5. 구현하지 않은 기법과 시작 조건
 
-델타 스냅샷(§5.1)과 관심 영역(§5.5)은 0.36.0에서 게임이 구현해서 고르는 선택 인터페이스로 구현했고 판정을 채택으로 바꿨다([공개 인터페이스 §8](11-public-interface.ko.md#8-선택-인터페이스)). 구현하지 않는 게임은 전체 상태를 받는다. 나머지 필수와 보류 기법은 구현하지 않았고 시작 조건은 제안이다. 각 기법은 크기가 큰 독립 작업이라 단계 밖에서 우선순위와 시작 시점을 따로 정한다.
+관심 영역(§5.5)은 게임이 구현해서 고르는 선택 인터페이스이다([공개 인터페이스 §8](11-public-interface.ko.md#8-선택-인터페이스)). 구현하지 않는 게임의 수신자에게는 모든 객체가 보인다. 델타 스냅샷(§5.1)은 0.37.0에서 보류로 바꿨다. 나머지 필수와 보류 기법은 구현하지 않았고 시작 조건은 제안이다. 각 기법은 크기가 큰 독립 작업이라 단계 밖에서 우선순위와 시작 시점을 따로 정한다.
 
 ### 5.1 델타 스냅샷
 
-- 정의: 바뀐 상태만 보내는 방식이다.
-- 판정: 채택(0.36.0). 이 package가 기능을 갖추고, 쓸지는 게임이 선택 인터페이스(서버용 `INetworkSyncDeltaEncoder<TState, TDelta>`, client용 `INetworkSyncDeltaDecoder<TState, TDelta>`)를 구현해서 고른다.
-- 이유: 델타는 client가 받았다고 확인한 기준 스냅샷이 있어야 풀 수 있다. 스냅샷 번호, 기준 번호, 수신 확인, 기준 보존, 전체 재요청을 함께 정해야 한다.
-- 구현: 서버 [`SnapshotDelta.cs`](../../../../../../plugins/network-sync/server/Server/SnapshotDelta.cs)와 [`NetworkSyncSpot.cs`](../../../../../../plugins/network-sync/server/Server/NetworkSyncSpot.cs), wire의 `base_tick`·`delta`, client `WithDeltaDecoder`. 시험은 [`NetworkSyncSpotTests`](../../../../../../plugins/network-sync/server/Server.Tests/NetworkSyncSpotTests.cs)에 있다. 공개 인터페이스는 [공개 인터페이스 §8](11-public-interface.ko.md#8-선택-인터페이스)과 [델타 스냅샷](12-delta-snapshot.ko.md)에 있다.
+- 정의: 바뀐 값만 보내는 방식이다.
+- 판정: 보류. 0.37.0은 객체별 절대값만 보낸다([입력과 스냅샷 §4](05-input-and-snapshot.ko.md#4-스냅샷)). 0.36.0의 상태 델타 인터페이스(`INetworkSyncDeltaEncoder`·`INetworkSyncDeltaDecoder`)와 델타 문서는 지웠다(호환 없음, 대표님 12-09 23:32). 객체 델타는 후속 단계에서 다시 정의한다.
+- 이유: 객체별 절대값과 객체 선택기로 수신자별 비교·직렬화를 없앴고, 델타는 기준 스냅샷·수신 확인·기준 보존을 다시 요구한다.
+- 시작 조건(제안): 객체 절대값 측정에서 대역이 목표를 넘을 때이다.
 
 ### 5.2 상태 정의 코드 생성
 
-- 정의: 게임이 상태를 정의하면 저장·복원, 바뀐 필드만 뽑는 비교(델타), 직렬화 코드를 언어별로 만드는 위층 기능이다.
-- 이유: 위층은 선택이므로 쓰지 않아도 된다. 이미 있는 callback을 대신 만들어 줄 뿐이다. 델타 비교와 적용은 선택 인터페이스 `INetworkSyncDeltaEncoder`·`INetworkSyncDeltaDecoder`의 구현을 생성 코드가 대신할 수 있다.
-- 현재 상태: 구현 없음. 상태 직렬화는 게임이 정한다.
-- 시작 조건(제안): 게임이 델타 encoder·decoder를 손으로 쓰는 부담이 확인됐을 때이다.
+- 정의: 게임이 객체 값을 정의하면 저장·복원과 직렬화 코드를 언어별로 만드는 위층 기능이다.
+- 이유: 위층은 선택이므로 쓰지 않아도 된다. 이미 있는 callback을 대신 만들어 줄 뿐이다.
+- 현재 상태: 구현 없음. 객체 값 직렬화는 게임의 코덱이 정한다.
+- 시작 조건(제안): 게임이 객체 값 직렬화를 손으로 쓰는 부담이 확인됐을 때이다.
 
 ### 5.3 서버 물리 연동
 
@@ -121,15 +122,15 @@ title: "기법과 적용 범위"
 
 - 정의: 손실을 허용하는 전송으로 이동 입력과 스냅샷을 보내는 방식이다.
 - 이유: STREAM(TCP·TLS·WebSocket)은 패킷 하나가 늦으면 뒤의 패킷도 기다린다. 손실이 있는 망에서는 순간 멈춤이 생긴다.
-- 판정: 0.36.0에 채택했다(#6533 범위 5). 유지 입력과 정기 스냅샷은 비신뢰 채널, 행동과 첫·복구용 전체 스냅샷은 신뢰 Send로 보낸다. 채널 배정과 크기 거부 처리는 [입력과 스냅샷 §6](05-input-and-snapshot.ko.md#6-전송-채널)이 정한다.
+- 판정: 0.36.0에 채택했다(#6533 범위 5). 유지 입력과 정기 스냅샷 조각은 비신뢰 채널, 행동과 초기 상태·삭제·관심 영역 이탈은 신뢰 Send로 보낸다. 채널 배정과 크기 거부 처리는 [입력과 스냅샷 §6](05-input-and-snapshot.ko.md#6-전송-채널)이 정한다.
 - 확인 범위: 서버·client 관리형 시험과 loopback UDP 왕복이다. 실제 망과 Unity 실기기, 크기 초과 빈도는 확인하지 않았다.
 
 ### 5.5 관심 영역
 
 - 정의: 플레이어 가까이 있는 객체만 보내는 필터이다.
-- 판정: 채택(0.36.0). 이 package가 기능을 갖추고, 쓸지는 게임이 선택 인터페이스(`INetworkSyncInterest<TState>`)를 구현해서 고른다.
-- 구현: 서버 [`NetworkSyncSpot.cs`](../../../../../../plugins/network-sync/server/Server/NetworkSyncSpot.cs)가 수신자마다 `CaptureFor`를 부른다. 시험은 [`NetworkSyncSpotTests`](../../../../../../plugins/network-sync/server/Server.Tests/NetworkSyncSpotTests.cs)에 있다. 공개 인터페이스는 [공개 인터페이스 §8](11-public-interface.ko.md#8-선택-인터페이스)과 [관심 영역](13-area-of-interest.ko.md)에 있다.
-- 수신자별 상태를 받는 인터페이스는 아래층(플러그인)에 둔다. 영역 판정 보조(격자·거리)를 아래층과 위층 중 어디에 둘지는 정하지 않았다([§7](#7-미정)).
+- 판정: 채택. 이 package가 기능을 갖추고, 쓸지는 게임이 선택 인터페이스(`INetworkSyncInterest<TObject>`)를 구현해서 고른다.
+- 구현: 서버 [`NetworkSyncSpot.cs`](../../../../../../plugins/network-sync/server/Server/NetworkSyncSpot.cs)가 수신자마다 `Select`로 보이는 객체와 관심 배율을 받아 객체 선택기에 넘긴다. 시험은 [`NetworkSyncSpotTests`](../../../../../../plugins/network-sync/server/Server.Tests/NetworkSyncSpotTests.cs)에 있다. 공개 인터페이스는 [공개 인터페이스 §8](11-public-interface.ko.md#8-선택-인터페이스)과 [관심 영역](13-area-of-interest.ko.md)에 있다.
+- 수신자별 선택을 받는 인터페이스와 셀 후보 검색 보조(선택 사항)는 아래층(플러그인)에 둔다. 정확한 가시성 판정은 게임이 한다.
 
 ### 5.6 desync 체크섬
 
@@ -151,12 +152,11 @@ title: "기법과 적용 범위"
 ## 7. 미정
 
 - 공통 타입과 양자화의 채택·제외·필수·보류와 시작 조건
-- 관심 영역의 영역 판정 보조를 아래층과 위층 중 어디에 둘지
 - 위층의 히트박스 기록 패턴을 따로 제공할지, `INetworkSyncRewindable`이 그 역할을 하는지
 
 ## 8. 검증 요구
 
-이 절은 서버 플러그인의 공개 옵션과 wire v1 패킷, client의 공개 표면만으로 확인한다.
+이 절은 서버 플러그인의 공개 옵션과 wire 패킷, client의 공개 표면만으로 확인한다.
 
 **채택한 기법**
 - `Advance`가 돌려주는 프레임에 보간 비율이 담기고, 그릴 틱이 보관한 두 스냅샷 사이이면 두 스냅샷의 틱과 비율이 들어 있다.
@@ -165,6 +165,6 @@ title: "기법과 적용 범위"
 - 연결이 끊겼다 다시 붙으면 client가 스냅샷을 비우고 준비 전으로 돌아간다.
 
 **보류한 기법**
-- 게임이 선택 인터페이스를 구현하지 않았으면 서버가 한 번의 스냅샷 시점에 모든 수신자에게 같은 `state`를 보낸다. 전송이 끝나지 않은 수신자에게는 그 스냅샷을 건너뛰고 다음 시점의 최신 스냅샷을 보낸다.
-- 선택 인터페이스를 구현하지 않은 게임에는 스냅샷에 `state`만 간다.
+- 객체 단위 스냅샷의 검증은 [입력과 스냅샷 §7](05-input-and-snapshot.ko.md#7-검증-요구)이 정한다.
+- 관심 영역을 구현하지 않은 게임의 수신자에게는 모든 객체가 보인다.
 - 이 package의 패킷은 모두 STREAM으로 전송된다.

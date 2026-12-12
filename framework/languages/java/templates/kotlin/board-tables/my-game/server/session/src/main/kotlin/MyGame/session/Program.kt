@@ -2,9 +2,12 @@ package MyGame.session
 
 import MyGame.*
 import java.util.UUID
+import org.slf4j.LoggerFactory
 import org.springframework.boot.autoconfigure.SpringBootApplication
 import org.springframework.context.annotation.Bean
 import systems.zlink.framework.actors.*
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind
+import systems.zlink.framework.errors.ZLinkFrameworkException
 import systems.zlink.framework.kotlin.*
 import systems.zlink.framework.locations.redis.*
 import systems.zlink.framework.messaging.ZLinkMessage
@@ -61,51 +64,65 @@ class GameSession(private val session: ZLinkSessionContext, private val actors: 
             return
         }
 
-        when (dispatch.packetName()) {
-            SessionInfoRequest::class.java.simpleName -> {
-                val actor = session.actors().bound().single()
-                session
-                    .client()
-                    .kotlin()
-                    .reply(
-                        SessionInfo(
-                            session.sessionId(),
-                            actor.actorId(),
-                            actor.ref().objectGeneration(),
-                        )
+        if (dispatch.packetName() == SessionInfoRequest::class.java.simpleName) {
+            val actor = session.actors().bound().single()
+            session
+                .client()
+                .kotlin()
+                .reply(
+                    SessionInfo(
+                        session.sessionId(),
+                        actor.actorId(),
+                        actor.ref().objectGeneration(),
                     )
-                    .await()
-            }
-            JoinTableRequest::class.java.simpleName,
-            FindMatch::class.java.simpleName -> {
-                val bound = session.actors().bound().singleOrNull()
-                if (dispatch.packetName() == FindMatch::class.java.simpleName && bound != null) {
-                    bound.kotlin().relay(dispatch, payload).await()
-                    return
-                }
-                val playerId =
-                    if (dispatch.packetName() == JoinTableRequest::class.java.simpleName) {
+                )
+                .await()
+            return
+        }
+
+        try {
+            val actor =
+                when (dispatch.packetName()) {
+                    JoinTableRequest::class.java.simpleName -> {
                         val request = payload.decode<JoinTableRequest>()
                         require(request.playerId.isNotBlank() && request.tableId.isNotBlank())
-                        request.playerId
-                    } else "player-${UUID.randomUUID()}"
-                val result =
-                    actors
-                        .kotlin()
-                        .getOrCreate(playerId, Names.PLAYER)
-                        .inMesh(Names.MESH)
-                        .request(ZLinkMessage.empty())
-                        .await()
-                val actor =
-                    when (result) {
-                        is ZLinkActorCreateResult.Created -> result.actor
-                        is ZLinkActorCreateResult.Existing -> result.actor
-                        is ZLinkActorCreateResult.Rejected ->
-                            error("Actor creation rejected: $result")
+                        bind(request.playerId)
                     }
-                session.actors().bindOrGet(actor).await().kotlin().relay(dispatch, payload).await()
-            }
-            else -> session.actors().bound().single().kotlin().relay(dispatch, payload).await()
+                    FindMatch::class.java.simpleName ->
+                        session.actors().bound().singleOrNull()
+                            ?: bind("player-${UUID.randomUUID()}")
+                    else -> session.actors().bound().single()
+                }
+            actor.kotlin().relay(dispatch, payload).await()
+        } catch (failure: ZLinkFrameworkException) {
+            if (failure.kind() != ZLinkFrameworkErrorKind.UNAVAILABLE) throw failure
+
+            LOG.warn("Player Actor is unavailable for {}", dispatch.packetName(), failure)
+            val rejection = ActionRejected(Rules.ACTOR_UNAVAILABLE, 0)
+            val client = session.client().kotlin()
+            if (dispatch.canReply()) client.reply(rejection).await()
+            else client.send(rejection).await()
         }
+    }
+
+    private suspend fun bind(playerId: String): ZLinkSessionActor {
+        val result =
+            actors
+                .kotlin()
+                .getOrCreate(playerId, Names.PLAYER)
+                .inMesh(Names.MESH)
+                .request(ZLinkMessage.empty())
+                .await()
+        val actor =
+            when (result) {
+                is ZLinkActorCreateResult.Created -> result.actor
+                is ZLinkActorCreateResult.Existing -> result.actor
+                is ZLinkActorCreateResult.Rejected -> error("Actor creation rejected: $result")
+            }
+        return session.actors().bindOrGet(actor).await()
+    }
+
+    private companion object {
+        val LOG = LoggerFactory.getLogger(GameSession::class.java)
     }
 }

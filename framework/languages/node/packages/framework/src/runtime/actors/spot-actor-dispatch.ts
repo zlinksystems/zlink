@@ -141,7 +141,6 @@ export interface ZLinkSpotActorDispatcherOptions {
   readonly serial?: {
     execute<T>(operation: () => Promise<T> | T, workOptions?: ZLinkSerialWorkOptions): Promise<T>;
   };
-  readonly serialWorkOptions?: ZLinkSerialWorkOptions;
   readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
   readonly onAdmitted?: () => void;
   readonly onHandlerStart?: () => void;
@@ -392,7 +391,7 @@ export class ZLinkSpotActorDispatcher {
 
   private execute<T>(operation: () => Promise<T> | T): Promise<T> {
     const pending =
-      this.options.serial?.execute(operation, this.options.serialWorkOptions) ??
+      this.options.serial?.execute(operation) ??
       Promise.resolve().then(operation);
     this.options.onAdmitted?.();
     return pending;
