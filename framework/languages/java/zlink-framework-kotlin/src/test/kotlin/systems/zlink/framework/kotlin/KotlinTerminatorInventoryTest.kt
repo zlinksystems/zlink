@@ -138,7 +138,7 @@ class KotlinTerminatorInventoryTest {
         receiverFilter: (Class<*>) -> Boolean,
         inheritedNames: Set<String> = emptySet(),
     ) {
-        val byReceiver = mutableMapOf<Class<*>, MutableSet<String>>()
+        val byReceiver = mutableMapOf<Class<*>, MutableList<String>>()
         for (method in methods) {
             val receiver = method.parameterTypes.firstOrNull()?.takeIf {
                 method.kotlinFunction?.extensionReceiverParameter != null
@@ -149,7 +149,7 @@ class KotlinTerminatorInventoryTest {
                 continue
             }
             assertSuspending(listOf(method))
-            byReceiver.getOrPut(receiver) { mutableSetOf() }.add(name)
+            byReceiver.getOrPut(receiver) { mutableListOf() }.add(name)
         }
         val expected = rows.associateBy { it.required("type").asText() }
         val actual = byReceiver.keys.associateBy { it.name }
@@ -169,8 +169,13 @@ class KotlinTerminatorInventoryTest {
                 assertTrue(terminators.isNotEmpty() && kotlinNames.containsAll(terminators), "$name: invalid §16 names")
                 assertTrue(other.intersect(kotlinNames).isEmpty(), "$name: §16 names in otherMethods")
                 val extensions = byReceiver.getValue(receiver)
-                val inherited = JvmTerminatorInventory.publicMethods(receiver).map { it.name }.toSet().intersect(inheritedNames)
-                val publicMethods = extensions + inherited
+                val inherited = JvmTerminatorInventory.publicMethods(receiver).map { it.name }.filter { it in inheritedNames }
+                val publicMethods = (extensions + inherited).toSet()
+                val overloads = mutableMapOf<String, MutableMap<String, Int>>()
+                (extensions + inherited).filter { it in kotlinNames }.forEach {
+                    JvmTerminatorInventory.countOverload(overloads, it, false)
+                }
+                JvmTerminatorInventory.compareOverloads(row, name, overloads, differences)
                 val recorded = terminators + other
                 if (publicMethods != recorded) {
                     differences.add("$name: public methods ${publicMethods.sorted()}, manifest ${recorded.sorted()}")

@@ -146,6 +146,26 @@
       ]
     },
     "Java": {
+      "publishedPackages": [
+        "zlink-framework-binding-internal",
+        "zlink-framework-codec-msgpack",
+        "zlink-framework-codec-protobuf",
+        "zlink-framework-core",
+        "zlink-framework-json-internal",
+        "zlink-framework-kotlin",
+        "zlink-framework-locations-etcd",
+        "zlink-framework-locations-redis",
+        "zlink-framework-provider-abstractions",
+        "zlink-framework-spring-boot-starter",
+        "zlink-framework-testkit",
+        "zlink-http-client",
+        "zlink-http-client-kotlin",
+        "zlink-stream-connector"
+      ],
+      "excludedPackages": [
+        {"name": "zlink-framework-binding-internal", "reason": "JPMS exports only to named ZLink modules."},
+        {"name": "zlink-framework-json-internal", "reason": "JPMS exports only to named ZLink modules."}
+      ],
       "terminators": {
         "async": "submit",
         "blocking": "submit_sync",
@@ -585,6 +605,14 @@
             "namePatterns": [["IZLink", "Call"], ["ZLink", "RequestBuilder"]]
           },
           "callTypes": []
+        },
+        "Java": {
+          "callTypeFilter": {
+            "namePrefix": "ZLink",
+            "nameSuffix": "Call",
+            "outputs": ["zlink.framework.provider.abstractions", "zlink.framework.testkit"]
+          },
+          "callTypes": []
         }
       }
     },
@@ -686,6 +714,7 @@
             },
             {
               "type": "systems.zlink.stream.connector.ZLinkStreamRequestCall",
+              "overloadCounts": {"submit": {"regular": 2, "callback": 0}},
               "source": "framework/languages/java/zlink-stream-connector/src/main/java/systems/zlink/stream/connector/ZLinkStreamRequestCall.java:7",
               "terminators": ["submit"]
             },
@@ -696,12 +725,14 @@
             },
             {
               "type": "systems.zlink.stream.connector.ZLinkStreamSequenceCall",
+              "overloadCounts": {"submit": {"regular": 2, "callback": 0}},
               "source": "framework/languages/java/zlink-stream-connector/src/main/java/systems/zlink/stream/connector/ZLinkStreamSequenceCall.java:8",
               "scope": "observation",
               "terminators": ["submit"]
             },
             {
               "type": "systems.zlink.stream.connector.ZLinkStreamWaitCall",
+              "overloadCounts": {"submit": {"regular": 2, "callback": 0}},
               "source": "framework/languages/java/zlink-stream-connector/src/main/java/systems/zlink/stream/connector/ZLinkStreamWaitCall.java:7",
               "terminators": ["submit"]
             },
@@ -1009,12 +1040,14 @@
           "callTypes": [
             {
               "type": "systems.zlink.httpclient.ZLinkHttpRequestBuilder",
+              "overloadCounts": {"await": {"regular": 2, "callback": 0}},
               "source": "framework/languages/java/zlink-http-client-kotlin/src/main/kotlin/systems/zlink/httpclient/kotlin/HttpClientCoroutines.kt:35-54",
               "terminators": ["await"],
               "otherMethods": ["awaitRaw", "fetch", "awaitDownload"]
             },
             {
               "type": "systems.zlink.httpclient.ZLinkHttpServerRequestBuilder",
+              "overloadCounts": {"await": {"regular": 2, "callback": 0}},
               "source": "framework/languages/java/zlink-http-client-kotlin/src/main/kotlin/systems/zlink/httpclient/kotlin/HttpClientCoroutines.kt:57-66",
               "terminators": ["await", "yield"]
             }

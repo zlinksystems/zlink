@@ -3,6 +3,7 @@ package systems.zlink.framework;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -10,14 +11,20 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.framework.codecs.msgpack.ZLinkMessagePackCodec;
 import systems.zlink.framework.codecs.protobuf.ZLinkProtobufCodec;
 import systems.zlink.framework.configuration.ZLinkFrameworkOptions;
+import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.locations.etcd.ZLinkEtcdLocationOptions;
 import systems.zlink.framework.locations.redis.ZLinkRedisLocationOptions;
+import systems.zlink.framework.runtime.internal.binding.spot.MeshMonitorEvent;
+import systems.zlink.framework.runtime.internal.json.ZLinkJsonDiagnostic;
 import systems.zlink.framework.spring.ZLinkFrameworkConfigurer;
+import systems.zlink.framework.testkit.FakeZLinkBackendAdapterFactory;
 import systems.zlink.httpclient.ZLinkHttpCallback;
 import systems.zlink.httpclient.ZLinkHttpRequestBuilder;
 import systems.zlink.stream.connector.ZLinkStreamConnector;
 
+import java.lang.module.ModuleFinder;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -143,6 +150,58 @@ final class JavaTerminatorInventoryTest {
         var surface = JvmTerminatorInventory.javaSurface(
                 ZLinkMessagePackCodec.class, ZLinkProtobufCodec.class, ZLinkEtcdLocationOptions.class,
                 ZLinkRedisLocationOptions.class, ZLinkFrameworkConfigurer.class);
+        JvmTerminatorInventory.assertPackageSurface(
+                inventory, "Java", surface,
+                type -> JvmTerminatorInventory.matches(type, "ZLink", "Call"),
+                Set.of(), Map.of(), method -> false);
+    }
+
+    @Test
+    void publishedJvmPackagesMatchTheScan() throws Exception {
+        var inventory = JvmTerminatorInventory.language("Java");
+        var scanned = Set.of(
+                "zlink-framework-core", "zlink-framework-kotlin",
+                "zlink-http-client", "zlink-http-client-kotlin", "zlink-stream-connector",
+                "zlink-framework-codec-msgpack", "zlink-framework-codec-protobuf",
+                "zlink-framework-locations-etcd", "zlink-framework-locations-redis",
+                "zlink-framework-spring-boot-starter",
+                "zlink-framework-provider-abstractions", "zlink-framework-testkit");
+        var excluded = Map.of(
+                "zlink-framework-binding-internal", "JPMS exports only to named ZLink modules.",
+                "zlink-framework-json-internal", "JPMS exports only to named ZLink modules.");
+        var expected = new TreeSet<>(scanned);
+        expected.addAll(excluded.keySet());
+        assertEquals(expected, JvmTerminatorInventory.names(inventory.required("publishedPackages")),
+                "JVM manifest package list differs from scan");
+        var recordedExclusions = new HashMap<String, String>();
+        for (var entry : inventory.required("excludedPackages")) {
+            var name = entry.required("name").asText();
+            assertNull(recordedExclusions.put(name, entry.required("reason").asText()),
+                    "Duplicate excluded JVM package " + name);
+        }
+        assertEquals(excluded, recordedExclusions, "JVM excluded packages");
+        for (var anchor : List.of(MeshMonitorEvent.class, ZLinkJsonDiagnostic.class)) {
+            var output = Path.of(anchor.getProtectionDomain().getCodeSource().getLocation().toURI());
+            var modules = ModuleFinder.of(output).findAll();
+            assertEquals(1, modules.size(), "Expected one excluded JPMS module in " + output);
+            var module = modules.iterator().next().descriptor();
+            assertFalse(module.isAutomatic() || module.exports().stream().anyMatch(export -> !export.isQualified()),
+                    module.name() + " exposes a public package and must be scanned");
+        }
+        var publications = System.getProperty("zlink.framework.publishedPackages");
+        assertNotNull(publications, "Gradle must supply the Maven publication list");
+        assertEquals(List.copyOf(expected), List.of(publications.split(",")),
+                "JVM published package list differs from scan");
+    }
+
+    @Test
+    void javaSharedPackagesMatchManifest() throws Exception {
+        var inventory = JvmTerminatorInventory.packageLanguage("shared", "Java");
+        var outputs = List.of("zlink.framework.provider.abstractions", "zlink.framework.testkit");
+        JvmTerminatorInventory.assertFilter(inventory, Map.of(
+                "namePrefix", "ZLink", "nameSuffix", "Call", "outputs", outputs));
+        var surface = JvmTerminatorInventory.javaSurface(
+                ZLinkStoreKey.class, FakeZLinkBackendAdapterFactory.class);
         JvmTerminatorInventory.assertPackageSurface(
                 inventory, "Java", surface,
                 type -> JvmTerminatorInventory.matches(type, "ZLink", "Call"),

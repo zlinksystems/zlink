@@ -301,6 +301,7 @@ public final class JvmTerminatorInventory {
 
                     Set<String> actualNames = new TreeSet<>();
                     Set<String> actualCallbacks = new TreeSet<>();
+                    Map<String, Map<String, Integer>> overloads = new TreeMap<>();
                     for (Method method : surface.get(type)) {
                         if (method.getDeclaringClass() == Object.class) continue;
                         String exposedName = methodName.apply(method);
@@ -309,10 +310,12 @@ public final class JvmTerminatorInventory {
                                 differences.add(name + "." + exposedName
                                         + ": §16 terminator is static or returns a call builder");
                             }
-                        } else if (sectionNames.contains(exposedName) && callback.test(method)) {
-                            actualCallbacks.add(exposedName);
                         } else {
-                            actualNames.add(exposedName);
+                            boolean sectionMethod = sectionNames.contains(exposedName);
+                            boolean isCallback = sectionMethod && callback.test(method);
+                            if (sectionMethod) countOverload(overloads, exposedName, isCallback);
+                            if (isCallback) actualCallbacks.add(exposedName);
+                            else actualNames.add(exposedName);
                         }
                     }
                     assertEquals(optionalNames(row, "callbackTerminators"), actualCallbacks,
@@ -328,14 +331,16 @@ public final class JvmTerminatorInventory {
                                             + ": blocking method belongs to "
                                             + javaOwner.getName());
                         }
-                        if (publicMethods(javaOwner).stream()
-                                .anyMatch(
+                        var blockingMethods = publicMethods(javaOwner).stream()
+                                .filter(
                                         method ->
                                                 method.getName().equals(blocking)
                                                         && !Modifier.isStatic(method.getModifiers())
                                                         && !returnsCallBuilder(
-                                                                javaOwner, method))) {
+                                                                javaOwner, method)).toList();
+                        if (!blockingMethods.isEmpty()) {
                             actualNames.add(blocking);
+                            blockingMethods.forEach(method -> countOverload(overloads, blocking, false));
                         } else {
                             differences.add(
                                     javaOwner.getName()
@@ -346,6 +351,7 @@ public final class JvmTerminatorInventory {
                         }
                     }
 
+                    compareOverloads(row, name, overloads, differences);
                     for (String method : difference(expectedNames, actualNames)) {
                         differences.add(
                                 name
@@ -389,6 +395,39 @@ public final class JvmTerminatorInventory {
         Set<String> result = new TreeSet<>(left);
         result.removeAll(right);
         return result;
+    }
+
+    public static void countOverload(
+            Map<String, Map<String, Integer>> overloads, String method, boolean callback) {
+        var counts = overloads.computeIfAbsent(method, ignored -> {
+            var initial = new TreeMap<String, Integer>();
+            initial.put("regular", 0);
+            initial.put("callback", 0);
+            return initial;
+        });
+        counts.merge(callback ? "callback" : "regular", 1, Integer::sum);
+    }
+
+    public static void compareOverloads(
+            JsonNode row, String owner, Map<String, Map<String, Integer>> counts, List<String> differences) {
+        var mapper = new ObjectMapper();
+        var actual = mapper.createObjectNode();
+        counts.forEach((method, count) -> {
+            if (count.get("regular") > 1 || count.get("callback") > 1) {
+                actual.set(method, mapper.valueToTree(count));
+            }
+        });
+        var expected = row.has("overloadCounts") ? row.get("overloadCounts") : mapper.createObjectNode();
+        var methods = new TreeSet<String>();
+        actual.fieldNames().forEachRemaining(methods::add);
+        expected.fieldNames().forEachRemaining(methods::add);
+        for (String method : methods) {
+            if (!java.util.Objects.equals(actual.get(method), expected.get(method))) {
+                differences.add(owner + "." + method + ": overload counts public " + actual.get(method)
+                        + ", manifest " + expected.get(method));
+            }
+        }
+        if (!expected.isObject()) differences.add(owner + ": overloadCounts must be an object");
     }
 
     private static boolean returnsCallBuilder(Class<?> callType, Method method) {
