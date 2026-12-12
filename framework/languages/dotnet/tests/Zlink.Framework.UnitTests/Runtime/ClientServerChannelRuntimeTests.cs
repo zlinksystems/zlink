@@ -1739,6 +1739,128 @@ public sealed partial class ClientServerChannelRuntimeTests(
         }
     }
 
+    [Theory]
+    [InlineData("send", 512, 4096, 512)]
+    [InlineData("request", 512, 4096, 512)]
+    [InlineData("ingress", 512, 4096, 512)]
+    public async Task NegotiatedCompleteMessageBoundaryIsEnforcedByClientAndServer(
+        string path, int bound, int serverLimit, int clientLimit)
+    {
+        const string sendHex = "08031204776f726b1a084563686f53656e6422106170706c69636174696f6e2f6a736f6e";
+        const string requestHex = "08011204776f726b1a0b4563686f5265717565737422106170706c69636174696f6e2f6a736f6e2a08626f756e64617279";
+        var sendHead = Convert.FromHexString(sendHex);
+        var requestHead = Convert.FromHexString(requestHex);
+        var rejection = $"The complete ClientServer message exceeds the admitted {bound}-byte bound.";
+        var timeout = TimeSpan.FromSeconds(5);
+
+        await using var server = CreateServer(0, maximumMessageBytes: serverLimit);
+        var serverRuntime = server.GetRequiredService<ZLinkFrameworkRuntime>();
+        await serverRuntime.StartAsync(CancellationToken.None);
+        var state = await serverRuntime.EnsureStartedStateAsync(CancellationToken.None);
+        var endpoint = (
+            await GetServerBundle(state, "work").ClientServerServer!.ReadAsync()
+        ).AdvertisedEndpoint;
+        await using var client = CreateClient(endpoint, maximumMessageBytes: clientLimit);
+        var clientRuntime = client.GetRequiredService<ZLinkFrameworkRuntime>();
+        await clientRuntime.StartAsync(CancellationToken.None);
+        try
+        {
+            var transport = clientRuntime.GetClientServerClientRuntime("work");
+            await WaitUntilAsync(transport, () => transport.ReadyCount == 1, timeout);
+            var probe = server.GetRequiredService<EchoProbe>();
+
+            if (path == "send")
+            {
+                var sendDenied = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                    await transport.SendAsync(Parts(sendHead, bound + 1), CancellationToken.None)
+                );
+                Assert.Equal(ZLinkFrameworkErrorKind.Rejected, sendDenied.Kind);
+                Assert.Equal(rejection, sendDenied.Message);
+                Assert.False(probe.Received.Task.IsCompleted);
+
+                await transport.SendAsync(Parts(sendHead, bound), CancellationToken.None);
+                Assert.Equal(
+                    new string('x', bound - sendHead.Length - 12),
+                    await probe.Received.Task.WaitAsync(timeout)
+                );
+                return;
+            }
+
+            if (path == "request")
+            {
+                var requestDenied = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                {
+                    var unexpected = await transport.RequestAsync(
+                        Parts(requestHead, bound + 1), timeout, CancellationToken.None);
+                    ZLinkMessageParts.DisposeAll(unexpected);
+                });
+                Assert.Equal(ZLinkFrameworkErrorKind.Rejected, requestDenied.Kind);
+                Assert.Equal(rejection, requestDenied.Message);
+                Assert.Equal(0, probe.Requests);
+
+                var accepted = await transport.RequestAsync(
+                    Parts(requestHead, bound), timeout, CancellationToken.None);
+                try
+                {
+                    Assert.Equal(ZLinkMessageKind.Response, ZLinkEnvelopeCodec.DecodeHeader(accepted).Kind);
+                    Assert.Equal(2, accepted.Count);
+                    Assert.True(accepted[1].AsReadOnlyMemory().Span.SequenceEqual(JsonBody(bound - requestHead.Length)));
+                }
+                finally
+                {
+                    ZLinkMessageParts.DisposeAll(accepted);
+                }
+                return;
+            }
+
+            // Submit on the same admitted socket so the server sees the oversized request.
+            var socket = transport._connections.Values.Single().Socket;
+            var oversized = Parts(requestHead, bound + 1);
+            try
+            {
+                var rejected = await socket.Request().Messages(oversized).Timeout(timeout)
+                    .Async(CancellationToken.None).Reply;
+                try
+                {
+                    var header = ZLinkEnvelopeCodec.DecodeHeader(rejected);
+                    Assert.Equal(ZLinkMessageKind.Error, header.Kind);
+                    Assert.Equal("boundary", header.CorrelationId);
+                    var error = Assert.IsType<ZLinkFrameworkException>(
+                        ZLinkEnvelopeErrorMapper.CreateException(header, "bound rejected")
+                    );
+                    Assert.Equal(ZLinkFrameworkErrorKind.Rejected, error.Kind);
+                    Assert.Equal(rejection, error.Message);
+                }
+                finally
+                {
+                    ZLinkMessageParts.DisposeAll(rejected);
+                }
+            }
+            finally
+            {
+                ZLinkMessageParts.DisposeAll(oversized);
+            }
+            Assert.Equal(0, probe.Requests);
+        }
+        finally
+        {
+            await clientRuntime.StopAsync(CancellationToken.None);
+            await serverRuntime.StopAsync(CancellationToken.None);
+        }
+
+        static Message[] Parts(byte[] head, int size) =>
+            [Message.From(head), Message.From(JsonBody(size - head.Length))];
+
+        static byte[] JsonBody(int size)
+        {
+            var body = new byte[size];
+            "{\"value\":\""u8.CopyTo(body);
+            body.AsSpan(10, size - 12).Fill((byte)'x');
+            "\"}"u8.CopyTo(body.AsSpan(size - 2));
+            return body;
+        }
+    }
+
     [Fact]
     public async Task NegotiatedBoundConvertsOversizedServerReplyToRejected()
     {
@@ -1790,6 +1912,10 @@ public sealed partial class ClientServerChannelRuntimeTests(
                     .AsTask()
             );
             Assert.Equal(ZLinkFrameworkErrorKind.Rejected, error.Kind);
+            Assert.Equal(
+                "The complete ClientServer message exceeds the admitted 512-byte bound.",
+                error.Message
+            );
         }
         finally
         {
