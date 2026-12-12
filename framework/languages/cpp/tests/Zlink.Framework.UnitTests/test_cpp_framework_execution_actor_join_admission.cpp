@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "../support/reply_failure_fixture.hpp"
-#include <service_wire_constants.hpp>
+#include "service_wire_validator.generated.hpp"
 #include "../support/execution_cases.hpp"
 #include "../support/execution_actor_join_fixture.hpp"
 #include "../support/runtime_failure_fixture.hpp"
@@ -599,8 +599,8 @@ bool verify_wire_actor_join_admission_is_approval_only_and_later_attempt_wins ()
       && unavailable.failure_code
            == static_cast<std::uint32_t> (
              runtime::protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED)
-      && runtime::protocol::valid_terminal_failure (
-        105, static_cast<runtime::protocol::framework_error_code> (13))
+      && runtime::protocol::service_wire::valid_terminal_failure (
+        static_cast<int> (unavailable.terminal_result), static_cast<int> (unavailable.failure_code))
       && zlink::framework::test::valid_service_reply_failure (
         static_cast<runtime::protocol::pb::RequestTerminalResult> (unavailable.terminal_result),
         static_cast<runtime::protocol::pb::FrameworkErrorCode> (unavailable.failure_code))
