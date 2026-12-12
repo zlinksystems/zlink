@@ -9056,6 +9056,65 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SharedOpaqueProvider_CommittedCleanupReadsEachParticipantBodyOnce(bool resume)
+    {
+        const int participantCount = 2;
+        var fixture = await PrepareInventoryFixtureAsync(participantCount);
+        var fence = fixture.Prepared.Fence;
+        var aggregate = new ZLinkStoreKey(AggregatePrefix(fence));
+        var prefix = InventoryPrefix(aggregate.Value);
+        if (resume)
+        {
+            var interrupted = new ApplyThenThrowLocationStore(fixture.Provider)
+            {
+                ThrowAfterNextWrite = true,
+                BlockWritesAfterThrownResponse = true,
+            };
+            var interruptedRepository = new ZLinkProviderLocationRepository(interrupted);
+            await Assert.ThrowsAsync<ZLinkFrameworkException>(
+                async () => await interruptedRepository.CommitAggregateAsync(fence)
+            );
+        }
+
+        var keys = Enumerable.Range(0, participantCount)
+            .SelectMany(index => new[]
+            {
+                new ZLinkStoreKey($"{prefix}participant:{index}:authorityPayload"),
+                new ZLinkStoreKey($"{prefix}participant:{index}:membershipMutation"),
+            })
+            .ToArray();
+        var reads = new int[keys.Length];
+        var committed = resume;
+        var observed = new InspectAuthorityBatchLocationStore(fixture.Provider)
+        {
+            Inspect = write =>
+            {
+                if (write.Mutations.OfType<ZLinkStoreMutation.Put>().Any(put => put.Key == aggregate))
+                    committed = true;
+                return Task.CompletedTask;
+            },
+            BeforeRead = (key, _) =>
+            {
+                var index = Array.IndexOf(keys, key);
+                if (committed && index >= 0)
+                    Interlocked.Increment(ref reads[index]);
+                return Task.CompletedTask;
+            },
+        };
+        var repository = new ZLinkProviderLocationRepository(observed);
+
+        Assert.Equal(
+            resume ? ZLinkAggregateCommitResult.AlreadyCommitted : ZLinkAggregateCommitResult.Committed,
+            await repository.CommitAggregateAsync(fence)
+        );
+
+        Assert.Equal(new[] { 1, 1, 1, 1 }, reads);
+        Assert.Empty(await ScanKeysAsync(fixture.Provider, prefix));
+    }
+
+    [Theory]
     [InlineData(false, "authorityPayload")]
     [InlineData(false, "membershipMutation")]
     [InlineData(true, "authorityPayload")]
