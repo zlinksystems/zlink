@@ -130,7 +130,7 @@ class request_capture_storage_t
     std::pmr::memory_resource *resource () noexcept { return &_resource; }
     // One C1 completion travels from registration to its independent delivery turn.
     // It has explicit destruction ownership and does not consume capture arena space.
-    static constexpr std::size_t completion_storage_size = 512;
+    static constexpr std::size_t completion_storage_size = 640;
     void *completion_storage () noexcept { return _completion.data (); }
 
     template <bool Callable = true, typename T> auto *store (T value)

@@ -21,9 +21,9 @@ std::string actor_join_handoff_id (const relocation_id_t &relocation);
 std::uint64_t actor_join_reserved_payload_bytes (std::size_t request_bytes,
                                                  std::string_view relocation_content_type);
 
-frozen_record_t encode_actor_join_recovery_saved_work (actor_join_recovery_t value);
+frozen_record_t encode_actor_join_recovery_saved_work (actor_join_recovery_record_t value);
 
-std::shared_ptr<const actor_join_recovery_t>
+std::shared_ptr<const actor_join_recovery_record_t>
 decode_actor_join_recovery_saved_work (const frozen_record_t &record);
 
 } // namespace zlink::framework::runtime::protocol
