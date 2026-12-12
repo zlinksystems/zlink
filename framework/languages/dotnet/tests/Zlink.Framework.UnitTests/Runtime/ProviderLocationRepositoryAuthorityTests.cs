@@ -2942,9 +2942,12 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task EndedUserSpotMemberReleaseWaitsForEachOwnerToken(bool inMemory)
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public async Task EndedUserSpotMemberReleaseWaitsForEachOwnerToken(
+        bool inMemory, bool corruptRow
+    )
     {
         var time = new ManualTimeProvider();
         var provider = new ZLinkInMemoryProviderLocationStore(time);
@@ -2998,6 +3001,19 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             )
         );
 
+        var corruptKey = AuthorityMetaKey("aa-corrupt-member");
+        ZLinkStoreVersion corruptVersion = default;
+        if (corruptRow)
+        {
+            var write = Assert.IsType<ZLinkStoreWriteResult.Applied>(await provider.WriteAsync(
+                new(
+                    [new ZLinkStoreCondition.Missing(corruptKey)],
+                    [new ZLinkStoreMutation.Put(corruptKey, "{"u8.ToArray(), null)]
+                )
+            ));
+            corruptVersion = write.PutVersions[corruptKey];
+        }
+
         _ = await repository.ReleaseOwnerLeaseAsync(spotOwner);
         var newOwner = await ClaimAsync(repository, "delayed-member-new-owner");
         var newDescriptor = Descriptor("delayed-member-target", newOwner);
@@ -3036,6 +3052,17 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
 
         time.Advance(TimeSpan.FromSeconds(5));
         Assert.IsType<ZLinkObjectReserveResult.Reserved>(await repository.ReserveAsync(request));
+        if (corruptRow)
+        {
+            Assert.IsType<ZLinkAuthorityReadResult.Missing>(
+                await repository.ReadAuthorityAsync(member.Reservation.Key)
+            );
+            var retained = Assert.IsType<ZLinkStoreReadResult.Found>(
+                await provider.ReadAsync(corruptKey)
+            );
+            Assert.Equal(corruptVersion, retained.Value.Version);
+            Assert.Equal("{"u8.ToArray(), retained.Value.Bytes.ToArray());
+        }
     }
 
     private static async Task PublishAsync(
@@ -8757,7 +8784,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     }
 
     [Fact]
-    public async Task SharedOpaqueProvider_CorruptAggregateRootBlocksStartupRecoveryWithoutCleanup()
+    public async Task SharedOpaqueProvider_StartupRecoverySkipsCorruptAggregateRootWithoutCleanup()
     {
         var fixture = await PrepareInventoryFixtureAsync(2);
         var aggregatePrefix = AggregatePrefix(fixture.Prepared.Fence);
@@ -8765,7 +8792,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var root = Assert.IsType<ZLinkStoreReadResult.Found>(
             await fixture.Provider.ReadAsync(rootKey)
         );
-        Assert.IsType<ZLinkStoreWriteResult.Applied>(
+        var corrupt = Assert.IsType<ZLinkStoreWriteResult.Applied>(
             await fixture.Provider.WriteAsync(
                 new ZLinkStoreWriteRequest(
                     [new ZLinkStoreCondition.Version(rootKey, root.Value.Version)],
@@ -8775,20 +8802,32 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         );
         var keysBefore = await ScanKeysAsync(fixture.Provider, aggregatePrefix);
         var recovering = new ZLinkProviderLocationRepository(fixture.Provider);
-        var next = fixture.Request with { AggregateId = Guid.NewGuid() };
+        var next = fixture.Request with
+        {
+            AggregateId = Guid.NewGuid(),
+            Participants = [],
+            Capacity = new ZLinkCapacityVector(0, 0, null),
+        };
 
         await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(async () =>
-            await recovering.PrepareAggregateAsync(next)
+            await recovering.PrepareAggregateAsync(fixture.Request)
         );
         await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(async () =>
-            await recovering.PrepareAggregateAsync(next)
+            await recovering.PrepareAggregateAsync(fixture.Request)
         );
 
+        Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
+            await recovering.PrepareAggregateAsync(next)
+        );
         Assert.Equal(
             keysBefore.Order(StringComparer.Ordinal),
             (await ScanKeysAsync(fixture.Provider, aggregatePrefix)).Order(StringComparer.Ordinal)
         );
-        Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(rootKey));
+        var retained = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(rootKey)
+        );
+        Assert.Equal(corrupt.PutVersions[rootKey], retained.Value.Version);
+        Assert.Equal("{not-valid-json"u8.ToArray(), retained.Value.Bytes.ToArray());
     }
 
     [Fact]
