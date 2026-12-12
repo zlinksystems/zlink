@@ -820,8 +820,7 @@ export class ZLinkStreamSessionRuntime {
   }
 
   private async runFirstJob(): Promise<void> {
-    if (this.stream.shutdownTransportClosed) return;
-    if (this.stream.route === undefined) {
+    if (this.stream.route === undefined && !this.stream.shutdownTransportClosed) {
       // Use the heartbeat timeout even if queued packets have exhausted the reader's permits.
       this.livenessTimer = this.livenessClock.setTimer(() => {
         if (this.stream.route === undefined && !this.stream.shutdownTransportClosed) {
