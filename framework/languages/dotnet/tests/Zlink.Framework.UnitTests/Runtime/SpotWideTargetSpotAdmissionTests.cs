@@ -6,6 +6,7 @@ using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Spots;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -87,7 +88,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                 );
             var snapshot = Assert.IsType<ZLinkAuthorityReadResult.Found>(result).Snapshot;
             Assert.Equal(node.RoutingId, snapshot.Allocation.Descriptor.Rid);
-            Assert.Equal(ServiceWireCodec.RelocationPhase.Committed, snapshot.Relocation?.Phase);
+            Assert.Equal(Pb.RelocationPhase.Committed, snapshot.Relocation?.Phase);
 
             ObserveAuthority(snapshot.AuthorityOwnerGeneration);
             var first = Request("first");

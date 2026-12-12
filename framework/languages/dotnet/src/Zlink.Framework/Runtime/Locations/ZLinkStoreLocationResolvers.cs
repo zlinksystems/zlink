@@ -5,6 +5,7 @@ using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Locations;
 
@@ -820,8 +821,8 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
         if (
             snapshot.Relocation
                 is {
-                    Phase: >= ServiceWireCodec.RelocationPhase.Committed
-                        and <= ServiceWireCodec.RelocationPhase.Completed,
+                    Phase: >= Pb.RelocationPhase.Committed
+                        and <= Pb.RelocationPhase.Completed,
                 }
             || !ZLinkUserSpotAuthorityPayloadCodec.TryDecode(snapshot.Payload.Span, out var user)
         )
@@ -838,7 +839,7 @@ internal sealed class ZLinkStoreLocationResolvers : IZLinkMeshNodeLocationResolv
                 )
             )
                 return null;
-            dispatchOpen = canonical.Phase >= (byte)ServiceWireCodec.RelocationPhase.Activated;
+            dispatchOpen = canonical.RuntimePhase >= Pb.RelocationPhase.Activated;
         }
         else if (
             user.OwnerId != snapshot.OwnerId

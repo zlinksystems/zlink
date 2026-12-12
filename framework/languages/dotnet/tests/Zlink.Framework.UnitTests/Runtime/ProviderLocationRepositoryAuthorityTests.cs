@@ -1,4 +1,3 @@
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -17,6 +16,7 @@ using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -6803,7 +6803,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         );
         var relocation = new ZLinkAuthorityRelocation(
             relocationId,
-            ServiceWireCodec.RelocationPhase.Committed,
+            Pb.RelocationPhase.Committed,
             sourceFence.Identity,
             new(
                 targetDescriptor.Rid.ToHex(),
@@ -6835,7 +6835,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             targetOwner
         )
         {
-            Relocation = relocation with { Phase = ServiceWireCodec.RelocationPhase.Prepared },
+            Relocation = relocation with { Phase = Pb.RelocationPhase.Prepared },
         };
         var prepared = Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
             await repository.PrepareAggregateAsync(request)
@@ -6927,7 +6927,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                         ClearRelocation = false,
                         Relocation = relocation with
                         {
-                            Phase = ServiceWireCodec.RelocationPhase.Completed,
+                            Phase = Pb.RelocationPhase.Completed,
                         },
                     }
                 )

@@ -1,3 +1,4 @@
+using Legacy = Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec;
 using System.Collections.Frozen;
 using Zlink.Framework.Runtime.Locations;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
@@ -6,6 +7,24 @@ namespace Zlink.Framework.Runtime.Service;
 
 internal static partial class ZLinkServiceWireCodec
 {
+    private static readonly WireEnumMap<Pb.RelocationPhase, Legacy.RelocationPhase> PersistedRelocationPhases = new(
+        (Pb.RelocationPhase.Preparing, Legacy.RelocationPhase.Preparing),
+        (Pb.RelocationPhase.Captured, Legacy.RelocationPhase.Captured),
+        (Pb.RelocationPhase.Prepared, Legacy.RelocationPhase.Prepared),
+        (Pb.RelocationPhase.Committed, Legacy.RelocationPhase.Committed),
+        (Pb.RelocationPhase.Activating, Legacy.RelocationPhase.Activating),
+        (Pb.RelocationPhase.Activated, Legacy.RelocationPhase.Activated),
+        (Pb.RelocationPhase.Cleaning, Legacy.RelocationPhase.Cleaning),
+        (Pb.RelocationPhase.Completed, Legacy.RelocationPhase.Completed),
+        (Pb.RelocationPhase.Aborted, Legacy.RelocationPhase.Aborted)
+    );
+
+    internal static byte ToPersistedRelocationPhase(Pb.RelocationPhase phase) =>
+        (byte)PersistedRelocationPhases.ToWire(phase);
+
+    internal static Pb.RelocationPhase FromPersistedRelocationPhase(byte phase) =>
+        PersistedRelocationPhases.FromWire((Legacy.RelocationPhase)phase);
+
     private static readonly WireEnumMap<RequestResult, Pb.RequestTerminalResult> RequestResults = new(
         (RequestResult.Ok, Pb.RequestTerminalResult.Ok),
         (RequestResult.TimedOut, Pb.RequestTerminalResult.TimedOut),

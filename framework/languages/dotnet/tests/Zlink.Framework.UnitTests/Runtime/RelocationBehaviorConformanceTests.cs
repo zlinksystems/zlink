@@ -3143,7 +3143,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             if (
                 acceptedKey.Task.IsCompleted
                 || snapshot.Relocation
-                    is not { Phase: ServiceWireCodec.RelocationPhase.Committed } committed
+                    is not { Phase: Pb.RelocationPhase.Committed } committed
             )
                 return;
 
@@ -3405,7 +3405,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             await secondNormalization.Task.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.Equal(2, Volatile.Read(ref normalizationAttempts));
             Assert.Equal(
-                ServiceWireCodec.RelocationPhase.Activated,
+                Pb.RelocationPhase.Activated,
                 callback.Snapshot.Relocation?.Phase
             );
             await WaitForSteadyActorAuthorityAsync(locationStore, actorId);

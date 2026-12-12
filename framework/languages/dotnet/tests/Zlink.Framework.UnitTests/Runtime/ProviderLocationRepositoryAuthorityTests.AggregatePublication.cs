@@ -6,6 +6,7 @@ using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.UnitTests.Runtime;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -57,7 +58,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         {
             Relocation = new(
                 aggregate.AggregateId,
-                ServiceWireCodec.RelocationPhase.Prepared,
+                Pb.RelocationPhase.Prepared,
                 new(
                     source.Rid.ToHex(),
                     source.LifecycleGeneration,
@@ -212,7 +213,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var aggregate = AggregateRequest([participant], target, targetOwner);
         var preparedRelocation = new ZLinkAuthorityRelocation(
             aggregate.AggregateId,
-            ServiceWireCodec.RelocationPhase.Prepared,
+            Pb.RelocationPhase.Prepared,
             coordinator.Identity,
             new(
                 target.Rid.ToHex(),
@@ -265,7 +266,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         {
             Relocation = preparedRelocation with
             {
-                Phase = ServiceWireCodec.RelocationPhase.Aborted,
+                Phase = Pb.RelocationPhase.Aborted,
             },
         };
         var rejected = Assert.IsType<ZLinkAuthorityCompareExchangeResult.Conflict>(
@@ -327,7 +328,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 Assert.Equal(
                     preparedRelocation with
                     {
-                        Phase = ServiceWireCodec.RelocationPhase.Committed,
+                        Phase = Pb.RelocationPhase.Committed,
                     },
                     targetAfter.Relocation
                 );

@@ -1,3 +1,5 @@
+using Zlink.Framework.Runtime.Service;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using System.Buffers.Binary;
 using System.Text;
@@ -117,6 +119,9 @@ internal sealed record ZLinkCanonicalRelocationAuthorityProjection(
             steadyAuthorityPayload,
             state
         ) { }
+
+    internal Pb.RelocationPhase RuntimePhase =>
+        ZLinkServiceWireCodec.FromPersistedRelocationPhase(Phase);
 
     internal ulong AggregateGeneration { get; init; }
 }

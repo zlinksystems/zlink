@@ -5298,14 +5298,7 @@ public sealed partial class RelocationRuntimeTests
             {
                 Relocation = new ZLinkAuthorityRelocation(
                     decoded.AggregateId,
-                    Systems
-                        .Zlink
-                        .Framework
-                        .Runtime
-                        .Protocol
-                        .ServiceWireCodec
-                        .RelocationPhase
-                        .Committed,
+                    Pb.RelocationPhase.Committed,
                     AggregateSourceFence().Identity,
                     new(targetRid.ToHex(), 1, "target-owner", 1, 1),
                     AggregateSourceFence(),
