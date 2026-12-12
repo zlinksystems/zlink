@@ -85,7 +85,9 @@ memory 입력에서 계산해 application queue들의 HWM을 나눌 때 기준�
 
 Kernel buffer는 platform autotuning에 따라 증가할 수 있다. TLS는 record와 handshake storage를
 추가한다. Monitor snapshot은 적용된 HWM 계획을 보고하지만 allocator와 kernel overhead 전체를
-측정하지는 않는다.
+측정하지는 않는다. Core는 닫힌 큰 message 본문을 해제한 thread에 스레드당 4 MiB까지
+재사용 목적으로 보관할 수 있다. 이 보관분은 Core budget·monitor snapshot 밖이며 thread가 끝나면
+돌려준다(크기가 같은 본문만 재사용하며 공개 계약은 바꾸지 않는다).
 
 DEALER-ROUTER는 logical peer마다 physical connection 하나를 사용하므로 ROUTER-ROUTER보다 idle
 session·engine·file descriptor와 기반 kernel·TLS·WebSocket storage가 한 connection만큼 적다.
