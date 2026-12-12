@@ -527,8 +527,14 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::get_or_
         std::shared_ptr<task_completion_source_t<void>> completion;
         std::uint64_t reservation = 0;
     };
-    const auto qualify_generation = [object_generation] (std::uint64_t generation) {
-        if (object_generation != 0 && generation != object_generation)
+    const auto qualify_generation = [&] (std::uint64_t generation) {
+        if (object_generation == 0 || generation == object_generation)
+            return;
+        // Instance admission validates Store authority. During Reincarnate the old
+        // context still addresses the retained FIFO while the new incarnation initializes.
+        const auto &instance_types = state->snapshot.instance_spot_names;
+        if (std::find (instance_types.begin (), instance_types.end (), spot_name)
+            == instance_types.end ())
             throw detail::make_framework_origin_exception (framework_error_kind_t::unavailable,
                                                            "Spot creation has another incarnation");
     };
