@@ -17,7 +17,10 @@ class KotlinTerminatorInventoryTest {
         val anchor = ZLinkKotlinRequestCall::class.java
         val output = Path.of(anchor.protectionDomain.codeSource.location.toURI())
         val packageName = anchor.packageName
-        val packageDirectory = output.resolve(packageName.replace('.', '/'))
+        val packageRelativePath = packageName.replace('.', '/')
+        val outputDirectories =
+            listOf(output, output.parent.parent.resolve("java/main"))
+                .filter { Files.isDirectory(it.resolve(packageRelativePath)) }
         val language = JvmTerminatorInventory.language("Kotlin")
         val names = language.required("terminators")
         val terminatorNames =
@@ -27,61 +30,79 @@ class KotlinTerminatorInventoryTest {
                 names.required("yield").asText(),
             )
 
-        // These wrappers share the package with the server API and belong to Stream Connector.
-        val connectorTypes =
-            setOf(
-                ZLinkKotlinLifecycleCall::class.java,
-                ZLinkKotlinRawRequestCall::class.java,
-                ZLinkKotlinSendCall::class.java,
-                ZLinkStreamTypedExpectNoneCall::class.java,
-                ZLinkStreamTypedSequenceCall::class.java,
-                ZLinkStreamTypedWaitCall::class.java,
-            )
-        val discovered =
-            Files.list(packageDirectory).use { entries ->
-                entries
-                    .map { it.fileName.toString() }
-                    .filter { it.endsWith(".class") }
-                    .map {
-                        JvmTerminatorInventory.loadClass(
-                            "$packageName.${it.removeSuffix(".class")}",
-                            anchor,
-                        )
-                    }
-                    .filter { it !in connectorTypes && isPublicClass(it) }
-                    .toList()
+        val exclusions = language.required("excludedTypes")
+        val excludedTypes =
+            exclusions.associate { row ->
+                row.required("type").asText() to row.required("reason").asText()
             }
+        val connectorReason =
+            "Stream Connector는 서버 §16 gate 범위 밖(.NET gate #188과 같은 범위); §1의 Connector 행은 Connector gate가 맡는다."
+        val fixedExcludedTypes =
+            listOf(
+                "systems.zlink.framework.kotlin.ZLinkKotlinLifecycleCall",
+                "systems.zlink.framework.kotlin.ZLinkKotlinRawRequestCall",
+                "systems.zlink.framework.kotlin.ZLinkKotlinSendCall",
+                "systems.zlink.framework.kotlin.ZLinkStreamTypedExpectNoneCall",
+                "systems.zlink.framework.kotlin.ZLinkStreamTypedSequenceCall",
+                "systems.zlink.framework.kotlin.ZLinkStreamTypedWaitCall",
+                "systems.zlink.framework.kotlin.stream.ZLinkKotlinRequestCall",
+            ).associateWith { connectorReason }
+        assertEquals(fixedExcludedTypes, excludedTypes, "Kotlin excluded types and reasons")
+        val discovered =
+            outputDirectories.flatMap { classOutput ->
+                val packageDirectory = classOutput.resolve(packageRelativePath)
+                Files.walk(packageDirectory).use { entries ->
+                    entries
+                        .filter { Files.isRegularFile(it) && it.toString().endsWith(".class") }
+                        .map {
+                            val relative = packageDirectory.relativize(it).toString()
+                            "$packageName.${relative.removeSuffix(".class").replace('/', '.').replace('\\', '.')}"
+                        }
+                        .map { JvmTerminatorInventory.loadClass(it, anchor) }
+                        .filter { isPublicClass(it) }
+                        .toList()
+                }
+            }.distinct()
+        val discoveredExcludedTypes = discovered.map { it.name }.toSet().intersect(fixedExcludedTypes.keys)
+        assertEquals(fixedExcludedTypes.keys, discoveredExcludedTypes, "Present excluded Kotlin types")
+        val included = discovered.filterNot { it.name in excludedTypes }
         val facadeTerminatorMethods =
-            discovered
+            included
                 .filter { isFileFacade(it) }
                 .flatMap { type ->
                     JvmTerminatorInventory.publicMethods(type)
                         .filter { method ->
                             val function = method.kotlinFunction
                             (function == null || function.visibility == KVisibility.PUBLIC) &&
-                                method.name in terminatorNames
+                                (function?.name ?: method.name) in terminatorNames
                         }
                         .map { method ->
                             val receiver = method.parameterTypes.firstOrNull()?.simpleName ?: ""
-                            "${type.name}#${method.name}#$receiver"
+                            "${type.name}#${functionName(method)}#$receiver"
                         }
                 }
                 .toSet()
-        val allowedFacadeTerminatorMethods =
-            setOf(
-                // General CompletionStage helper, outside the ZLink call type API.
-                "systems.zlink.framework.kotlin.ZLinkCoroutineTurnAwaitKt#await#CompletionStage",
-                // Stream Connector convenience extension, outside the server call type API.
-                "systems.zlink.framework.kotlin.ZLinkConnectorExtensionsKt#await#ZLinkStreamRequestCall",
+        val facadeAllowlist = language.required("facadeTerminatorFunctions")
+        val allowedFacadeTerminatorMethods = facadeAllowlist.associate { row ->
+            "${row.required("facade").asText()}#${row.required("name").asText()}#${row.required("receiver").asText()}" to
+                row.required("reason").asText()
+        }
+        val fixedFacadeMethods =
+            mapOf(
+                "systems.zlink.framework.kotlin.ZLinkCoroutineTurnAwaitKt#await#CompletionStage" to
+                    "일반 CompletionStage helper로 ZLink call type API 밖이다.",
+                "systems.zlink.framework.kotlin.ZLinkConnectorExtensionsKt#await#ZLinkStreamRequestCall" to
+                    "Stream Connector convenience extension으로 서버 §16 gate 범위 밖이다.",
             )
+        assertEquals(fixedFacadeMethods, allowedFacadeTerminatorMethods, "Kotlin facade allowlist")
         assertEquals(
-            allowedFacadeTerminatorMethods,
+            allowedFacadeTerminatorMethods.keys,
             facadeTerminatorMethods,
             "Public Kotlin file-facade §16 methods",
         )
 
         val surface =
-            discovered
+            included
                 .filterNot { isFileFacade(it) }
                 .associateWith { type ->
                     JvmTerminatorInventory.publicMethods(type).filter { method ->
@@ -100,6 +121,7 @@ class KotlinTerminatorInventoryTest {
                 ZLinkKotlinSpotRequestCall::class.java.name to ZLinkSpotRequestCall::class.java,
                 ZLinkKotlinSpotSendCall::class.java.name to ZLinkSpotSendCall::class.java,
             ),
+            ::functionName,
         )
 
         val suspendNames = setOf(names.required("async").asText(), names.required("yield").asText())
@@ -108,7 +130,7 @@ class KotlinTerminatorInventoryTest {
             .values
             .flatten()
             .forEach { method ->
-                if (method.name in suspendNames) {
+                if (functionName(method) in suspendNames) {
                     assertTrue(
                         method.kotlinFunction?.isSuspend == true,
                         "$method must be suspending",
@@ -134,4 +156,7 @@ class KotlinTerminatorInventoryTest {
 
     private fun isFileFacade(type: Class<*>): Boolean =
         type.getAnnotation(Metadata::class.java)?.kind in setOf(2, 4, 5)
+
+    private fun functionName(method: java.lang.reflect.Method): String =
+        method.kotlinFunction?.name ?: method.name
 }

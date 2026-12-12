@@ -20,6 +20,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.function.Function;
 
 public final class JvmTerminatorInventory {
     private static final String MANIFEST_PATH = "framework/doc/contract-inventory/terminators.json";
@@ -78,6 +79,17 @@ public final class JvmTerminatorInventory {
             String suffix,
             Set<String> emptyTerminatorTypes,
             Map<String, Class<?>> javaBlockingTypes) {
+        assertSurface(language, surface, prefix, suffix, emptyTerminatorTypes, javaBlockingTypes, Method::getName);
+    }
+
+    public static void assertSurface(
+            JsonNode language,
+            Map<Class<?>, List<Method>> surface,
+            String prefix,
+            String suffix,
+            Set<String> emptyTerminatorTypes,
+            Map<String, Class<?>> javaBlockingTypes,
+            Function<Method, String> methodName) {
         JsonNode filter = language.required("callTypeFilter");
         assertEquals(prefix, text(filter.required("namePrefix")));
         assertEquals(suffix, text(filter.required("nameSuffix")));
@@ -120,7 +132,7 @@ public final class JvmTerminatorInventory {
                         actual.put(type.getName(), type);
                     } else {
                         methods.stream()
-                                .map(Method::getName)
+                                .map(methodName)
                                 .filter(sectionNames::contains)
                                 .distinct()
                                 .sorted()
@@ -172,13 +184,14 @@ public final class JvmTerminatorInventory {
                         if (Modifier.isStatic(method.getModifiers())) {
                             continue;
                         }
+                        String exposedName = methodName.apply(method);
                         if (!returnsCallBuilder(type, method)) {
-                            actualNames.add(method.getName());
-                        } else if (sectionNames.contains(method.getName())) {
+                            actualNames.add(exposedName);
+                        } else if (sectionNames.contains(exposedName)) {
                             differences.add(
                                     name
                                             + "."
-                                            + method.getName()
+                                            + exposedName
                                             + ": §16 terminator returns a call builder");
                         }
                     }
