@@ -148,7 +148,9 @@ void test_peer_close ()
     expect_client_event (ZLINK_QUIC_CONNECTED);
     TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_disconnect_rid (server, &ready.routing_id));
     expect_client_event (ZLINK_QUIC_DISCONNECTED, ZLINK_QUIC_CLOSED_BY_PEER);
-    TEST_ASSERT_EQUAL_INT (-1, zlink_quic_client_send (client, nullptr, 0));
+    static const uint8_t empty_packet[6] = {};
+    errno = 0;
+    TEST_ASSERT_EQUAL_INT (-1, zlink_quic_client_send (client, empty_packet, sizeof empty_packet));
     TEST_ASSERT_EQUAL_INT (ENOTCONN, errno);
 }
 

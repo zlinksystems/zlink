@@ -22,6 +22,9 @@ static const zlink_quic_client_config valid = {
     .size = sizeof(valid), .host = "127.0.0.1", .port = 1
 };
 static const uint8_t token[ZLINK_QUIC_CONNECT_TOKEN_BYTES + 1];
+/* A valid PACKET with an empty header and body, so a state check is not
+ * mixed with an argument error whose precedence the contract leaves open. */
+static const uint8_t empty_packet[6];
 
 void zlink_quic_test_mark_connected(zlink_quic_client *client);
 void zlink_quic_test_ack(zlink_quic_client *client, uint64_t offset, uint64_t len);
@@ -62,7 +65,8 @@ static void test_input(void)
     extended.config.size = sizeof(extended);
     zlink_quic_client *client = zlink_quic_client_create(&extended.config);
     CHECK(client);
-    CHECK(zlink_quic_client_send(client, token, 1) == -1 && errno == ENOTCONN);
+    errno = 0;
+    CHECK(zlink_quic_client_send(client, empty_packet, sizeof(empty_packet)) == -1 && errno == ENOTCONN);
     CHECK(zlink_quic_client_poll_packet(client, NULL, 1) == (size_t)-1 && errno == EINVAL);
     CHECK(zlink_quic_client_connect(client, token, sizeof(token)) == -1 && errno == EINVAL);
     CHECK(zlink_quic_client_connect(client, token, sizeof(token) - 2) == -1 && errno == EINVAL);
@@ -81,8 +85,10 @@ static void check_invalid_handle(zlink_quic_client *stale)
     CHECK(zlink_quic_client_close(stale) == -1 && errno == EFAULT);
     errno = 0;
     CHECK(zlink_quic_client_poll(stale, NULL, 0) == (size_t)-1 && errno == EFAULT);
+    errno = 0;
     CHECK(zlink_quic_client_poll_packet(stale, NULL, 0) == (size_t)-1 && errno == EFAULT);
-    CHECK(zlink_quic_client_send(stale, token, 1) == -1 && errno == EFAULT);
+    errno = 0;
+    CHECK(zlink_quic_client_send(stale, empty_packet, sizeof(empty_packet)) == -1 && errno == EFAULT);
 }
 
 static void test_aba(void)
@@ -149,7 +155,8 @@ static void *inflight_poll(void *client)
 static void *inflight_send(void *client)
 {
     pause_call = 1;
-    CHECK(zlink_quic_client_send(client, token, 1) == -1 && errno == ENOTCONN);
+    errno = 0;
+    CHECK(zlink_quic_client_send(client, empty_packet, sizeof(empty_packet)) == -1 && errno == ENOTCONN);
     return NULL;
 }
 
@@ -205,10 +212,15 @@ static void test_send_budget(void)
     CHECK(wire);
     uint32_t body = htonl((uint32_t)(size - 6));
     memcpy(wire + 2, &body, sizeof(body));
+    errno = 0;
     CHECK(zlink_quic_client_send(client, NULL, size) == -1 && errno == EINVAL);
+    errno = 0;
     CHECK(zlink_quic_client_send(client, wire, 5) == -1 && errno == EINVAL);
+    errno = 0;
     CHECK(zlink_quic_client_send(client, wire, size - 1) == -1 && errno == EINVAL);
+    errno = 0;
     CHECK(zlink_quic_client_send(client, wire, size + 1) == -1 && errno == EINVAL);
+    errno = 0;
     CHECK(zlink_quic_client_send(client, wire, SIZE_MAX) == -1 && errno == EINVAL);
     for (unsigned i = 0; i < 3; ++i)
         CHECK(zlink_quic_client_send(client, wire, size) == 0);
@@ -232,6 +244,28 @@ static void test_send_budget(void)
     free(wire);
 }
 
+static void test_send_exact_budget(void)
+{
+    /* Pending bytes plus len equal to the 4,096,000-byte budget still fit. */
+    zlink_quic_client *client = zlink_quic_client_create(&valid);
+    CHECK(client);
+    zlink_quic_test_mark_connected(client);
+    const size_t first = 4096000 - 1000;
+    const size_t second = 1000;
+    uint8_t *wire = calloc(1, first);
+    CHECK(wire);
+    uint32_t body = htonl((uint32_t)(first - 6));
+    memcpy(wire + 2, &body, sizeof(body));
+    CHECK(zlink_quic_client_send(client, wire, first) == 0);
+    body = htonl((uint32_t)(second - 6));
+    memcpy(wire + 2, &body, sizeof(body));
+    CHECK(zlink_quic_client_send(client, wire, second) == 0);
+    errno = 0;
+    CHECK(zlink_quic_client_send(client, empty_packet, sizeof(empty_packet)) == ZLINK_QUIC_SEND_BUSY && errno == 0);
+    free(wire);
+    zlink_quic_client_destroy(&client);
+}
+
 static void test_send_oversized_frame(void)
 {
     /* No client frame size limit: a PACKET above the 4,096,000-byte budget is
@@ -246,7 +280,6 @@ static void test_send_oversized_frame(void)
     memcpy(wire + 2, &body, sizeof(body));
     CHECK(zlink_quic_client_send(client, wire, size) == 0);
     errno = 0;
-    static const uint8_t empty_packet[6] = {0};
     CHECK(zlink_quic_client_send(client, empty_packet, sizeof(empty_packet)) == ZLINK_QUIC_SEND_BUSY && errno == 0);
     free(wire);
     zlink_quic_client_destroy(&client);
@@ -304,7 +337,8 @@ static void test_close_once(void)
     pthread_mutex_lock(&event_mutex);
     unsigned previous = event_count;
     pthread_mutex_unlock(&event_mutex);
-    CHECK(zlink_quic_client_send(client, token, 1) == -1 && errno == ENOTCONN);
+    errno = 0;
+    CHECK(zlink_quic_client_send(client, empty_packet, sizeof(empty_packet)) == -1 && errno == ENOTCONN);
     CHECK(zlink_quic_client_close(client) == 0);
     CHECK(zlink_quic_client_close(client) == 0);
 
@@ -319,7 +353,8 @@ static void test_close_once(void)
     CHECK(zlink_quic_client_poll(client, &event, 1) == 1);
     CHECK(event.type == ZLINK_QUIC_DISCONNECTED && event.reason == ZLINK_QUIC_CLOSED_BY_APP);
     zlink_quic_event_release(&event);
-    CHECK(zlink_quic_client_send(client, token, 1) == -1 && errno == ENOTCONN);
+    errno = 0;
+    CHECK(zlink_quic_client_send(client, empty_packet, sizeof(empty_packet)) == -1 && errno == ENOTCONN);
     CHECK(zlink_quic_client_close(client) == 0);
     CHECK(zlink_quic_client_poll(client, &event, 1) == 0);
     zlink_quic_client_destroy(&client);
@@ -337,6 +372,7 @@ int main(void)
     test_inflight_destroy(inflight_send);
     puts("PASS send/destroy barrier");
     test_send_budget();
+    test_send_exact_budget();
     test_send_oversized_frame();
     puts("PASS full budget, partial ACK and retry after full ACK");
     test_split_receive();
