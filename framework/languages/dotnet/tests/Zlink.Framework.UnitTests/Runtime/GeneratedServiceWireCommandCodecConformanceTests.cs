@@ -411,7 +411,13 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
                 {
                     ServiceWireV1ProtoTests.AssertProtobufGoldenVector(protobuf.Vector, protobuf.Reject);
                     if (name is "boundary-payload-accept" or "boundary-negotiated-bound-accept")
-                        AssertCanonicalCommand(ReadProtobufFrames(protobuf.Vector), name);
+                        AssertCanonicalCommand(
+                            ReadProtobufFrames(protobuf.Vector),
+                            name,
+                            name == "boundary-negotiated-bound-accept"
+                                ? protobuf.Vector.GetProperty("validation").GetProperty("maxPayloadBytes").GetInt64()
+                                : null
+                        );
                 });
                 continue;
             }
@@ -751,7 +757,7 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     private static void AssertRejectedCommand(byte[][] frames) =>
         Assert.False(TryDecodeProtobufCommand(frames, out _));
 
-    private static void AssertCanonicalCommand(byte[][] frames, string label)
+    private static void AssertCanonicalCommand(byte[][] frames, string label, long? maxPayloadBytes = null)
     {
         Assert.True(TryDecodeProtobufCommand(frames, out var wire), label);
         byte[][] encoded = wire.CommandCase switch
@@ -763,17 +769,17 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
                 ZLinkServiceWireCodec.ProjectUserSpotOperation(wire).Close)],
             Pb.ServiceRecord.CommandOneofCase.ActorCreate => [ZLinkServiceWireCodec.EncodeActorCreate(
                 ZLinkServiceWireCodec.ProjectActorCreateOperation(wire.ActorCreate).Operation)],
-            _ => RoundTripRawApplication(wire, frames[1]),
+            _ => RoundTripRawApplication(wire, frames[1], maxPayloadBytes),
         };
         Assert.Equal(frames.Length, encoded.Length);
         for (var index = 0; index < frames.Length; index++)
             Assert.Equal(frames[index], encoded[index]);
     }
 
-    private static byte[][] RoundTripRawApplication(Pb.ServiceRecord wire, byte[] rawPayload)
+    private static byte[][] RoundTripRawApplication(Pb.ServiceRecord wire, byte[] rawPayload, long? maxPayloadBytes)
     {
         using var receivedPayload = Message.From(rawPayload);
-        return ZLinkServiceWireCodec.EncodeApplicationFrames(wire, receivedPayload.AsReadOnlyMemory())
+        return ZLinkServiceWireCodec.EncodeApplicationFrames(wire, receivedPayload.AsReadOnlyMemory(), maxPayloadBytes)
             .Select(frame => frame.ToArray()).ToArray();
     }
 
