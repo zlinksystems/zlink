@@ -308,9 +308,16 @@ void verify_liveness_without_selected_route ()
               receiver->mailbox (), mesh::service_mailbox_domain_t::application, 1, 4096);
         }
         assert (claim && claim->records.size () == 1);
-        assert (protocol::decode_application_payload (
-                  protocol::message_bytes (claim->records.front ()->parts ().at (1)))
-                == payload);
+        const auto &frames = claim->records.front ()->parts ();
+        protocol::route_mesh_ingress_t ingress;
+        protocol::read_route_mesh_ingress (
+          protocol::message_bytes (frames.front ()), frames.size (), frames.at (1).size (),
+          false, ingress);
+        assert (ingress.record.has_node_send ());
+        const auto &descriptor = ingress.record.node_send ().payload_descriptor ();
+        assert (descriptor.packet_name () == payload.packet_name ());
+        assert (descriptor.content_type () == payload.content_type ());
+        assert (std::ranges::equal (protocol::message_bytes (frames.at (1)), payload.payload_view ()));
         assert (receiver->mailbox ().release (*claim));
     }
     survivor.close ();
