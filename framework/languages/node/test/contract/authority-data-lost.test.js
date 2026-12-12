@@ -163,11 +163,11 @@ test('authority scan skips a damaged aggregate participant and returns healthy I
   const before = await provider.read(participantKey);
   const first = await repository.listAuthorities('zla1:a:', undefined, 2);
   assert.equal(first.kind, 'page');
-  assert.deepEqual(first.items.map(({ key }) => key), [encodeAuthorityKey('actor', 'b-healthy')]);
+  assert.deepEqual(first.items.map(({ key }) => key.value), ['zla1:a:9:b-healthy']);
   assert.ok(first.nextCursor);
   const second = await repository.listAuthorities('zla1:a:', first.nextCursor, 2);
   assert.equal(second.kind, 'page');
-  assert.deepEqual(second.items.map(({ key }) => key), [encodeAuthorityKey('actor', 'c-healthy')]);
+  assert.deepEqual(second.items.map(({ key }) => key.value), ['zla1:a:9:c-healthy']);
   assert.equal(second.nextCursor, undefined);
   await assert.rejects(repository.readAuthority(encodeAuthorityKey('actor', damagedId)), {
     kind: ZLinkFrameworkErrorKind.DataLost,
