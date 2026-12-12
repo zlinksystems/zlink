@@ -364,7 +364,7 @@ test('TCP binding submits bound, generation 1, and unbound on the reliable path'
 test('cross-node bound session unreliable modifier sends the regular relay payload', async () => {
   const relayed = [];
   const session = new ZLinkNativeFallbackBoundSession({
-    runtime: {},
+    runtime: new framework.ZLinkStreamBindingRuntime({ flowCreationEnabled: () => false }),
     targetProvider: () => ({
       actorRef: {
         actorId: 'actor', meshName: 'mesh', nodeRid: 'actor-node',

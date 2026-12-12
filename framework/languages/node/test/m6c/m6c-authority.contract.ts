@@ -54,7 +54,7 @@ import {
 import { publishInitialActorAuthority } from '../../packages/framework/src/runtime/actors/actor-authority-publication';
 import { encodeActorAuthorityPayload } from '../../packages/framework/src/runtime/actors/actor-authority-payload-codec';
 import { DefaultZLinkActorManager } from '../../packages/framework/src/runtime/actors';
-import { decodeFrameworkCreationPayload } from '../../packages/framework/src/runtime/messaging/creation-payload-codec';
+import { readFrameworkCreationPayload } from '../../packages/framework/src/runtime/messaging/creation-payload-codec';
 import {
   internalFrameworkErrorKind,
   internalFrameworkWireReply,
@@ -2007,7 +2007,7 @@ test('a late Commit wins against reservation release only by winning the Store b
   assert.equal(committed, true);
 });
 
-test('startup releases previous lifecycle Creating and capacity before deleting its root', async () => {
+async function seedStaleInstanceActivation() {
   const provider = new ZLinkInMemoryProviderLocationStore(() => new Date(100));
   const store = new ZLinkLocationStoreRepository(provider, () => new Date(100));
   const initial = await writeTargetDescriptor(store, 'owner-a', 'node-a', 60_000);
@@ -2053,7 +2053,6 @@ test('startup releases previous lifecycle Creating and capacity before deleting 
     { ...descriptor, lifecycleGeneration: 2n },
     ZLinkLocationWriteIntent.NewClaim
   );
-  let rootExists = true;
   const sink = {
     status: () => ({ routingId: 'node-a', lifecycleGeneration: 2n, descriptorRevision: 1n }),
     rememberSpotRoute() {},
@@ -2070,6 +2069,12 @@ test('startup releases previous lifecycle Creating and capacity before deleting 
       throw new Error('old creation was completed');
     }
   };
+  return { provider, store, sink };
+}
+
+test('startup releases previous lifecycle Creating and capacity before deleting its root', async () => {
+  const { provider, store, sink } = await seedStaleInstanceActivation();
+  let rootExists = true;
   const runtime = new ZLinkStatefulAuthorityRouteRuntime({
     store,
     creationStore: store,
@@ -2093,6 +2098,24 @@ test('startup releases previous lifecycle Creating and capacity before deleting 
   });
   await runtime.start();
   assert.equal(rootExists, false);
+});
+
+test('startup without a Relocation Store skips Instance activation recovery', async () => {
+  const { store, sink } = await seedStaleInstanceActivation();
+  const runtime = new ZLinkStatefulAuthorityRouteRuntime({
+    store,
+    creationStore: store,
+    meshNodes: new Map([['mesh', sink as never]]),
+    pageSize: 100,
+    reportError(error) {
+      throw error;
+    }
+  });
+  await runtime.start();
+  assert.equal(
+    (await store.readAuthority(encodeAuthorityKey('instance_spot', 'startup-root'))).kind,
+    'snapshot'
+  );
 });
 
 test('provider reclaims Reserved after descriptor lifecycle replacement with a live lease', async () => {
@@ -2974,7 +2997,7 @@ test('Actor payload decode failure aborts without recording a terminal', async (
       return await targetCoordinator.handleRemoteCreate(
         { kind: 'actorCreate', correlation: 1n, ...request },
         async (requestPayload) => {
-          decodeFrameworkCreationPayload(requestPayload);
+          readFrameworkCreationPayload(requestPayload);
           throw new Error('invalid payload must not reach the application callback');
         },
         AbortSignal.timeout(1_000)

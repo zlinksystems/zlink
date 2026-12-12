@@ -1921,8 +1921,6 @@ int main ()
         return 6;
     }
     zlink::framework::serializer_registry_t protobuf_serializers;
-    zlink::framework::codec_registration_context_t protobuf_registration (protobuf_serializers);
-    zlink::framework_codecs::protobuf ().register_framework_codecs (protobuf_registration);
     google::protobuf::StringValue protobuf_value;
     protobuf_value.set_value ("direct-protobuf");
     const auto protobuf_serializer = protobuf_serializers.get<google::protobuf::StringValue> ();

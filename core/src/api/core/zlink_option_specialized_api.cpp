@@ -102,10 +102,11 @@ zlink_config_result_t set_probe_option (zlink::socket_base_t *socket_,
     if (enabled < 0)
         return invalid_option_argument ();
 
-    // A connection probe is emitted from xattach_pipe(). Keep command
-    // progress active after connect so the bind command reaches that owner
-    // even when the application is blocked receiving on the peer socket.
-    if (enabled != 0 && socket_->ensure_async_command_processing (true) != 0)
+    // Start command progress for probe attach. A ROUTER's network pair
+    // already holds progress through READY and its queued bind. Releasing
+    // that lease can hand commands back to the public poller.
+    const bool retain = socket_type_of (socket_) == ZLINK_CORE_SOCKET_DEALER;
+    if (enabled != 0 && socket_->ensure_async_command_processing (retain) != 0)
         return zlink::config_result_internal::from_errno (errno);
 
     return zlink::config_result_internal::from_rc (

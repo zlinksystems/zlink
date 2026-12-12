@@ -194,12 +194,13 @@ runner는 `zlink.structure.json`을 검증하고 격리된 배포가 필요하�
 ## 알아 둘 Framework 동작
 
 - **handler에서 DB 또는 파일 I/O 대기** — 일반 async terminal은 turn을 유지하지만 `Yield`는 같은 Spot의 다른 handler가 진행할 수 있게 합니다. [가이드](https://docs.zlink.systems/java/guide/server/32-execution-model/#io-worker-wait).
-- **기한을 넘긴 생성** — `DeadlineExceeded`와 호출자 취소는 결과가 다릅니다. [가이드](https://docs.zlink.systems/java/guide/server/22-actor/#creation-deadline). [server/session/src/main/java/MyGame/session/GameSession.java:93](server/session/src/main/java/MyGame/session/GameSession.java#L93).
+- **기한을 넘긴 생성** — `DeadlineExceeded`와 호출자 취소는 결과가 다릅니다. [가이드](https://docs.zlink.systems/java/guide/server/22-actor/#creation-deadline). [server/session/src/main/java/MyGame/session/GameSession.java:109](server/session/src/main/java/MyGame/session/GameSession.java#L109).
 - **동시 로그인 다수** — 서로 다른 ID의 각 생성에는 Location Store 왕복이 필요하므로 기한을 설정할 때 예상 부하를 측정합니다. [가이드](https://docs.zlink.systems/java/guide/server/25-location/#creation-load).
-- **부하 중 전송** — Send는 용량이 생길 때까지 기다리며 애플리케이션은 최종 결과를 받습니다. [가이드](https://docs.zlink.systems/java/guide/server/33-backpressure/#send-backpressure). [server/session/src/main/java/MyGame/session/GameSession.java:51](server/session/src/main/java/MyGame/session/GameSession.java#L51).
+- **부하 중 전송** — Send는 용량이 생길 때까지 기다리며 애플리케이션은 최종 결과를 받습니다. [가이드](https://docs.zlink.systems/java/guide/server/33-backpressure/#send-backpressure). [server/session/src/main/java/MyGame/session/GameSession.java:57](server/session/src/main/java/MyGame/session/GameSession.java#L57).
 - **중복 로그인** — callback이 없으면 다른 Session의 bind를 수락합니다. 이를 방지하려면 Actor 중복 bind callback에서 거부합니다. [가이드](https://docs.zlink.systems/java/guide/server/39-session-binding/#duplicate-session-bind). 이 템플릿은 기본 동작을 유지합니다(새 Session 수락).
-- **ObjectGeneration** — `ObjectGeneration`은 같은 ID의 논리적 인스턴스를 구분하며 데이터 버전이나 쓰기 권한이 아닙니다. [가이드](https://docs.zlink.systems/java/guide/server/34-activation-lifetime/#object-generation). [server/session/src/main/java/MyGame/session/GameSession.java:81](server/session/src/main/java/MyGame/session/GameSession.java#L81).
+- **ObjectGeneration** — `ObjectGeneration`은 같은 ID의 논리적 인스턴스를 구분하며 데이터 버전이나 쓰기 권한이 아닙니다. [가이드](https://docs.zlink.systems/java/guide/server/34-activation-lifetime/#object-generation). [server/session/src/main/java/MyGame/session/GameSession.java:66](server/session/src/main/java/MyGame/session/GameSession.java#L66).
 - **READY와 Serving** — Framework host는 runtime의 `Serving`을 관찰한 뒤 `READY`를 출력합니다. [가이드](https://docs.zlink.systems/java/guide/server/12-operations/#wait-for-serving). [server/shared/src/main/java/MyGame/Hosting.java:95](server/shared/src/main/java/MyGame/Hosting.java#L95); [server/shared/src/main/java/MyGame/Hosting.java:102](server/shared/src/main/java/MyGame/Hosting.java#L102).
+- **Table process 강제 종료** — Table을 호스팅하던 process가 정상 종료 절차 없이(예: SIGKILL) 죽으면 Framework는 그 Table을 다른 node에 자동으로 복원하지 않고, 그 Table로 가던 요청은 `Unavailable`로 끝납니다. Session은 이 실패를 `ActionRejected("actor-unavailable", 0)`으로 클라이언트에 돌려줍니다. 계획된 drain은 relocation으로 진행 중인 판을 옮기지만, 강제 종료 뒤에도 판을 이어야 하면 좌석·칩·진행 중인 핸드의 베팅 상태를 application이 DB에 저장하고 새 Table에서 복원해야 합니다. e2e `persist` 시나리오는 정상 종료(shutdown)로 Table을 멈춰 이 응답을 확인합니다. [가이드](https://docs.zlink.systems/java/guide/server/34-activation-lifetime/).
 
 ## 알려진 문제
 

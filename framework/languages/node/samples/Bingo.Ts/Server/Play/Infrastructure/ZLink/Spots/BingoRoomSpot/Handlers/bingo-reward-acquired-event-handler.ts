@@ -6,7 +6,7 @@ import type {
   ZLinkPublishMessageContext,
   ZLinkSpotSubscriptionHandler
 } from '@zlink-systems/framework';
-import type { BingoRewardAcquiredEvent } from '../../../../../../../Shared/Contracts/messages';
+import { BingoRewardAcquiredEvent } from '../../../../../../../Shared/Contracts/messages';
 
 // --8<-- [start:doc-bingo-reward-subscribe]
 @Injectable()
@@ -19,6 +19,8 @@ class BingoRewardAcquiredEventHandler implements ZLinkSpotSubscriptionHandler<
   BingoRoomSpot,
   BingoRewardAcquiredEvent
 > {
+  static readonly messageType = () => BingoRewardAcquiredEvent;
+
   async handle(
     room: BingoRoomSpot,
     event: BingoRewardAcquiredEvent,

@@ -6,6 +6,7 @@ import type { ZLinkDomainLocationStore as ZLinkLocationStore } from './domain-st
 import type { ZLinkOwnerLeaseTracker } from './lease-tracker';
 import type { ZLinkAutoConnectLocal } from './auto-connect-types';
 import type { ZLinkAutoConnectReconciler } from './auto-connect-reconciler';
+import { scheduleDeadline } from '../execution/deadline-timer';
 
 export interface ZLinkAutoConnectLoopOptions {
   readonly reconciler: ZLinkAutoConnectReconciler;
@@ -39,8 +40,13 @@ export class ZLinkAutoConnectLoop {
     this.meshName = options.local.meshName;
     this.changeStampStore = options.changeStampStore;
     this.leaseTracker = options.leaseTracker;
-    this.setTimer = options.setTimer ?? ((callback, delayMs) => setTimeout(callback, delayMs));
-    this.clearTimer = options.clearTimer ?? ((handle) => clearTimeout(handle as NodeJS.Timeout));
+    if (options.setTimer === undefined && options.clearTimer === undefined) {
+      this.setTimer = scheduleDeadline;
+      this.clearTimer = (handle) => (handle as ReturnType<typeof scheduleDeadline>).cancel();
+    } else {
+      this.setTimer = options.setTimer ?? ((callback, delayMs) => setTimeout(callback, delayMs));
+      this.clearTimer = options.clearTimer ?? ((handle) => clearTimeout(handle as NodeJS.Timeout));
+    }
   }
 
   async start(signal?: AbortSignal): Promise<void> {

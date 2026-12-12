@@ -22,13 +22,17 @@ dependencies {
     testRuntimeOnly("org.slf4j:slf4j-jdk14:2.0.16")
     testImplementation(project(":zlink-framework-testkit"))
     testImplementation(testFixtures(project(":zlink-framework-core")))
-    testImplementation(project(":zlink-framework-codec-protobuf"))
     testImplementation("com.google.protobuf:protobuf-java:4.30.2")
     testImplementation(project(":zlink-framework-locations-redis"))
 }
 
 tasks.named<Test>("integrationTest") {
-    systemProperty("zlink.test.classpath", sourceSets["integrationTest"].runtimeClasspath.asPath)
+    val integrationTestRuntimeClasspath = sourceSets["integrationTest"].runtimeClasspath
+    inputs.files(integrationTestRuntimeClasspath)
+        .withPropertyName("integrationTestRuntimeClasspath")
+    doFirst {
+        systemProperty("zlink.test.classpath", integrationTestRuntimeClasspath.asPath)
+    }
     inputs.property("redisEndpoint", System.getenv("ZLINK_REDIS_TEST_ENDPOINT") ?: "")
 }
 

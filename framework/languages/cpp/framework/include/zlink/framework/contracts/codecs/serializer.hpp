@@ -5,6 +5,7 @@
 #include <zlink/framework/detail/test_creation_probe.hpp>
 #endif
 
+#include <zlink/detail/protobuf_payload.hpp>
 #include <zlink/json_profile.hpp>
 
 #include <zlink/Contracts/Messaging/message.hpp>
@@ -12,7 +13,11 @@
 #include <zlink/framework/contracts/errors/error.hpp>
 #include <zlink/framework/codecs/json.hpp>
 
+#include <google/protobuf/message_lite.h>
+
 #include <exception>
+#include <new>
+#include <stdexcept>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -55,6 +60,10 @@ zlink::message_t encoded_payload_to_raw (const encoded_payload_t &payload);
 zlink::message_t encoded_payload_to_raw (encoded_payload_t &&payload);
 
 template <typename T> struct service_packet_codec_t;
+
+struct protobuf_registration_key_t
+{
+};
 
 template <typename T, typename = void> struct extension_serializer_traits_t
 {
@@ -285,6 +294,30 @@ template <typename T> class serializer_t
     std::shared_ptr<const state_t> _state;
 };
 
+template <typename T>
+struct detail::extension_serializer_traits_t<
+  T,
+  std::enable_if_t<std::is_base_of_v<google::protobuf::MessageLite, T>>>
+{
+    static constexpr bool available = true;
+    using registration_key_type = detail::protobuf_registration_key_t;
+
+    static serializer_t<T> make_serializer ()
+    {
+        return serializer_t<T> (
+          [] (const T &value) {
+              return detail::encoded_payload_from_raw (
+                zlink::detail::protobuf::serialize_protobuf (value));
+          },
+          [] (const encoded_payload_t &payload) {
+              T value;
+              zlink::detail::protobuf::parse_protobuf (value, payload.bytes ());
+              return value;
+          },
+          "application/x-protobuf");
+    }
+};
+
 class serializer_registry_t
 {
   public:
@@ -390,8 +423,8 @@ class serializer_registry_t
                     } else {
                         return serializer_t<T> (
                           [] (const T &) -> encoded_payload_t {
-                              throw framework_exception_t (
-                                framework_error_kind_t::protocol_error,
+                              throw_json_failure<T> (
+                                detail::failure_origin_t::payload_encode,
                                 "No serializer is registered for this payload type");
                           },
                           [] (const encoded_payload_t &) -> T {
@@ -450,7 +483,7 @@ class serializer_registry_t
     std::shared_ptr<const void> cached_serializer (std::type_index type) const noexcept;
     std::shared_ptr<const void> cache_serializer (std::type_index type,
                                                   std::shared_ptr<const void> serializer) const;
-    void invalidate_cached_serializer (std::type_index type) noexcept;
+    void clear_cached_serializers () noexcept;
     void set_resolved_serializer_cache_capacity_for_tests (std::size_t capacity) noexcept;
     void freeze () noexcept;
     std::size_t begin_registration ();

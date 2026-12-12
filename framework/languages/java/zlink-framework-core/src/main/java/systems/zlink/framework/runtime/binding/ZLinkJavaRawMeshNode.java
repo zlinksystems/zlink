@@ -2146,6 +2146,26 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 : Optional.of(ZLinkOneWayCalls.TARGET_NOT_FOUND);
     }
 
+    void requireNodeRequestTarget(RoutingId targetNodeRid) {
+        if (!isObjectClientNodeDirectTarget(targetNodeRid)) {
+            if (routingId.equals(targetNodeRid)) return;
+            var classification = classifyNodeSendTarget(targetNodeRid);
+            if (classification.isEmpty()) return;
+            // This status is recorded only after local admission rejection or intent closure.
+            // An intent still connecting or waiting for ADMIT enters durable request admission.
+            if (classification.orElseThrow() == ZLinkOneWayCalls.ROUTE_NOT_CONNECTED) {
+                throw new ZLinkFrameworkException(
+                        ZLinkFrameworkErrorKind.UNAVAILABLE,
+                        "RouteMesh node request route is not connected: " + targetNodeRid);
+            }
+            // The reconciler can publish a descriptor before issuing the connection intent.
+            if (peerAdmissionExpectations.containsKey(targetNodeRid)) return;
+        }
+        throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.NOT_FOUND,
+                "RouteMesh node request target was not found: " + targetNodeRid);
+    }
+
     @Override
     public boolean isCanonicalRelocationTargetAdmitted(
             RoutingId peerRid, long lifecycleGeneration) {
@@ -5574,29 +5594,56 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
 
     CompletionStage<Void> sendBoundSession(
             ZLinkJavaRawSpotNode.ActorSessionBinding binding, List<Message> parts) {
-        if (!sessionOwnerRouteReady(
-                binding.sessionOwnerNodeRid(), binding.sessionOwnerNodeGeneration())) {
+        RoutingId sessionOwner = binding.sessionOwnerNodeRid();
+        long sessionOwnerGeneration = binding.sessionOwnerNodeGeneration();
+        boolean localSessionOwner = routingId.equals(sessionOwner);
+        if (!localSessionOwner && !sessionOwnerRouteReady(sessionOwner, sessionOwnerGeneration)) {
             return CompletableFuture.failedFuture(
                     new ZlinkSubmitException(SubmitResult.NOT_CONNECTED));
         }
-        List<byte[]> frames =
+        var actorRoute =
+                new ZLinkServiceM6BWireCodec.ActorRouteFence(
+                        binding.actor(),
+                        binding.targetNodeGeneration(),
+                        binding.authorityOwnerGeneration(),
+                        binding.actorOwnerLeaseGeneration());
+        if (localSessionOwner) {
+            // Join completion can push before command 44 updates the Session's Actor route.
+            // The Session owner already has the binding and owns push admission.
+            var local = localDescriptor;
+            var handler = boundSessionSendHandler;
+            if (local == null
+                    || local.lifecycleGeneration() != sessionOwnerGeneration
+                    || handler == null) {
+                return CompletableFuture.failedFuture(
+                        new ZlinkSubmitException(SubmitResult.NOT_CONNECTED));
+            }
+            return handler.handle(
+                            sessionOwner,
+                            sessionOwnerGeneration,
+                            new ZLinkServiceM6BWireCodec.BoundSessionSend(
+                                    actorRoute, binding.bindingGeneration()),
+                            ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(parts))
+                    .thenAccept(
+                            accepted -> {
+                                if (!accepted) {
+                                    // Session-Actor binding §12: a stale binding fence ends Unavailable.
+                                    throw new ZlinkSubmitException(SubmitResult.NOT_CONNECTED);
+                                }
+                            });
+        }
+        return port.send(
+                requireStarted(),
+                sessionOwner,
                 List.of(
                         statefulWire.encodeBoundSessionSendHeader(
-                                new ZLinkServiceM6BWireCodec.ActorRouteFence(
-                                        binding.actor(),
-                                        binding.targetNodeGeneration(),
-                                        binding.authorityOwnerGeneration(),
-                                        binding.actorOwnerLeaseGeneration()),
-                                binding.bindingGeneration()),
-                        wire.encodeFrameworkMultipartFrame(parts));
-        CompletionStage<Void> submission =
-                port.send(requireStarted(), binding.sessionOwnerNodeRid(), frames);
-        return submission;
+                                actorRoute, binding.bindingGeneration()),
+                        ZLinkServiceM6AWireCodec.encodeFrameworkMultipartFrame(parts)));
     }
 
     /**
-     * The one ready condition for a route to a Session owner: the push submits on it, and a
-     * relocation target waits for it before relay-ready (relocation §4.3).
+     * A push to a remote Session owner and the relocation target's relay-ready check share this
+     * route admission condition (relocation §4.3).
      */
     private boolean sessionOwnerRouteReady(RoutingId sessionOwner, long sessionOwnerGeneration) {
         ZLinkServiceTopologyRegistry currentTopology = topology;

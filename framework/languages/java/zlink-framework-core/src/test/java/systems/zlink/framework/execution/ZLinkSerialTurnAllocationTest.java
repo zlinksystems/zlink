@@ -28,7 +28,8 @@ public final class ZLinkSerialTurnAllocationTest {
     // Round each per-dispatch mean to the nearest integer; .5 rounds up (Math.round).
     // Reply body view (view + part array) replaces the bare reply Message for the string serializer
     // in this fixture: +2 objects / +56 bytes. JSON replies drop their native Message instead.
-    // #6848 binding msg data/size downcalls no longer capture errno: the errno capture segment slice
+    // #6848 binding msg data/size downcalls no longer capture errno: the errno capture segment
+    // slice
     // (NativeMessage.messageData via SharedUtils.checkCaptureSegment) goes away, 2 per dispatch
     // (2000 of the 2056-object drop over 1000 dispatches; the rest is one-time class setup).
     // Totals: 42881 -> 40825 objects, 1628976 -> 1544576 bytes.

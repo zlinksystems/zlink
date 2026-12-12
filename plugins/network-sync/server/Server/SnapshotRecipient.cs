@@ -1,30 +1,32 @@
 using Microsoft.Extensions.Logging;
+using Systems.Zlink;
+using Zlink.Framework.Contracts.Errors;
 using Zlink.Framework.Contracts.Streams;
 using Zlink.NetworkSync.Simulation;
+using Zlink.NetworkSync.Wire;
+using Candidate = Zlink.NetworkSync.Server.SnapshotObjectSelector.Candidate;
+using Result = Zlink.NetworkSync.Server.SnapshotFragmenter.Result;
 
 namespace Zlink.NetworkSync.Server;
 
-internal readonly record struct InputSample(ulong TargetTick, ulong T1Us, long ReceivedAt, InputFeedback Result);
+internal sealed record InputSample(ulong TargetTick, ulong T1Us, long ReceivedAt, InputFeedback Result);
 
-internal sealed class SnapshotRecipient<TState>(
-    string actorId, IZLinkBoundSession initialSession, ILogger logger, RewindValidator rewind, ulong snapshotUs,
-    ISnapshotDelta<TState>? delta, long retainTicks)
+internal sealed class SnapshotRecipient(
+    string actorId, IZLinkBoundSession initialSession, ILogger logger, RewindValidator rewind, ulong snapshotUs)
 {
-    internal const int MaximumRetainedTicks = 128;
-
-    private IZLinkBoundSession _session = initialSession;
-    private Task? _admission;
-    private PendingSnapshot? _pending;
-    // Snapshots already sent, kept for the delta baseline (12 spec section 2).
-    private readonly List<(long Tick, TState State)> _sent = [];
-    private readonly long _retainTicks = Math.Min(retainTicks, MaximumRetainedTicks);
-    private long _sentEpoch = long.MinValue;
-    private long? _ackedTick;
+    private SnapshotFragmenter _fragmenter = new(initialSession, actorId, logger);
+    private SnapshotObjectSelector _selector = new();
+    private List<Candidate> _candidates = [];
+    private CancellationTokenSource _retired = new();
+    private Task<Result>? _tail;
+    private Task<Result>? _selection;
+    private bool _needsFull = true;
     private PayloadRejectionWarnings _inputWarnings;
 
+    public bool IsRetired { get; private set; }
     public ulong? LastAppliedInputTick { get; private set; }
     public bool UsedFallbackInput { get; private set; }
-    public InputSample? Feedback { get; set; }
+    public InputSample? Feedback { set => _fragmenter.Feedback = value; }
     public RewindValidator Rewind { get; } = rewind;
 
     public bool ShouldReportInputRejection(long timestamp, long frequency, out long rejected) =>
@@ -40,147 +42,160 @@ internal sealed class SnapshotRecipient<TState>(
     {
         Rewind.ResetEpoch(epoch);
         RecordAppliedInput(null, false);
-        Feedback = null;
-        ClearBaseline();
+        ResetSelection(_fragmenter.Session, null);
     }
 
-    /// <summary>
-    /// The Actor reconnected (a new session, or a disconnect notice): the new client holds no snapshot, so the
-    /// old baseline is dropped and the next snapshot is full (12 spec section 3, section 8).
-    /// </summary>
-    public void Rebind(IZLinkBoundSession session)
+    public void Rebind(IZLinkBoundSession? session)
     {
-        _session = session;
+        AbandonWork();
+        _retired = new();
         _inputWarnings = default;
-        ClearBaseline();
+        ResetSelection(session, _fragmenter.Feedback);
     }
 
-    public void ClearBaseline()
+    private void ResetSelection(IZLinkBoundSession? session, InputSample? feedback)
     {
-        _sent.Clear();
-        _ackedTick = null;
+        // Work from the previous epoch or binding can still own its packet buffers.
+        _selection = null;
+        _selector = new();
+        _candidates = [];
+        _fragmenter = new(session, actorId, logger, feedback);
+        _needsFull = true;
     }
 
-    /// <summary>
-    /// Records the client's <c>last_snapshot_tick</c> as the delta baseline (12 spec section 2). A baseline the
-    /// server no longer holds, another epoch, or no snapshot at all means the next snapshot is full.
-    /// </summary>
-    public void Acknowledge(long epoch, ulong? lastSnapshotTick)
+    public bool NeedsBinding => _fragmenter.Session is null;
+
+    public void Retire()
     {
-        if (epoch != _sentEpoch)
-            return;
-        if (lastSnapshotTick is not { } tick)
+        IsRetired = true;
+        AbandonWork();
+    }
+
+    private void AbandonWork()
+    {
+        _retired.Cancel();
+        _retired.Dispose();
+        if (_tail is { } tail)
+            _ = ObserveAbandonedAsync(tail);
+        _tail = null;
+        _selection = null;
+    }
+
+    private async Task ObserveAbandonedAsync(Task task)
+    {
+        try
         {
-            _ackedTick = null;
-            return;
+            await task.ConfigureAwait(false);
         }
-        if (tick > long.MaxValue || (_ackedTick is { } acked && tick <= (ulong)acked))
-            return;
-        foreach (var (sentTick, _) in _sent)
+        catch (Exception error)
         {
-            if (sentTick == (long)tick)
+            logger.LogWarning(error, "Abandoned network sync send failed for Actor {ActorId}.", actorId);
+        }
+    }
+
+    public void RecordAcceptedSnapshots() => _fragmenter.RecordAccepted(Rewind);
+
+    public void Observe()
+    {
+        if (_tail is { IsCompleted: true } tail)
+        {
+            _tail = null;
+            tail.GetAwaiter().GetResult();
+        }
+        if (_selection is { IsCompleted: true } selection)
+        {
+            _selection = null;
+            var result = selection.GetAwaiter().GetResult();
+            _fragmenter.CompleteSelection();
+            // MaxValueBytes (60 KiB) and ReliableEnvelopeBytes (4 KiB) prevent an oversized initial packet from triggering a retry.
+            if (result.FirstAccepted)
+                _needsFull = false;
+        }
+        RecordAcceptedSnapshots();
+    }
+
+    public void Send<TObject>(
+        Dictionary<NetworkSyncObjectId, CapturedObject<TObject>> captured,
+        Dictionary<NetworkSyncObjectId, float>? interest, List<NetworkSyncObjectId> deleted,
+        Dictionary<NetworkSyncObjectId, List<DeletionSend>> deletions,
+        string matchId, TickContext tick, ulong tickUs, TimeProvider clock, ulong? lastActionId, int fragments,
+        string codec)
+    {
+        var canSelect = !NeedsBinding && _tail is null;
+        var exits = _selector.Update(captured, interest, _candidates, canSelect);
+        if (NeedsBinding || !canSelect && exits.Count == 0 && deleted.Count == 0)
+            return;
+
+        var opportunity = new SnapshotFragmenter.Opportunity(
+            Anchor(matchId, tick, tickUs, snapshotUs, clock.GetTimestamp(), clock), codec, clock,
+            lastActionId, LastAppliedInputTick, UsedFallbackInput, _retired.Token);
+        if (canSelect)
+        {
+            if (_needsFull)
+                _selection = _fragmenter.SendInitialAsync(opportunity, _candidates);
+            else
             {
-                _ackedTick = sentTick;
-                return;
+                var ranked = _selector.Rank(_candidates);
+                _candidates.Clear();
+                _selection = _fragmenter.SendPeriodicAsync(opportunity, ranked, fragments);
+            }
+            _tail = _selection;
+        }
+
+        if (exits.Count != 0 || deleted.Count != 0)
+        {
+            // A queued reliable send owns these IDs until admission completes.
+            var removals = new uint[deleted.Count + exits.Count];
+            var length = 0;
+            foreach (var id in deleted)
+                removals[length++] = id.Value;
+            foreach (var id in exits)
+                if (captured.ContainsKey(id))
+                    removals[length++] = id.Value;
+
+            if (length != 0)
+            {
+                var sameOpportunity = canSelect;
+                for (var offset = 0; offset < length;)
+                {
+                    var count = Math.Min(SnapshotFragmenter.RemovalPacketCapacity, length - offset);
+                    var pending = new DeletionSend(this);
+                    _tail = _fragmenter.SendRemovalsAsync(opportunity, _tail, sameOpportunity,
+                        new ArraySegment<uint>(removals, offset, count), pending);
+                    pending.Completion = _tail;
+                    sameOpportunity = true;
+                    for (var i = offset; i < Math.Min(offset + count, deleted.Count); i++)
+                        deletions[deleted[i]].Add(pending);
+                    offset += count;
+                }
             }
         }
-    }
 
-    public void Replace(TickContext tick, SnapshotState<TState> state, ulong? lastActionId) =>
-        _pending = new(tick, state, lastActionId, LastAppliedInputTick, UsedFallbackInput);
-
-    public void Flush(string matchId, ulong tickUs, TimeProvider clock)
-    {
-        if (!IsAvailable() || _pending is not { } snapshot)
-            return;
-
-        var now = clock.GetTimestamp();
-        var tick = snapshot.Tick;
-        var feedback = Feedback is { } sample ? ToWireFeedback(sample, now, clock) : (FeedbackV1?)null;
-        var anchor = Anchor(matchId, tick, tickUs, snapshotUs, now, clock);
-
-        if (_sentEpoch != tick.Epoch)
-        {
-            ClearBaseline();
-            _sentEpoch = tick.Epoch;
-        }
-
-        // Diff may throw (a game callback). Nothing below changes state until the send call exists, so the
-        // caller's close-and-rethrow path (04 spec section 1) loses no snapshot bookkeeping.
-        IZLinkBoundSessionSendCall? call = null;
-        if (delta is not null && _ackedTick is { } baseTick && Find(baseTick) is { } baseline)
-            call = delta.TrySend(_session, baseline.State, snapshot.State, (ulong)baseTick, anchor, snapshot.LastActionId,
-                snapshot.LastAppliedInputTick, snapshot.UsedFallbackInput, feedback);
-        call ??= snapshot.State.Payload.SendFull(_session, anchor, snapshot.LastActionId,
-            snapshot.LastAppliedInputTick, snapshot.UsedFallbackInput, feedback);
-
-        _pending = null;
-        Rewind.RecordSent(tick.Epoch, tick.Tick, now);
-        Feedback = null;
-        if (delta is not null)
-            Retain(tick.Tick, snapshot.State.Value);
-        Begin(call);
-    }
-
-    private (long Tick, TState State)? Find(long tick)
-    {
-        foreach (var entry in _sent)
-            if (entry.Tick == tick)
-                return entry;
-        return null;
-    }
-
-    private void Retain(long tick, TState state)
-    {
-        _sent.RemoveAll(entry => entry.Tick <= tick - _retainTicks);
-        if (_ackedTick is { } acked && acked <= tick - _retainTicks)
-            _ackedTick = null;
-        _sent.Add((tick, state));
+        Observe();
     }
 
     public void ReplyToPing(NetworkSyncPingV1 ping, TickContext tick, ulong tickUs,
         long receivedAt, TimeProvider clock)
     {
-        if (_pending.HasValue || !IsAvailable())
+        if (_fragmenter.Session is not { } session)
             return;
-
         var now = clock.GetTimestamp();
-        Begin(_session.Send(new NetworkSyncPongV1(
+        _ = ReplyAsync(session, new NetworkSyncPongV1(
             Anchor(ping.MatchId, tick, tickUs, snapshotUs, now, clock), ping.ProbeId, ping.T1Us,
-            ElapsedUs(clock, receivedAt, now))));
+            ElapsedUs(clock, receivedAt, now)));
     }
 
-    public void Retire() => _ = ObserveAsync(_admission, logger, actorId);
-
-    private bool IsAvailable()
+    private async Task ReplyAsync(IZLinkBoundSession session, NetworkSyncPongV1 pong)
     {
-        if (_admission is { IsCompleted: false })
-            return false;
-
-        _ = ObserveAsync(_admission, logger, actorId);
-        _admission = null;
-        return true;
-    }
-
-    private void Begin(IZLinkBoundSessionSendCall call) => _admission = call.Async().AsTask();
-
-    private static async Task ObserveAsync(Task? admission, ILogger logger, string actorId)
-    {
-        if (admission is null)
-            return;
-
         try
         {
-            await admission.ConfigureAwait(false);
+            await session.Send(pong).Async().ConfigureAwait(false);
         }
-        catch (Exception error)
+        catch (Exception error) when (error is ZLinkFrameworkException or ZlinkSubmitException)
         {
-            logger.LogWarning(error, "Network sync send admission failed for Actor {ActorId}.", actorId);
+            logger.LogWarning(error, "Network sync Pong send failed for Actor {ActorId}.", actorId);
         }
     }
-
-    private readonly record struct PendingSnapshot(
-        TickContext Tick, SnapshotState<TState> State, ulong? LastActionId, ulong? LastAppliedInputTick, bool UsedFallbackInput);
 
     private static AnchorV1 Anchor(string matchId, TickContext tick, ulong tickUs, ulong snapshotUs, long now,
         TimeProvider clock) =>
@@ -189,13 +204,14 @@ internal sealed class SnapshotRecipient<TState>(
 
     private static ulong ElapsedUs(TimeProvider clock, long start, long end) =>
         (ulong)(clock.GetElapsedTime(start, end).Ticks / TimeSpan.TicksPerMicrosecond);
+}
 
-    private static FeedbackV1 ToWireFeedback(InputSample sample, long now, TimeProvider clock)
-    {
-        var marginTicks = sample.Result.ArrivalMargin?.Ticks ?? 0;
-        var marginUs = Math.DivRem(marginTicks, TimeSpan.TicksPerMicrosecond, out var remainder)
-            + Math.Sign(remainder);
-        return new(sample.TargetTick, sample.T1Us, ElapsedUs(clock, sample.ReceivedAt, now), marginUs,
-            sample.Result.Disposition.ToWire());
-    }
+internal sealed class DeletionSend(SnapshotRecipient recipient)
+{
+    private Task? _submission;
+    public Task Completion { private get; set; } = null!;
+    public bool IsComplete => recipient.IsRetired || Volatile.Read(ref _submission)?.IsCompleted == true
+        || Completion.IsCompleted;
+
+    public void RecordSubmission(Task submission) => Volatile.Write(ref _submission, submission);
 }

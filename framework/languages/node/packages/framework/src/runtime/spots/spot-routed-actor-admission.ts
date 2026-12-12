@@ -1,3 +1,4 @@
+import { scheduleDeadline } from '../execution/deadline-timer';
 import type {
   ZLinkMessage,
   ZLinkMessageSerializer,
@@ -47,7 +48,7 @@ interface ZLinkPendingRoutedActorTransfer {
   readonly actorType: string;
   admissionTask?: Promise<Record<string, unknown>>;
   admissionReply?: Record<string, unknown>;
-  deadline?: ReturnType<typeof setTimeout>;
+  deadline?: ReturnType<typeof scheduleDeadline>;
 }
 
 export class ZLinkSpotRoutedActorAdmission {
@@ -177,8 +178,8 @@ export class ZLinkSpotRoutedActorAdmission {
   }
 
   private scheduleExpiration(transferId: string, pending: ZLinkPendingRoutedActorTransfer): void {
-    if (pending.deadline !== undefined) clearTimeout(pending.deadline);
-    pending.deadline = setTimeout(() => {
+    if (pending.deadline !== undefined) pending.deadline.cancel();
+    pending.deadline = scheduleDeadline(() => {
       if (this.pending.get(transferId) === pending) this.pending.delete(transferId);
     }, this.options.pendingAdmissionTimeoutMs ?? DEFAULT_PENDING_ADMISSION_TIMEOUT_MS);
     pending.deadline.unref();

@@ -94,7 +94,7 @@ public sealed class FlowCorrelationTests
             typeof(FlowTimerHandler),
             typeof(FlowTimerSpot),
             CancellationToken.None,
-            (_, _, _) =>
+            (_, _, _, _) =>
             {
                 observed.TrySetResult(Assert.IsType<ZLinkFlowValue>(ZLinkFlowContext.Current));
                 return ValueTask.FromResult(true);

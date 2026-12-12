@@ -91,7 +91,9 @@ queue in a field. The Actor coordinator and the session coordinator have no queu
 
 **A caller does not know which queue its work goes to.** The coordinator decides. Do not provide
 an argument or a surface that lets a caller pick a queue directly — once a caller can pick, §4's
-path rules vary per call site and the execution mode's guarantee breaks.
+path rules vary per call site and the execution mode's guarantee breaks. Here a caller is whoever calls a coordinator's
+entry point. A coordinator choosing a lane of its own queue primitive (§6.2) while implementing an entry point is not covered
+by this rule.
 
 | Coordinator | Entry point | What is submitted | Which queue it runs on |
 |---|---|---|---|
@@ -145,9 +147,9 @@ has two Actors (A and B) and two timers (`tick` and `beat`).
   executeTimer("beat") ─────────────────────────┤
                                                 │
   executeActor(A) ─▶ [ Actor A queue ] ─────────┤ ← the Actor queue is where
-  executeActor(B) ─▶ [ Actor B queue ] ─────────┤   payload bytes are reserved
+  executeActor(B) ─▶ [ Actor B queue ] ─────────┤   payload is held
                                                 ▼
-                                       [   Spot queue   ] ← reserves the fixed cost only
+                                       [   Spot queue   ] ← takes only execution turns
                                                 │
                                                 ▼
                                             one at a time
@@ -202,7 +204,7 @@ path decision, and the caller never sees a queue.
 
 ```csharp
 // contract pseudocode, not the real API — the real signatures are owned by each language interface.
-ExecuteActor(actorId, work, payloadBytes)
+ExecuteActor(actorId, work)
 {
     // the queue map is owned by a state lane (§2). no lock is taken.
     actorQueue = lane.Run(() => GetOrCreateActorQueue(actorId));
@@ -210,15 +212,14 @@ ExecuteActor(actorId, work, payloadBytes)
     if (executionMode == PerActor)
     {
         // ends at the one Actor queue. can overlap with other Actors.
-        actorQueue.EnqueueWithPayloadBytes(work, payloadBytes);
+        actorQueue.Enqueue(work);
         return;
     }
 
-    // SpotWide — the Actor queue holds and reserves the payload, and on its own turn
+    // SpotWide — the Actor queue holds the work, and on its own turn
     // places an execution turn on the Spot queue. execution order is decided by the Spot queue.
-    actorQueue.EnqueueWithPayloadBytes(
-        () => spotQueue.Enqueue(work),   // the same payload is not reserved again (§5)
-        payloadBytes);
+    // queues do not reserve payload bytes (§5).
+    actorQueue.Enqueue(() => spotQueue.Enqueue(work));
 }
 
 ExecuteTimer(timerName, work)
@@ -284,7 +285,6 @@ ZLinkExecutionLanePolicy {
 
 ```text
 enqueue(work)                    // application lane
-enqueueWithPayloadBytes(work, n) // application lane; reserved at the actual n payload bytes
 enqueueLifecycle(work)           // lifecycle lane; overtakes queued application work
 isCurrent()                      // does the calling thread hold this queue's turn
 awaitQuiescence()                // wait until all queued work has finished
@@ -496,9 +496,12 @@ Splitting reads into separate turns causes two problems at once. The values come
 points in time, so old and new values mix within the handling of one message, and that one
 message waits for several separate turns to complete.
 
-Do not read the same value twice on one handling path. Carry the first result as it is.
+Do not read the same value twice on one handling path. Carry the first result as it is. When a handling path itself changes the
+registry (for example, creates an Actor), reading the changed value is not a re-read but the first read of a new value, and it is read
+once in a new turn.
 
-Name the snapshot type `<Target>StateSnapshot`.
+Name the type of a state bundle read together on a state lane `<Target>StateSnapshot`. A type that holds a decision made from that
+state is not covered by this naming rule.
 
 **Internal check condition** — no handling path reads the same registry value twice.
 

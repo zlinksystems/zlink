@@ -336,7 +336,7 @@ options.handler_coroutine_workers(8);
 | `.set_application_version(version)` / `.set_maintenance_wave(wave)` | `0` / none (no exclusion) | The deployment version and maintenance wave every local MeshNode publishes |
 | `.set_default_request_timeout(timeout)` | Framework default | The host-wide default request timeout |
 | `.handler_coroutine_workers(count)` | Framework default | The number of workers that run handler coroutines |
-| `.codecs()` | Only JSON registered | `options.codecs().use(extension)`. See the Codec registration entry in messaging-execution category |
+| `.codecs()` | Built-in JSON and Protobuf | Register MessagePack or user serializers with `options.codecs().use(extension)`. |
 
 **Completion result.** Most execute synchronously with no return value; `.services()`/
 `.configure_network()`/`.worker()`/`.configure_dispatch()` return

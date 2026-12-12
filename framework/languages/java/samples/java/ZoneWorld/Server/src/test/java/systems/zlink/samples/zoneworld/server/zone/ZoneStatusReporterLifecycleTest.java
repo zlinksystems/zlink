@@ -80,7 +80,9 @@ final class ZoneStatusReporterLifecycleTest {
                         false,
                         "",
                         "",
-                        1),
+                        1,
+                        null,
+                        null),
                 runtime,
                 new NodeCensus(),
                 new NodeMaintenanceState());

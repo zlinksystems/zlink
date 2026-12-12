@@ -9,7 +9,6 @@ import systems.zlink.bench.withgrpc.shared.BenchContract;
 import systems.zlink.bench.withgrpc.shared.BenchMetricHeader;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.channels.*;
-import systems.zlink.framework.codecs.protobuf.ZLinkProtobufCodec;
 import systems.zlink.framework.monitoring.*;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.spring.*;
@@ -56,7 +55,6 @@ public final class RequestBackpressureFramework implements RequestBackpressurePr
         @Bean
         ZLinkFrameworkConfigurer config() {
             return o -> {
-                o.codecs().use(ZLinkProtobufCodec.defaultCodec());
                 o.addRouteMesh(BenchContract.MESH_NAME)
                         .listen("tcp://127.0.0.1:0")
                         .setRoutingId(SERVER)
@@ -76,7 +74,6 @@ public final class RequestBackpressureFramework implements RequestBackpressurePr
         @Bean
         ZLinkFrameworkConfigurer config() {
             return o -> {
-                o.codecs().use(ZLinkProtobufCodec.defaultCodec());
                 var m =
                         o.addRouteMesh(BenchContract.MESH_NAME)
                                 .listen("tcp://127.0.0.1:0")
