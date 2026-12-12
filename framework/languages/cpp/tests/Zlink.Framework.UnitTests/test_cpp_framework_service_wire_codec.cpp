@@ -286,8 +286,8 @@ int main (int argc, char **argv)
     assert (protocol::application_payload_hwm_bytes (application) == 3);
     assert (protocol::application_payload_hwm_bytes (application_wire) == 3);
     const protocol::application_payload_t multipart_application{
-      protocol::framework_multipart_packet_name,
-      protocol::framework_multipart_content_type,
+      protocol::service_wire::CONSTANTS.frameworkMultipartPacketName.data (),
+      protocol::service_wire::CONSTANTS.frameworkMultipartContentType.data (),
       {0, 0, 0, 2, 0, 0, 0, 3, 1, 2, 3, 0, 0, 0, 4, 4, 5, 6, 7}};
     assert (protocol::application_payload_hwm_bytes (multipart_application) == 4);
     const auto multipart_wire = protocol::encode_application_payload (multipart_application);

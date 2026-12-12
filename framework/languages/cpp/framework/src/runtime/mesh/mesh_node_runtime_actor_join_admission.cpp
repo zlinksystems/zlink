@@ -88,15 +88,15 @@ canonical_actor_join_application_reply (const std::optional<message_t> &reply,
     multipart.insert (multipart.end (), bytes.begin (), bytes.end ());
     return result_t<std::optional<runtime::protocol::application_payload_t>>::success (
       runtime::protocol::application_payload_t{
-        std::string (runtime::protocol::framework_multipart_packet_name),
-        std::string (runtime::protocol::framework_multipart_content_type), std::move (multipart)});
+        std::string (runtime::protocol::service_wire::CONSTANTS.frameworkMultipartPacketName.data ()),
+        std::string (runtime::protocol::service_wire::CONSTANTS.frameworkMultipartContentType.data ()), std::move (multipart)});
 }
 
 std::vector<std::uint8_t> unwrap_canonical_actor_join_application_reply_impl (
   const runtime::protocol::application_payload_t &payload)
 {
-    if (payload.packet_name () != runtime::protocol::framework_multipart_packet_name
-        || payload.content_type () != runtime::protocol::framework_multipart_content_type)
+    if (payload.packet_name () != runtime::protocol::service_wire::CONSTANTS.frameworkMultipartPacketName.data ()
+        || payload.content_type () != runtime::protocol::service_wire::CONSTANTS.frameworkMultipartContentType.data ())
         return payload.payload_bytes ();
 
     const auto &encoded = payload.payload_bytes ();

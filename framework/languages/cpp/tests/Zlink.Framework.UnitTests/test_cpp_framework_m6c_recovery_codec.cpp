@@ -259,12 +259,12 @@ void test_actor_join_recovery_round_trip (test_context_t &test)
                     && empty_restored->header.body ().join_relocation_saved_work ().operation ().low () == 37,
                   "empty Join reply must preserve absent metadata and its completion operation");
     auto typed_reply = recovery;
-    typed_reply.payload.set_reply_content_type (protocol::framework_multipart_content_type);
+    typed_reply.payload.set_reply_content_type (protocol::service_wire::CONSTANTS.frameworkMultipartContentType.data ());
     const auto typed_restored = protocol::decode_actor_join_recovery_saved_work (
       protocol::encode_actor_join_recovery_saved_work (std::move (typed_reply)));
     test.require (typed_restored
                     && typed_restored->payload.reply_content_type ()
-                         == protocol::framework_multipart_content_type
+                         == protocol::service_wire::CONSTANTS.frameworkMultipartContentType.data ()
                     && typed_restored->payload.reply () == "[]",
                   "typed Join reply must preserve the fixed outer profile through recovery");
     const auto frozen = protocol::encode_actor_join_recovery_saved_work (recovery);

@@ -505,7 +505,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
     if (outcome.application_reply)
         s->admission_payload = std::move (application_reply_payload);
     s->admission_reply_content_type =
-      outcome.application_reply ? std::string (runtime::protocol::framework_multipart_content_type)
+      outcome.application_reply ? std::string (runtime::protocol::service_wire::CONSTANTS.frameworkMultipartContentType.data ())
                                 : std::string{};
     co_return co_await seal_remote_application_actor_join (std::move (s));
 }

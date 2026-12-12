@@ -134,8 +134,8 @@ void verify_bound_session_push_uses_session_registry_when_gateway_projection_rej
                                     19, target.authority_owner_generation, 23},
       binding.binding_generation};
     const protocol::application_payload_t application{
-      std::string (protocol::framework_multipart_packet_name),
-      std::string (protocol::framework_multipart_content_type),
+      std::string (protocol::service_wire::CONSTANTS.frameworkMultipartPacketName.data ()),
+      std::string (protocol::service_wire::CONSTANTS.frameworkMultipartContentType.data ()),
       {0, 0, 0, 1, 0, 0, 0, 2, 0x7b, 0x7d}};
     auto queued = mesh::service_mailbox_record_t::from_parts (
       "bound-session:" + target.key, mesh::service_mailbox_domain_t::application,
@@ -211,8 +211,8 @@ void verify_bound_session_push_admission_uses_only_session_owned_fields ()
                                              std::uint64_t) { return true; }});
 
     const protocol::application_payload_t application{
-      std::string (protocol::framework_multipart_packet_name),
-      std::string (protocol::framework_multipart_content_type),
+      std::string (protocol::service_wire::CONSTANTS.frameworkMultipartPacketName.data ()),
+      std::string (protocol::service_wire::CONSTANTS.frameworkMultipartContentType.data ()),
       {0, 0, 0, 1, 0, 0, 0, 2, 0x7b, 0x7d}};
     const auto noop_dispatch = [] (const host::ready_record_t &, const host::receive_record_t &,
                                    std::vector<zlink::message_t>, auto) {};

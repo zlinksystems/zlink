@@ -488,9 +488,9 @@ stateful_error_t raw_stateful_dispatch_t::finish_accepted_ingress (
                 event.flow_id = admission.admitted_application->flow_id;
                 event.flow_origin = admission.admitted_application->flow_origin;
                 if (admission.admitted_application->packet_name ()
-                      == protocol::framework_multipart_packet_name
+                      == protocol::service_wire::CONSTANTS.frameworkMultipartPacketName.data ()
                     && admission.admitted_application->content_type ()
-                         == protocol::framework_multipart_content_type) {
+                         == protocol::service_wire::CONSTANTS.frameworkMultipartContentType.data ()) {
                     const messaging::message_parts_t parts (
                       protocol::decode_application_parts (*admission.admitted_application));
                     if (parts.size () != 0) {

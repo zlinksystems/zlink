@@ -104,8 +104,8 @@ int close_follows_session_delivery_submission ()
                                                             actor.authority_owner_generation, 19},
                                                            binding.binding_generation};
         const runtime::protocol::application_payload_t application{
-          std::string (runtime::protocol::framework_multipart_packet_name),
-          std::string (runtime::protocol::framework_multipart_content_type),
+          std::string (runtime::protocol::service_wire::CONSTANTS.frameworkMultipartPacketName.data ()),
+          std::string (runtime::protocol::service_wire::CONSTANTS.frameworkMultipartContentType.data ()),
           {0, 0, 0, 1, 0, 0, 0, 2, 0x7b, 0x7d}};
         if (!owner->transport ().mailbox ().try_enqueue (
               runtime::mesh::service_mailbox_record_t::from_parts (
