@@ -1112,6 +1112,7 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
         record.domain = ready_domain_t::application;
         record.before_application_handler = std::move (before_application_handler);
         record.source_node_rid = zlink::routing_id_t::from (frozen.source.node_routing_id);
+        record.message_follow_hop_count = frozen.message_follow_hop_count;
         record.operation_id = call_id_t{frozen.operation.high, frozen.operation.low};
         record.reply_route_id = frozen.reply_route_id.value_or (0);
         if (frozen.source_kind == protocol::frozen_source_kind_t::bound_session
