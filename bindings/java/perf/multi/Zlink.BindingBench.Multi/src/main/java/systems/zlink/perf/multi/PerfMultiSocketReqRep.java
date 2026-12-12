@@ -164,7 +164,6 @@ final class PerfMultiSocketReqRep {
 
     static PerfUtil.Result runClient(PerfUtil.Config config,
                                      boolean routedClients) {
-        PerfUtil.Metrics metrics = new PerfUtil.Metrics(config);
         List<Socket> clients = new ArrayList<>(config.clients());
         List<SocketMonitor> monitors = new ArrayList<>(config.clients());
         Context ctx = PerfUtil.newContext(config);
@@ -202,6 +201,7 @@ final class PerfMultiSocketReqRep {
             }
             monitors.clear();
             PerfUtil.recalculateAutoHwm(ctx);
+            PerfUtil.Metrics metrics = new PerfUtil.Metrics(config);
             runClients(clients, config, routedClients, metrics);
             if (DIAGNOSTICS && !clients.isEmpty()) {
                 // Diagnostic only: the applied byte send-HWM and the pending
@@ -273,6 +273,7 @@ final class PerfMultiSocketReqRep {
 
         SubmitDiagnostics diagnostics = DIAGNOSTICS
             ? new SubmitDiagnostics(clientCount, completion, heavyCompletion) : null;
+        long activeSamples;
 
         // Submit once per socket per turn, then progress admission and reply
         // completions through the public poller before the next turn. An OK
@@ -363,6 +364,8 @@ final class PerfMultiSocketReqRep {
             if (completedActive <= 0) {
                 throw new IllegalStateException("multi socket reqrep had no active replies");
             }
+            // Both phases feed one reservoir. A paced run still needs its own samples.
+            activeSamples = metrics.latencySampleCount();
             long epoch = System.nanoTime();
             long pacedEnd = completions.startPaced(epoch);
             double targetRate = heavy == null
@@ -455,7 +458,7 @@ final class PerfMultiSocketReqRep {
         if (diagnostics != null) {
             diagnostics.report(config, System.err);
         }
-        PerfMultiPacing.requireSamples(metrics);
+        PerfMultiPacing.requireSamples(metrics.latencySampleCount() - activeSamples);
         // No wire stop token here: PERF_POLICY.md:481 keeps STOP a runner
         // orchestration command, and the C request/reply server terminates on
         // the runner stdin STOP alone.
@@ -568,18 +571,26 @@ final class PerfMultiSocketReqRep {
         }
 
         void recordCompletion(Message payload, long receivedAt, boolean sampleLatency) {
-            int phase = PerfUtil.headerPhase(payload, size);
+            PerfUtil.Header header = PerfUtil.decodeHeader(payload, size, receivedAt);
+            if (header == null) {
+                return;
+            }
+            int phase = header.phase();
             if (phase == PHASE_ACTIVE && receivedAt < activeEnd) {
-                metrics.recordEvent();
+                if (sampleLatency) {
+                    metrics.recordNanos(header.latencyNanos() / 2L);
+                } else {
+                    metrics.recordEvent();
+                }
             } else if (phase == PHASE_LATENCY) {
-                long sentAt = PerfUtil.decodeHeader(payload, size, receivedAt).sentTsNanos();
+                long sentAt = header.sentTsNanos();
                 long start = sampleStart;
                 long end = start + latencyNs;
                 if (receivedAt >= start && receivedAt < end) {
                     pacedReceived.incrementAndGet();
                 }
                 if (sampleLatency && sentAt >= start && sentAt < end && receivedAt >= sentAt) {
-                    metrics.recordLatencySampleNanos((receivedAt - sentAt) / 2L);
+                    metrics.recordLatencySampleNanos(header.latencyNanos() / 2L);
                 }
             }
         }

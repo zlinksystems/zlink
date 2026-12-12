@@ -14,13 +14,18 @@ final class PerfMetricsCollector {
     private long singleSampleCount;
     private long singleSum;
     private final int latencyCapacity;
-    // The cap applies to the measurement. Completion callbacks can run on
-    // different workers, and common-pool workers can discard thread-locals.
-    private LatencyReservoir reservoir;
+    private LatencyReservoir singleReservoir;
+    private final LatencyReservoir[] stripes;
 
     PerfMetricsCollector(String suite) {
         singleThreaded = "single".equals(suite);
         latencyCapacity = resolveLatencyCapacity(suite);
+        // Fixed for the measurement, including when completion workers turn over.
+        stripes = singleThreaded ? null
+            : new LatencyReservoir[Runtime.getRuntime().availableProcessors()];
+        if (stripes != null) {
+            Arrays.setAll(stripes, index -> new LatencyReservoir(latencyCapacity));
+        }
     }
 
     void recordNanos(long value) {
@@ -40,13 +45,19 @@ final class PerfMetricsCollector {
         if (singleThreaded) {
             singleSampleCount++;
             singleSum += value;
-            latencyReservoir().add(value);
+            if (singleReservoir == null) {
+                singleReservoir = new LatencyReservoir(latencyCapacity);
+            }
+            singleReservoir.add(value);
             return;
         }
         sampleCount.increment();
         sum.add(value);
-        synchronized (this) {
-            latencyReservoir().add(value);
+        // Thread IDs with the same remainder share a reservoir and its cap.
+        int index = (int) (Thread.currentThread().threadId() % stripes.length);
+        LatencyReservoir stripe = stripes[index];
+        synchronized (stripe) {
+            stripe.add(value);
         }
     }
 
@@ -98,19 +109,30 @@ final class PerfMetricsCollector {
     }
 
     private long[] sortedLatencySamples() {
-        long[] samples;
-        synchronized (this) {
-            samples = reservoir == null ? new long[0] : reservoir.snapshot();
-        }
+        long[] samples = singleThreaded
+            ? (singleReservoir == null ? new long[0] : singleReservoir.snapshot())
+            : mergeStripes();
         Arrays.sort(samples);
         return samples;
     }
 
-    private LatencyReservoir latencyReservoir() {
-        if (reservoir == null) {
-            reservoir = new LatencyReservoir(latencyCapacity);
+    private long[] mergeStripes() {
+        long[][] snapshots = new long[stripes.length][];
+        int totalLength = 0;
+        for (int i = 0; i < stripes.length; i++) {
+            LatencyReservoir stripe = stripes[i];
+            synchronized (stripe) {
+                snapshots[i] = stripe.snapshot();
+            }
+            totalLength += snapshots[i].length;
         }
-        return reservoir;
+        long[] merged = new long[totalLength];
+        int offset = 0;
+        for (long[] samples : snapshots) {
+            System.arraycopy(samples, 0, merged, offset, samples.length);
+            offset += samples.length;
+        }
+        return merged;
     }
 
     private static final class LatencyReservoir {
