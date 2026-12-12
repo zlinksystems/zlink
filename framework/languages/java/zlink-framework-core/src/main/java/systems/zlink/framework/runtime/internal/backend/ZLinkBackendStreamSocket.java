@@ -73,6 +73,9 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
         // Alternate test backends may not own a native STREAM transport.
     }
 
+    /** Discards pending bound Session egress when the runtime stops admission. */
+    default void shutdownBoundSessionEgress() {}
+
     /** Requests a physical peer close for a specific bound Actor slot. */
     default CompletionStage<Void> disconnectBoundSessionPeerAsync(
             RoutingId routingId, int actorSlot) {
@@ -146,6 +149,19 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
     default CompletionStage<Void> sendBoundSessionPushAsync(
             RoutingId routingId, int actorSlot, List<Message> parts) {
         return sendBoundSessionPushAsync(routingId, parts);
+    }
+
+    default CompletionStage<Void> sendBoundSessionPushAsync(
+            RoutingId routingId,
+            int actorSlot,
+            List<Message> parts,
+            int channel,
+            int udpGeneration) {
+        if (channel >= 0) {
+            return CompletableFuture.failedFuture(
+                    new ZlinkSubmitException(SubmitResult.NOT_SUPPORTED));
+        }
+        return sendBoundSessionPushAsync(routingId, actorSlot, parts);
     }
 
     boolean send(RoutingId routingId, String packetName, List<Message> parts, SendFlags flags);

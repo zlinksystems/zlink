@@ -5,8 +5,8 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 
 import java.util.HashMap;
 import java.util.HashSet;
@@ -19,6 +19,9 @@ import java.util.function.BooleanSupplier;
 
 /** Current outbound binding and relocation-seal owner, confined to the STREAM state lane. */
 public final class ZLinkStreamBindingIndex {
+    private static final Submission NO_MATCH =
+            new Submission(null, CompletableFuture.completedFuture(false));
+
     private final ZLinkStateLane lane;
     private final Map<String, Binding> byActor = new HashMap<>();
 
@@ -58,7 +61,11 @@ public final class ZLinkStreamBindingIndex {
         }
 
         public CompletionStage<Void> publish(
-                String actorId, long objectGeneration, long bindingGeneration, int actorSlot) {
+                String actorId,
+                long objectGeneration,
+                long bindingGeneration,
+                int actorSlot,
+                int wireBindingGeneration) {
             return update(
                     () -> {
                         if (!admissionOpen.getAsBoolean()) return;
@@ -71,7 +78,11 @@ public final class ZLinkStreamBindingIndex {
                             byActor.put(
                                     actorId,
                                     new Binding(
-                                            this, objectGeneration, bindingGeneration, actorSlot));
+                                            this,
+                                            objectGeneration,
+                                            bindingGeneration,
+                                            actorSlot,
+                                            wireBindingGeneration));
                         } else if (bindingGeneration == current.bindingGeneration()
                                 && current.session() != this) {
                             // Generations are node-wide unique. An ambiguous route has no slot.
@@ -81,6 +92,7 @@ public final class ZLinkStreamBindingIndex {
                                             current.session(),
                                             objectGeneration,
                                             bindingGeneration,
+                                            0,
                                             0));
                         }
                     });
@@ -108,36 +120,47 @@ public final class ZLinkStreamBindingIndex {
         }
     }
 
-    public CompletionStage<Boolean> submit(
-            ZLinkServiceM6BWireCodec.BoundSessionSend command,
+    public record Submission(RoutingId sessionRid, CompletionStage<Boolean> accepted) {}
+
+    public CompletionStage<Submission> submit(
+            ZLinkBoundSessionPushCodec.Header command,
             ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
-        return lane.runNowOrQueue(() -> submitOnLane(command, payload))
-                .thenCompose(terminal -> terminal);
+        if (lane.isOnLane()) {
+            return CompletableFuture.completedFuture(submitOnLane(command, payload));
+        }
+        return lane.runNowOrQueue(() -> submitOnLane(command, payload));
     }
 
-    private CompletionStage<Boolean> submitOnLane(
-            ZLinkServiceM6BWireCodec.BoundSessionSend command,
+    private Submission submitOnLane(
+            ZLinkBoundSessionPushCodec.Header command,
             ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
         var actor = command.actor().actor();
         Binding current = byActor.get(actor.actorId());
         // §5 and §8.1: relocation preserves this binding identity and seals ingress only.
         if (current == null
                 || current.actorSlot() == 0
+                || !current.session().admissionOpen.getAsBoolean()
                 || current.objectGeneration() != actor.generation()
                 || current.bindingGeneration() != command.expectedBindingGeneration()) {
-            return CompletableFuture.completedFuture(false);
+            return NO_MATCH;
         }
         // Physical admission, completion and disconnect cancellation belong to the backend.
+        var session = current.session();
         List<Message> parts = List.of();
         try {
             parts = ZLinkServiceM6AWireCodec.decodeFrameworkMultipart(payload);
-            return current.session()
-                    .stream
-                    .sendBoundSessionPushAsync(
-                            current.session().sessionRid, current.actorSlot(), parts)
-                    .thenApply(ignored -> true);
+            var accepted =
+                    session.stream
+                            .sendBoundSessionPushAsync(
+                                    session.sessionRid,
+                                    current.actorSlot(),
+                                    parts,
+                                    command.channel(),
+                                    current.wireBindingGeneration())
+                            .thenApply(ignored -> true);
+            return new Submission(session.sessionRid, accepted);
         } catch (RuntimeException failure) {
-            return CompletableFuture.failedFuture(failure);
+            return new Submission(session.sessionRid, CompletableFuture.failedFuture(failure));
         } finally {
             parts.forEach(Message::close);
         }
@@ -153,5 +176,9 @@ public final class ZLinkStreamBindingIndex {
     }
 
     private record Binding(
-            SessionRoutes session, long objectGeneration, long bindingGeneration, int actorSlot) {}
+            SessionRoutes session,
+            long objectGeneration,
+            long bindingGeneration,
+            int actorSlot,
+            int wireBindingGeneration) {}
 }

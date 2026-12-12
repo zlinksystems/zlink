@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.streams;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.eventing.MonitorEventType;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.ZLinkMessageSerializer;
@@ -42,6 +43,7 @@ import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationAdapter;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
+import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.streams.ZLinkStreamErrorPayload;
@@ -1022,58 +1024,68 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
     public CompletionStage<Boolean> handleBoundSessionSend(
             RoutingId sourceNodeRid,
             long sourceNodeGeneration,
-            ZLinkServiceM6BWireCodec.BoundSessionSend command,
+            ZLinkBoundSessionPushCodec.Header command,
             ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
-        return dispatchBoundSessionSend(bindingIndex, flow, sourceNodeRid, command, payload);
+        var permit = ZLinkApplicationJobContext.transferToQueuedJob();
+        CompletionStage<CompletionStage<Boolean>> ordered;
+        try {
+            ordered =
+                    stateLane.runAsync(
+                            () -> {
+                                if (permit != null) permit.close();
+                                return dispatchBoundSessionSend(
+                                        bindingIndex, flow, sourceNodeRid, command, payload);
+                            });
+        } catch (RuntimeException | Error failure) {
+            if (permit != null) permit.close();
+            throw failure;
+        }
+        return ordered.whenComplete(
+                        (turn, failure) -> {
+                            if (failure != null && permit != null) permit.close();
+                        })
+                .thenCompose(Function.identity());
     }
 
     static CompletionStage<Boolean> dispatchBoundSessionSend(
             ZLinkStreamBindingIndex bindingIndex,
             ZLinkMessageFlowTracer flow,
             RoutingId sourceNodeRid,
-            ZLinkServiceM6BWireCodec.BoundSessionSend command,
+            ZLinkBoundSessionPushCodec.Header command,
             ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
-        CompletionStage<Boolean> accepted = bindingIndex.submit(command, payload);
-        return accepted.thenApply(
-                admitted -> {
-                    if (!admitted) {
-                        traceRejectedBoundSessionSend(flow, sourceNodeRid, command, payload);
-                    }
-                    return admitted;
-                });
-    }
-
-    //  Session-Actor binding §3 item 4: a push refused as not current is recorded with the
-    //  closed message-flow vocabulary instead of disappearing.
-    private static void traceRejectedBoundSessionSend(
-            ZLinkMessageFlowTracer flow,
-            RoutingId sourceNodeRid,
-            ZLinkServiceM6BWireCodec.BoundSessionSend command,
-            ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
-        ZLinkMessageFlowTracer.TracePoint tracePoint =
-                flow == null ? null : flow.begin(ZLinkMessageFlowOutcome.DROPPED);
-        if (tracePoint == null) {
-            return;
-        }
-        tracePoint.trace(
-                new ZLinkMessageFlowEvent(
-                        ZLinkMessageFlowOutcome.DROPPED,
-                        ZLinkDispatchErrorSurface.STREAM_SESSION,
-                        ZLinkDispatchMessageKind.SEND,
-                        payload.packetName(),
-                        null,
-                        null,
-                        null,
-                        sourceNodeRid.toString(),
-                        null,
-                        command.actor().actor().actorId(),
-                        null,
-                        ZLinkDispatchErrorReason.STALE_TARGET,
-                        null,
-                        null,
-                        null,
-                        null,
-                        null));
+        return bindingIndex
+                .submit(command, payload)
+                .thenCompose(
+                        submission ->
+                                submission
+                                        .accepted()
+                                        .handle(
+                                                (admitted, failure) -> {
+                                                    Throwable cause =
+                                                            failure
+                                                                            instanceof
+                                                                            java.util.concurrent
+                                                                                    .CompletionException
+                                                                    ? failure.getCause()
+                                                                    : failure;
+                                                    if (cause != null
+                                                            && !(cause
+                                                                    instanceof
+                                                                    ZlinkSubmitException)) {
+                                                        throw new java.util.concurrent
+                                                                .CompletionException(cause);
+                                                    }
+                                                    boolean submitted =
+                                                            Boolean.TRUE.equals(admitted);
+                                                    if (!submitted && flow != null) {
+                                                        flow.traceBoundSessionPushDrop(
+                                                                sourceNodeRid,
+                                                                command.actor().actor().actorId(),
+                                                                submission.sessionRid(),
+                                                                cause);
+                                                    }
+                                                    return submitted;
+                                                }));
     }
 
     public CompletionStage<java.util.OptionalLong> refreshSessionActorFence(
@@ -2782,6 +2794,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                         .filter(state -> sealSessionOnLane(state))
                                         .peek(SessionState::cancelLivenessTimer)
                                         .toList());
+        receiveLoops.values().forEach(reader -> reader.stream.shutdownBoundSessionEgress());
 
         var closed =
                 CompletableFuture.allOf(

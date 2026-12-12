@@ -536,13 +536,16 @@ public final class ZLinkServiceM6AWireCodec {
      * already created.
      */
     public static List<Message> decodeFrameworkMultipart(ApplicationPayload payload) {
+        return viewFrameworkMultipart(payload).detachAll();
+    }
+
+    public static ZLinkFrameworkMultipartView viewFrameworkMultipart(ApplicationPayload payload) {
         Objects.requireNonNull(payload, "payload");
         return decodeMultipartView(
-                        payload.packetName(),
-                        payload.contentType(),
-                        Reader.view(payload.payloadForCodec()),
-                        null)
-                .detachAll();
+                payload.packetName(),
+                payload.contentType(),
+                Reader.view(payload.payloadForCodec()),
+                null);
     }
 
     /** Borrows the frame for decoding; returned parts own their binding storage. */

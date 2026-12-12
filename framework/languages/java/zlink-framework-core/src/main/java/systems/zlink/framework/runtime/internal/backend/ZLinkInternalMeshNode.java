@@ -17,6 +17,7 @@ import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueu
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAutoConnectPeer;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
+import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
@@ -983,7 +984,7 @@ public interface ZLinkInternalMeshNode extends ZLinkBackendObject {
         CompletionStage<Boolean> handle(
                 RoutingId sourceNodeRid,
                 long sourceNodeGeneration,
-                ZLinkServiceM6BWireCodec.BoundSessionSend command,
+                ZLinkBoundSessionPushCodec.Header command,
                 ZLinkServiceM6AWireCodec.ApplicationPayload payload);
     }
 

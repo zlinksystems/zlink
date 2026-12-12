@@ -30,12 +30,16 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
+import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag;
+import systems.zlink.framework.spots.SpotHandle;
+import systems.zlink.framework.spots.SpotHandleResolver;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
 import systems.zlink.framework.spots.ZLinkEntrySpotContext;
@@ -79,16 +83,27 @@ final class ZLinkRemoteJoinedActorChannelHeaderTest {
     @ValueSource(booleans = {false, true})
     void remoteJoinedActorPacketUsesChannelHeaderAndDispatchesOnce(boolean request)
             throws Exception {
+        assertRemoteJoinedActorPacket(request, null);
+    }
+
+    @Test
+    void remoteJoinedActorSendKeepsPartsUntilQueuedSpotSubmission() throws Exception {
+        assertRemoteJoinedActorPacket(false, new ConcurrentLinkedQueue<>());
+    }
+
+    private void assertRemoteJoinedActorPacket(
+            boolean request, ConcurrentLinkedQueue<Runnable> spotSubmissions) throws Exception {
         var locations = new ZLinkInMemoryLocationStore();
         var wire = new CompletableFuture<List<byte[]>>();
         var calls = new ConcurrentLinkedQueue<String>();
         var sourceMesh = new AtomicReference<ZLinkInternalMeshNode>();
+        var delayedLane = spotSubmissions == null ? null : new ZLinkStateLane(spotSubmissions::add);
         var sourceBackend =
                 ZLinkFrameworkRuntimeTestAccess.withMeshNodeDecorator(
                         new ZLinkJavaBackendAdapterFactory(),
                         mesh -> {
                             sourceMesh.set(mesh);
-                            return observe(mesh, wire, calls);
+                            return observe(mesh, wire, calls, delayedLane);
                         });
         try (var target = ZLinkFrameworkRuntimeTestAccess.start(options(locations, null));
                 var source =
@@ -130,13 +145,36 @@ final class ZLinkRemoteJoinedActorChannelHeaderTest {
 
             var streamHeader = header(request);
             try (Message payload = Message.from(PAYLOAD)) {
-                var result =
-                        ZLinkFrameworkRuntimeTestAccess.actors(source)
-                                .dispatchRemoteJoinedActor(
-                                        targetActors.currentRef(player),
-                                        SPOT_ID,
-                                        streamHeader,
-                                        payload);
+                var sourceActors = ZLinkFrameworkRuntimeTestAccess.actors(source);
+                var actorRef = targetActors.currentRef(player);
+                CompletionStage<Optional<Message>> result;
+                if (spotSubmissions == null) {
+                    result =
+                            sourceActors.dispatchRemoteJoinedActor(
+                                    actorRef, SPOT_ID, streamHeader, payload);
+                } else {
+                    // Resolve inline so returning from the caller turn establishes that the
+                    // Actor runtime has already handed off the packet to the channel.
+                    sourceActors.setRemoteAddressResolver(new ResolvedSpot(handle, address));
+                    // Reserve the source lane so an idle lane cannot run the Spot send inline.
+                    delayedLane.runAsync(() -> null);
+                    try {
+                        result =
+                                new ZLinkStateLane(Runnable::run)
+                                        .awaitTurn(
+                                                () ->
+                                                        sourceActors.dispatchRemoteJoinedActor(
+                                                                actorRef,
+                                                                SPOT_ID,
+                                                                streamHeader,
+                                                                payload));
+                        assertTrue(
+                                calls.isEmpty(),
+                                "Spot submission ran before the lane was released");
+                    } finally {
+                        spotSubmissions.remove().run();
+                    }
+                }
                 var submission = new AtomicReference<>("pending");
                 result.whenComplete(
                         (reply, failure) -> {
@@ -240,7 +278,8 @@ final class ZLinkRemoteJoinedActorChannelHeaderTest {
     private static ZLinkInternalMeshNode observe(
             ZLinkInternalMeshNode mesh,
             CompletableFuture<List<byte[]>> wire,
-            ConcurrentLinkedQueue<String> calls) {
+            ConcurrentLinkedQueue<String> calls,
+            ZLinkStateLane delayedLane) {
         var node = mesh.spotNode();
         var observedNode =
                 proxy(
@@ -248,6 +287,10 @@ final class ZLinkRemoteJoinedActorChannelHeaderTest {
                         (method, args) -> {
                             if (method.getName().equals("entrySpot")) {
                                 return observeEntry(node.entrySpot(), wire, calls);
+                            }
+                            if (delayedLane != null
+                                    && method.getName().equals("sourceTransportLane")) {
+                                return delayedLane;
                             }
                             return invoke(method, node, args);
                         });
@@ -257,6 +300,25 @@ final class ZLinkRemoteJoinedActorChannelHeaderTest {
                         method.getName().equals("spotNode")
                                 ? observedNode
                                 : invoke(method, mesh, args));
+    }
+
+    private record ResolvedSpot(SpotHandle handle, SpotTransportAddress address)
+            implements SpotHandleResolver, SpotTransportAddressResolver {
+        @Override
+        public CompletionStage<Optional<SpotHandle>> resolveSpotHandle(
+                String meshName, String spotId) {
+            return resolveSpotHandle(spotId);
+        }
+
+        @Override
+        public CompletionStage<Optional<SpotHandle>> resolveSpotHandle(String spotId) {
+            return CompletableFuture.completedFuture(Optional.of(handle));
+        }
+
+        @Override
+        public CompletionStage<Optional<SpotTransportAddress>> resolve(String spotId) {
+            return CompletableFuture.completedFuture(Optional.of(address));
+        }
     }
 
     private static ZLinkBackendSpot observeEntry(

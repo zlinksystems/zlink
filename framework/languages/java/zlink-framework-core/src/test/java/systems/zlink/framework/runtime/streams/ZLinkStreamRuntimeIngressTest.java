@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.streams;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -75,6 +76,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
+import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
@@ -115,6 +117,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
@@ -689,6 +692,70 @@ final class ZLinkStreamRuntimeIngressTest {
             assertTrue(session.packetNames.isEmpty());
             awaitCondition(
                     () -> runtime.sessionContextCount() == 0, "late Session remained registered");
+        }
+    }
+
+    @Test
+    void serverDrainRejectsALatePushToASealedBindingLane() throws Exception {
+        var rid = RoutingId.from(1L);
+        var active = new CompletableFuture<Void>();
+        var activeStarted = new CountDownLatch(1);
+        var submissions = new AtomicInteger();
+        var disconnectAttempts = new AtomicInteger();
+        try (var fixture =
+                        new ZLinkStreamRouteMonitorFixture(
+                                (socket, route, parts, timeout) -> {
+                                    submissions.incrementAndGet();
+                                    activeStarted.countDown();
+                                    return active;
+                                });
+                var frame = Message.from(frame("push", "{}"))) {
+            var socket = fixture.socket();
+            var stream =
+                    new FakeStream() {
+                        @Override
+                        public void shutdownBoundSessionEgress() {
+                            socket.shutdownBoundSessionEgress();
+                        }
+                    };
+            var runtime = startDeterministic(stream, new AtomicLong());
+            stream.errorHandler.handle(rid, MonitorEventType.CONNECTION_READY, 0, "ready");
+            TestSession.connected.get(5, TimeUnit.SECONDS);
+            assertEquals(1, runtime.sessionContextCount());
+
+            var first = socket.sendBoundSessionPushAsync(rid, 7, List.of(frame));
+            try {
+                assertTrue(activeStarted.await(5, TimeUnit.SECONDS));
+                var queued = socket.sendBoundSessionPushAsync(rid, 7, List.of(frame));
+                var orderedDisconnect =
+                        socket.disconnectBoundSessionPeerAsync(
+                                rid,
+                                7,
+                                () -> {
+                                    disconnectAttempts.incrementAndGet();
+                                    return true;
+                                });
+                assertFalse(orderedDisconnect.toCompletableFuture().isDone());
+                runtime.notifyServerDrain().toCompletableFuture().get(5, TimeUnit.SECONDS);
+
+                var late = socket.sendBoundSessionPushAsync(rid, 7, List.of(frame));
+                for (var discarded : List.of(late, queued, orderedDisconnect)) {
+                    var failure =
+                            assertThrows(
+                                    ExecutionException.class,
+                                    () -> discarded.toCompletableFuture().get(5, TimeUnit.SECONDS));
+                    assertEquals(
+                            ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                            assertInstanceOf(ZLinkFrameworkException.class, failure.getCause())
+                                    .kind());
+                }
+                assertFalse(first.toCompletableFuture().isDone());
+                assertEquals(1, submissions.get());
+                assertEquals(0, disconnectAttempts.get());
+            } finally {
+                active.complete(null);
+                first.toCompletableFuture().get(5, TimeUnit.SECONDS);
+            }
         }
     }
 
@@ -3369,7 +3436,7 @@ final class ZLinkStreamRuntimeIngressTest {
 
         var source = RoutingId.from("actor-node");
         var command =
-                new ZLinkServiceM6BWireCodec.BoundSessionSend(
+                new ZLinkBoundSessionPushCodec.Header(
                         new ZLinkServiceM6BWireCodec.ActorRouteFence(
                                 new ZLinkBackendActorRef(source, REPLACEMENT_ACTOR, 7), 2, 3, 4),
                         1);
@@ -3508,7 +3575,7 @@ final class ZLinkStreamRuntimeIngressTest {
         assertTrue(first.dispatchLatch.await(5, TimeUnit.SECONDS));
         var actor = bindLocalActor(fixture, first, REPLACEMENT_ACTOR);
         var fence = new ZLinkServiceM6BWireCodec.ActorRouteFence(actor, 3, 7, 11);
-        var command = new ZLinkServiceM6BWireCodec.BoundSessionSend(fence, 1);
+        var command = new ZLinkBoundSessionPushCodec.Header(fence, 1);
 
         try (var part = Message.from("push")) {
             var payload = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(List.of(part));
@@ -3537,7 +3604,7 @@ final class ZLinkStreamRuntimeIngressTest {
             return runtime.handleBoundSessionSend(
                             actor.actor().nodeRid(),
                             actor.targetNodeGeneration(),
-                            new ZLinkServiceM6BWireCodec.BoundSessionSend(actor, generation),
+                            new ZLinkBoundSessionPushCodec.Header(actor, generation),
                             payload)
                     .toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);
