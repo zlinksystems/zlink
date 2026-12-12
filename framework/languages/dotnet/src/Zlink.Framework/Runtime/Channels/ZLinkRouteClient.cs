@@ -447,11 +447,10 @@ internal sealed class ZLinkRouteRequestCall<TRequest>(
             : null;
         try
         {
-            runtime.RequireKnownRouteMeshTarget(
+            runtime.RequireRouteMeshRequestTargetRole(
                 nodeRuntime,
                 meshName,
                 targetNodeRid,
-                ZLinkFrameworkRuntime.PacketRouteTarget,
                 packetName
             );
             var header = ZLinkClientCallCodec.CreateEnvelope(
@@ -480,7 +479,7 @@ internal sealed class ZLinkRouteRequestCall<TRequest>(
                         TargetRid: targetNodeRid.ToString()
                     )
                 );
-            return nodeRuntime.RequestToNodeAsync(
+            return nodeRuntime.RequestToNodeDirectAsync(
                 targetNodeRid,
                 parts,
                 timeout,

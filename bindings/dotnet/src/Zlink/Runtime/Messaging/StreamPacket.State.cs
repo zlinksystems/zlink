@@ -43,9 +43,11 @@ public sealed partial class StreamPacket
     {
         _routingId = null;
         UdpInfo = null;
-        _header?.DisposeNativeOwned();
+        var header = _header;
+        var body = _body;
         _header = null;
-        _body?.DisposeNativeOwned();
         _body = null;
+        header?.DisposeNativeOwned();
+        body?.DisposeNativeOwned();
     }
 }

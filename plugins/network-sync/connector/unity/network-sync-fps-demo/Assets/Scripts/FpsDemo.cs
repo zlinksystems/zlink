@@ -1,6 +1,5 @@
 #nullable enable
 using System;
-using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using UnityEngine;
@@ -70,8 +69,10 @@ namespace Zlink.NetworkSync.FpsDemo
         private void OnGUI()
         {
             var active = client;
-            var pair = active?.Frame ?? default;
-            var ready = active is not null && operation.IsCompleted && pair.HasState;
+            var objects = active?.Objects;
+            var room = default(NetworkSyncObjectSample<RoomSyncObject>);
+            var ready = active is not null && operation.IsCompleted && active.Frame.HasState
+                && objects?.TryGet(new NetworkSyncObjectId(0), out room) == true;
             GUILayout.BeginArea(new Rect(12, 10, Mathf.Min(Screen.width - 24, 640), 154));
             if (client is null)
             {
@@ -97,25 +98,33 @@ namespace Zlink.NetworkSync.FpsDemo
             GUILayout.Label(failure ?? (ready ? "In match" : active?.Status) ?? "");
             GUILayout.EndArea();
 
-            if (active is null || !ready)
+            if (active is null || objects is null || !ready)
             {
                 aimOrigin = null;
                 return;
             }
 
-            var self = pair.To.Players.FirstOrDefault(player => player.PlayerId == active.PlayerId);
-            origin ??= self?.Position;
+            if (origin is null)
+            {
+                foreach (var id in objects)
+                    if (objects.TryGet(id, out var sample) && sample.To.Player is { } player && player.PlayerId == active.PlayerId)
+                    {
+                        origin = player.Position;
+                        break;
+                    }
+            }
             if (origin is null)
                 return;
-            GUI.Box(PlayArea, pair.To.Phase == MatchPhase.Finished
-                ? $"Winner: {pair.To.Winner}"
-                : $"Snapshot ticks {pair.FromTick}–{pair.ToTick}");
+            GUI.Box(PlayArea, room.To.Room is { Phase: MatchPhase.Finished } result
+                ? $"Winner: {result.Winner}"
+                : $"Snapshot ticks {room.FromTick}–{room.ToTick}");
             GUI.BeginGroup(PlayArea);
-            foreach (var player in pair.To.Players)
+            foreach (var id in objects)
             {
+                if (!objects.TryGet(id, out var pair) || pair.To.Player is not { } player)
+                    continue;
                 var isSelf = player.PlayerId == active.PlayerId;
-                var from = pair.From.Players.FirstOrDefault(candidate => candidate.PlayerId == player.PlayerId);
-                var before = Project(from?.Position ?? player.Position);
+                var before = Project(pair.From.Player?.Position ?? player.Position);
                 var center = (isSelf && active.PredictedPosition is { } predicted
                     ? Project(predicted)
                     : Vector2.Lerp(before, Project(player.Position), (float)pair.Ratio)) - PlayArea.position;

@@ -4,6 +4,9 @@ using MyGame.Match;
 using MyGame.Shared;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Spots;
+#if NETWORK_SYNC
+using Zlink.NetworkSync.Server;
+#endif
 
 var settings = NodeSettings.Load(args);
 var builder = Host.CreateApplicationBuilder(args);
@@ -33,6 +36,7 @@ GameHosting.Configure(
 #if NETWORK_SYNC
         if (settings.NetworkSync)
         {
+            options.Codecs.Use(new NetworkSyncWireCodec());
             server.AddSpotFactory<NetworkSyncRoom>(
                 GameNames.RoomType,
                 f => f.StableTypeLimit(settings.RoomCapacity)

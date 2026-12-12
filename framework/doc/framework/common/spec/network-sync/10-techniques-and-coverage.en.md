@@ -18,18 +18,18 @@ There are four verdicts. Adopted means this package defined and implemented it. 
 
 | Technique | Verdict | Current status | Details |
 |---|---|---|---|
-| State synchronization and interpolation | Adopted | Implemented and tested | [§3.1](#31-state-synchronization-and-interpolation) |
+| State synchronization and interpolation | Adopted | Per-object synchronization being implemented in 0.37.0 (#6862) | [§3.1](#31-state-synchronization-and-interpolation) |
 | Prediction and rollback | Adopted | Implemented and tested | [§3.2](#32-prediction-and-rollback) |
 | Lag compensation | Adopted | Implemented and tested | [§3.3](#33-lag-compensation) |
 | Hitbox record | Adopted (record keeping only) | Implemented and tested | [§3.4](#34-hitbox-record) |
 | Reconnect | Adopted | Implemented and tested (server has only the disconnect hook) | [§3.5](#35-reconnect) |
 | Deterministic lockstep | Excluded | None | [§4.1](#41-deterministic-lockstep) |
 | Built-in physics engine | Excluded | None | [§4.2](#42-built-in-physics-engine) |
-| Delta snapshot | Adopted (0.36.0) | Implemented and tested (optional interface) | [§5.1](#51-delta-snapshot) |
+| Delta snapshot | Deferred | None (the 0.36.0 state delta was removed) | [§5.1](#51-delta-snapshot) |
 | State definition code generation | Deferred | None | [§5.2](#52-state-definition-code-generation) |
 | Server physics integration | Deferred | None | [§5.3](#53-server-physics-integration) |
 | UDP unreliable transport | Adopted | Implemented and tested (devices unverified) | [§5.4](#54-udp-unreliable-transport) |
-| Area of interest | Adopted (0.36.0) | Implemented and tested (optional interface) | [§5.5](#55-area-of-interest) |
+| Area of interest | Adopted | Object selection being implemented in 0.37.0 (#6863) | [§5.5](#55-area-of-interest) |
 | Desync checksum | Required | None | [§5.6](#56-desync-checksum) |
 | Network condition simulator | Required | None | [§5.7](#57-network-condition-simulator) |
 | Common types and quantization | Not decided | Partial (quantization only in `fraction_q16`) | [§6](#6-techniques-with-no-verdict) |
@@ -46,10 +46,11 @@ There are four verdicts. Adopted means this package defined and implemented it. 
 
 ### 3.1 State synchronization and interpolation
 
-- Definition: The server sends the state it decided as snapshots, and the client draws the interval between snapshots continuously.
+- Definition: The server sends the object values it decided as snapshots, and the client draws each object continuously between snapshots.
 - Reason: It is the basic technique that makes other players look smooth.
-- Implementation: Each time [`NetworkSyncSpot`](../../../../../../plugins/network-sync/server/Server/NetworkSyncSpot.cs) sends a snapshot, the server builds one full state and puts it in the send wait of every receiver (each receiver keeps only the latest one waiting, and it is skipped if the previous send has not finished), and the client's [`NetworkSyncClient`](../../../../../../plugins/network-sync/connector/unity/com.zlink.network-sync/Runtime/NetworkSyncClient.cs) calculates the interpolation ratio. The test is in [`TimelineTests`](../../../../../../plugins/network-sync/connector/unity/com.zlink.network-sync/Tests/Managed~/TimelineTests.cs).
+- Implementation: At each snapshot opportunity, [`NetworkSyncSpot`](../../../../../../plugins/network-sync/server/Server/NetworkSyncSpot.cs) encodes the object values once through `CaptureObjects`, and for each receiver the object selector picks objects by priority and sends them as fragments ([Input and snapshot §4.1, §4.2](05-input-and-snapshot.en.md#41-object-selector)), and the client's [`NetworkSyncClient`](../../../../../../plugins/network-sync/connector/unity/com.zlink.network-sync/Runtime/NetworkSyncClient.cs) calculates the interpolation ratio. The test is in [`TimelineTests`](../../../../../../plugins/network-sync/connector/unity/com.zlink.network-sync/Tests/Managed~/TimelineTests.cs).
 - Behavior documents: [Input and snapshot](05-input-and-snapshot.en.md), [Prediction and rollback §3](06-prediction-and-rollback.en.md#3-interpolation)
+- Performance target: with 1,000 objects, half of them changed per opportunity, and 100 receivers, the server thread CPU for one snapshot opportunity averages under 33 milliseconds (one tick at 30 ticks per second). Measurement method and the information kept with results follow [gRPC bench README §7.1, §7.2](../../../../../bench/grpc/README.en.md), and measurement records are kept in the network-sync test folder. The baseline is 110.74 milliseconds for the 0.36.0 full-state method under the same conditions (`bcfa208238`).
 
 ### 3.2 Prediction and rollback
 
@@ -95,21 +96,21 @@ There are four verdicts. Adopted means this package defined and implemented it. 
 
 ## 5. Techniques not implemented and start conditions
 
-The delta snapshot (§5.1) and the area of interest (§5.5) were implemented in 0.36.0 as optional interfaces that the game implements to opt in, and their verdict changed to Adopted ([Public interface §8](11-public-interface.en.md#8-optional-interfaces)). A game that does not implement them receives the full state. The other required and deferred techniques are not implemented, and their start conditions are proposals. Each technique is a large independent task, so its priority and start time are decided separately outside the phase.
+The area of interest (§5.5) is an optional interface that the game implements to opt in ([Public interface §8](11-public-interface.en.md#8-optional-interfaces)). For a game that does not implement it, every object is visible to each receiver. The delta snapshot (§5.1) changed to Deferred in 0.37.0. The other required and deferred techniques are not implemented, and their start conditions are proposals. Each technique is a large independent task, so its priority and start time are decided separately outside the phase.
 
 ### 5.1 Delta snapshot
 
-- Definition: A method that sends only the changed state.
-- Verdict: Adopted (0.36.0). This package provides the feature, and the game opts in by implementing the optional interfaces `INetworkSyncDeltaEncoder<TState, TDelta>` (server) and `INetworkSyncDeltaDecoder<TState, TDelta>` (client).
-- Reason: A delta can be resolved only when there is a base snapshot that the client has confirmed receiving. The snapshot number, base number, receipt confirmation, base retention, and full resend request must be decided together.
-- Implementation: the server [`SnapshotDelta.cs`](../../../../../../plugins/network-sync/server/Server/SnapshotDelta.cs) and [`NetworkSyncSpot.cs`](../../../../../../plugins/network-sync/server/Server/NetworkSyncSpot.cs), `base_tick` and `delta` in the wire, and the client `WithDeltaDecoder`. The tests are in [`NetworkSyncSpotTests`](../../../../../../plugins/network-sync/server/Server.Tests/NetworkSyncSpotTests.cs). The public interface is in [Public interface §8](11-public-interface.en.md#8-optional-interfaces) and in the Korean-only document 12, Delta snapshot.
+- Definition: A method that sends only changed values.
+- Verdict: Deferred. 0.37.0 sends only absolute values per object ([Input and snapshot §4](05-input-and-snapshot.en.md#4-snapshot)). The 0.36.0 state delta interfaces (`INetworkSyncDeltaEncoder`, `INetworkSyncDeltaDecoder`) and the delta document were removed (no compatibility, CEO decision 12-09 23:32). Object deltas will be redefined in a later stage.
+- Reason: Absolute values per object and the object selector removed the per-receiver comparison and serialization, while deltas again require a base snapshot, receipt confirmation, and base retention.
+- Start condition (proposal): When bandwidth measured with absolute object values exceeds the target.
 
 ### 5.2 State definition code generation
 
-- Definition: An upper layer feature in which, when the game defines the state, code for save and restore, comparison that extracts only the changed fields (delta), and serialization is generated per language.
-- Reason: The upper layer is optional, so it does not have to be used. It only builds callbacks that already exist on its behalf. The generated code can build the implementation of the optional interfaces `INetworkSyncDeltaEncoder` and `INetworkSyncDeltaDecoder` on the game's behalf for delta comparison and application.
-- Current status: No implementation. The game decides the state serialization.
-- Start condition (proposal): When the burden of writing delta encoders and decoders by hand is confirmed for games.
+- Definition: An upper layer feature in which, when the game defines object values, code for save and restore and serialization is generated per language.
+- Reason: The upper layer is optional, so it does not have to be used. It only builds callbacks that already exist on its behalf.
+- Current status: No implementation. The game's codec decides object value serialization.
+- Start condition (proposal): When the burden of writing object value serialization by hand is confirmed for games.
 
 ### 5.3 Server physics integration
 
@@ -121,15 +122,15 @@ The delta snapshot (§5.1) and the area of interest (§5.5) were implemented in 
 
 - Definition: A method that sends movement input and snapshots through a transport that tolerates loss.
 - Reason: In STREAM (TCP, TLS, WebSocket), if one packet is late, the packets behind it wait too. On a network with loss, momentary stalls occur.
-- Decision: Adopted in 0.36.0 (#6533 scope 5). Held input and periodic snapshots use unreliable channels; actions and the first and recovery full snapshots use reliable Send. Channel assignment and size rejection handling are defined in [Input and snapshot §6](05-input-and-snapshot.en.md#6-transport-channels).
+- Decision: Adopted in 0.36.0 (#6533 scope 5). Held input and periodic snapshot fragments use unreliable channels; actions, initial state, removal, and leaving the area of interest use reliable Send. Channel assignment and size rejection handling are defined in [Input and snapshot §6](05-input-and-snapshot.en.md#6-transport-channels).
 - Verified scope: managed server and client tests and loopback UDP round trips. Real networks, Unity devices, and the frequency of oversize snapshots are not verified.
 
 ### 5.5 Area of interest
 
 - Definition: A filter that sends only the objects near the player.
-- Verdict: Adopted (0.36.0). This package provides the feature, and the game opts in by implementing the optional interface `INetworkSyncInterest<TState>`.
-- Implementation: the server [`NetworkSyncSpot.cs`](../../../../../../plugins/network-sync/server/Server/NetworkSyncSpot.cs) calls `CaptureFor` for each receiver. The tests are in [`NetworkSyncSpotTests`](../../../../../../plugins/network-sync/server/Server.Tests/NetworkSyncSpotTests.cs). The public interface is in [Public interface §8](11-public-interface.en.md#8-optional-interfaces) and in the Korean-only document 13, Area of interest.
-- The interface that takes a per-receiver state belongs to the lower layer (plugin). Whether the area judgment helper (grid, distance) belongs to the lower layer or the upper layer is not decided ([§7](#7-undecided)).
+- Verdict: Adopted. This package provides the feature, and the game opts in by implementing the optional interface `INetworkSyncInterest<TObject>`.
+- Implementation: the server [`NetworkSyncSpot.cs`](../../../../../../plugins/network-sync/server/Server/NetworkSyncSpot.cs) receives the visible objects and interest weights from `Select` for each receiver and passes them to the object selector. The tests are in [`NetworkSyncSpotTests`](../../../../../../plugins/network-sync/server/Server.Tests/NetworkSyncSpotTests.cs). The public interface is in [Public interface §8](11-public-interface.en.md#8-optional-interfaces) and in the Korean-only document 13, Area of interest.
+- The interface that takes per-receiver selection and the optional cell candidate search helper belong to the lower layer (plugin). The game makes the exact visibility judgment.
 
 ### 5.6 Desync checksum
 
@@ -151,12 +152,11 @@ The delta snapshot (§5.1) and the area of interest (§5.5) were implemented in 
 ## 7. Undecided
 
 - Adoption, exclusion, requirement, or deferral of common types and quantization, and their start conditions
-- Whether the area judgment helper of area of interest belongs to the lower layer or the upper layer
 - Whether to separately provide the upper layer's hitbox record pattern, or whether `INetworkSyncRewindable` fills that role
 
 ## 8. Verification requirements
 
-This section is checked using only the server plugin's public options, the wire v1 packets, and the client's public surface.
+This section is checked using only the server plugin's public options, the wire packets, and the client's public surface.
 
 **Adopted techniques**
 - The frame `Advance` returns carries the interpolation ratio, and when the tick to draw is between two stored snapshots, it holds the ticks of the two snapshots and the ratio.
@@ -165,6 +165,6 @@ This section is checked using only the server plugin's public options, the wire 
 - When the connection drops and reattaches, the client clears the snapshots and returns to the not-ready state.
 
 **Deferred techniques**
-- When the game has not implemented an optional interface, the server sends the same `state` to all receivers at a single snapshot time. A receiver whose previous send has not finished skips that snapshot and gets the latest one at the next time.
-- For a game that does not implement the optional interface, a snapshot carries only `state`.
+- Verification of per-object snapshots is defined in [Input and snapshot §7](05-input-and-snapshot.en.md#7-verification-requirements).
+- For a game that does not implement the area of interest, every object is visible to each receiver.
 - All packets of this package are sent through STREAM.

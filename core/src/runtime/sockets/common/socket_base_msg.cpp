@@ -3,6 +3,7 @@
 #include "utils/precompiled.hpp"
 
 #include "sockets/common/socket_base.hpp"
+#include "sockets/common/blocking_receive_test_hook.hpp"
 #include "core/ctx.hpp"
 #include "core/ctx_physical_queue_registry.hpp"
 #include "sockets/common/socket_submit_retry_fault_injection.hpp"
@@ -14,6 +15,11 @@
 
 namespace
 {
+#ifdef ZLINK_BUILD_TESTS
+thread_local zlink::blocking_receive_test_hook_t blocking_receive_hook = NULL;
+thread_local void *blocking_receive_hook_data = NULL;
+#endif
+
 void prepare_direct_send_message (zlink::msg_t *msg_, int flags_)
 {
     msg_->reset_flags (zlink::msg_t::more);
@@ -97,6 +103,22 @@ bool receive_multipart_abort_as_no_data (int rc_,
     return true;
 }
 }
+
+#ifdef ZLINK_BUILD_TESTS
+void zlink::test_set_blocking_receive_hook (blocking_receive_test_hook_t hook_,
+                                           void *data_)
+{
+    blocking_receive_hook = hook_;
+    blocking_receive_hook_data = data_;
+}
+
+void zlink::test_blocking_receive_phase (blocking_receive_test_phase_t phase_)
+{
+    if (blocking_receive_hook)
+        blocking_receive_hook (phase_, blocking_receive_hook_data);
+}
+#endif
+
 
 bool zlink::socket_base_t::retain_received_source_pipe_ref (pipe_t *pipe_) const
 {
@@ -440,11 +462,8 @@ int zlink::socket_base_t::send_direct_with_retry (const zlink_routing_id_t *targ
         const uint64_t end = _clock.now_ms () + effective_submit_retry_timeout (options);
         int attempts_left = options.submit_retry_attempts;
         int last_errno = errno;
-        if (manage_public_send_recovery_) {
-            dispatch_runtime ().mark_send_recovery_pending ();
-            if (transport_has_out ())
-                dispatch_runtime ().mark_send_recovery_ready ();
-        }
+        if (manage_public_send_recovery_)
+            arm_send_recovery_after_backpressure ();
         while (attempts_left > 0) {
             const uint64_t now = _clock.now_ms ();
             if (now >= end)
@@ -709,11 +728,8 @@ int zlink::socket_base_t::recv (msg_t *msg_, int flags_,
             errno = ETERM;
             return -1;
         }
-        const int progress_rc = async_mailbox_owns_commands ()
-                                  ? wait_receive_progress (
-                                      observed_epoch, block ? timeout : 0)
-                                  : process_commands (block ? timeout : 0,
-                                                      false);
+        const int progress_rc =
+          wait_blocking_receive (observed_epoch, block ? timeout : 0);
         if (unlikely (progress_rc != 0))
             return -1;
         rc = receive_once_guarded (receive_runtime (), recv_once,
@@ -838,11 +854,8 @@ int zlink::socket_base_t::recv_common (
             errno = ETERM;
             return -1;
         }
-        const int progress_rc = async_mailbox_owns_commands ()
-                                  ? wait_receive_progress (
-                                      observed_epoch, block ? timeout : 0)
-                                  : process_commands (block ? timeout : 0,
-                                                      false);
+        const int progress_rc =
+          wait_blocking_receive (observed_epoch, block ? timeout : 0);
         if (unlikely (progress_rc != 0))
             return -1;
         rc = receive_once_guarded (receive_runtime (), recv_once,
@@ -991,6 +1004,9 @@ int zlink::socket_base_t::recv_routed (msg_t *msg_,
         return 0;
     }
 
+#ifdef ZLINK_BUILD_TESTS
+    test_blocking_receive_phase (blocking_receive_test_phase_t::after_first_miss);
+#endif
     const uint64_t end = timeout < 0 ? 0 : (_clock.now_ms () + timeout);
     bool block = command_runtime ().should_block_on_recv ();
     while (true) {
@@ -1002,11 +1018,8 @@ int zlink::socket_base_t::recv_routed (msg_t *msg_,
             errno = ETERM;
             return -1;
         }
-        const int progress_rc = async_mailbox_owns_commands ()
-                                  ? wait_receive_progress (
-                                      observed_epoch, block ? timeout : 0)
-                                  : process_commands (block ? timeout : 0,
-                                                      false);
+        const int progress_rc =
+          wait_blocking_receive (observed_epoch, block ? timeout : 0);
         if (unlikely (progress_rc != 0))
             return -1;
         rc = receive_once_guarded (receive_runtime (), recv_once,

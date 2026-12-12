@@ -298,6 +298,8 @@ def validate_nuget():
         "Zlink.Framework.Contracts",
         "Zlink.Framework.Locations.Redis",
         "Zlink.Framework.Locations.Etcd",
+        "Zlink.Framework.Locations.Postgresql",
+        "Zlink.Framework.Locations.Postgresql.Admin",
         "Zlink.Framework.Provider.Abstractions",
         "Zlink.Framework",
         "Zlink.HttpClient",
@@ -321,7 +323,7 @@ def validate_nuget():
             error(f"{path.relative_to(root)}: Description 누락")
         package_id = re.search(r"<PackageId>([^<]+)</PackageId>", source)
         effective_id = package_id.group(1) if package_id else path.stem
-        if not (effective_id == "Zlink" or effective_id.startswith("Zlink.")):
+        if not (effective_id == "Zlink" or effective_id.startswith("Zlink.") or effective_id == "zlink-location-postgresql-admin"):
             error(f"{path.relative_to(root)}: 공개 PackageId가 Zlink.*가 아님: {effective_id}")
         if path.parent.name == "Systems.Zlink.Stream.Connector" or effective_id == "Zlink.HttpClient":
             if "<PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>" not in source:

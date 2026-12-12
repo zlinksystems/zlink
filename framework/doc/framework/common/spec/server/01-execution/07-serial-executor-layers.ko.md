@@ -89,7 +89,8 @@ class ZLinkActorSerialExecutor           // Actor 하나마다 하나
 
 **호출자는 자기 작업이 어느 queue로 가는지 모른다.** 조율자가 정한다. 호출자가 queue를
 직접 고르는 인자나 표면을 두지 않는다 — 고를 수 있게 하면 §4의 경로 규칙이 호출 지점마다
-달라져 실행 mode의 보장이 깨진다.
+달라져 실행 mode의 보장이 깨진다. 여기서 호출자는 조율자의 진입점을 부르는 쪽이다. 조율자가 진입점을 구현하며
+자기 queue primitive의 lane(§6.2)을 고르는 것은 이 금지에 들지 않는다.
 
 | 조율자 | 진입점 | 무엇을 제출하는가 | 어느 queue에서 도는가 |
 |---|---|---|---|
@@ -143,9 +144,9 @@ queue 두 개를 지난다.
   executeTimer("beat") ─────────────────────────┤
                                                 │
   executeActor(A) ─▶ [ Actor A queue ] ─────────┤ ← Actor queue에서
-  executeActor(B) ─▶ [ Actor B queue ] ─────────┤   payload 바이트를 예약한다
+  executeActor(B) ─▶ [ Actor B queue ] ─────────┤   payload를 보관한다
                                                 ▼
-                                       [   Spot queue   ] ← 고정 비용만 예약한다
+                                       [   Spot queue   ] ← 실행 turn만 받는다
                                                 │
                                                 ▼
                                           한 번에 하나 실행
@@ -198,7 +199,7 @@ sequenceDiagram
 
 ```csharp
 // contract pseudocode이며 실제 API가 아니다 — 실제 시그니처는 언어별 interface가 소유한다.
-ExecuteActor(actorId, work, payloadBytes)
+ExecuteActor(actorId, work)
 {
     // queue map은 state lane이 소유한다(§2). lock을 잡지 않는다.
     actorQueue = lane.Run(() => GetOrCreateActorQueue(actorId));
@@ -206,15 +207,14 @@ ExecuteActor(actorId, work, payloadBytes)
     if (executionMode == PerActor)
     {
         // Actor queue 하나에서 끝난다. 다른 Actor와 겹쳐 진행된다.
-        actorQueue.EnqueueWithPayloadBytes(work, payloadBytes);
+        actorQueue.Enqueue(work);
         return;
     }
 
-    // SpotWide — Actor queue가 payload를 보관·예약하고, 자기 turn이 오면
+    // SpotWide — Actor queue가 작업을 보관하고, 자기 turn이 오면
     // 실행 turn을 Spot queue에 세운다. 실행 순서는 Spot queue 하나가 정한다.
-    actorQueue.EnqueueWithPayloadBytes(
-        () => spotQueue.Enqueue(work),   // 같은 payload를 다시 예약하지 않는다(§5)
-        payloadBytes);
+    // queue는 payload byte를 예약하지 않는다(§5).
+    actorQueue.Enqueue(() => spotQueue.Enqueue(work));
 }
 
 ExecuteTimer(timerName, work)
@@ -277,7 +277,6 @@ ZLinkExecutionLanePolicy {
 
 ```text
 enqueue(작업)                    // application lane
-enqueueWithPayloadBytes(작업, n) // application lane. 실제 payload n byte로 예약한다
 enqueueLifecycle(작업)           // lifecycle lane. 대기 중인 application 작업을 앞지른다
 isCurrent()                      // 호출한 thread가 이 queue의 turn을 점유하고 있는가
 awaitQuiescence()                // 줄 선 작업이 모두 끝날 때까지 기다린다
@@ -479,9 +478,10 @@ snapshot = lane.Run(() => new ActorStateSnapshot(
 되어 한 메시지 처리 안에서 옛 값과 새 값이 섞이고, 메시지 한 건이 turn 완료를 여러 번
 기다리게 된다.
 
-같은 값을 한 처리 경로에서 두 번 이상 읽지 않는다. 첫 조회 결과를 그대로 들고 다닌다.
+같은 값을 한 처리 경로에서 두 번 이상 읽지 않는다. 첫 조회 결과를 그대로 들고 다닌다. 처리 경로가 스스로 registry를
+바꾼 뒤(예: Actor를 만든 뒤) 바뀐 값을 읽는 것은 다시 읽기가 아니라 새 값의 첫 조회이며, 그때는 새 turn에서 한 번 읽는다.
 
-snapshot 타입 이름은 `<대상>StateSnapshot`으로 한다.
+state lane에서 함께 읽은 상태 묶음의 타입 이름은 `<대상>StateSnapshot`으로 한다. 상태를 읽어 내린 판정 결과 타입은 이 이름 규칙에 들지 않는다.
 
 **내부 확인 조건** — 한 처리 경로에서 같은 registry 값을 두 번 조회하는 자리가 없다.
 

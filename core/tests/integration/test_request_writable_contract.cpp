@@ -602,6 +602,113 @@ void test_missing_router_route_has_no_wait_token ()
     assert_no_completion (router);
     test_context_socket_close_zero_linger (router);
 }
+
+void test_raw_reply_backpressure_raises_pollout_on_rid_recovery ()
+{
+    // Before the fix zlink_reply() ended BACKPRESSURED without arming send
+    // recovery, so has_out() stayed false and the drain below never raised POLLOUT.
+    void *router = test_context_socket (ZLINK_SOCKET_ROUTER);
+    void *dealer = test_context_socket (ZLINK_SOCKET_DEALER);
+    TEST_ASSERT_NOT_NULL (router);
+    TEST_ASSERT_NOT_NULL (dealer);
+    const int immediate_deadline = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (router, ZLINK_OPT_SNDTIMEO, &immediate_deadline,
+                        sizeof (immediate_deadline)));
+    set_zero_linger (router);
+    set_zero_linger (dealer);
+    set_small_hwm (router);
+    set_small_hwm (dealer);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_BIND_OK, zlink_bind (router, "inproc://raw-reply-pollout"));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONNECT_OK, zlink_connect (dealer, "inproc://raw-reply-pollout"));
+
+    zlink_msg_t request;
+    init_part (&request, "request");
+    zlink_completion_id_t request_id = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_request (dealer, NULL, &request, 1, ZLINK_SEND_FLAGS_DONTWAIT, 120000, NULL, &request_id));
+    assert_part_consumed (&request);
+    const received_request_t received = receive_request (router);
+    TEST_ASSERT_NOT_EQUAL (0, received.token);
+
+    // Fill the route to the DEALER without wait token or completion id, so
+    // the only POLLOUT source left is the reply's own recovery.
+    const std::string payload (payload_size, 'f');
+    size_t accepted = 0;
+    for (; accepted != max_fill_attempts; ++accepted) {
+        zlink_msg_t filler;
+        init_part (&filler, payload);
+        errno = 0;
+        const zlink_submit_result_t result = zlink_send_rid (
+          router, &received.source, &filler, 1, ZLINK_SEND_FLAGS_DONTWAIT, NULL, NULL);
+        if (result != ZLINK_SUBMIT_OK) {
+            TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED, result);
+            TEST_ASSERT_EQUAL_INT (EAGAIN, zlink_errno ());
+            zlink_msg_close (&filler);
+            break;
+        }
+        assert_part_consumed (&filler);
+    }
+    TEST_ASSERT_TRUE (accepted > 0);
+    TEST_ASSERT_TRUE (accepted != max_fill_attempts);
+
+    zlink_msg_t blocked_reply;
+    init_part (&blocked_reply, payload);
+    errno = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_BACKPRESSURED,
+      zlink_reply (router, &received.source, received.token, &blocked_reply, 1));
+    TEST_ASSERT_EQUAL_INT (EAGAIN, zlink_errno ());
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&blocked_reply));
+
+    void *poller = zlink_poller_new ();
+    TEST_ASSERT_NOT_NULL (poller);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_poller_add (
+        poller, router, NULL,
+        static_cast<short> (ZLINK_POLLOUT | ZLINK_POLLCOMPLETION)));
+    zlink_poller_event_t event;
+    memset (&event, 0, sizeof (event));
+    zlink_config_result_t error = ZLINK_CONFIG_INTERNAL_ERROR;
+    TEST_ASSERT_EQUAL_INT (
+      0, zlink_poller_wait (poller, &event, 1, 100, &error));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, error);
+
+    for (size_t i = 0; i != accepted; ++i) {
+        zlink_msg_t drained;
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_init (&drained));
+        size_t flag = 0;
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_RECV_OK,
+          zlink_recv (dealer, NULL, &drained, 1, &flag, ZLINK_RECV_FLAGS_NONE));
+        TEST_ASSERT_EQUAL_UINT64 (payload_size, zlink_msg_size (&drained));
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_msg_close (&drained));
+    }
+
+    memset (&event, 0, sizeof (event));
+    error = ZLINK_CONFIG_INTERNAL_ERROR;
+    TEST_ASSERT_EQUAL_INT (
+      1, zlink_poller_wait (poller, &event, 1, wait_ms, &error));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, error);
+    TEST_ASSERT_BITS_HIGH (ZLINK_POLLOUT, event.events);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_poller_remove (poller, router));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_poller_destroy (&poller));
+
+    zlink_msg_t retry;
+    init_part (&retry, payload);
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_OK,
+      zlink_reply (router, &received.source, received.token, &retry, 1));
+    assert_part_consumed (&retry);
+
+    test_context_socket_close_zero_linger (dealer);
+    test_context_socket_close_zero_linger (router);
+}
 }
 
 int main ()
@@ -614,5 +721,6 @@ int main ()
     RUN_TEST (test_request_wait_token_is_reclaimed_by_close);
     RUN_TEST (test_request_wait_token_target_removal_is_terminal);
     RUN_TEST (test_missing_router_route_has_no_wait_token);
+    RUN_TEST (test_raw_reply_backpressure_raises_pollout_on_rid_recovery);
     return UNITY_END ();
 }

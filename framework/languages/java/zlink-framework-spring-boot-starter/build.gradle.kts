@@ -28,7 +28,12 @@ dependencies {
 }
 
 tasks.named<Test>("integrationTest") {
-    systemProperty("zlink.test.classpath", sourceSets["integrationTest"].runtimeClasspath.asPath)
+    val integrationTestRuntimeClasspath = sourceSets["integrationTest"].runtimeClasspath
+    inputs.files(integrationTestRuntimeClasspath)
+        .withPropertyName("integrationTestRuntimeClasspath")
+    doFirst {
+        systemProperty("zlink.test.classpath", integrationTestRuntimeClasspath.asPath)
+    }
     inputs.property("redisEndpoint", System.getenv("ZLINK_REDIS_TEST_ENDPOINT") ?: "")
 }
 

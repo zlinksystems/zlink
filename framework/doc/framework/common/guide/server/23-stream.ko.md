@@ -75,6 +75,8 @@ session은 연결 하나를 대표한다. 연결·해제·오류와 packet 도�
 
 === "C#/.NET"
 
+    **`OnDispatchAsync`에서 `Context.Handlers.TryHandleAsync`를 호출해야 등록한 packet handler가 실행된다.**
+
     ```csharp
     --8<-- "framework/languages/dotnet/tutorial/Server/Sessions/GameSession.cs:session-class"
     ```
@@ -123,6 +125,10 @@ session은 연결 하나를 대표한다. 연결·해제·오류와 packet 도�
     --8<-- "framework/languages/dotnet/tutorial/Server/Sessions/PingHandler.cs:session-handler"
     ```
 
+    handler가 던진 앱 예외(Framework 예외가 아닌 것)는 `InternalFailure`와 예외 message로 client에 전달된다.
+    업무상 거부(예: 대화 참여자가 아님)는 예외로 던지지 않고 typed reply payload의 결과 필드로 보낸다.
+    client는 그 결과 필드를 읽어 처리한다([오류 처리](../stream-connector/07-error-handling.ko.md) §3).
+
 === "C++"
 
     ```cpp
@@ -156,6 +162,13 @@ stream node는 포트를 열고 session type 하나를 받는다. mesh node와�
     ```csharp
     --8<-- "framework/languages/dotnet/tutorial/Server/Program.cs:stream-register"
     ```
+
+    수동 등록 `Context.Handlers.AddHandler<T>(name)`은 `T`의 첫 `IZLinkSessionPacketHandler<,>` 인터페이스 하나만 등록한다.
+    수동으로 packet 이름을 지정할 때는 handler 타입마다 이 인터페이스를 하나만 구현한다.
+    `AddHandlersFromAssemblyOf`로 스캔하면 해당 session context에 맞는 handler 인터페이스마다 payload 타입에서 정한 이름으로 등록한다.
+
+    `Context.Client.Send(...)`는 callback 밖에서도, 여러 thread에서 동시에 호출할 수 있다. 서로 다른 실행 문맥의 send 사이에는 도착 순서를 보장하지 않으므로 순서가 필요하면 한 실행 문맥에서 앞 call의 `Async()`가 끝난 뒤 보낸다.
+    Framework는 session마다 DI scope를 하나 만들고 session이 끝날 때 dispose한다. handler에 주입한 scoped service(예: `DbContext`)는 연결이 유지되는 동안 같은 instance이므로, 요청마다 새 scope가 필요하면 `IServiceScopeFactory`로 handler 안에서 만든다([STREAM session 인터페이스 §1](../../../common/spec/server/languages/dotnet/interfaces/07-stream-session.ko.md#1-stream-server-session)).
 
 === "C++"
 
