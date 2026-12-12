@@ -13,6 +13,8 @@ import systems.zlink.contracts.eventing.MonitorEventType;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.SendFlags;
 import systems.zlink.framework.actors.ActorRef;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
@@ -38,9 +40,11 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
 final class ZLinkSessionActorRebindStreamOrderTest {
@@ -141,8 +145,15 @@ final class ZLinkSessionActorRebindStreamOrderTest {
                     ZLinkBackendActorRef next;
                     ZLinkSessionActor replacement;
                     boolean bindWaitedForOldSlot;
+                    var queuedOldPush = new AtomicReference<CompletionStage<Void>>();
                     try (var unslotted = Message.from(UNSLOTTED_PROBE)) {
-                        var releaseOldSlot = gate.hold(() -> sendPush(spots, old, OLD_SLOT_PROBE));
+                        var releaseOldSlot =
+                                gate.hold(
+                                        () -> {
+                                            var submission = sendPush(spots, old, OLD_SLOT_PROBE);
+                                            queuedOldPush.set(submission);
+                                            return submission;
+                                        });
                         try {
                             var probeHeader =
                                     new ZLinkStreamHeader("lane-probe", Map.of(), Optional.empty());
@@ -185,9 +196,16 @@ final class ZLinkSessionActorRebindStreamOrderTest {
                     assertNotSame(original, replacement);
                     assertEquals(replacement, session.find(ACTOR).orElseThrow());
 
+                    var retired =
+                            assertThrows(
+                                    ExecutionException.class, () -> await(queuedOldPush.get()));
+                    assertEquals(
+                            ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                            assertInstanceOf(ZLinkFrameworkException.class, retired.getCause()).kind());
+
                     await(sendPush(spots, next, "after"));
-                    var wire = new ArrayList<Frame>(6);
-                    for (int i = 0; i < 6; i++) {
+                    var wire = new ArrayList<Frame>(5);
+                    for (int i = 0; i < 5; i++) {
                         wire.add(readSkippingHeartbeatPings(upstream));
                     }
                     var actorFrames =
@@ -196,17 +214,15 @@ final class ZLinkSessionActorRebindStreamOrderTest {
                                     .toList();
                     assertEquals(
                             List.of(
-                                    OLD_SLOT_PROBE,
                                     ZLinkStreamActorControl.UNBOUND,
                                     ZLinkStreamActorControl.BOUND,
                                     ZLinkStreamActorControl.GENERATION,
                                     "after"),
                             actorFrames.stream().map(frame -> frame.header().name()).toList());
-                    var first = actorFrames.get(1);
-                    var second = actorFrames.get(2);
-                    var secondGeneration = actorFrames.get(3);
-                    var afterFrame = actorFrames.get(4);
-                    assertEquals(1, actorFrames.getFirst().header().actorSlot().orElseThrow());
+                    var first = actorFrames.get(0);
+                    var second = actorFrames.get(1);
+                    var secondGeneration = actorFrames.get(2);
+                    var afterFrame = actorFrames.get(3);
                     assertControl(
                             first,
                             ZLinkStreamActorControl.UNBOUND,

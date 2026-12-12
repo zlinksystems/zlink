@@ -791,7 +791,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                         CompletionStage<Void> drained =
                                 previous == null
                                         ? CompletableFuture.completedFuture(null)
-                                        : previous.retire();
+                                        : previous.drain();
                         CompletionStage<Void> controls =
                                 drained.thenCompose(ignored -> admitControlFrame(rid, boundFrame))
                                         .thenCompose(
@@ -1027,6 +1027,12 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
 
         CompletionStage<Void> retire() {
             seal(null, null, true);
+            return drained;
+        }
+
+        CompletionStage<Void> drain() {
+            // Replacement controls follow the predecessor's UNBOUND admission, if any.
+            seal(null, null, false);
             return drained;
         }
 
