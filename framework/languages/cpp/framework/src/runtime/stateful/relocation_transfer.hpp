@@ -39,19 +39,13 @@ struct relocation_payload_manifest_t
 };
 
 // Cutover CRC-32C covers FrozenRecord field bodies in relay order.
-// Source uses its protobuf serialization. Target supplies the received bytes.
+// Source supplies bytes from the prepared frame. Target supplies the received bytes.
 using relocation_crc32c_accumulator_t = zlink::framework::detail::crc32c_accumulator_t;
 inline constexpr std::uint64_t first_target_attempt_generation = 1;
 
 class relocation_boundary_checksum_t
 {
   public:
-    void add (const protocol::relocation_data_t &record)
-    {
-        const auto bytes = protocol::frozen_service_record_checksum_bytes (record.record);
-        _accumulator.update (std::as_bytes (std::span (bytes)));
-    }
-
     void add (std::span<const std::uint8_t> frozen_record) { _accumulator.update (frozen_record); }
 
     std::uint32_t value () const noexcept { return _accumulator.value (); }
