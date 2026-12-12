@@ -472,7 +472,8 @@ application protocol provides it. (#4889)
 The close reply carries the transport close terminal and does not wait for the §7 disconnect callback, tombstone or
 local cleanup that this close triggers. Binding cleanup and the Actor notification come once from §7; the close request
 path does not release the binding separately. Command 54's request/reply follows the existing correlation, deadline,
-cancellation and error terminal contract.
+cancellation and error terminal contract. A close reply carries no application payload; a close reply with a payload is a
+protocol error ([Wire protocol](../02-channel-transport/06-wire-protocol.en.md)).
 
 The control commands this section and §8.2 use are as follows.
 
