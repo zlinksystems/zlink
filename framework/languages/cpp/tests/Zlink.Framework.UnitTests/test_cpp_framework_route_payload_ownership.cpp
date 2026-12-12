@@ -2723,6 +2723,26 @@ TEST (RoutePayloadOwnership, StreamlessSessionBindLeavesNoProvisionalBinding)
     EXPECT_TRUE (state->sync ([&] { return state->provisional_session_bindings.empty (); }));
 }
 
+TEST (RoutePayloadOwnership, SessionBindRollbackRestoresMissingContextStream)
+{
+    detail::actor_gateway_state_t state;
+    detail::session_actor_binding_context_t context;
+    const std::string actor_id = "rollback-actor";
+    auto stream_state = std::make_shared<detail::stream_state_t> ();
+    state.sync ([&] {
+        context.actor_tokens.emplace (actor_id, 2);
+        auto &binding = state.provisional_session_bindings.try_emplace (2).first->second;
+        binding.previous_context_token = 1;
+        binding.previous_context_ready = true;
+        binding.previous_context_stream = stream_state;
+
+        EXPECT_TRUE (context.settle_binding_on_lane (state, actor_id, 2, binding, false));
+        EXPECT_EQ (context.actor_tokens.at (actor_id), 1u);
+        EXPECT_TRUE (context.ready_actors.contains (actor_id));
+        EXPECT_EQ (context.actor_streams.at (actor_id).lock (), stream_state);
+    });
+}
+
 TEST (RoutePayloadOwnership, BoundSessionQueuedPushSurvivesOverlappingBindRollbacks)
 {
     expect_held_stream_push (held_stream_action_t::reject_overlapping_replacements);

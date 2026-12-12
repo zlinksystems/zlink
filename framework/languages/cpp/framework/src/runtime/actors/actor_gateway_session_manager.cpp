@@ -428,7 +428,7 @@ bool detail::session_actor_binding_context_t::settle_binding_on_lane (
     if (binding.previous_context_ready)
         ready_actors.insert (actor_id);
     if (binding.previous_context_stream)
-        actor_streams.at (actor_id) = std::move (*binding.previous_context_stream);
+        actor_streams.insert_or_assign (actor_id, std::move (*binding.previous_context_stream));
     else
         actor_streams.erase (actor_id);
     return true;
