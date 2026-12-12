@@ -237,11 +237,6 @@ internal interface IZLinkLocationRepository
         CancellationToken cancellationToken
     ) => throw new NotSupportedException("This repository does not support relocation reply rows.");
 
-    ValueTask<IReadOnlyList<ZLinkRelocationReplyRow>> ReadRelocationRepliesAsync(
-        Guid relocationId,
-        CancellationToken cancellationToken
-    ) => throw new NotSupportedException("This repository does not support relocation reply rows.");
-
     ValueTask<ZLinkAggregateAbortResult> AbortAggregateAsync(
         ZLinkAggregateFence fence,
         CancellationToken cancellationToken = default
