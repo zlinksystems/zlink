@@ -161,6 +161,9 @@ TEST (ProviderLocationRepositoryTest, CorruptActiveActorFailsLookupAndIsIsolated
     const auto bad_key = seed ("actor-a", corrupt);
     const auto intact = ready_actor_record ("actor-b", "player", "entry", target);
     seed ("actor-b", intact);
+    const auto mismatched_key = seed ("actor-c", intact);
+    const auto mismatched =
+      std::get<store_found_t> (store.read (mismatched_key).result ().value ()).value;
     const auto original = std::get<store_found_t> (store.read (bad_key).result ().value ()).value;
     const auto original_writes = store.writes;
 
@@ -168,6 +171,10 @@ TEST (ProviderLocationRepositoryTest, CorruptActiveActorFailsLookupAndIsIsolated
     EXPECT_FALSE (failed);
     if (!failed)
         EXPECT_EQ (failed.error_kind (), framework_error_kind_t::data_lost);
+    const auto cas = repository.compare_exchange_authority (
+      actor_authority_key ("actor-c"), mismatched.version.value, authority_delete_t{}).result ();
+    ASSERT_FALSE (cas);
+    EXPECT_EQ (cas.error_kind (), framework_error_kind_t::data_lost);
     const auto scan = repository.list_authorities ("zla1:a:", std::nullopt, 10).result ().value ();
     const auto *page = std::get_if<authority_page_t> (&scan);
     ASSERT_NE (page, nullptr);
@@ -181,6 +188,10 @@ TEST (ProviderLocationRepositoryTest, CorruptActiveActorFailsLookupAndIsIsolated
     const auto after = std::get<store_found_t> (store.read (bad_key).result ().value ()).value;
     EXPECT_EQ (after.version.value, original.version.value);
     EXPECT_EQ (after.bytes, original.bytes);
+    const auto mismatched_after =
+      std::get<store_found_t> (store.read (mismatched_key).result ().value ()).value;
+    EXPECT_EQ (mismatched_after.version.value, mismatched.version.value);
+    EXPECT_EQ (mismatched_after.bytes, mismatched.bytes);
 }
 
 TEST (ProviderLocationRepositoryTest, SpotAuthorityCrcFailurePreventsMutations)
