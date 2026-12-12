@@ -38,6 +38,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 
@@ -55,6 +56,7 @@ public final class ZLinkFrameworkRuntimeTestAccess {
 
         private Supplier<ZLinkMeshDrainCoordinator> meshDrains;
         private ExecutorService channelInfrastructureExecutor;
+        private LongSupplier channelRequestNanoTime;
         private SpotTransportAddressResolver channelSpotAddressResolver;
         private ZLinkLocationRuntime locationRuntime;
         private ZLinkRegisteredLocationStores locationStores;
@@ -80,6 +82,11 @@ public final class ZLinkFrameworkRuntimeTestAccess {
 
         public Construction channelInfrastructureExecutor(ExecutorService value) {
             channelInfrastructureExecutor = value;
+            return this;
+        }
+
+        public Construction channelRequestNanoTime(LongSupplier value) {
+            channelRequestNanoTime = value;
             return this;
         }
 
@@ -203,7 +210,8 @@ public final class ZLinkFrameworkRuntimeTestAccess {
                                             serializer,
                                             handlerFactory,
                                             eventDispatcher,
-                                            infrastructureExecutor),
+                                            infrastructureExecutor,
+                                            channelRequestNanoTime),
                     (backendFactory,
                             adapterOptions,
                             registration,

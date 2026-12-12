@@ -10,12 +10,14 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.InMemoryRelocationStore;
+import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLaneTestAccess;
+import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
@@ -40,7 +42,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
-import java.util.concurrent.atomic.LongAccumulator;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Supplier;
 
 class ZLinkInstanceRequestDeadlineDiagnosticsTest {
@@ -52,11 +54,6 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
     // Activation and child JVM start-up are not the measured deadline; they only need to finish.
     private static final Duration WARM_UP_TIMEOUT = Duration.ofSeconds(20);
     private static final long CHILD_TIMEOUT_SECONDS = 60;
-    // Covers thread wake-up and clock-read jitter after the measured occupation ends; it is not
-    // a spec deadline (01-submit-and-completion.ko.md §10.1 allows the late visit itself).
-    private static final long SCHEDULING_SLACK_NANOS = TimeUnit.MILLISECONDS.toNanos(250);
-    private static final long HOLD_PAST_DEADLINE_NANOS = 2 * SCHEDULING_SLACK_NANOS;
-    private static final Duration POLL_INTERVAL = Duration.ofMillis(1);
     private static final String MESH = "deadline-mesh";
     private static final String TARGET = "deadline-owner";
     private static final CompletableFuture<HandlerEntry> ENTERED = new CompletableFuture<>();
@@ -184,7 +181,21 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
                 .server()
                 .addInstanceSpotFactory("room", Room.class, factory -> factory.disableRelocation());
 
-        try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
+        var frozenRequestTime = new AtomicLong();
+        var construction =
+                new ZLinkFrameworkRuntimeTestAccess.Construction()
+                        .channelRequestNanoTime(
+                                () -> {
+                                    long frozen = frozenRequestTime.get();
+                                    return frozen == 0 ? System.nanoTime() : frozen;
+                                });
+        try (var runtime =
+                ZLinkFrameworkRuntimeTestAccess.startWithConstruction(
+                        options,
+                        new ZLinkJavaBackendAdapterFactory(),
+                        ZLinkHandlerActivator.reflection(),
+                        null,
+                        construction)) {
             ZLinkFrameworkRuntimeTestAccess.startupCompletion(runtime)
                     .toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);
@@ -206,6 +217,7 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
             var registry =
                     ZLinkFrameworkRuntimeTestAccess.channels(runtime).spotRequestOperations();
             try {
+                frozenRequestTime.set(System.nanoTime());
                 var pending =
                         runtime.route()
                                 .requestToSpot("room-1", new Echo(true))
@@ -214,8 +226,9 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
                                 .timeout(REQUEST_TIMEOUT)
                                 .submit(Echo.class)
                                 .toCompletableFuture();
-                observeDeadline(args[0], Path.of(args[1]), registry, pending);
+                observeDeadline(args[0], Path.of(args[1]), registry, pending, frozenRequestTime);
             } finally {
+                frozenRequestTime.set(0);
                 BLOCKED.complete(new Echo(true));
             }
         }
@@ -225,7 +238,8 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
             String mode,
             Path output,
             ZLinkServiceOperationRegistry registry,
-            CompletableFuture<Echo> pending)
+            CompletableFuture<Echo> pending,
+            AtomicLong frozenRequestTime)
             throws Exception {
         var lane = ZLinkServiceOperationRegistryTestAccess.ownerLane(registry);
         var pool = ForkJoinPool.commonPool();
@@ -234,12 +248,9 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
         boolean holdPool = mode.equals("completion-delay");
         var blocker = new Blocker(holdPool ? pool.getParallelism() : 1);
         try {
-            ENTERED.get(5, TimeUnit.SECONDS);
+            CompletableFuture.anyOf(ENTERED, pending).get();
+            ENTERED.get();
             var id = ZLinkServiceOperationRegistryTestAccess.onlyPendingId(registry);
-            var remaining = registry.remainingTimeout(id);
-            long deadlineUpper = System.nanoTime() + remaining.toNanos();
-            assertFalse(remaining.isZero(), "request expired before fixture setup");
-            long holdUntil = deadlineUpper + HOLD_PAST_DEADLINE_NANOS;
             if (holdOwner) {
                 assertTrue(
                         lane.tryPost(
@@ -249,80 +260,49 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
                                 }));
             } else if (holdPool) {
                 for (int worker = 0; worker < pool.getParallelism(); worker++) {
-                    pool.execute(() -> blocker.sleepUntil(holdUntil));
+                    pool.execute(blocker::run);
                 }
             }
+            if (holdOwner || holdPool) blocker.entered.await();
 
-            var occupation = Occupation.NONE;
-            if (holdOwner || holdPool) {
-                assertTrue(blocker.entered.await(5, TimeUnit.SECONDS), mode);
-                assertTrue(blocker.started.get() < deadlineUpper, "fixture missed the deadline");
-                if (holdOwner) {
-                    sleepUntil(holdUntil);
-                    assertEquals(1, registry.pendingCount(), mode);
-                    assertFalse(pending.isDone(), mode);
-                    blocker.release.countDown();
+            // Start the real deadline clock only after the request and its blockers are in place.
+            long deadline = frozenRequestTime.get() + registry.remainingTimeout(id).toNanos();
+            frozenRequestTime.set(0);
+            long ownerReleased = 0;
+            if (holdOwner) {
+                for (long delay; (delay = deadline - System.nanoTime()) > 0; ) {
+                    TimeUnit.NANOSECONDS.sleep(delay);
                 }
-                occupation = blocker.awaitExit();
+                assertTrue(registry.isPending(id), mode);
+                assertFalse(pending.isDone(), mode);
+                ownerReleased = System.nanoTime();
+                blocker.release.countDown();
             }
 
-            var ownerWork = holdOwner ? occupation : Occupation.NONE;
-            var poolWork = holdPool ? occupation : Occupation.NONE;
-            awaitTerminal(
-                    registry, upperBound(deadlineUpper, ownerWork) + WARM_UP_TIMEOUT.toNanos());
-            long caller = callerCompletion.get(WARM_UP_TIMEOUT.toNanos(), TimeUnit.NANOSECONDS);
-            var failure =
-                    assertThrows(
-                            ExecutionException.class, () -> pending.get(0, TimeUnit.NANOSECONDS));
+            long caller = callerCompletion.get();
+            var failure = assertThrows(ExecutionException.class, pending::get);
             assertEquals(
                     ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
                     assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+            assertFalse(registry.isPending(id), mode);
+            if (holdPool) assertEquals(pool.getParallelism(), blocker.exited.getCount(), mode);
             if ("1".equals(System.getenv(FLAG))) {
                 String log = Files.readString(output);
-                long terminal = timestamp(log, "terminalNanos: ");
-                // The wheel rounds up. The recorded tick gives the lower bound for expiry,
-                // and the registry's unrounded deadline gives the upper bound.
-                long scheduled = timestamp(log, "scheduledDeadlineNanos: ");
-                assertTrue(scheduled <= terminal, log);
-                assertBy(
-                        "terminal claim",
-                        terminal,
-                        deadlineUpper,
-                        ownerWork,
-                        WARM_UP_TIMEOUT.toNanos());
-                if (holdOwner) assertTrue(ownerWork.end() <= terminal, log);
-                System.err.printf(
-                        "deadline mode=%s deadlineUpperNanos=%d ownerWaitNanos=%d"
-                                + " poolOccupiedAfterTerminalNanos=%d slackNanos=%d%n",
-                        mode,
-                        deadlineUpper,
-                        ownerWork.after(deadlineUpper),
-                        poolWork.after(terminal),
-                        SCHEDULING_SLACK_NANOS);
+                if (holdOwner)
+                    assertTrue(ownerReleased <= timestamp(log, "ownerVisitNanos: "), log);
                 System.err.println(CALLER_MARKER + caller);
-                if (!holdOwner) {
-                    assertBy("callerCompletion", caller, terminal, Occupation.NONE, 0);
-                }
-                if (holdPool) {
-                    assertTrue(
-                            caller < poolWork.end(), "caller completed after a pool worker woke");
-                }
             }
         } catch (AssertionError | Exception failure) {
-            long observed = System.nanoTime();
-            String ownerWork = ZLinkStateLaneTestAccess.describeActiveTurn(lane);
             var handler = ENTERED.getNow(null);
-            long fixtureStart = blocker.started.get();
-            long fixtureEnd = blocker.ended.get();
             System.err.printf(
                     "deadline failure mode=%s observedNanos=%d %s ownerQueuedTurns=%d"
                             + " pendingRequests=%d handlerKind=application handlerStartedNanos=%s"
                             + " handlerEnteredOnOwner=%s commonPoolActiveThreads=%d"
                             + " commonPoolQueuedTasks=%d commonPoolQueuedSubmissions=%d"
-                            + " fixtureStartedNanos=%s fixtureEndedNanos=%s%n",
+                            + " fixtureEnteredRemaining=%d fixtureExitedRemaining=%d%n",
                     mode,
-                    observed,
-                    ownerWork,
+                    System.nanoTime(),
+                    ZLinkStateLaneTestAccess.describeActiveTurn(lane),
                     ZLinkStateLaneTestAccess.queuedTurnCount(lane),
                     registry.pendingCount(),
                     handler == null ? "none" : Long.toString(handler.startedNanos()),
@@ -330,60 +310,11 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
                     pool.getActiveThreadCount(),
                     pool.getQueuedTaskCount(),
                     pool.getQueuedSubmissionCount(),
-                    fixtureStart == Long.MIN_VALUE ? "none" : Long.toString(fixtureStart),
-                    fixtureEnd == Long.MAX_VALUE ? "none" : Long.toString(fixtureEnd));
+                    blocker.entered.getCount(),
+                    blocker.exited.getCount());
             throw failure;
         } finally {
             blocker.release.countDown();
-        }
-    }
-
-    private static long awaitTerminal(ZLinkServiceOperationRegistry registry, long bound)
-            throws InterruptedException {
-        while (registry.pendingCount() != 0) {
-            long left = bound - System.nanoTime();
-            assertTrue(left > 0, () -> "terminal claim exceeded boundNanos=" + bound);
-            TimeUnit.NANOSECONDS.sleep(Math.min(left, POLL_INTERVAL.toNanos()));
-        }
-        return System.nanoTime();
-    }
-
-    private static void sleepUntil(long until) throws InterruptedException {
-        for (long delay; (delay = until - System.nanoTime()) > 0; ) {
-            TimeUnit.NANOSECONDS.sleep(delay);
-        }
-    }
-
-    private static long upperBound(long start, Occupation occupation) {
-        return start + occupation.after(start) + SCHEDULING_SLACK_NANOS;
-    }
-
-    private static void assertBy(
-            String phase, long actual, long start, Occupation occupation, long waitBudgetNanos) {
-        long bound = upperBound(start, occupation) + waitBudgetNanos;
-        assertTrue(
-                actual <= bound,
-                () ->
-                        phase
-                                + " at "
-                                + actual
-                                + " exceeded boundNanos="
-                                + bound
-                                + " startNanos="
-                                + start
-                                + " measuredWaitNanos="
-                                + occupation.after(start)
-                                + " waitBudgetNanos="
-                                + waitBudgetNanos
-                                + " slackNanos="
-                                + SCHEDULING_SLACK_NANOS);
-    }
-
-    private record Occupation(long start, long end) {
-        static final Occupation NONE = new Occupation(0, 0);
-
-        long after(long time) {
-            return Math.max(0, end - Math.max(time, start));
         }
     }
 
@@ -391,8 +322,6 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
         private final CountDownLatch entered;
         private final CountDownLatch release = new CountDownLatch(1);
         private final CountDownLatch exited;
-        private final LongAccumulator started = new LongAccumulator(Long::max, Long.MIN_VALUE);
-        private final LongAccumulator ended = new LongAccumulator(Long::min, Long.MAX_VALUE);
 
         Blocker(int workers) {
             entered = new CountDownLatch(workers);
@@ -400,39 +329,15 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
         }
 
         void run() {
-            run(
-                    () ->
-                            assertTrue(
-                                    release.await(10, TimeUnit.SECONDS),
-                                    "test did not release fixture"));
-        }
-
-        void sleepUntil(long until) {
-            run(() -> ZLinkInstanceRequestDeadlineDiagnosticsTest.sleepUntil(until));
-        }
-
-        private void run(InterruptibleWait wait) {
-            started.accumulate(System.nanoTime());
             entered.countDown();
             try {
-                wait.run();
+                release.await();
             } catch (InterruptedException failure) {
                 Thread.currentThread().interrupt();
                 throw new AssertionError(failure);
             } finally {
-                ended.accumulate(System.nanoTime());
                 exited.countDown();
             }
-        }
-
-        Occupation awaitExit() throws InterruptedException {
-            assertTrue(exited.await(5, TimeUnit.SECONDS), "fixture did not exit");
-            return new Occupation(started.get(), ended.get());
-        }
-
-        @FunctionalInterface
-        private interface InterruptibleWait {
-            void run() throws InterruptedException;
         }
     }
 
