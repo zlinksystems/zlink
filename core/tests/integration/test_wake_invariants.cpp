@@ -619,9 +619,12 @@ void test_dealer_size_credit_wakes_writable_token_below_lwm ()
                                               &poll_error));
 
     std::string received (payload.size (), '\0');
+    // A DONTWAIT receive may return before the receiver processes the pending
+    // inproc attach command (macOS run 48923064098 runner 4). Wait within the
+    // socket's RCVTIMEO (configure_socket) for the first queued record.
     TEST_ASSERT_EQUAL_INT (payload.size (),
                            zlink_recv (receiver, &received[0], received.size (),
-                                       ZLINK_RECV_FLAGS_DONTWAIT));
+                                       ZLINK_RECV_FLAGS_NONE));
     TEST_ASSERT_EQUAL_INT ('h', received[0]);
 
     const int ready = zlink_poller_wait (poller, &event, 1, 0, &poll_error);
