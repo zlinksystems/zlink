@@ -3,6 +3,7 @@
 import json
 import re
 import sys
+import struct
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -41,13 +42,6 @@ def check(value, kind, definition, path, payload_codec=None):
                     continue
                 raise ValueError(f'{path}.{name}: required')
             check(value[name], field_type, definition, f'{path}.{name}', payload_codec)
-        if kind == 'Snapshot':
-            full = 'state' in value
-            delta = 'delta' in value
-            if full == delta:
-                raise ValueError(f'{path}: exactly one of state and delta is required')
-            if delta != ('base_tick' in value):
-                raise ValueError(f'{path}: base_tick goes with delta and only with delta')
         if kind == 'View' and int(value['from_tick']) >= int(value['to_tick']):
             raise ValueError(f'{path}: from_tick must be less than to_tick')
     elif kind in definition['enums']:
@@ -75,8 +69,55 @@ def check(value, kind, definition, path, payload_codec=None):
         raise ValueError(f'unknown definition type: {kind}')
 
 
+def encode_fields(fields, values, definition, flags=0):
+    chunks = []
+    for field in fields:
+        name = field['name']
+        if 'bit' in field and not flags & (1 << field['bit']):
+            continue
+        value = values[name]
+        kind = field['type']
+        if kind == 'flags':
+            flags = value
+        if kind in definition['integers']:
+            chunks.append(struct.pack('<' + definition['integers'][kind], value))
+        elif kind in ('codec', 'disposition'):
+            chunks.append(struct.pack('<B', definition[kind][value]))
+        elif kind in ('utf8', 'bytes'):
+            data = value.encode('utf-8') if kind == 'utf8' else bytes.fromhex(value)
+            chunks.extend((struct.pack('<H', len(data)), data))
+        elif kind == 'records':
+            chunks.append(struct.pack('<H', len(value)))
+            chunks.extend(encode_fields(definition['record'], record, definition) for record in value)
+        elif kind == 'ids':
+            chunks.append(struct.pack('<H', len(value)))
+            chunks.extend(struct.pack('<I', item) for item in value)
+        elif kind == 'feedback':
+            chunks.append(encode_fields(definition['feedback'], value, definition))
+        else:
+            raise ValueError(f'unknown binary field type: {kind}')
+    return b''.join(chunks)
+
+
+def check_binary():
+    definition = json.loads((ROOT / 'wire-v2.json').read_text(encoding='utf-8'), object_pairs_hook=unique)
+    vectors = json.loads((ROOT / 'fixtures-v2.json').read_text(encoding='utf-8'), object_pairs_hook=unique)
+    failures = 0
+    for vector in vectors:
+        body = encode_fields(definition['fields'], vector['fields'], definition)
+        packet = vector['fields']
+        flags = packet['flags']
+        valid_flags = not flags & ~63 and (packet['index'] == 0 or not flags & 30)
+        valid_reliable = bool(flags & 32) == packet['reliable']
+        passed = body == bytes.fromhex(vector['hex']) and valid_flags and valid_reliable
+        print(f'{"PASS" if passed else "FAIL"} {vector["name"]}: binary envelope')
+        failures += not passed
+    print(f'{len(vectors) - failures}/{len(vectors)} binary fixtures passed')
+    return failures
+
+
 def main():
-    definition = json.loads((ROOT / 'wire-v1.json').read_text(encoding='utf-8'), object_pairs_hook=unique)
+    definition = json.loads((ROOT / 'wire-json.json').read_text(encoding='utf-8'), object_pairs_hook=unique)
     vectors = json.loads((ROOT / 'fixtures.json').read_text(encoding='utf-8'), object_pairs_hook=unique)
     failures = 0
     for vector in vectors:
@@ -94,6 +135,7 @@ def main():
         failures += not passed
         print(f'{"PASS" if passed else "FAIL"} {vector["name"]}: {"accepted" if error is None else "rejected: " + error}')
     print(f'{len(vectors) - failures}/{len(vectors)} passed')
+    failures += check_binary()
     return bool(failures)
 
 

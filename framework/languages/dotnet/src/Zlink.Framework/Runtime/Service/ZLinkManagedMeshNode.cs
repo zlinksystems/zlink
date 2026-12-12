@@ -11449,6 +11449,23 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             requestAdmission
         );
 
+    internal ValueTask<ZLinkBackendRouteReceived> RequestToOwnerNodeAsync(
+        RoutingId targetRid,
+        IReadOnlyList<Message> parts,
+        TimeSpan timeout,
+        CancellationToken cancellationToken
+    ) =>
+        RequestNodeAsync(
+            targetRid,
+            parts,
+            default,
+            timeout,
+            cancellationToken,
+            static reply => reply,
+            static failure => failure,
+            null
+        );
+
     internal ValueTask<TReply> RequestToNodeDirectAsync<TReply>(
         RoutingId targetRid,
         IReadOnlyList<Message> parts,
@@ -11459,6 +11476,36 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         Func<ZLinkBackendRouteReceived, TReply> decodeReply,
         Func<Exception?, Exception?> receive,
         ZLinkRequestAdmission? requestAdmission = null
+    ) =>
+        RequestNodeAsync(
+            targetRid,
+            parts,
+            metadata,
+            timeout,
+            cancellationToken,
+            decodeReply,
+            receive,
+            requestAdmission,
+            static (id, fence, target, decode) =>
+                new NodeDirectRequest<TReply>(id, fence, decode) { LogicalTarget = target }
+        );
+
+    private ValueTask<TReply> RequestNodeAsync<TReply>(
+        RoutingId targetRid,
+        IReadOnlyList<Message> parts,
+        ReadOnlyMemory<byte> metadata,
+        TimeSpan timeout,
+        CancellationToken cancellationToken,
+        Func<ZLinkBackendRouteReceived, TReply> decodeReply,
+        Func<Exception?, Exception?> receive,
+        ZLinkRequestAdmission? requestAdmission,
+        Func<
+            MeshOperationId,
+            ZLinkServiceWireCodec.RequestSourceFence,
+            RoutingId,
+            Func<ManagedRequestCompletion, TReply>,
+            PendingOperation<TReply>
+        >? prepareOperation = null
     )
     {
         try
@@ -11466,6 +11513,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             var requestDeadline = _deadlineClock.Elapsed + timeout;
             var started = _deadlineTimeProvider.GetTimestamp();
             var operationId = NextStandaloneOperationId();
+            var operation = prepareOperation?.Invoke(
+                NextStandaloneOperationId(),
+                _localRequestSourceFence,
+                targetRid,
+                completion => Decode(DecodeDeadlineReply(completion))
+            );
             var wire = CreateApplicationWire(
                 ServiceWireConstants.Command.NodeRequest,
                 operationId.Low,
@@ -11480,16 +11533,19 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 started,
                 timeout,
                 cancellationToken,
-                (reply, _) =>
-                {
-                    Publish(MeshMonitorEventKind.MessageSubmitted, peerRid: targetRid);
-                    return decodeReply(DecodeDirectApplicationReply(operationId.Low, reply));
-                },
+                (reply, _) => Decode(reply),
                 0,
                 receive,
                 requestAdmission: requestAdmission,
-                absoluteDeadline: requestDeadline
+                absoluteDeadline: requestDeadline,
+                originalRequest: operation
             );
+
+            TReply Decode(IReadOnlyList<Message> reply)
+            {
+                Publish(MeshMonitorEventKind.MessageSubmitted, peerRid: targetRid);
+                return decodeReply(DecodeDirectApplicationReply(operationId.Low, reply));
+            }
         }
         catch (Exception failure)
         {
@@ -12344,6 +12400,16 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                             targetNodeGeneration,
                             out var peer
                         );
+                        // A Node direct request names its RID itself, so a RID with no selected
+                        // route and no known endpoint is NotFound (Channel messaging Node direct).
+                        // Owner-resolved requests wait for the descriptor instead (Submit §5).
+                        if (
+                            operation is NodeDirectRequest<TReply>
+                            && target != _routingId
+                            && route.SelectedGeneration == 0
+                            && route.Endpoint is null
+                        )
+                            throw new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotFound);
                         var initial = true;
                         return CreateOperationAsync(
                             operation.Kind,
@@ -14996,7 +15062,13 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
     }
 
-    internal sealed class PendingOperation<TReply> : PendingOperation
+    private sealed class NodeDirectRequest<TReply>(
+        MeshOperationId operationId,
+        ZLinkServiceWireCodec.RequestSourceFence requestSource,
+        Func<ManagedRequestCompletion, TReply> decode
+    ) : PendingOperation<TReply>(operationId, MeshOperationKind.NodeRequest, requestSource, decode);
+
+    internal class PendingOperation<TReply> : PendingOperation
     {
         private TaskCompletionSource<TReply>? _caller = new();
         private Func<ManagedRequestCompletion, TReply>? _decode;

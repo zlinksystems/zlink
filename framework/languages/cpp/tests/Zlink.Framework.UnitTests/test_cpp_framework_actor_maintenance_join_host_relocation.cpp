@@ -3,6 +3,7 @@
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
 #include "../support/actor_maintenance_join_stream_fixture.hpp"
+#include "../support/host_lifecycle_wait.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
@@ -178,7 +179,6 @@ TEST (ActorMaintenanceJoin, RelocationPublishesSafeToShutdown)
 TEST (ActorMaintenanceJoin, ApplicationSignaledSpotCaptureCompletes)
 {
     auto evidence_owner = std::make_shared<observations_t> ();
-    auto &evidence = *evidence_owner;
     auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
     auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
     host_t source, target;
@@ -199,6 +199,11 @@ TEST (ActorMaintenanceJoin, ApplicationSignaledSpotCaptureCompletes)
     ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> ()));
     auto relocation = source.app.relocate (
       {.mode = fw::relocation_mode_t::planned_maintenance, .deadline = wait_budget});
+    // A defer() registered before the readiness boundary opens completes as continued
+    // (spec 04-spots: not moved). The source publishes relocating only after the boundary.
+    ASSERT_TRUE (host_lifecycle::wait_until (
+      [&] { return source.app.runtime_state () == fw::framework_runtime_state_t::relocating; },
+      wait_budget));
     auto client = source.app.advanced ().zlink ().route_client (
       services.get_required<fw::serializer_registry_t> ());
     ASSERT_TRUE (client.send_to_spot (fw::spot_id_t (local_spot), ready_t{}).async ().result ());

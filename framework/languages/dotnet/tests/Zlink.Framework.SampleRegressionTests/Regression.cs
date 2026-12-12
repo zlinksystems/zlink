@@ -229,7 +229,7 @@ public sealed partial class RegressionTests
             '\n',
             EnumerateSourceFiles(Path.Combine(samplesRoot, "Bingo")).Select(ReadSource)
         );
-        Assert.Contains("Codecs.Use(ZLinkProtobufCodec.Default)", bingo, StringComparison.Ordinal);
+        Assert.DoesNotContain("Codecs.Use(ZLinkProtobufCodec.Default)", bingo, StringComparison.Ordinal);
 
         foreach (
             var sampleName in new[]
@@ -683,6 +683,11 @@ public sealed partial class RegressionTests
         );
         Assert.Contains("ZLinkProtobufCodec.Default", allText, StringComparison.Ordinal);
         Assert.Contains("Zlink.Framework.Codecs.Protobuf", allText, StringComparison.Ordinal);
+        var serverText = string.Join(
+            '\n',
+            EnumerateSourceFiles(Path.Combine(sampleRoot, "Server")).Select(ReadSource)
+        );
+        Assert.DoesNotContain("Zlink.Framework.Codecs.Protobuf", serverText, StringComparison.Ordinal);
         Assert.DoesNotContain("AddProtobuf", allText, StringComparison.Ordinal);
         Assert.DoesNotContain("Stream.Connector.Protobuf", allText, StringComparison.Ordinal);
         Assert.DoesNotContain("Zlink.Codecs.Protobuf", allText, StringComparison.Ordinal);

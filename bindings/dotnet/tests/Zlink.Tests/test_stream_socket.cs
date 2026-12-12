@@ -103,6 +103,38 @@ public sealed class test_stream_socket
         Assert.Equal(605, (int)error.Result);
     }
 
+    [Theory]
+    [InlineData(8)]
+    [InlineData(64)]
+    public void packet_parts_stay_held_until_the_packet_releases_them(int bodySize)
+    {
+        Assert.True(CoreTestSupport.IsNativeAvailable());
+        using var ctx = Zlink.CreateContext();
+        using var stream = ctx.CreateStreamSocket();
+        stream.Options.ReceiveMode = StreamReceiveMode.Packet;
+        stream.Options.ReceiveTimeout = TimeSpan.FromSeconds(2);
+        string endpoint = CoreTestSupport.NewEndpoint("tcp", "stream-held-parts");
+        stream.Bind(endpoint);
+        using var client = new TcpClient();
+        client.Connect(IPAddress.Loopback, CoreTestSupport.ExtractPort(endpoint));
+        using var first = StreamPacket.Create();
+        using var second = StreamPacket.Create();
+
+        byte[] firstBody = Enumerable.Repeat((byte)1, bodySize).ToArray();
+        byte[] secondBody = Enumerable.Repeat((byte)2, bodySize).ToArray();
+        CoreTestSupport.SendStreamPacket(client.GetStream(), firstBody, "first"u8);
+        Assert.True(stream.RecvPacket(first));
+        first.Header!.Dispose();
+        first.Body!.Dispose();
+
+        CoreTestSupport.SendStreamPacket(client.GetStream(), secondBody, "second"u8);
+        Assert.True(stream.RecvPacket(second));
+        Assert.False(stream.RecvPacket(first, RecvFlags.DontWait));
+        Assert.True(first.IsEmpty);
+        Assert.Equal("second", second.Header!.GetString());
+        Assert.Equal(secondBody, second.Body!.ToArray());
+    }
+
     [Fact]
     public void packet_dontwait_leaves_empty_output_empty()
     {

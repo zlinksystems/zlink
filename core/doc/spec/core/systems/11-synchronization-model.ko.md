@@ -187,7 +187,7 @@ socket mailbox의 소유자는 공개 API를 쥔 thread와 비동기 실행자 �
 **깨어남.** 소비자를 깨우는 원인은 하나가 아니다. queue가 "잠듦→깸"으로 전이할 때, 처리한
 command가 public readiness를 바꿔 poller를 다시 깨워야 할 때, 그리고 command 없이 상태만
 바꾼 뒤 명시적으로 신호할 때다. 규칙은 원인마다 같다 — **깨울 이유가 생긴 그 전이에서 한 번
-알리고, 이미 깨어 있는 소비자에게는 알리지 않는다.** 소비자는 mailbox를 다 비운 뒤에야 잠들고,
+알리고, 이미 깨어 있는 소비자에게는 알리지 않는다.** command 없이 receive 진행(읽을 수 있게 된 pipe, 돌려받은 reply slot 등)을 발행하는 경우는 진행을 발행하는 한 지점이 mailbox에 잠든 command 대기자를 함께 깨운다. 대기자가 없으면 lock 없이 지나간다. 발행 쪽은 진행 epoch를 올린 뒤 대기자 수를 읽고, 대기자는 등록한 뒤 epoch를 다시 읽으므로 둘 중 하나는 반드시 상대의 변경을 본다. 소비자는 mailbox를 다 비운 뒤에야 잠들고,
 잠들기 직전에 queue를 한 번 더 확인해 그 사이의 command를 놓치지 않는다. Public poller의
 notification descriptor를 누가 소비하는지는 [Polling](../05-polling.ko.md#3-source-종류와-readiness)이
 소유한다.

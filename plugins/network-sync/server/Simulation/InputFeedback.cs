@@ -17,7 +17,7 @@ internal enum InputDisposition
     DuplicateAction
 }
 
-/// <summary>Wire v1 <c>InputDisposition</c> (plugins/network-sync/protocol/wire-v1.json).</summary>
+/// <summary>Wire disposition (plugins/network-sync/protocol/wire-v2.json).</summary>
 internal enum WireInputDisposition
 {
     Accepted,
@@ -28,7 +28,7 @@ internal enum WireInputDisposition
 
 internal static class InputDispositionWire
 {
-    /// <summary>The single mapping from acceptance reasons to the wire v1 disposition.</summary>
+    /// <summary>The single mapping from acceptance reasons to the wire disposition.</summary>
     public static WireInputDisposition ToWire(this InputDisposition disposition) => disposition switch
     {
         InputDisposition.Accepted => WireInputDisposition.Accepted,

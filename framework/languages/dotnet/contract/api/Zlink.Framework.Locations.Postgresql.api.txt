@@ -1,0 +1,22 @@
+assembly Zlink.Framework.Locations.Postgresql
+  type sealed-class Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationOptions
+    ctor ZLinkPostgresqlLocationOptions()
+    property System.String ConnectionString { get; set; } [nullability=read:not-null,write:not-null]
+    property System.String Namespace { get; set; } [nullability=read:not-null,write:not-null]
+    property System.TimeSpan OperationTimeout { get; set; } [nullability=read:not-null,write:not-null]
+    property System.String Schema { get; set; } [nullability=read:not-null,write:not-null]
+  type sealed-class Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationStore : System.IAsyncDisposable, Zlink.Framework.LocationProvider.IZLinkLocationStore
+    ctor ZLinkPostgresqlLocationStore(System.Action<Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationOptions> configure [nullability=read:not-null,write:not-null])
+    ctor ZLinkPostgresqlLocationStore(Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationOptions options [nullability=read:not-null,write:not-null])
+    method virtual System.Threading.Tasks.ValueTask DisposeAsync() [return=read:not-null,write:not-null]
+    method virtual System.Threading.Tasks.ValueTask<Zlink.Framework.LocationProvider.ZLinkStoreReadResult> ReadAsync(Zlink.Framework.LocationProvider.ZLinkStoreKey key [nullability=read:not-null,write:not-null], System.Threading.CancellationToken cancellationToken = default [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
+    method virtual System.Threading.Tasks.ValueTask<Zlink.Framework.LocationProvider.ZLinkStoreScanResult> ScanAsync(Zlink.Framework.LocationProvider.ZLinkStoreScanRequest request [nullability=read:not-null,write:not-null], System.Threading.CancellationToken cancellationToken = default [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
+    method virtual System.Threading.Tasks.ValueTask<Zlink.Framework.LocationProvider.ZLinkStoreWriteResult> WriteAsync(Zlink.Framework.LocationProvider.ZLinkStoreWriteRequest request [nullability=read:not-null,write:not-null], System.Threading.CancellationToken cancellationToken = default [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
+  type sealed-class Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlRelocationStore : System.IAsyncDisposable, Zlink.Framework.LocationProvider.IZLinkRelocationStore
+    ctor ZLinkPostgresqlRelocationStore(System.Action<Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationOptions> configure [nullability=read:not-null,write:not-null])
+    ctor ZLinkPostgresqlRelocationStore(Zlink.Framework.Locations.Postgresql.ZLinkPostgresqlLocationOptions options [nullability=read:not-null,write:not-null])
+    method virtual System.Threading.Tasks.ValueTask DeleteAsync(Zlink.Framework.LocationProvider.ZLinkBlobReference reference [nullability=read:not-null,write:not-null], System.Threading.CancellationToken cancellationToken = default [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
+    method virtual System.Threading.Tasks.ValueTask DisposeAsync() [return=read:not-null,write:not-null]
+    method virtual System.Threading.Tasks.ValueTask<Zlink.Framework.LocationProvider.ZLinkBlobPutResult> PutAsync(Zlink.Framework.LocationProvider.ZLinkBlobReference reference [nullability=read:not-null,write:not-null], System.ReadOnlyMemory<System.Byte> payload [nullability=read:not-null,write:not-null], System.TimeSpan retention [nullability=read:not-null,write:not-null], System.Threading.CancellationToken cancellationToken = default [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
+    method virtual System.Threading.Tasks.ValueTask<Zlink.Framework.LocationProvider.ZLinkBlobReadResult> ReadAsync(Zlink.Framework.LocationProvider.ZLinkBlobReference reference [nullability=read:not-null,write:not-null], System.Threading.CancellationToken cancellationToken = default [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
+    method virtual System.Threading.Tasks.ValueTask<Zlink.Framework.LocationProvider.ZLinkBlobRenewResult> RenewAsync(Zlink.Framework.LocationProvider.ZLinkBlobReference reference [nullability=read:not-null,write:not-null], System.TimeSpan retention [nullability=read:not-null,write:not-null], System.Threading.CancellationToken cancellationToken = default [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]

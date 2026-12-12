@@ -1,6 +1,10 @@
 package systems.zlink.samples.zoneworld.shared;
 
 public final class ZoneWorldNames {
+    public static String d1ScenarioPlayerIdPrefix(String zoneId) {
+        return "d1-" + zoneId;
+    }
+
     public static final String MESH = "zoneworld.mesh";
     public static final String ZONE_CHANNEL = "zoneworld.zones";
     public static final String BROADCAST_CHANNEL = "zoneworld.broadcast";

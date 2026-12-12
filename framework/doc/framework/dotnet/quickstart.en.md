@@ -52,7 +52,7 @@ Packages to add when you need them:
 | Package | When to add it |
 | --- | --- |
 | `Zlink.Framework.Locations.Redis` | When using the Redis location store for auto-connect ([Location](guide/server/25-location.en.md)) |
-| `Zlink.Framework.Codecs.Protobuf` · `.MessagePack` | To use instead of the default JSON codec ([Handlers and Message Processing](guide/server/31-handler-dispatch.en.md#3-codecs--turning-a-payload-into-bytes)) |
+| `.MessagePack` | To use instead of the default JSON codec ([Handlers and Message Processing](guide/server/31-handler-dispatch.en.md#3-codecs--turning-a-payload-into-bytes)) |
 | `Zlink.Stream.Connector` | When building an external client (a game client, mobile) ([STREAM](guide/server/23-stream.en.md)) |
 | `Zlink.HttpClient` | When the server calls out over HTTP ([HTTP Client guide](guide/http-client/README.en.md)) |
 

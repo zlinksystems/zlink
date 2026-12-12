@@ -2,6 +2,7 @@
 
 #include "utils/precompiled.hpp"
 #include "core/mailbox.hpp"
+#include "core/poller_test_hook.hpp"
 #include "utils/err.hpp"
 #include "core/signaler.hpp"
 #include "utils/clock.hpp"
@@ -72,6 +73,9 @@ void zlink::mailbox_t::send (const command_t &cmd_) noexcept
     scoped_lock_t lock (_sync);
     _cpipe.write (cmd_, false);
     const bool ok = _cpipe.flush ();
+#if defined ZLINK_BUILD_TESTS && defined ZLINK_HAVE_EVENTFD
+    test_poller_phase (poller_test_phase_t::mailbox_flushed, _signaler.get_fd ());
+#endif
     //  A command can join an already-active receiver without producing a
     //  primary signal. Preserve that edge only while a slow-path owner is
     //  observing the drain/wait handoff; ordinary commands pay no epoch work.
@@ -106,6 +110,19 @@ bool zlink::mailbox_t::take_command_pending_hint ()
     if (!_command_pending_hint.load (std::memory_order_acquire))
         return false;
     return _command_pending_hint.exchange (false, std::memory_order_acq_rel);
+}
+
+void zlink::mailbox_t::wake_command_waiters_for_receive_progress ()
+{
+    //  The publisher advanced the receive epoch (seq_cst) before this load;
+    //  a waiter registers under _sync (seq_cst) before re-reading the epoch,
+    //  so either this sees the waiter or the waiter sees the new epoch.
+    if (_command_waiters.load (std::memory_order_seq_cst) == 0)
+        return;
+    _sync.lock ();
+    if (_command_waiters != 0)
+        _command_wait_cv.broadcast ();
+    _sync.unlock ();
 }
 
 void zlink::mailbox_t::signal ()
@@ -237,7 +254,10 @@ void zlink::mailbox_t::end_command_wait_observation ()
 }
 
 int zlink::mailbox_t::wait_for_command_signal (
-  int timeout_, const uint64_t *observed_epoch_)
+  int timeout_,
+  const uint64_t *observed_epoch_,
+  const std::atomic<uint64_t> *receive_epoch_,
+  uint64_t observed_receive_epoch_)
 {
     clock_t clock;
     const uint64_t deadline =
@@ -248,9 +268,17 @@ int zlink::mailbox_t::wait_for_command_signal (
     //  send() publishes this hint under the same mutex before deciding
     //  whether a registered waiter needs a CV wake. This closes the enqueue
     //  versus waiter-registration race without adding work to active sends.
-    if ((observed_epoch_ && _command_wait_epoch != *observed_epoch_)
-        || _command_pending_hint.load (std::memory_order_acquire)
-        || _command_wait_signal_pending) {
+    const uint64_t observed_epoch =
+      observed_epoch_ ? *observed_epoch_ : _command_wait_epoch;
+    const auto progress_observed = [&] {
+        return _command_wait_epoch != observed_epoch
+               || _command_pending_hint.load (std::memory_order_acquire)
+               || _command_wait_signal_pending
+               || (receive_epoch_
+                   && receive_epoch_->load (std::memory_order_seq_cst)
+                        != observed_receive_epoch_);
+    };
+    if (progress_observed ()) {
         _command_wait_signal_pending = false;
         _sync.unlock ();
         return 0;
@@ -261,12 +289,9 @@ int zlink::mailbox_t::wait_for_command_signal (
         return -1;
     }
 
-    const uint64_t observed_epoch = _command_wait_epoch;
     ++_command_waiters;
     int rc = 0;
-    while (_command_wait_epoch == observed_epoch
-           && !_command_pending_hint.load (std::memory_order_acquire)
-           && !_command_wait_signal_pending) {
+    while (!progress_observed ()) {
         int wait_timeout = timeout_;
         if (timeout_ > 0) {
             const uint64_t now = clock.now_ms ();

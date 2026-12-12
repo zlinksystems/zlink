@@ -153,8 +153,8 @@ internal sealed class PlayerZoneChangedDeliveryHandler
 }
 
 /// <summary>
-/// Receives a world announcement on the Actor's serialized turn and forwards it
-/// through the session currently bound to that Actor.
+/// Forwards a world announcement on the Actor's serialized turn when its sending
+/// zone matches the Actor's current zone.
 /// </summary>
 [ZLinkSpotActorSendHandler(nameof(DeliverWorldAnnounceMsg))]
 internal sealed class PlayerWorldAnnouncementDeliveryHandler
@@ -168,7 +168,7 @@ internal sealed class PlayerWorldAnnouncementDeliveryHandler
         CancellationToken cancellationToken
     )
     {
-        if (actor.IsBot)
+        if (actor.IsBot || !string.Equals(message.ZoneId, actor.ZoneId, StringComparison.Ordinal))
             return;
         await actor
             .Context.BoundSession.Send(

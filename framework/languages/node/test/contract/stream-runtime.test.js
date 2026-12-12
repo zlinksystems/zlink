@@ -1682,6 +1682,7 @@ test('one-way remote actor session bind completes only after its route send is s
   });
   host.routeTransport.sendToSpot = async () => {
     await sendSubmitted;
+    return { status: ZLinkSubmitStatus.Submitted };
   };
   let completed = false;
 
@@ -2456,7 +2457,7 @@ test('runtime host bound session uses routed Session target before native Sessio
   assert.equal(routeCalls[0].routerChannelId, 'room.route');
   assert.equal(String(routeCalls[0].targetNodeRid), 'session-node');
   assert.equal(routeCalls[0].packetName, '__zlink.actor.bound_session.send');
-  assert.equal(routeCalls[0].message.boundPacketName, 'Notify');
+  assert.equal(decodeFrame(Buffer.from(routeCalls[0].message.frame, 'base64')).header.name, 'Notify');
 });
 
 test('runtime host local Actor uses its remote Session owner before native delivery', async () => {
@@ -2509,7 +2510,7 @@ test('runtime host local Actor uses its remote Session owner before native deliv
   assert.equal(routeCalls[0][0], 'room.route');
   assert.equal(String(routeCalls[0][1]), 'session-node');
   assert.equal(routeCalls[0][2], '__zlink.actor.bound_session.send');
-  assert.equal(routeCalls[0][3].boundPacketName, 'Notify');
+  assert.equal(decodeFrame(Buffer.from(routeCalls[0][3].frame, 'base64')).header.name, 'Notify');
 });
 
 // Session–Actor binding §8.1: the Session owner validates current binding identity;
@@ -2566,7 +2567,7 @@ test('runtime host local relocated Actor pushes to its Session owner without wai
   assert.equal(routeCalls[0][0], 'room.route');
   assert.equal(String(routeCalls[0][1]), 'session-node');
   assert.equal(routeCalls[0][2], '__zlink.actor.bound_session.send');
-  assert.equal(routeCalls[0][3].boundPacketName, 'Notify');
+  assert.equal(decodeFrame(Buffer.from(routeCalls[0][3].frame, 'base64')).header.name, 'Notify');
 });
 
 test('runtime host bound session disconnect awaits the native close terminal for its current binding', async () => {
@@ -2675,7 +2676,7 @@ test('runtime host bound session uses routed Session target before stale local r
   assert.equal(routeCalls.length, 1);
   assert.equal(routeCalls[0].routerChannelId, 'room.route');
   assert.equal(routeCalls[0].packetName, '__zlink.actor.bound_session.send');
-  assert.equal(routeCalls[0].message.boundPacketName, 'Notify');
+  assert.equal(decodeFrame(Buffer.from(routeCalls[0].message.frame, 'base64')).header.name, 'Notify');
 });
 
 test('runtime host local actor keeps its current stream route when a remote packet target is present', async () => {
@@ -2895,8 +2896,8 @@ test('runtime host local actor uses its current routed session target', async ()
   assert.equal(routed[0].routerChannelId, 'room.route');
   assert.equal(routed[0].targetNodeRid, 'session-node');
   assert.equal(routed[0].packetName, '__zlink.actor.bound_session.send');
-  assert.equal(routed[0].payload.boundPacketName, 'Notify');
-  assert.deepEqual(routed[0].payload.message, { ok: true });
+  assert.equal(decodeFrame(Buffer.from(routed[0].payload.frame, 'base64')).header.name, 'Notify');
+  assert.deepEqual(JSON.parse(decodeFrame(Buffer.from(routed[0].payload.frame, 'base64')).payload), { ok: true });
 });
 
 test('local actor push preserves native target-not-found after its remote session route is removed', async () => {
@@ -2944,7 +2945,13 @@ test('actor response compression reaches local, native, and remote bound-session
   let localAccepted = true;
   let remoteBoundSessionTarget;
   let actorStateAvailable = true;
+  const frameMessages = new framework.ZLinkStreamBindingRuntime({});
   const streamRuntime = {
+    createJsonFrameMessage: frameMessages.createJsonFrameMessage.bind(frameMessages),
+    async sendLocalBoundSessionFrame(...args) {
+      streamCalls.push({ kind: 'frame', args });
+      return true;
+    },
     sendLocalBoundSessionResponse(...args) {
       streamCalls.push({ kind: 'local', args });
       return localAccepted;
@@ -3004,8 +3011,13 @@ test('actor response compression reaches local, native, and remote bound-session
   };
   await relay.sendActorResponse(actor, 'Move', 43n, { accepted: 'remote' }, replyOptions);
   assert.equal(remotePayloads.length, 1);
-  assert.equal(remotePayloads[0].compressPayload, true);
-  assert.deepEqual(remotePayloads[0].metadata, { 'reply-trace-id': 'reply:actor-compress' });
+  const remoteFrame = decodeFrame(Buffer.from(remotePayloads[0].frame, 'base64'));
+  assert.notEqual(remoteFrame.header.flags & connector.ZlinkStreamHeaderFlags.PayloadCompressed, 0);
+  assert.equal(remoteFrame.header.metadata.get('reply-trace-id'), 'reply:actor-compress');
+  assert.equal(remoteFrame.header.requestSeq, 43n);
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(unpickleLz4(remoteFrame.payload))), {
+    accepted: 'remote'
+  });
 
   actorStateAvailable = false;
   await relay.sendActorResponse(
@@ -3023,7 +3035,10 @@ test('actor response compression reaches local, native, and remote bound-session
     }
   );
   assert.equal(remotePayloads.length, 2);
-  assert.deepEqual(remotePayloads[1].message, { accepted: 'after-transfer' });
+  const afterTransfer = decodeFrame(Buffer.from(remotePayloads[1].frame, 'base64'));
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(unpickleLz4(afterTransfer.payload))), {
+    accepted: 'after-transfer'
+  });
 
   actorStateAvailable = true;
   const requestBoundSessionTarget = {
@@ -3046,19 +3061,13 @@ test('actor response compression reaches local, native, and remote bound-session
     framework.ZLINK_REMOTE_BOUND_SESSION_RESPONSE_PACKET
   );
 
-  localAccepted = true;
-  await relay.receiveRemoteBoundSessionResponse({
-    packetName: framework.ZLINK_REMOTE_BOUND_SESSION_RESPONSE_PACKET,
-    actorId: 'actor-compress',
-    boundPacketName: 'Move',
-    requestSeq: '44',
-    message: { accepted: 'remote-received' },
-    metadata: { 'reply-trace-id': 'reply:remote-received' },
-    compressPayload: true
-  });
+  assert.deepEqual(await relay.receiveRemoteBoundSessionResponse(remotePayloads[1]), { ok: true });
   const receivedCall = streamCalls.at(-1);
-  assert.equal(receivedCall.kind, 'local');
-  assert.equal(receivedCall.args[5], true);
+  assert.equal(receivedCall.kind, 'frame');
+  assert.deepEqual(receivedCall.args, [
+    'actor-compress',
+    Buffer.from(remotePayloads[1].frame, 'base64')
+  ]);
 });
 
 test('runtime host remote bound session send submits a routed Session command', async () => {
@@ -3113,35 +3122,14 @@ test('runtime host remote bound session send submits a routed Session command', 
   assert.equal(routeCalls[0].packetName, '__zlink.actor.bound_session.send');
   assert.equal(routeCalls[0].packet.packetName, '__zlink.actor.bound_session.send');
   assert.equal(routeCalls[0].packet.actorId, 'actor-remote');
-  assert.equal(routeCalls[0].packet.boundPacketName, 'Notify');
+  assert.equal(decodeFrame(Buffer.from(routeCalls[0].packet.frame, 'base64')).header.name, 'Notify');
 });
 
-test('runtime host remote bound session receiver forwards through actor remote target', async () => {
-  const { host, relay: hostRelay } = createRelayHost({
+test('remote bound-session push rejects an absent local binding even if the actor has a remote target', async () => {
+  const { host, relay } = createRelayHost({
     registration: framework.createFrameworkRegistration()
   });
-  const routeCalls = [];
-  let resolveRoute;
-  const routeReleased = new Promise((resolve) => {
-    resolveRoute = resolve;
-  });
-  host.routeTransport.submitInfrastructure = async (
-    routerChannelId,
-    targetNodeRid,
-    packetName,
-    message,
-    signal
-  ) => {
-    routeCalls.push({
-      routerChannelId,
-      targetNodeRid,
-      packetName,
-      packet: message,
-      signal
-    });
-    await routeReleased;
-    return { ok: true };
-  };
+  host.routeTransport.submitInfrastructure = () => assert.fail('Session owner must not forward');
   host.setActorManager({
     getState(actorId) {
       assert.equal(actorId, 'actor-hop');
@@ -3155,35 +3143,16 @@ test('runtime host remote bound session receiver forwards through actor remote t
     }
   });
 
-  let completed = false;
-  const received = hostRelay.boundSessions
-    .receiveRemoteBoundSessionSend({
-      packetName: '__zlink.actor.bound_session.send',
-      actorId: 'actor-hop',
-      message: { hello: 'world' },
-      boundPacketName: 'Notify',
-      metadata: { seq: '1' }
-    })
-    .then(() => {
-      completed = true;
-    });
+  const result = await relay.boundSessions.receiveRemoteBoundSessionSend({
+    packetName: '__zlink.actor.bound_session.send',
+    actorId: 'actor-hop',
+    frame: boundPushFrame({ hello: 'world' }, 'Notify', { seq: '1' }).toString('base64')
+  });
 
-  await waitForCondition(() => routeCalls.length === 1, 'remote bound session route submit');
-  assert.equal(completed, false);
-  resolveRoute();
-  await received;
-  assert.equal(completed, true);
-  assert.equal(routeCalls.length, 1);
-  assert.equal(routeCalls[0].routerChannelId, 'room.route');
-  assert.equal(routeCalls[0].targetNodeRid, 'session-node');
-  assert.equal(routeCalls[0].packetName, '__zlink.actor.bound_session.send');
-  assert.equal(routeCalls[0].packet.actorId, 'actor-hop');
-  assert.equal(routeCalls[0].packet.boundPacketName, 'Notify');
-  assert.deepEqual(routeCalls[0].packet.message, { hello: 'world' });
-  assert.deepEqual(routeCalls[0].packet.metadata, { seq: '1' });
+  assert.deepEqual(result, { ok: false });
 });
 
-test('runtime host remote bound session receiver delivers to local stream before forwarding', async () => {
+test('runtime host remote bound session receiver delivers to the bound local stream', async () => {
   const actorRef = { nodeRid: 'session-node', actorId: 'actor-local-hop', generation: 1n };
   const routeCalls = [];
   const { host, relay: hostRelay } = createRelayHost({
@@ -3217,9 +3186,7 @@ test('runtime host remote bound session receiver delivers to local stream before
   await hostRelay.boundSessions.receiveRemoteBoundSessionSend({
     packetName: '__zlink.actor.bound_session.send',
     actorId: 'actor-local-hop',
-    message: { hello: 'local' },
-    boundPacketName: 'Notify',
-    metadata: { seq: '2' }
+    frame: boundPushFrame({ hello: 'local' }, 'Notify', { seq: '2' }).toString('base64')
   });
 
   assert.equal(routeCalls.length, 0);
@@ -3227,6 +3194,7 @@ test('runtime host remote bound session receiver delivers to local stream before
   const frame = decodeFrame(bytesOf(stream.writes[0]));
   assert.equal(frame.header.kind, connector.ZlinkStreamMessageKind.Send);
   assert.equal(frame.header.name, 'Notify');
+  assert.equal(frame.header.metadata.get('seq'), '2');
   assert.deepEqual(JSON.parse(new TextDecoder().decode(frame.payload)), { hello: 'local' });
 });
 
@@ -3246,9 +3214,7 @@ test('remote bound session receiver completes a stale best-effort delivery witho
     await hostRelay.boundSessions.receiveRemoteBoundSessionSend({
       packetName: '__zlink.actor.bound_session.send',
       actorId: 'actor-disconnected',
-      message: { hello: 'stale-session' },
-      boundPacketName: 'Notify',
-      metadata: {}
+      frame: boundPushFrame({ hello: 'stale-session' }, 'Notify', {}).toString('base64')
     }),
     { ok: false }
   );
@@ -3256,9 +3222,7 @@ test('remote bound session receiver completes a stale best-effort delivery witho
     .createSpotManagerOptions()
     .boundSessionRuntime.receiveRoutedBoundSession(
       'actor-disconnected',
-      { hello: 'stale-session' },
-      'Notify',
-      new Map()
+      boundPushFrame({ hello: 'stale-session' }, 'Notify')
     );
 });
 
@@ -3279,31 +3243,24 @@ test('routed bound-session receive does not regress a newer ownership generation
         async rebindActor(actorRef) {
           rebound.push(actorRef.ownershipGeneration);
         },
-        async sendLocalBoundSession(_actorId, message) {
-          delivered.push(message.marker);
+        async sendLocalBoundSessionFrame(_actorId, bytes) {
+          delivered.push(JSON.parse(decodeFrame(bytes).payload).marker);
           return true;
         }
       };
     },
     actorManager: () => undefined,
-    boundSessionFactory() {
-      throw new Error('stale receive must not fall back');
-    }
   });
   const oldReceive = relay.receiveRoutedBoundSession(
     'actor-generation-fence',
-    { marker: 'old' },
-    'Notify',
-    new Map(),
+    boundPushFrame({ marker: 'old' }, 'Notify'),
     { actorId: 'actor-generation-fence', ownershipGeneration: 1n },
     'old'
   );
   await new Promise((resolve) => setImmediate(resolve));
   await relay.receiveRoutedBoundSession(
     'actor-generation-fence',
-    { marker: 'new' },
-    'Notify',
-    new Map(),
+    boundPushFrame({ marker: 'new' }, 'Notify'),
     { actorId: 'actor-generation-fence', ownershipGeneration: 2n },
     'new'
   );
@@ -3375,16 +3332,12 @@ test('routed target push refreshes a bound session to the transferred actor ref 
   );
   await hostRelay.boundSessions.receiveRoutedBoundSession(
     'actor-transfer',
-    { marker: 'stale-source-before-target-push' },
-    'Notify',
-    new Map(),
+    boundPushFrame({ marker: 'stale-source-before-target-push' }, 'Notify'),
     staleSourceRef
   );
   await hostRelay.boundSessions.receiveRoutedBoundSession(
     'actor-transfer',
-    { marker: 'after-transfer' },
-    'Notify',
-    new Map(),
+    boundPushFrame({ marker: 'after-transfer' }, 'Notify'),
     targetRef,
     {
       routerChannelId: 'actor.route',
@@ -3395,9 +3348,7 @@ test('routed target push refreshes a bound session to the transferred actor ref 
   );
   await hostRelay.boundSessions.receiveRoutedBoundSession(
     'actor-transfer',
-    { marker: 'stale-source' },
-    'Notify',
-    new Map(),
+    boundPushFrame({ marker: 'stale-source' }, 'Notify'),
     staleSourceRef
   );
 
@@ -3461,9 +3412,7 @@ test('same actor route update preserves the active session while routed traffic 
   );
   await hostRelay.boundSessions.receiveRoutedBoundSession(
     actorRef.actorId,
-    { marker: 'same-node-route-refresh' },
-    'Notify',
-    new Map(),
+    boundPushFrame({ marker: 'same-node-route-refresh' }, 'Notify'),
     (await host.streamBindingRuntime.find(actorRef.actorId)).ref,
     {
       routerChannelId: 'actor.route',
@@ -5758,9 +5707,9 @@ test('concurrent identical ownership terminals commit once while push submits du
       currentRef = actorRef;
       await new Promise((resolve) => setImmediate(resolve));
     },
-    sendLocalBoundSession(requestedActorId, message) {
+    sendLocalBoundSessionFrame(requestedActorId, bytes) {
       assert.equal(requestedActorId, actorId);
-      deliveries.push(message.operation);
+      deliveries.push(JSON.parse(decodeFrame(bytes).payload).operation);
       return true;
     }
   };
@@ -5772,9 +5721,6 @@ test('concurrent identical ownership terminals commit once while push submits du
     actorManager: () => undefined,
     meshRouters: {},
     destroyedActorRefs: new Map(),
-    boundSessionFactory() {
-      throw new Error('retained sends must use the existing Session route');
-    },
     updateRemoteActorPacketTarget() {},
     actorPacketTargetForState: () => undefined
   });
@@ -5783,9 +5729,7 @@ test('concurrent identical ownership terminals commit once while push submits du
     packetName: framework.ZLINK_REMOTE_BOUND_SESSION_SEND_PACKET,
     actorId,
     relocationSealId: `${sealId}:stale`,
-    message: { operation: 'must-not-retain' },
-    boundPacketName: 'RelocationNotice',
-    metadata: {}
+    frame: boundPushFrame({ operation: 'must-not-retain' }, 'RelocationNotice', {}).toString('base64')
   });
   assert.deepEqual(wrongIdentity, { ok: true });
   assert.deepEqual(
@@ -5793,9 +5737,7 @@ test('concurrent identical ownership terminals commit once while push submits du
       packetName: framework.ZLINK_REMOTE_BOUND_SESSION_SEND_PACKET,
       actorId,
       relocationSealId: sealId,
-      message: { operation: 'retained' },
-      boundPacketName: 'RelocationNotice',
-      metadata: {}
+      frame: boundPushFrame({ operation: 'retained' }, 'RelocationNotice', {}).toString('base64')
     }),
     { ok: true }
   );
@@ -5824,9 +5766,7 @@ test('concurrent identical ownership terminals commit once while push submits du
       packetName: framework.ZLINK_REMOTE_BOUND_SESSION_SEND_PACKET,
       actorId,
       relocationSealId: sealId,
-      message: { operation: 'terminal-replay' },
-      boundPacketName: 'RelocationNotice',
-      metadata: {}
+      frame: boundPushFrame({ operation: 'terminal-replay' }, 'RelocationNotice', {}).toString('base64')
     }),
     { ok: true }
   );
@@ -5870,9 +5810,9 @@ test('concurrent identical abort terminals reopen once after push submits during
       abortCalls += 1;
       return routeAggregate.port.abortActorRouteSeal(requestedActorId, requestedSealId);
     },
-    sendLocalBoundSession(requestedActorId, message) {
+    sendLocalBoundSessionFrame(requestedActorId, bytes) {
       assert.equal(requestedActorId, actorId);
-      deliveries.push(message.operation);
+      deliveries.push(JSON.parse(decodeFrame(bytes).payload).operation);
       return true;
     }
   };
@@ -5884,9 +5824,6 @@ test('concurrent identical abort terminals reopen once after push submits during
     actorManager: () => undefined,
     meshRouters: {},
     destroyedActorRefs: new Map(),
-    boundSessionFactory() {
-      throw new Error('retained sends must use the existing Session route');
-    },
     updateRemoteActorPacketTarget() {},
     actorPacketTargetForState: () => undefined
   });
@@ -5895,9 +5832,7 @@ test('concurrent identical abort terminals reopen once after push submits during
     relay.receiveRemoteBoundSessionSend({
       packetName: framework.ZLINK_REMOTE_BOUND_SESSION_SEND_PACKET,
       actorId,
-      message: { operation },
-      boundPacketName: 'RelocationNotice',
-      metadata: {}
+      frame: boundPushFrame({ operation }, 'RelocationNotice').toString('base64')
     });
   await retained('retained-first');
   await retained('retained-second');
@@ -6229,32 +6164,11 @@ test('legacy routed ownership control is not handled or acknowledged', async () 
   assert.equal(replySubmitted, false);
 });
 
-test('runtime host routed bound session receiver forwards through actor remote target when local stream is absent', async () => {
-  const host = new framework.ZLinkFrameworkRuntimeHost({
+test('Spot-routed bound-session push stops at a Session owner without a local binding', async () => {
+  const { host, relay } = createRelayHost({
     registration: framework.createFrameworkRegistration()
   });
-  const routeCalls = [];
-  let resolveRoute;
-  const routeReleased = new Promise((resolve) => {
-    resolveRoute = resolve;
-  });
-  host.routeTransport.submitInfrastructure = async (
-    routerChannelId,
-    targetNodeRid,
-    packetName,
-    message,
-    signal
-  ) => {
-    routeCalls.push({
-      routerChannelId,
-      targetNodeRid,
-      packetName,
-      packet: message,
-      signal
-    });
-    await routeReleased;
-    return { ok: true };
-  };
+  host.routeTransport.submitInfrastructure = () => assert.fail('Session owner must not forward');
   host.setActorManager({
     getState(actorId) {
       assert.equal(actorId, 'actor-routed-hop');
@@ -6267,33 +6181,20 @@ test('runtime host routed bound session receiver forwards through actor remote t
       });
     }
   });
+  const update = relay.actorPackets.updateRemoteActorPacketTarget.bind(relay.actorPackets);
+  const targets = [];
+  relay.actorPackets.updateRemoteActorPacketTarget = (actorId, target) => {
+    targets.push(actorId);
+    return update(actorId, target);
+  };
 
-  let completed = false;
-  const received = host
-    .createSpotManagerOptions()
-    .boundSessionRuntime.receiveRoutedBoundSession(
-      'actor-routed-hop',
-      { hello: 'routed' },
-      'Notify',
-      new Map([['seq', '3']])
-    )
-    .then(() => {
-      completed = true;
-    });
+  await host.createSpotManagerOptions().boundSessionRuntime.receiveRoutedBoundSession(
+    'actor-routed-hop',
+    boundPushFrame({ hello: 'routed' }, 'Notify', { seq: '3' })
+  );
 
-  await waitForCondition(() => routeCalls.length === 1, 'routed bound session route submit');
-  assert.equal(completed, false);
-  resolveRoute();
-  await received;
-  assert.equal(completed, true);
-  assert.equal(routeCalls.length, 1);
-  assert.equal(routeCalls[0].routerChannelId, 'room.route');
-  assert.equal(routeCalls[0].targetNodeRid, 'session-node');
-  assert.equal(routeCalls[0].packetName, '__zlink.actor.bound_session.send');
-  assert.equal(routeCalls[0].packet.actorId, 'actor-routed-hop');
-  assert.equal(routeCalls[0].packet.boundPacketName, 'Notify');
-  assert.deepEqual(routeCalls[0].packet.message, { hello: 'routed' });
-  assert.deepEqual(routeCalls[0].packet.metadata, { seq: '3' });
+  assert.deepEqual(targets, ['actor-routed-hop']);
+  assert.equal(await host.streamBindingRuntime.find('actor-routed-hop'), undefined);
 });
 
 test('runtime host actor packet target prefers stored remote room target', () => {
@@ -8155,6 +8056,7 @@ test('runtime host relays bound remote actor send through route channel without 
       packetName: options.packetName,
       request
     });
+    return { status: ZLinkSubmitStatus.Submitted };
   };
 
   const context = host.streamBindingRuntime.createSessionContext(stream);
@@ -9160,6 +9062,73 @@ test('stream session replacement confirmation failure keeps the new binding curr
   assert.deepEqual(operations, ['bind:session-old', 'bind:session-new']);
 });
 
+for (const [status, kind] of [
+  [ZLinkSubmitStatus.RouteNotConnected, framework.ZLinkFrameworkErrorKind.Unavailable],
+  [ZLinkSubmitStatus.TargetNotFound, framework.ZLinkFrameworkErrorKind.NotFound],
+  [ZLinkSubmitStatus.Shutdown, framework.ZLinkFrameworkErrorKind.ShuttingDown],
+  [ZLinkSubmitStatus.Backpressured, framework.ZLinkFrameworkErrorKind.Unavailable]
+]) {
+  test(`stream session replacement reports remote bind submit failure (${status})`, async () => {
+    const { host, relay: hostRelay } = createRelayHost({
+      registration: framework.createFrameworkRegistration({
+        routeChannels: [{ routerChannelId: 'actor.route' }]
+      })
+    });
+    let acknowledgedRequests = 0;
+    host.routeTransport.request = () => {
+      acknowledgedRequests += 1;
+      return prepareZLinkRequestReply(
+        Promise.resolve({ ok: true, response: { acknowledged: true } }),
+        identityRequestReply
+      );
+    };
+    let oneWaySends = 0;
+    host.routeTransport.sendToSpot = async () => {
+      oneWaySends += 1;
+      return { status };
+    };
+    const failures = [];
+    const runtime = new framework.ZLinkStreamBindingRuntime({
+      confirmRemoteActorSessionBinding: (actor, sessionRid, signal, options) =>
+        hostRelay.actorPackets.confirmRemoteSessionBinding(
+          actor, 'session-node', sessionRid, signal, options
+        ),
+      errorSink: () => ({
+        reportRuntimeTaskException(task, error) {
+          failures.push({ task, error });
+        }
+      })
+    });
+    const socket = new FakeStreamSocket();
+    const previous = runtime.createSessionContext(
+      new framework.ZLinkManagedStream(socket, 'session-old')
+    );
+    const replacement = runtime.createSessionContext(
+      new framework.ZLinkManagedStream(socket, 'session-new')
+    );
+    const actorRef = {
+      nodeRid: 'actor-node',
+      actorId: 'actor-bind-submit-failure',
+      objectGeneration: 3n,
+      meshName: 'actor.route'
+    };
+    await previous.actors.bindOrGet(actorRef);
+
+    const rebound = await replacement.actors.bindOrGet(actorRef);
+
+    assert.equal(rebound.actorId, actorRef.actorId);
+    assert.equal(await previous.actors.find(actorRef.actorId), undefined);
+    assert.equal(await replacement.actors.find(actorRef.actorId), rebound);
+    assert.equal(acknowledgedRequests, 1);
+    assert.equal(oneWaySends, 1);
+    assert.equal(failures.length, 1, 'replacement submit failure must reach the runtime error sink');
+    const [{ task, error }] = failures;
+    assert.equal(task, 'remote session binding confirmation');
+    assert.ok(error instanceof framework.ZLinkFrameworkException);
+    assert.equal(error.kind, kind);
+  });
+}
+
 test('stream session replacement waits for the one-way remote binding submission', async () => {
   const socket = {
     send() {
@@ -10001,6 +9970,23 @@ function binaryMessageFactory() {
       };
     }
   };
+}
+
+function boundPushFrame(message, packetName, metadata = {}) {
+  const runtime = new framework.ZLinkStreamBindingRuntime();
+  const frame = runtime.createJsonFrameMessage(
+    streamProtocol.ZLinkStreamMessageKind.Send,
+    packetName,
+    new Map(Object.entries(metadata)),
+    false,
+    undefined,
+    message
+  );
+  try {
+    return Buffer.from(frame.data());
+  } finally {
+    frame.close();
+  }
 }
 
 function decodeFrame(bytes) {

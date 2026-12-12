@@ -349,7 +349,8 @@ export class ZLinkSpotRouteDispatchStrategy {
       signal,
       onAdmitted,
       requestOperation,
-      destination
+      destination,
+      this.options.codecs
     );
   }
 
