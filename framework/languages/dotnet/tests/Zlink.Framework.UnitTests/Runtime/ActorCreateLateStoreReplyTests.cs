@@ -1,15 +1,145 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Contracts.Actors;
+using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
+using Zlink.Framework.Runtime.Backend.Contracts;
+using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
+using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed partial class EntrySpotActorDispatchTests
 {
+    [Fact]
+    public async Task Remote_actor_create_reports_ShuttingDown_when_owner_admission_closes()
+    {
+        const string actorId = "location-admission-closed";
+        const string actorType = "probe";
+        const string mesh = "entry";
+        using var observer = new CapturingMessageFlowObserver();
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        var source = new ZLinkManagedMeshNode(context, mesh);
+        await using var caller = new ZLinkBackendSpotNodeWrapper(source);
+        await using var target = new ZLinkManagedMeshNode(context, mesh);
+        source.SetRoutingId(RoutingId.From("create-caller"));
+        target.SetRoutingId(RoutingId.From("entry-node"));
+        const string sourceEndpoint = "inproc://create-caller";
+        const string targetEndpoint = "inproc://create-target";
+        source.SetBind(sourceEndpoint);
+        target.SetBind(targetEndpoint);
+        source.ConnectPeer(targetEndpoint, target.RoutingId);
+        target.ConnectPeer(sourceEndpoint, source.RoutingId);
+
+        var time = new ManualTimeProvider();
+        var node = new CapturingSpotNode
+        {
+            LifecycleGeneration = target.LifecycleGeneration,
+            ActorLookupResult = new ZLinkBackendActorRef(RoutingId.From("seed-node"), "actor-a", 1),
+        };
+        var (runtime, _) = await CreateStartedRuntimeAsync(
+            node,
+            observer,
+            messageFlowMode: ZLinkDiagnosticsLevel.Normal,
+            entrySpotType: typeof(AcceptingProbeEntrySpot),
+            preseedActorOwnership: false,
+            locationTimeProvider: time
+        );
+        try
+        {
+            target.SetActorCreateOperationTarget(node.ActorCreateOperationTarget!);
+            target.Start();
+            caller.Start();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (source.Status().AdmittedPeerCount != 1 || target.Status().AdmittedPeerCount != 1)
+                await Task.Delay(10, timeout.Token);
+
+            var store = RequireLocationStore(runtime);
+            var descriptor = Assert.Single(
+                (await store.ListMeshNodesAsync(mesh, default)).Items,
+                value => value.Rid == target.RoutingId
+            );
+            var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
+            var owner = new ZLinkLocationOwnerToken(descriptor.OwnerId, descriptor.LeaseGeneration);
+            var request = ZLinkMessage.Empty.Encode(runtime.Registration.Codecs);
+            var payload = ZLinkApplicationPayloadEnvelopeCodec.Encode(
+                ZLinkApplicationPayloadEnvelopeCodec.CreationPacketName,
+                request.ContentType,
+                request.Payload.Bytes.Span
+            );
+            var reservation = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
+                await store.ReserveAsync(new(
+                    ZLinkPlacementObjectKind.Actor,
+                    key,
+                    actorType,
+                    ZLinkInlineCreationIntentCodec.Encode(payload),
+                    SHA256.HashData(payload),
+                    payload.Length,
+                    new ZLinkMeshNodeDescriptorKey(mesh, target.RoutingId),
+                    target.LifecycleGeneration,
+                    owner,
+                    ZLinkActorAuthorityPayloadCodec.Encode(new(
+                        ZLinkActorAuthorityState.Creating,
+                        actorType,
+                        actorId,
+                        descriptor.EntrySpotId!,
+                        target.LifecycleGeneration,
+                        ZLinkSpotKind.Entry,
+                        owner.OwnerId,
+                        checked((ulong)owner.LeaseGeneration),
+                        mesh,
+                        target.RoutingId,
+                        target.LifecycleGeneration
+                    )),
+                    new ZLinkCapacityVector(1, 0, null)
+                ))
+            ).Reservation;
+            var fence = new ObjectReservationFence(
+                reservation.ReservationVersion,
+                reservation.StoreVersion,
+                reservation.ObjectGeneration,
+                reservation.AuthorityOwnerGeneration,
+                target.RoutingId,
+                target.LifecycleGeneration,
+                owner.OwnerId,
+                checked((ulong)owner.LeaseGeneration),
+                1
+            );
+            var operation = new ZLinkCreationOperationId(source.RoutingId, source.LifecycleGeneration, 1, 2);
+
+            // Expire the target's local admission while the Store reservation is still valid.
+            Assert.True(runtime.IsOwnerAdmissionOpen);
+            time.AdvanceMonotonicOnly(TimeSpan.FromMinutes(1));
+            Assert.False(runtime.IsOwnerAdmissionOpen);
+
+            var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                caller.CreateActorRemoteAsync(
+                    target.RoutingId, actorId, actorType, fence, operation,
+                    checked((ulong)DateTimeOffset.UtcNow.AddSeconds(5).ToUnixTimeMilliseconds()),
+                    TimeSpan.FromSeconds(5), CancellationToken.None
+                ).AsTask()
+            );
+
+            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
+            Assert.Equal(ZLinkRetryAdvice.RetryAfterStateChange, failure.RetryAdvice);
+            Assert.Contains($"result={(int)RequestResult.Terminated};", failure.Message);
+            Assert.Equal(0, failure.FrameworkFailureCode);
+            Assert.Empty(node.CreatedActors);
+            Assert.IsType<ZLinkAuthorityReadResult.Missing>(await store.ReadAuthorityAsync(key));
+            Assert.IsType<ZLinkCreationTerminalReadResult.Missing>(
+                await store.ReadCreationTerminalAsync(operation)
+            );
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
     [Fact]
     public async Task Actor_create_deadline_aborts_reservation_before_target_handoff()
     {

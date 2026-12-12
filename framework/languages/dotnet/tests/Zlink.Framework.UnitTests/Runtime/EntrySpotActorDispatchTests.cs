@@ -16787,7 +16787,7 @@ public sealed partial class EntrySpotActorDispatchTests
 
         public IReadOnlyList<ZLinkSpotNodePeerEntry> Peers() => [];
 
-        public ulong LifecycleGeneration => 1;
+        public ulong LifecycleGeneration { get; init; } = 1;
 
         public (
             MeshNodeState State,
@@ -16802,7 +16802,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 RoutingId,
                 "entry",
                 "inproc://entry",
-                1,
+                LifecycleGeneration,
                 1,
                 0,
                 0,
