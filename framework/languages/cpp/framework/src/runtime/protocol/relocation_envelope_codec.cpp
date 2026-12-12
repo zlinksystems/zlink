@@ -10,6 +10,7 @@
 #include <zlink/framework/detail/crc32c.hpp>
 
 #include <algorithm>
+#include <google/protobuf/util/message_differencer.h>
 #include <google/protobuf/io/coded_stream.h>
 #include <charconv>
 #include <set>
@@ -45,6 +46,13 @@ void write_relocation_object (const relocation_object_t &object, pb::RelocationO
             break;
         }
     }
+}
+
+bool operator== (const frozen_control_body_t &left, const frozen_control_body_t &right)
+{
+    return left.record == right.record
+           || (left.record && right.record
+               && google::protobuf::util::MessageDifferencer::Equals (*left.record, *right.record));
 }
 
 relocation_object_t read_relocation_object (const pb::RelocationObjectIdentity &wire)
@@ -259,6 +267,44 @@ std::optional<std::uint64_t> read_reply_route (const pb::FrozenReplyRoute &wire)
     }
 }
 
+frozen_record_kind_t frozen_kind (pb::FrozenRecordBody::SelectedCaseCase selected)
+{
+    switch (selected) {
+        case pb::FrozenRecordBody::kCase1:
+            return frozen_record_kind_t::node_send;
+        case pb::FrozenRecordBody::kCase2:
+            return frozen_record_kind_t::node_request;
+        case pb::FrozenRecordBody::kCase3:
+            return frozen_record_kind_t::channel_send;
+        case pb::FrozenRecordBody::kCase4:
+            return frozen_record_kind_t::channel_request;
+        case pb::FrozenRecordBody::kCase5:
+            return frozen_record_kind_t::spot_send;
+        case pb::FrozenRecordBody::kCase6:
+            return frozen_record_kind_t::spot_request;
+        case pb::FrozenRecordBody::kCase7:
+            return frozen_record_kind_t::spot_multicast;
+        case pb::FrozenRecordBody::kCase8:
+            return frozen_record_kind_t::spot_control;
+        case pb::FrozenRecordBody::kCase9:
+            return frozen_record_kind_t::actor_send;
+        case pb::FrozenRecordBody::kCase10:
+            return frozen_record_kind_t::actor_request;
+        case pb::FrozenRecordBody::kCase11:
+            return frozen_record_kind_t::completion;
+        case pb::FrozenRecordBody::kCase12:
+            return frozen_record_kind_t::send_ready;
+        case pb::FrozenRecordBody::kCase13:
+            return frozen_record_kind_t::relocation_control;
+        case pb::FrozenRecordBody::kCase14:
+            return frozen_record_kind_t::instance_spot_activation;
+        case pb::FrozenRecordBody::kJoinRelocationSavedWork:
+            return frozen_record_kind_t::join_relocation_saved_work;
+        default:
+            throw service_wire_error_t ("missing frozen record body");
+    }
+}
+
 pb::PayloadDescriptor *write_saved_body (const frozen_record_t &record, pb::FrozenRecordBody &wire)
 {
     const auto write_spot = [&] (auto &body) -> pb::PayloadDescriptor * {
@@ -308,9 +354,10 @@ pb::PayloadDescriptor *write_saved_body (const frozen_record_t &record, pb::Froz
         case frozen_record_kind_t::spot_control:
         case frozen_record_kind_t::send_ready:
         case frozen_record_kind_t::relocation_control:
-            if (!wire.ParseFromString (record.control_body)
-                || static_cast<frozen_record_kind_t> (wire.selected_case_case ()) != record.kind)
+            if (!record.control_body.record
+                || frozen_kind (record.control_body.record->selected_case_case ()) != record.kind)
                 throw service_wire_error_t ("invalid frozen infrastructure body");
+            wire.CopyFrom (*record.control_body.record);
             return nullptr;
         case frozen_record_kind_t::spot_send:
             return write_spot (*wire.mutable_case_5 ());
@@ -373,7 +420,7 @@ const pb::PayloadDescriptor *read_saved_body (const pb::FrozenRecordBody &wire, 
         case pb::FrozenRecordBody::kCase8:
         case pb::FrozenRecordBody::kCase12:
         case pb::FrozenRecordBody::kCase13:
-            record.control_body = wire.SerializeAsString ();
+            record.control_body.record = std::make_shared<const pb::FrozenRecordBody> (wire);
             return nullptr;
         case pb::FrozenRecordBody::kCase5:
             return read_spot (wire.case_5 ());
@@ -456,6 +503,12 @@ void validate_references (const relocation_envelope_t &envelope)
             throw service_wire_error_t ("Relocation binding refers to an unknown participant");
 }
 
+constexpr std::pair<std::uint8_t, pb::TimerOverrunPolicyKind> timer_overrun_policies[]{
+  {1, pb::TIMER_OVERRUN_POLICY_KIND_SKIP_LATE_TICKS},
+  {2, pb::TIMER_OVERRUN_POLICY_KIND_CATCH_UP_BOUNDED},
+  {3, pb::TIMER_OVERRUN_POLICY_KIND_DELAY_NEXT_TICK}
+};
+
 std::span<const std::uint8_t>
 append_record (std::vector<std::uint8_t> &stream, pb::RelocationRecordHeader &header,
                std::span<const std::uint8_t> payload = {})
@@ -529,7 +582,7 @@ frozen_record_t read_frozen_service_record (const pb::FrozenRecord &wire,
         read_join_relocation_record (record, wire, *attachment);
         return record;
     }
-    record.kind = static_cast<frozen_record_kind_t> (wire.body ().selected_case_case ());
+    record.kind = frozen_kind (wire.body ().selected_case_case ());
     read_source (wire.source (), record);
     read_metadata (wire.metadata (), record);
     if (wire.has_operation_kind ())
@@ -623,7 +676,7 @@ std::vector<std::uint8_t> encode_relocation_envelope (const relocation_envelope_
         value.set_name (timer.name);
         value.set_handler_type (timer.handler_type);
         value.set_period_milliseconds (timer.period_milliseconds);
-        value.set_overrun_policy (static_cast<pb::TimerOverrunPolicyKind> (timer.overrun_policy + 1));
+        value.set_overrun_policy (wire_enum::encode (timer.overrun_policy, timer_overrun_policies));
         value.set_max_catch_up_ticks (timer.max_catch_up_ticks);
         value.set_stop_on_unhandled_exception (timer.stop_on_unhandled_exception);
         value.set_last_completed_delivery_index (timer.last_completed_delivery_index);
@@ -700,7 +753,7 @@ struct relocation_stream_reader_t::state_t
                 const auto &value = header.timer_registration ();
                 envelope.timer_registrations.push_back (
                   {value.participant_id (), value.name (), value.handler_type (), value.period_milliseconds (),
-                   static_cast<std::uint8_t> (value.overrun_policy () - 1), value.max_catch_up_ticks (),
+                   wire_enum::decode (value.overrun_policy (), timer_overrun_policies), value.max_catch_up_ticks (),
                    value.stop_on_unhandled_exception (), value.last_completed_delivery_index (),
                    value.last_completed_scheduled_index (), value.next_scheduled_at_unix_milliseconds ()});
                 break;
