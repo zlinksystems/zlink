@@ -243,7 +243,7 @@ void check_codec (test_context_t &test, bool request)
        {wire::relocation_object_kind_t::instance_spot, "Room", "room", 17, 0},
        1,
        {{1, false, {}}},
-       {{1, 1, wire::decode_frozen_record (bytes)}},
+       {{1, 1, wire::decode_saved_record (bytes)}},
        {},
        {},
        {}}, &expected_checksum);
