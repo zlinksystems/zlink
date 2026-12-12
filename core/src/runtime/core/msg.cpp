@@ -21,6 +21,74 @@ typedef char zlink_msg_size_check[2 * ((sizeof (zlink::msg_t) == sizeof (zlink_m
 
 namespace
 {
+const size_t large_content_reuse_bytes_per_thread = 4 * 1024 * 1024;
+thread_local bool large_content_pool_closed = false;
+
+struct large_content_pool_t
+{
+    ~large_content_pool_t ()
+    {
+        large_content_pool_closed = true;
+        while (head) {
+            zlink::msg_t::content_t *content = static_cast<zlink::msg_t::content_t *> (head);
+            head = content->hint;
+            std::free (content);
+        }
+    }
+
+    //  Cached blocks retain their payload size and use hint as the next link.
+    void *head = NULL;
+    size_t bytes = 0;
+#ifdef ZLINK_BUILD_TESTS
+    size_t reuse_hits = 0;
+#endif
+};
+
+large_content_pool_t *large_content_pool ()
+{
+    //  A caller's thread-local destructor may close a message after pool cleanup.
+    if (large_content_pool_closed)
+        return NULL;
+    static thread_local large_content_pool_t pool;
+    return &pool;
+}
+
+zlink::msg_t::content_t *acquire_large_content (size_t block_size_)
+{
+    typedef zlink::msg_t::content_t content_t;
+    large_content_pool_t *pool = large_content_pool ();
+    if (!pool || block_size_ > pool->bytes)
+        return NULL;
+
+    const size_t payload_size = block_size_ - sizeof (content_t);
+    for (void **link = &pool->head; *link;) {
+        content_t *content = static_cast<content_t *> (*link);
+        if (content->size == payload_size) {
+            *link = content->hint;
+            pool->bytes -= block_size_;
+#ifdef ZLINK_BUILD_TESTS
+            ++pool->reuse_hits;
+#endif
+            return content;
+        }
+        link = &content->hint;
+    }
+    return NULL;
+}
+
+void release_large_content (zlink::msg_t::content_t *content_)
+{
+    const size_t block_size = sizeof (*content_) + content_->size;
+    large_content_pool_t *pool = large_content_pool ();
+    if (pool && block_size <= large_content_reuse_bytes_per_thread - pool->bytes) {
+        content_->hint = pool->head;
+        pool->head = content_;
+        pool->bytes += block_size;
+    } else {
+        std::free (content_);
+    }
+}
+
 const uintptr_t slice_lmsg_flag = static_cast<uintptr_t> (1);
 
 const size_t slice_content_pool_max =
@@ -85,6 +153,23 @@ zlink::msg_t::content_t *decode_slice_hint (void *hint_, bool *lmsg_owner_out_)
     return reinterpret_cast<zlink::msg_t::content_t *> (encoded & ~slice_lmsg_flag);
 }
 }
+
+#ifdef ZLINK_BUILD_TESTS
+namespace zlink
+{
+size_t test_large_content_reuse_hits ()
+{
+    const large_content_pool_t *pool = large_content_pool ();
+    return pool ? pool->reuse_hits : 0;
+}
+
+size_t test_large_content_reuse_bytes ()
+{
+    const large_content_pool_t *pool = large_content_pool ();
+    return pool ? pool->bytes : 0;
+}
+}
+#endif
 
 constexpr unsigned char
   zlink::msg_t::_validity_signature[zlink::msg_t::validity_signature_size];
@@ -162,8 +247,12 @@ int zlink::msg_t::init_size (size_t size_)
         _u.lmsg.routing_id = 0;
         _u.lmsg.transport_connection_id = 0;
         _u.lmsg.content = NULL;
-        if (sizeof (content_t) + size_ > size_)
-            _u.lmsg.content = static_cast<content_t *> (malloc (sizeof (content_t) + size_));
+        const size_t block_size = sizeof (content_t) + size_;
+        if (block_size > size_) {
+            _u.lmsg.content = acquire_large_content (block_size);
+            if (!_u.lmsg.content)
+                _u.lmsg.content = static_cast<content_t *> (malloc (block_size));
+        }
         if (unlikely (!_u.lmsg.content)) {
             //  Allocation failed: the message must not stay valid.
             invalidate ();
@@ -202,13 +291,17 @@ bool zlink::msg_t::release_content (content_t *content_, bool lmsg_owner_, int r
 
     //  External callbacks may recycle caller-owned metadata, so inspect its
     //  ownership before invoking the callback and never read it afterwards.
-    const bool pooled_slice_content = content_->ffn == &msg_t::call_dec_ref_on_slice;
+    msg_free_fn *const ffn = content_->ffn;
+    const bool pooled_slice_content = ffn == &msg_t::call_dec_ref_on_slice;
     content_->refcnt.~atomic_counter_t ();
-    if (content_->ffn)
-        content_->ffn (content_->data, content_->hint);
-    if (lmsg_owner_)
-        free (content_);
-    else if (pooled_slice_content)
+    if (ffn)
+        ffn (content_->data, content_->hint);
+    if (lmsg_owner_) {
+        if (ffn)
+            free (content_);
+        else
+            release_large_content (content_);
+    } else if (pooled_slice_content)
         release_slice_content (content_);
     return false;
 }
