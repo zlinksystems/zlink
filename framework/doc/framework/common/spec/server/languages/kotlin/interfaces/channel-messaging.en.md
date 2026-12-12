@@ -293,9 +293,11 @@ public interface systems.zlink.framework.kotlin.ZLinkSuspendingSendHandler<TMess
 public interface systems.zlink.framework.kotlin.ZLinkKotlinMessageSendCall {
  public abstract systems.zlink.framework.kotlin.ZLinkKotlinMessageSendCall metadata(java.lang.String, java.lang.String);
  public abstract java.lang.Object await(kotlin.coroutines.Continuation<? super kotlin.Unit>);
+ public abstract void submit_sync();
 }
 public interface systems.zlink.framework.kotlin.ZLinkKotlinSubmissionCall {
  public abstract java.lang.Object await(kotlin.coroutines.Continuation<? super kotlin.Unit>);
+ public abstract void submit_sync();
 }
 public interface systems.zlink.framework.kotlin.ZLinkKotlinRequestCall<TReply> {
  public abstract systems.zlink.framework.kotlin.ZLinkKotlinRequestCall<TReply> metadata(java.lang.String, java.lang.String);
@@ -303,6 +305,7 @@ public interface systems.zlink.framework.kotlin.ZLinkKotlinRequestCall<TReply> {
  public abstract systems.zlink.framework.channels.ZLinkRequestStage<TReply> submit();
  public abstract java.lang.Object await(kotlin.coroutines.Continuation<? super TReply>);
  public abstract java.lang.Object yield(kotlin.coroutines.Continuation<? super TReply>);
+ public abstract TReply submit_sync();
 }
 public interface systems.zlink.framework.kotlin.ZLinkKotlinClient {
  public abstract systems.zlink.framework.kotlin.ZLinkKotlinMessageSendCall sendToChannel(java.lang.String, java.lang.Object);

@@ -45,6 +45,8 @@ private class JavaMessageSendCall(
     private val call: ZLinkSendCall,
     private val terminal: KotlinSingleUse = KotlinSingleUse(),
 ) : ZLinkKotlinMessageSendCall {
+    override fun submit_sync() = call.submit_sync()
+
     override fun metadata(key: String, value: String): ZLinkKotlinMessageSendCall =
         JavaMessageSendCall(call.metadata(key, value), terminal)
 
@@ -58,6 +60,8 @@ private class JavaActorMessageSendCall(
     private val call: ZLinkActorSendCall,
     private val terminal: KotlinSingleUse = KotlinSingleUse(),
 ) : ZLinkKotlinMessageSendCall {
+    override fun submit_sync() = call.submit_sync()
+
     override fun metadata(key: String, value: String): ZLinkKotlinMessageSendCall =
         JavaActorMessageSendCall(call.metadata(key, value), terminal)
 
@@ -71,6 +75,8 @@ private class JavaBoundSessionMessageSendCall(
     private val call: ZLinkBoundSessionSendCall,
     private val terminal: KotlinSingleUse = KotlinSingleUse(),
 ) : ZLinkKotlinMessageSendCall {
+    override fun submit_sync() = call.submit_sync()
+
     override fun metadata(key: String, value: String): ZLinkKotlinMessageSendCall =
         JavaBoundSessionMessageSendCall(call.metadata(key, value), terminal)
 
@@ -82,11 +88,14 @@ private class JavaBoundSessionMessageSendCall(
 
 private class JavaSubmissionCall(
     private val submit: () -> CompletionStage<Void>,
+    private val submitSync: () -> Unit,
     private val terminal: KotlinSingleUse = KotlinSingleUse(),
 ) : ZLinkKotlinSubmissionCall {
-    constructor(call: ZLinkFanoutPublishCall) : this(call::submit)
+    constructor(call: ZLinkFanoutPublishCall) : this(call::submit, call::submit_sync)
 
-    constructor(call: ZLinkPublishCall) : this(call::submit)
+    constructor(call: ZLinkPublishCall) : this(call::submit, call::submit_sync)
+
+    override fun submit_sync() = submitSync()
 
     override suspend fun await() {
         terminal.enter()
@@ -98,6 +107,10 @@ private class DeferredSubmissionCall(
     private val submit: () -> CompletionStage<Void>,
     private val terminal: KotlinSingleUse = KotlinSingleUse(),
 ) : ZLinkKotlinSubmissionCall {
+    override fun submit_sync() {
+        systems.zlink.framework.runtime.internal.calls.ZLinkBlockingCalls.submit(submit)
+    }
+
     override suspend fun await() {
         terminal.enter()
         awaitFrameworkStage(submit(), cancelOperation = false)
@@ -121,6 +134,8 @@ private class JavaRequestCall<TReply : Any>(
     private val call: ZLinkRequestCall,
     private val replyType: Class<TReply>,
 ) : ZLinkKotlinRequestCall<TReply> {
+    override fun submit_sync(): TReply = call.submit_sync(replyType)
+
     override fun metadata(key: String, value: String): ZLinkKotlinRequestCall<TReply> =
         JavaRequestCall(call.metadata(key, value), replyType)
 
@@ -142,6 +157,8 @@ private class JavaActorRequestCall<TReply : Any>(
     private val call: ZLinkActorRequestCall,
     private val replyType: Class<TReply>,
 ) : ZLinkKotlinRequestCall<TReply> {
+    override fun submit_sync(): TReply = call.submit_sync(replyType)
+
     override fun metadata(key: String, value: String): ZLinkKotlinRequestCall<TReply> =
         JavaActorRequestCall(call.metadata(key, value), replyType)
 
@@ -318,6 +335,8 @@ private class JavaActorClient(private val client: ZLinkActorClient) : ZLinkKotli
 
 private class JavaActorCreateCall(private var call: ZLinkActorCreateCall) :
     ZLinkKotlinActorCreateCall {
+    override fun submit_sync(): ZLinkActorCreateResult = call.submit_sync()
+
     override fun inMesh(meshName: String): ZLinkKotlinActorCreateCall = apply {
         call = call.inMesh(meshName)
     }
@@ -341,6 +360,8 @@ private class JavaActorCreateCall(private var call: ZLinkActorCreateCall) :
 
 private class JavaActorGetOrCreateCall(private var call: ZLinkActorGetOrCreateCall) :
     ZLinkKotlinActorCreateCall {
+    override fun submit_sync(): ZLinkActorCreateResult = call.submit_sync()
+
     override fun inMesh(meshName: String): ZLinkKotlinActorCreateCall = apply {
         call = call.inMesh(meshName)
     }
@@ -377,6 +398,10 @@ private class JavaSpotCreateCall(
     private var call: ZLinkSpotCreateCall,
     private val terminal: KotlinSingleUse = KotlinSingleUse(),
 ) : ZLinkKotlinSpotCreateCall {
+    override fun submit_sync(): ZLinkSpotCreateResult {
+        return call.submit_sync()
+    }
+
     override fun inMesh(meshName: String): ZLinkKotlinSpotCreateCall = apply {
         call = call.inMesh(meshName)
     }
@@ -404,6 +429,10 @@ private class JavaSpotGetOrCreateCall(
     private var call: ZLinkSpotGetOrCreateCall,
     private val terminal: KotlinSingleUse = KotlinSingleUse(),
 ) : ZLinkKotlinSpotCreateCall {
+    override fun submit_sync(): ZLinkSpotCreateResult {
+        return call.submit_sync()
+    }
+
     override fun inMesh(meshName: String): ZLinkKotlinSpotCreateCall = apply {
         call = call.inMesh(meshName)
     }
@@ -447,6 +476,10 @@ private class JavaSessionSendCall(
     private var call: ZLinkSessionSendCall,
     private val terminal: KotlinSingleUse = KotlinSingleUse(),
 ) : ZLinkKotlinSessionSendCall {
+    override fun submit_sync() {
+        call.submit_sync()
+    }
+
     override fun metadata(key: String, value: String): ZLinkKotlinSessionSendCall = apply {
         call = call.metadata(key, value)
     }
@@ -463,6 +496,10 @@ private class JavaSessionReplyCall(
     private var call: ZLinkSessionReplyCall,
     private val terminal: KotlinSingleUse = KotlinSingleUse(),
 ) : ZLinkKotlinSessionReplyCall {
+    override fun submit_sync() {
+        call.submit_sync()
+    }
+
     override fun compress(): ZLinkKotlinSessionReplyCall = apply { call = call.compress() }
 
     override suspend fun await() {
@@ -507,6 +544,8 @@ fun ZLinkBoundSession.kotlin(): ZLinkKotlinBoundSession =
 
 fun <T> ZLinkWorkerCall<T>.kotlin(): ZLinkKotlinWorkerCall<T> =
     object : ZLinkKotlinWorkerCall<T> {
+        override fun submit_sync(): T = this@kotlin.submit_sync()
+
         private val terminal = KotlinSingleUse()
 
         override suspend fun await(): T =
