@@ -494,6 +494,7 @@ TEST_P (DiscardedAuthority, InstanceSpotPreserveMaintainsIncarnationAndCapacity)
     r.intent.stable_type = "instance";
     r.capacity_bundle.spot_type =
       spot_type_capacity_delta_t{placement_object_kind_t::instance_spot, "instance", 1};
+    r.creating_payload = zlink::framework::test::spot_authority_fixture (r, true);
     const auto reserved = std::get<object_reserved_t> (repository->reserve (r).result ().value ());
     const auto payload = encode_instance_spot_authority_payload (
       {.stable_type = "instance",

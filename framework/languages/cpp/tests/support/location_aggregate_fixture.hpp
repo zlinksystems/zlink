@@ -55,9 +55,9 @@ class location_aggregate_fixture_t : public testing::Test
         return runtime::encode_actor_authority_payload ({
           .stable_type = "player",
           .actor_id = key.global_id,
-          .current_spot_id = "spot",
-          .current_spot_generation = 1,
-          .current_spot_kind = runtime::actor_authority_spot_kind_t::user,
+          .current_spot_id = "entry",
+          .current_spot_generation = placement.node_lifecycle_generation,
+          .current_spot_kind = runtime::actor_authority_spot_kind_t::entry,
           .owner_id = placement.owner.owner_id,
           .owner_lease_generation = static_cast<std::uint64_t> (placement.owner.lease_generation),
           .mesh_name = placement.mesh_name,
