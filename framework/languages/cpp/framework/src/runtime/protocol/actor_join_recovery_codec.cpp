@@ -3,6 +3,7 @@
 #include <google/protobuf/util/message_differencer.h>
 
 #include "runtime/protocol/actor_join_recovery_record.hpp"
+#include "service_wire_validator.generated.hpp"
 
 #include <zlink/framework/detail/binary_text_codec.hpp>
 
