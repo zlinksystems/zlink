@@ -30,6 +30,9 @@
 #endif
 
 #include <boost/asio/detail/push_options.hpp>
+#ifdef ZLINK_TEST_WAKE_DRAIN_PROBE
+# include "core/wake_trace.hpp"
+#endif
 
 #if defined(__NetBSD__) && __NetBSD_Version__ < 999001500
 # define BOOST_ASIO_KQUEUE_EV_SET(ev, ident, filt, flags, fflags, data, udata) \
@@ -446,7 +449,14 @@ void kqueue_reactor::run(long usec, op_queue<operation>& ops)
 
   // Block on the kqueue descriptor.
   struct kevent events[128];
+#ifdef ZLINK_TEST_WAKE_DRAIN_PROBE
+  ZLINK_WAKE_RECORD ("kevent_enter reactor kqueue_fd timeout_us", this, kqueue_fd_, usec);
+#endif
   int num_events = kevent(kqueue_fd_, 0, 0, events, 128, timeout);
+#ifdef ZLINK_TEST_WAKE_DRAIN_PROBE
+  ZLINK_WAKE_RECORD ("kevent_return reactor kqueue_fd events errno", this, kqueue_fd_,
+                     num_events, num_events < 0 ? errno : 0);
+#endif
 
 #if defined(BOOST_ASIO_ENABLE_HANDLER_TRACKING)
   // Trace the waiting events.
@@ -477,6 +487,11 @@ void kqueue_reactor::run(long usec, op_queue<operation>& ops)
   for (int i = 0; i < num_events; ++i)
   {
     void* ptr = reinterpret_cast<void*>(events[i].udata);
+#ifdef ZLINK_TEST_WAKE_DRAIN_PROBE
+    ZLINK_WAKE_RECORD ("kevent_ready reactor fd filter flags data interrupted",
+                       this, events[i].ident, events[i].filter, events[i].flags,
+                       events[i].data, ptr == &interrupter_);
+#endif
     if (ptr == &interrupter_)
     {
       interrupter_.reset();
@@ -545,7 +560,13 @@ void kqueue_reactor::run(long usec, op_queue<operation>& ops)
 
 void kqueue_reactor::interrupt()
 {
+#ifdef ZLINK_TEST_WAKE_DRAIN_PROBE
+  ZLINK_WAKE_RECORD ("kqueue_interrupt_enter reactor kqueue_fd", this, kqueue_fd_);
+#endif
   interrupter_.interrupt();
+#ifdef ZLINK_TEST_WAKE_DRAIN_PROBE
+  ZLINK_WAKE_RECORD ("kqueue_interrupt_return reactor kqueue_fd", this, kqueue_fd_);
+#endif
 }
 
 int kqueue_reactor::do_kqueue_create()

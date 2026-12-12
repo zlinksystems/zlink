@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 #include "utils/precompiled.hpp"
+
+#include "core/wake_trace.hpp"
 #include "core/mailbox.hpp"
 #include "core/poller_test_hook.hpp"
 #include "utils/err.hpp"
@@ -73,6 +75,17 @@ void zlink::mailbox_t::send (const command_t &cmd_) noexcept
     scoped_lock_t lock (_sync);
     _cpipe.write (cmd_, false);
     const bool ok = _cpipe.flush ();
+    ZLINK_WAKE_ONLY (
+        if (cmd_.type == command_t::activate_write)
+            ZLINK_WAKE_RECORD ("mailbox_enqueue mailbox pipe generation bytes already_readable scheduled executor",
+                               this, cmd_.destination, cmd_.args.activate_write.generation,
+                               cmd_.args.activate_write.bytes_read, ok,
+                               _scheduled.load (std::memory_order_relaxed), _io_context);
+        if (cmd_.type == command_t::activate_read)
+            ZLINK_WAKE_RECORD ("activate_read_enqueue mailbox pipe already_readable scheduled",
+                               this, cmd_.destination, ok,
+                               _scheduled.load (std::memory_order_relaxed));
+    )
 #if defined ZLINK_BUILD_TESTS && defined ZLINK_HAVE_EVENTFD
     test_poller_phase (poller_test_phase_t::mailbox_flushed, _signaler.get_fd ());
 #endif
@@ -382,7 +395,19 @@ void zlink::mailbox_t::schedule_if_needed_unlocked () noexcept
                                                   std::memory_order_acq_rel))
             throw_mailbox_asio_post_failure ();
 #endif
-        boost::asio::post (*io_context, [handler, handler_arg] () { handler (handler_arg); });
+        ZLINK_WAKE_ONLY (const uint64_t wake_post = wake_trace::next_operation_id ();)
+        ZLINK_WAKE_RECORD ("mailbox_post_enter mailbox post_id executor", this,
+                           wake_post, io_context);
+        boost::asio::post (
+          *io_context, [handler, handler_arg ZLINK_WAKE_ONLY (, wake_post)] () {
+              ZLINK_WAKE_RECORD ("mailbox_post_callback handler_arg post_id",
+                                 handler_arg, wake_post);
+              ZLINK_WAKE_ONLY (wake_trace::operation_scope_t wake_scope (
+                &wake_trace::post_id, wake_post);)
+              handler (handler_arg);
+          });
+        ZLINK_WAKE_RECORD ("mailbox_post_return mailbox post_id executor", this,
+                           wake_post, io_context);
     }
 }
 

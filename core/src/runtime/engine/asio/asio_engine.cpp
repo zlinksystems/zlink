@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 #include "utils/precompiled.hpp"
+
+#include "core/wake_trace.hpp"
 #if defined ZLINK_IOTHREAD_POLLER_USE_ASIO
 
 #include "engine/asio/asio_engine.hpp"
@@ -201,6 +203,7 @@ zlink::asio_engine_t::asio_engine_t (fd_t fd_,
 
 zlink::asio_engine_t::~asio_engine_t ()
 {
+    ZLINK_WAKE_RECORD ("engine_close engine fd", this, _transport_adapter.fd);
     ENGINE_DBG ("Destructor called");
 
     zlink_assert (!_connection_facade.plugged);
@@ -268,6 +271,12 @@ void zlink::asio_engine_t::plug (io_thread_t *io_thread_, session_base_t *sessio
         return;
     }
 
+    ZLINK_WAKE_RECORD ("engine_link engine session socket mailbox poller fd connecting local_port peer_port",
+                       this, session_, _connection_facade.socket, io_thread_->get_mailbox (),
+                       poller, _transport_adapter.fd,
+                       _endpoint_uri_pair.local_type == endpoint_type_connect,
+                       wake_trace::tcp_port (_transport_adapter.fd, false),
+                       wake_trace::tcp_port (_transport_adapter.fd, true));
     if (_transport_adapter.transport->requires_handshake ()) {
         start_transport_handshake ();
         return;
@@ -454,6 +463,11 @@ void zlink::asio_engine_t::start_async_read ()
     //  transport buffers then fill and the peer's window closes, which is how
     //  the backpressure reaches the sender (core/doc/spec/core/socket/
     //  08-stream.ko.md:294).
+    ZLINK_WAKE_RECORD ("read_attempt engine blocked_pending io_error terminal stop_reason credit_pipe generation bytes",
+                       this, _pipeline.read_pending, _pipeline.io_error,
+                       _deferred_terminal_error.has_value (), _input_stop_reason,
+                       wake_trace::credit ().pipe,
+                       wake_trace::credit ().generation, wake_trace::credit ().bytes);
     if (_pipeline.read_pending || _pipeline.io_error || _deferred_terminal_error
         || _input_stop_reason != input_running)
         return;
@@ -489,9 +503,19 @@ void zlink::asio_engine_t::start_async_read ()
     }
 
     _pipeline.last_read_request_size = read_size;
+    ZLINK_WAKE_RECORD ("engine_state engine read_pending write_pending insize outsize stop_reason io_error request_size last_read output_stopped",
+                       this, _pipeline.read_pending, _pipeline.write_pending, _insize,
+                       _outsize, _input_stop_reason, _pipeline.io_error,
+                       _pipeline.last_read_request_size, _pipeline.last_read_bytes,
+                       _output_stopped);
 
     ENGINE_DBG ("start_async_read: reading up to %zu bytes", read_size);
     if (_transport_adapter.transport) {
+        ZLINK_WAKE_ONLY (const uint64_t wake_read = wake_trace::next_operation_id ();)
+        ZLINK_WAKE_RECORD ("read_submit engine fd request_size credit_pipe generation bytes read_id",
+                           this, _transport_adapter.fd, read_size, wake_trace::credit ().pipe,
+                           wake_trace::credit ().generation, wake_trace::credit ().bytes,
+                           wake_read);
         const std::weak_ptr<connection_facade_t::callback_guard_t> callback_guard =
           _connection_facade.callback_guard;
         const bool use_stream_handler_alloc =
@@ -501,17 +525,21 @@ void zlink::asio_engine_t::start_async_read ()
               _pipeline.read_buffer_ptr, read_size,
               make_custom_alloc_handler (
                 _stream_read_handler_allocator,
-                [this, callback_guard] (const boost::system::error_code &ec, std::size_t bytes) {
+                [this, callback_guard ZLINK_WAKE_ONLY (, wake_read)] (const boost::system::error_code &ec, std::size_t bytes) {
                     if (callback_guard.expired ())
                         return;
+                    ZLINK_WAKE_ONLY (wake_trace::operation_scope_t wake_scope (
+                      &wake_trace::read_id, wake_read);)
                     on_read_complete (ec, bytes);
                 }));
         } else {
             _transport_adapter.transport->async_read_some (
               _pipeline.read_buffer_ptr, read_size,
-              [this, callback_guard] (const boost::system::error_code &ec, std::size_t bytes) {
+              [this, callback_guard ZLINK_WAKE_ONLY (, wake_read)] (const boost::system::error_code &ec, std::size_t bytes) {
                   if (callback_guard.expired ())
                       return;
+                  ZLINK_WAKE_ONLY (wake_trace::operation_scope_t wake_scope (
+                    &wake_trace::read_id, wake_read);)
                   on_read_complete (ec, bytes);
               });
         }
@@ -673,6 +701,8 @@ void zlink::asio_engine_t::start_async_write ()
     }
 
     _pipeline.write_pending = true;
+    ZLINK_WAKE_RECORD ("write_pending engine pending outsize", this,
+                       true, _outsize);
     _pipeline.async_zero_copy = true;
 
     if (_transport_adapter.transport) {
@@ -764,6 +794,8 @@ void zlink::asio_engine_t::start_async_gather_write (
     zlink_assert (_outpos != NULL || split_offset == bounded_gather_no_prefix);
 
     _pipeline.write_pending = true;
+    ZLINK_WAKE_RECORD ("write_pending engine pending outsize", this,
+                       true, _outsize);
     _pipeline.async_zero_copy = false;
 
     const std::weak_ptr<connection_facade_t::callback_guard_t> callback_guard =
@@ -882,6 +914,14 @@ void zlink::asio_engine_t::on_read_complete (const boost::system::error_code &ec
                                              std::size_t bytes_transferred)
 {
     _pipeline.read_pending = false;
+    ZLINK_WAKE_RECORD ("read_complete engine fd bytes error request_size read_id",
+                       this, _transport_adapter.fd, bytes_transferred, ec.value (),
+                       _pipeline.last_read_request_size, wake_trace::read_id ());
+    ZLINK_WAKE_RECORD ("engine_state engine read_pending write_pending insize outsize stop_reason io_error request_size last_read output_stopped",
+                       this, _pipeline.read_pending, _pipeline.write_pending, _insize,
+                       _outsize, _input_stop_reason, _pipeline.io_error,
+                       _pipeline.last_read_request_size, _pipeline.last_read_bytes,
+                       _output_stopped);
     ENGINE_DBG ("on_read_complete: ec=%s, bytes=%zu, terminating=%d, input_stopped=%d",
                 ec.message ().c_str (), bytes_transferred, _connection_facade.terminating,
                 _input_stop_reason != input_running);
@@ -1035,6 +1075,8 @@ void zlink::asio_engine_t::on_write_complete (const boost::system::error_code &e
                                               std::size_t bytes_transferred)
 {
     _pipeline.write_pending = false;
+    ZLINK_WAKE_RECORD ("write_pending engine pending outsize", this,
+                       false, _outsize);
     ENGINE_DBG ("on_write_complete: ec=%s, bytes=%zu, terminating=%d", ec.message ().c_str (),
                 bytes_transferred, _connection_facade.terminating);
 
@@ -1071,6 +1113,8 @@ void zlink::asio_engine_t::on_write_complete (const boost::system::error_code &e
 
         if (_outsize > 0) {
             _pipeline.write_pending = true;
+            ZLINK_WAKE_RECORD ("write_pending engine pending outsize", this,
+                               true, _outsize);
             if (_transport_adapter.transport) {
                 const std::weak_ptr<connection_facade_t::callback_guard_t> callback_guard =
                   _connection_facade.callback_guard;
@@ -1563,6 +1607,9 @@ bool zlink::asio_engine_t::restart_input ()
 {
     //  write_activated() can be delivered even when input flow is already
     //  running. In that case restart is a no-op.
+    ZLINK_WAKE_RECORD ("engine_restart_enter engine stop_reason insize credit_pipe generation bytes",
+                       this, _input_stop_reason, _insize, wake_trace::credit ().pipe,
+                       wake_trace::credit ().generation, wake_trace::credit ().bytes);
     if (unlikely (_input_stop_reason == input_running)) {
         ENGINE_DBG ("restart_input: ignored (input not stopped)");
         return true;
@@ -1658,6 +1705,9 @@ bool zlink::asio_engine_t::restart_input_internal ()
     drain_result_t result = retry_stopped_message ();
     if (result == drain_done)
         result = drain_current_input ();
+    ZLINK_WAKE_RECORD ("engine_restart_result engine result stop_reason insize credit_pipe generation bytes",
+                       this, result, _input_stop_reason, _insize, wake_trace::credit ().pipe,
+                       wake_trace::credit ().generation, wake_trace::credit ().bytes);
     if (result != drain_done)
         return result == drain_stopped;
 
@@ -1685,6 +1735,9 @@ int zlink::asio_engine_t::retry_decoder_allocation ()
     zmp_decoder_t *decoder = dynamic_cast<zmp_decoder_t *> (_decoder);
     zlink_assert (decoder);
     const int rc = decoder->retry_frame_admission ();
+    ZLINK_WAKE_RECORD ("engine_retry_admission engine rc errno credit_pipe generation bytes",
+                       this, rc, rc < 0 ? errno : 0, wake_trace::credit ().pipe,
+                       wake_trace::credit ().generation, wake_trace::credit ().bytes);
     if (rc == -1) {
         if (errno == EAGAIN)
             return -1;
@@ -1701,6 +1754,11 @@ void zlink::asio_engine_t::stop_input_for_current_backpressure ()
       decoder && decoder->allocation_backpressured ()
         ? input_decoder_allocation_backpressure
         : input_decoded_message_backpressure;
+    ZLINK_WAKE_RECORD ("engine_state engine read_pending write_pending insize outsize stop_reason io_error request_size last_read output_stopped",
+                       this, _pipeline.read_pending, _pipeline.write_pending, _insize,
+                       _outsize, _input_stop_reason, _pipeline.io_error,
+                       _pipeline.last_read_request_size, _pipeline.last_read_bytes,
+                       _output_stopped);
 }
 
 const zlink::endpoint_uri_pair_t &zlink::asio_engine_t::get_endpoint () const

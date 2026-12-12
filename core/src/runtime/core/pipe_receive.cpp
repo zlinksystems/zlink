@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 #include "utils/precompiled.hpp"
+
+#include "core/wake_trace.hpp"
 #include <stdio.h>
 #include <new>
 #include <stddef.h>
@@ -377,6 +379,10 @@ int zlink::pipe_t::reserve_inbound_decoder_frame (
             if (refreshed_ready)
                 clear_hwm_credit_wait_unlocked ();
             else {
+                ZLINK_WAKE_RECORD ("decoder_credit_reject pipe generation charge hwm written cached required",
+                                   this, _out_generation, candidate_bytes, hwm,
+                                   bytes_written, peers_bytes_read,
+                                   _byte_credit_wait.required.load (std::memory_order_relaxed));
                 errno = EAGAIN;
                 return -1;
             }
@@ -406,6 +412,8 @@ int zlink::pipe_t::reserve_inbound_decoder_frame (
         request.qualify_multipart_from_queue_state = false;
         rc = get_ctx ()->_physical_queue_registry.reserve_decoder_frame (
           _out_physical_queue, request, reservation_storage_, reservation_out_);
+        ZLINK_WAKE_RECORD ("decoder_physical_result pipe direction rc errno",
+                           this, _out_physical_queue.get (), rc, rc != 0 ? errno : 0);
     }
     if (rc == 0) {
         if (track_multipart_ && (msg_flags_ & msg_t::more) != 0)
@@ -439,6 +447,8 @@ int zlink::pipe_t::reserve_inbound_decoder_frame (
     request.qualify_multipart_from_queue_state = false;
     rc = get_ctx ()->_physical_queue_registry.reserve_decoder_frame (
       _out_physical_queue, request, reservation_storage_, reservation_out_);
+    ZLINK_WAKE_RECORD ("decoder_physical_result pipe direction rc errno",
+                       this, _out_physical_queue.get (), rc, rc != 0 ? errno : 0);
     if (rc == 0) {
         clear_hwm_credit_wait_unlocked ();
         if (track_multipart_ && (msg_flags_ & msg_t::more) != 0)
@@ -805,6 +815,12 @@ void zlink::pipe_t::account_inbound_frame (
       credit_delta > 0
       && (lwm_reached || waiter_lwm_reached || blocked_writer_drained
           || record_credit_reached);
+    ZLINK_WAKE_RECORD ("reader_credit app_pipe destination generation published cached_boundary required lwm waiter_lwm drained record_boundary",
+                       this, peer, _in_generation, _bytes_read,
+                       _last_credit_bytes_read, required, lwm_reached,
+                       waiter_lwm_reached, blocked_writer_drained,
+                       record_credit_reached);
+    ZLINK_WAKE_PIPE_READER ();
     if (credit_boundary) {
         _last_credit_bytes_read = _bytes_read;
         // Active writers sample published credit when their cached window

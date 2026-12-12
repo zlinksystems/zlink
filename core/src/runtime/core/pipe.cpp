@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 #include "utils/precompiled.hpp"
+
+#include "core/wake_trace.hpp"
 #include <stdio.h>
 #include <new>
 #include <stddef.h>
@@ -333,6 +335,8 @@ zlink::pipe_t::pipe_t (object_t *parent_,
     _pending_peer_control_sequence (0)
 {
     _disconnect_msg.init ();
+    ZLINK_WAKE_PIPE_WRITER ();
+    ZLINK_WAKE_PIPE_READER ();
 }
 
 zlink::pipe_t::~pipe_t ()
@@ -999,6 +1003,9 @@ void zlink::pipe_t::apply_physical_queue_hwm_plan ()
                                 _lwm_hint),
                 std::memory_order_relaxed);
     set_out_hwm_unlocked (planned_out_hwm ());
+    ZLINK_WAKE_RECORD ("pipe_hwm pipe planned_out applied_out planned_in applied_in lwm",
+                       this, planned_out_hwm (), applied_out_hwm (), planned_in,
+                       applied_in, _lwm.load (std::memory_order_relaxed));
 }
 
 uint64_t zlink::pipe_t::get_oversize_message_admission_count () const

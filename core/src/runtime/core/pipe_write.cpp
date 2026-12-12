@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 #include "utils/precompiled.hpp"
+
+#include "core/wake_trace.hpp"
 #include <stdio.h>
 #include <new>
 #include <stddef.h>
@@ -159,6 +161,7 @@ void zlink::pipe_t::publish_credit_wait_unlocked ()
           _byte_credit_wait.allow_empty_pipe_exception, required))
         required = credit_wait_batched;
     _byte_credit_wait.required.store (required, std::memory_order_release);
+    ZLINK_WAKE_PIPE_WRITER ();
     // Pair this store with the following peer-credit sample. The reader
     // publishes its credit before observing the waiter with a matching fence.
     std::atomic_thread_fence (std::memory_order_seq_cst);
@@ -1483,6 +1486,9 @@ void zlink::pipe_t::flush_unlocked (pipe_write_observer_fn observer_, void *obse
             expected, head_reclassify_queued, std::memory_order_acq_rel,
             std::memory_order_acquire);
     }
+    ZLINK_WAKE_PIPE_WRITER ();
+    ZLINK_WAKE_RECORD ("pipe_flush pipe destination complete sleeping reclassify",
+                       this, peer, completed_record, sleeping, explicit_reclassify);
     if (sleeping || explicit_reclassify) {
         if (!observer_)
             send_activate_read (peer);

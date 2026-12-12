@@ -1747,6 +1747,10 @@ if(ZLINK_BUILD_TESTS)
   add_library(test-core STATIC ${sources})
   set_target_properties(test-core PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
   target_compile_definitions(test-core PUBLIC ZLINK_STATIC PRIVATE ZLINK_BUILD_TESTS=1)
+  if(CMAKE_SYSTEM_NAME MATCHES "^(Darwin|Linux)$")
+    # Consumers of this test archive must see the same inline Asio hooks.
+    target_compile_definitions(test-core PUBLIC ZLINK_TEST_WAKE_DRAIN_PROBE=1)
+  endif()
   target_include_directories(test-core PRIVATE ${BUNDLED_BOOST_INCLUDE_DIR})
   target_include_directories(test-core PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}")

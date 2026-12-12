@@ -1229,7 +1229,16 @@ endif()
 add_executable(
   test_wake_invariants
   ${INTEGRATION_TEST_ROOT}/test_wake_invariants.cpp)
-target_link_libraries(test_wake_invariants ${TESTUTIL_LIB})
+if(CMAKE_SYSTEM_NAME MATCHES "^(Darwin|Linux)$")
+  target_sources(test_wake_invariants PRIVATE ${INTEGRATION_TEST_ROOT}/wake_state_dump.cpp)
+  target_compile_definitions(test_wake_invariants PRIVATE
+    ZLINK_INTERNAL_BUILD=1 ZLINK_BUILD_TESTS=1)
+  target_compile_options(test_wake_invariants PRIVATE -include "${CMAKE_BINARY_DIR}/platform.hpp")
+  target_include_directories(test_wake_invariants PRIVATE ${CORE_TEST_INTERNAL_INCLUDE_DIRS})
+  target_link_libraries(test_wake_invariants PRIVATE testutil-common test-core)
+else()
+  target_link_libraries(test_wake_invariants ${TESTUTIL_LIB})
+endif()
 
 add_executable(
   test_two_poller_wake
