@@ -4343,7 +4343,13 @@ test('provider aggregate publishes the preparing state before prepared', async (
     mutations: [{ kind: 'put', key: authorityRow, bytes: Buffer.from(JSON.stringify(record)) }]
   });
   assert.equal(corrupted.kind, 'applied');
-  await assert.rejects(store.readAuthority(key), /missing visibleStoreVersion/);
+  await assert.rejects(store.readAuthority(key), (error: unknown) => {
+    assert.ok(error instanceof ZLinkFrameworkException);
+    assert.equal(error.kind, ZLinkFrameworkErrorKind.DataLost);
+    assert.ok(error.cause instanceof Error);
+    assert.match(error.cause.message, /missing visibleStoreVersion/);
+    return true;
+  });
 });
 
 for (const boundary of ['attempts', 'elapsed time', 'cancellation', 'target lease loss'] as const) {
