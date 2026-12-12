@@ -417,7 +417,7 @@ void test_instance_spot_relocation (test_context_t &test)
     const wire::application_payload_t reply{"room-reply", "application/octet-stream", {9}};
     for (const auto &record : {send, request}) {
         test.require (await_task (dispatch.stage_relocated (
-                        target, {.frozen_record = wire::freeze_saved_record (record)},
+                        target, {.frozen_record = record},
                         [&] (const auto &response) {
                             if (response) {
                                 ++replies;
@@ -436,13 +436,14 @@ void test_instance_spot_relocation (test_context_t &test)
                     == stateful::stateful_error_t::none,
                   "Instance Spot publication must open the replay queue");
     for (const auto &record : {send, request}) {
+        const auto projection = wire::project_saved_record (record);
         const auto claimed = await_task (dispatch.try_claim_async (target));
-        test.require (claimed.delivery && claimed.delivery->frozen.operation == record.operation,
+        test.require (claimed.delivery && claimed.delivery->frozen.operation == projection.operation,
                       "Instance Spot replay must claim the accepted records in order");
         if (claimed.delivery)
             test.require (
               await_task (dispatch.complete_async (
-                *claimed.delivery, record.reply_route_id ? std::optional{reply} : std::nullopt))
+                *claimed.delivery, projection.reply_route_id ? std::optional{reply} : std::nullopt))
                 == stateful::stateful_error_t::none,
               "Instance Spot replay must settle each claim");
     }

@@ -1983,6 +1983,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/include
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+    ${ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR}
     ${CMAKE_CURRENT_BINARY_DIR})
   add_dependencies(test_cpp_framework_m6c_runtime zlink_framework_service_wire_proto)
   target_link_libraries(test_cpp_framework_m6c_runtime PRIVATE
