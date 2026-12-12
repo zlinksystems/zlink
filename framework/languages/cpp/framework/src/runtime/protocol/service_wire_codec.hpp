@@ -1130,11 +1130,9 @@ std::string decode_channel_send_header (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_application_payload (const application_payload_t &payload);
 zlink::message_t encode_application_payload_message (const application_payload_t &payload);
 zlink::message_t encode_application_frame (const zlink::message_t &frame);
-// The single-part result borrows the supplied wire message. A reliable multipart
-// result owns the reassembled frame.
-using application_frame_t = std::variant<std::span<const std::uint8_t>, std::vector<std::uint8_t>>;
-std::optional<application_frame_t> decode_application_frame (std::span<const std::uint8_t> bytes,
-                                                             bool require_single_part);
+// The single STREAM frame borrows the supplied wire message.
+std::optional<std::span<const std::uint8_t>>
+decode_application_frame (std::span<const std::uint8_t> bytes);
 zlink::message_t
 encode_application_envelope_message (std::size_t header_size,
                                      const std::function<void (std::span<std::byte>)> &write_header,

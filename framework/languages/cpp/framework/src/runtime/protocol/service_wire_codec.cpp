@@ -3444,34 +3444,19 @@ zlink::message_t encode_application_frame (const zlink::message_t &frame)
     return encode_application_payload_into<native_wire_writer_t> (payload).take ();
 }
 
-std::optional<application_frame_t> decode_application_frame (std::span<const std::uint8_t> bytes,
-                                                             bool require_single_part)
+std::optional<std::span<const std::uint8_t>>
+decode_application_frame (std::span<const std::uint8_t> bytes)
 {
     return decode_application_payload_bytes (
       bytes, false,
-      [require_single_part] (auto packet, auto content, auto body, auto,
-                             auto) -> std::optional<application_frame_t> {
+      [] (auto packet, auto content, auto body, auto,
+          auto) -> std::optional<std::span<const std::uint8_t>> {
           if (!framework_multipart_profile (packet, content))
               throw service_wire_error_t ("framework application payload profile is unsupported");
-          application_frame_t frame;
+          std::span<const std::uint8_t> frame;
           const bool accepted = read_application_parts_bytes (
-            body,
-            [&] (auto count) {
-                if (count > 1) {
-                    auto &joined = frame.emplace<std::vector<std::uint8_t>> ();
-                    joined.reserve (body.size ()
-                                    - sizeof (std::uint32_t) * (1 + std::size_t{count}));
-                }
-            },
-            [&] (auto part) {
-                if (auto *joined = std::get_if<std::vector<std::uint8_t>> (&frame))
-                    joined->insert (joined->end (), part.begin (), part.end ());
-                else
-                    frame = part;
-            },
-            [require_single_part] (auto count) {
-                return count != 0 && (!require_single_part || count == 1);
-            });
+            body, [] (auto) {}, [&] (auto part) { frame = part; },
+            [] (auto count) { return count == 1; });
           if (!accepted)
               return std::nullopt;
           return frame;

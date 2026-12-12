@@ -300,10 +300,8 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
               protocol::message_bytes (record.parts ().back ()), false);
             assert (wire_parts.size () == 1);
             const auto frame = protocol::decode_application_frame (
-              protocol::message_bytes (record.parts ().back ()), channel.has_value ());
-            assert (frame);
-            assert (std::as_bytes (std::get<std::span<const std::uint8_t>> (*frame)).data ()
-                    == wire_parts.front ().data ());
+              protocol::message_bytes (record.parts ().back ()));
+            assert (frame && std::as_bytes (*frame).data () == wire_parts.front ().data ());
             assert (mailbox.try_enqueue (std::move (record)));
 
             std::promise<void> dispatched;
@@ -395,11 +393,11 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
     if (fixture_name == "frameCount") {
         expected_frame_count = 2;
         const auto &canonical = golden.at ("canonical");
-        submit (canonical.at (1), false);
+        for (const auto &sample : canonical)
+            submit (sample, false);
         assert (await_task (target->dispatch_ready (discard)) == 0);
         acknowledge_delivery (clock::now () + 5s);
         assert (!delivered && observed->snapshot ().empty ());
-        submit (canonical.at (0), true);
         expected_frame_count = 0;
         for (const auto &sample : canonical)
             submit (sample, false);

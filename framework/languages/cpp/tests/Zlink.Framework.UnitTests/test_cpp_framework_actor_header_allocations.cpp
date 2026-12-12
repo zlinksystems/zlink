@@ -154,11 +154,9 @@ TEST (ActorHeaderAllocations, BoundSessionFrameCodecsDoNotAllocateCppStorage)
     };
     encode ();
     EXPECT_EQ (count_allocations (encode), 0u);
-    const auto decoded =
-      protocol::decode_application_frame (protocol::message_bytes (*encoded), true);
+    const auto decoded = protocol::decode_application_frame (protocol::message_bytes (*encoded));
     ASSERT_TRUE (decoded);
-    const auto frame_bytes = std::get<std::span<const std::uint8_t>> (*decoded);
-    const auto [received, body] = detail::stream_runtime_t::decode_frame (frame_bytes, false);
+    const auto [received, body] = detail::stream_runtime_t::decode_frame (*decoded, false);
     EXPECT_EQ (received.packet_name (), "push");
     EXPECT_EQ (body.to_string (), payload.to_string ());
 }
