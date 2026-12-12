@@ -393,7 +393,8 @@ command 54의 기존 deadline으로 끝난다. Core에 수락된 write의 완료
 
 Close reply는 transport close terminal을 전달하며, 이 close가 일으킨 §7의 disconnect callback·tombstone·local cleanup
 완료를 기다리지 않는다. Binding 정리와 Actor 통지는 §7이 한 번 수행하며, close 요청 경로는 binding을 따로 해제하지
-않는다. Command 54의 request/reply는 기존 correlation·deadline·취소·오류 terminal 계약을 따른다.
+않는다. Command 54의 request/reply는 기존 correlation·deadline·취소·오류 terminal 계약을 따른다. Close reply는
+application payload를 싣지 않는다. Payload가 있는 close reply는 protocol error다([Wire protocol](../02-channel-transport/06-wire-protocol.ko.md)).
 
 이 절과 §8.2가 사용하는 control command는 다음과 같다.
 
