@@ -390,7 +390,7 @@ Operation별 call object는 해당 기능에 유효한 설정만 제공한다.
 - one-way send와 session Actor relay의 비동기 완료 경계는
   [Submit과 완료 §4](../01-execution/01-submit-and-completion.ko.md#4-one-way-submit--admission-경계)가 정의한다.
 - request는 metadata, reply timeout, 취소와 typed reply를 제공한다.
-- Logical Multicast publish는 metadata, ChannelName, [topic](02-glossary.ko.md#topic)과 비동기 submit 하나를 사용한다.
+- Logical Multicast publish는 metadata, ChannelName, [topic](02-glossary.ko.md#topic)을 쓰고, 종결자는 다른 one-way와 같다([Submit과 완료 §4](../01-execution/01-submit-and-completion.ko.md#4-one-way-submit--admission-경계)).
 - Spot과 Actor message 호출은 global ID를 보존하고 current Ready [authority](02-glossary.ko.md#authority)를 Framework 내부에서 찾는다.
 - Create·lookup이 반환한 ref는 그 incarnation을 변경하거나 session에 bind할 때 사용하며 일반 message의
   target으로 사용하지 않는다.

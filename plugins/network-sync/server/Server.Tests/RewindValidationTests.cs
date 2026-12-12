@@ -115,8 +115,8 @@ public sealed class RewindValidationTests
             var validator = new RewindValidator("match", 1_000, 100, TimeSpan.FromMilliseconds(20));
             validator.RecordSent(1, 17, 100);
             validator.RecordSent(1, 18, 110);
-            var input = new NetworkSyncInputV1<int, int>("match", 1, 1, clientTimestamp, 17, 0, []);
-            validator.ObserveInput(input, 1, 120);
+            var input = new NetworkSyncInputV1<int, int>("match", 1, 1, clientTimestamp, 0, [new(1, 0, new ViewV1 { FromTick = 17, ToTick = 18 })]);
+            validator.Observe(1, input.MatchId, (long)input.Epoch, (long)input.Actions![0].View!.ToTick, 120);
             return validator;
         }
 

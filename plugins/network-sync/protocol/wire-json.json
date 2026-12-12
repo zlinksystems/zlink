@@ -1,0 +1,63 @@
+{
+  "spdx": "LicenseRef-Zlink",
+  "version": 1,
+  "packets": {
+    "NetworkSyncInputV1": "Input",
+    "NetworkSyncPingV1": "Ping",
+    "NetworkSyncPongV1": "Pong"
+  },
+  "enums": {
+    "PayloadCodec": [
+      "application/x-protobuf",
+      "application/x-msgpack"
+    ]
+  },
+  "optional": {
+    "Input": [
+      "payload_codec"
+    ],
+    "Anchor": [
+      "snapshot_us"
+    ]
+  },
+  "objects": {
+    "Input": {
+      "match_id": "string",
+      "epoch": "u64",
+      "target_tick": "u64",
+      "t1_us": "u64",
+      "input": "game",
+      "actions": "Action[]",
+      "payload_codec": "PayloadCodec?"
+    },
+    "Action": {
+      "action_id": "u64",
+      "payload": "game",
+      "view": "View?"
+    },
+    "View": {
+      "from_tick": "u64",
+      "to_tick": "u64",
+      "fraction_q16": "u16"
+    },
+    "Ping": {
+      "match_id": "string",
+      "probe_id": "u64",
+      "t1_us": "u64"
+    },
+    "Anchor": {
+      "match_id": "string",
+      "epoch": "u64",
+      "tick": "u64",
+      "tick_us": "positive_u64",
+      "since_tick_us": "u64",
+      "snapshot_us": "positive_u64"
+    },
+    "Pong": {
+      "anchor": "Anchor",
+      "probe_id": "u64",
+      "t1_us": "u64",
+      "hold_us": "u64"
+    }
+  }
+}

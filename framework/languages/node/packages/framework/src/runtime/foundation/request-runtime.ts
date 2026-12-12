@@ -1,3 +1,4 @@
+import { NODE_MAX_TIMER_DELAY_MS } from '../execution/deadline-timer';
 import { requestTerminalError } from '../messaging/request-deadline';
 import { ZLinkFrameworkException, ZLinkFrameworkErrorKind } from '../../contracts';
 import {
@@ -208,7 +209,7 @@ export class RequestRuntime {
       if (Number.isFinite(next))
         this.timer = setTimeout(
           this.visit,
-          Math.min(0x7fff_ffff, Math.ceil(next - performance.now()))
+          Math.min(NODE_MAX_TIMER_DELAY_MS, Math.ceil(next - performance.now()))
         );
     }
     if (this.timer !== undefined) {

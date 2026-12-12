@@ -1,3 +1,4 @@
+import { scheduleDeadline } from '../execution/deadline-timer';
 import { logDiagnostic, type ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
 import type { ActorRef, RoutingId, ZLinkActor } from '../../contracts';
 import type { ZLinkBackendActorSessionNode } from '../backend';
@@ -62,7 +63,7 @@ export interface ZLinkRemoteBoundSessionRelayOptions {
 interface ActiveServiceWireSessionRelocation {
   readonly actorId: string;
   readonly sealPromise: Promise<ServiceSessionRelocationSealed>;
-  sealTimer?: ReturnType<typeof setTimeout>;
+  sealTimer?: ReturnType<typeof scheduleDeadline>;
   sealAbortCleanup?: () => void;
   terminal?: boolean;
 }
@@ -283,7 +284,7 @@ export class ZLinkRemoteBoundSessionRelay {
         `Actor '${actorId}' Session relocation seal exceeded its absolute deadline.`,
         true
       );
-    state.sealTimer = setTimeout(() => {
+    state.sealTimer = scheduleDeadline(() => {
       void expire(timeoutError());
     }, this.options.sessionRelocationSealTimeoutMs);
     state.sealTimer.unref();
@@ -298,7 +299,7 @@ export class ZLinkRemoteBoundSessionRelay {
     try {
       return await state.sealPromise;
     } catch (error) {
-      clearTimeout(state.sealTimer);
+      state.sealTimer.cancel();
       state.sealAbortCleanup?.();
       if (this.activeServiceWireRelocations.get(key) === state) {
         this.activeServiceWireRelocations.delete(key);
@@ -328,7 +329,7 @@ export class ZLinkRemoteBoundSessionRelay {
           `Session relocation '${key}' has no active seal.`
         );
       }
-      if (state.sealTimer !== undefined) clearTimeout(state.sealTimer);
+      if (state.sealTimer !== undefined) state.sealTimer.cancel();
       state.sealAbortCleanup?.();
       try {
         const sealed = await state.sealPromise;
@@ -356,7 +357,7 @@ export class ZLinkRemoteBoundSessionRelay {
 
   async clearServiceWireSessionRelocations(): Promise<void> {
     for (const state of this.activeServiceWireRelocations.values()) {
-      if (state.sealTimer !== undefined) clearTimeout(state.sealTimer);
+      if (state.sealTimer !== undefined) state.sealTimer.cancel();
       state.sealAbortCleanup?.();
     }
     this.activeServiceWireRelocations.clear();
@@ -452,7 +453,7 @@ export class ZLinkRemoteBoundSessionRelay {
     )?.clearRelocation(actorId, new Error(`Actor '${actorId}' ownership state was cleared.`));
     for (const [key, value] of this.activeServiceWireRelocations) {
       if (value.actorId === actorId) {
-        if (value.sealTimer !== undefined) clearTimeout(value.sealTimer);
+        if (value.sealTimer !== undefined) value.sealTimer.cancel();
         this.activeServiceWireRelocations.delete(key);
       }
     }

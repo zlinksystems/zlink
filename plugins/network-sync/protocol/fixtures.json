@@ -2,37 +2,25 @@
   {
     "name": "input",
     "packet": "NetworkSyncInputV1",
-    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":null}]}",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":null}]}",
     "valid": true
   },
   {
     "name": "action-view",
     "packet": "NetworkSyncInputV1",
-    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":{\"from_tick\":\"41\",\"to_tick\":\"42\",\"fraction_q16\":\"32768\"}}]}",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":{\"from_tick\":\"41\",\"to_tick\":\"42\",\"fraction_q16\":\"32768\"}}]}",
     "valid": true
   },
   {
     "name": "numeric-fraction-q16",
     "packet": "NetworkSyncInputV1",
-    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":{\"from_tick\":\"41\",\"to_tick\":\"42\",\"fraction_q16\":32768}}]}",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":{\"from_tick\":\"41\",\"to_tick\":\"42\",\"fraction_q16\":32768}}]}",
     "valid": false
   },
   {
     "name": "ping",
     "packet": "NetworkSyncPingV1",
     "payload": "{\"match_id\":\"match-1\",\"probe_id\":\"0\",\"t1_us\":\"0\",\"future_field\":1}",
-    "valid": true
-  },
-  {
-    "name": "snapshot",
-    "packet": "NetworkSyncSnapshotV1",
-    "payload": "{\"anchor\":{\"match_id\":\"match-1\",\"epoch\":\"1\",\"tick\":\"42\",\"tick_us\":\"16667\",\"since_tick_us\":\"2000\"},\"state\":{\"players\":[]},\"last_action_id\":\"2\",\"last_applied_input_tick\":\"42\",\"used_fallback_input\":false,\"input_feedback\":{\"target_tick\":\"43\",\"t1_us\":\"123456\",\"hold_us\":\"20\",\"arrival_margin_us\":\"-1\",\"disposition\":\"Late\"}}",
-    "valid": true
-  },
-  {
-    "name": "snapshot-null",
-    "packet": "NetworkSyncSnapshotV1",
-    "payload": "{\"anchor\":{\"match_id\":\"match-1\",\"epoch\":\"1\",\"tick\":\"42\",\"tick_us\":\"16667\",\"since_tick_us\":\"2000\"},\"state\":{\"players\":[]},\"last_action_id\":null,\"last_applied_input_tick\":null,\"used_fallback_input\":false,\"input_feedback\":null}",
     "valid": true
   },
   {
@@ -44,13 +32,7 @@
   {
     "name": "numeric-64",
     "packet": "NetworkSyncInputV1",
-    "payload": "{\"match_id\":\"match-1\",\"epoch\":1,\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":null}]}",
-    "valid": false
-  },
-  {
-    "name": "missing-nullable-required",
-    "packet": "NetworkSyncInputV1",
-    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":null}]}",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":1,\"target_tick\":\"43\",\"t1_us\":\"123456\",\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":null}]}",
     "valid": false
   },
   {
@@ -68,13 +50,13 @@
   {
     "name": "overflow",
     "packet": "NetworkSyncInputV1",
-    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"18446744073709551616\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":null}]}",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"18446744073709551616\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":null}]}",
     "valid": false
   },
   {
     "name": "leading-zero",
     "packet": "NetworkSyncInputV1",
-    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"01\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":null}]}",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"01\",\"t1_us\":\"123456\",\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":null}]}",
     "valid": false
   },
   {
@@ -84,160 +66,70 @@
     "valid": false
   },
   {
-    "name": "missing-nested-field",
-    "packet": "NetworkSyncSnapshotV1",
-    "payload": "{\"anchor\":{\"match_id\":\"match-1\",\"epoch\":\"1\",\"tick\":\"42\",\"tick_us\":\"16667\",\"since_tick_us\":\"2000\"},\"state\":{\"players\":[]},\"last_action_id\":null,\"last_applied_input_tick\":\"42\",\"used_fallback_input\":false,\"input_feedback\":{\"target_tick\":\"43\",\"t1_us\":\"123456\",\"hold_us\":\"20\",\"arrival_margin_us\":\"-1\"}}",
-    "valid": false
-  },
-  {
     "name": "negative-unsigned",
     "packet": "NetworkSyncInputV1",
-    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"-1\",\"last_snapshot_tick\":null,\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":null}]}",
-    "valid": false
-  },
-  {
-    "name": "disposition-lowercase",
-    "packet": "NetworkSyncSnapshotV1",
-    "payload": "{\"anchor\":{\"match_id\":\"match-1\",\"epoch\":\"1\",\"tick\":\"42\",\"tick_us\":\"16667\",\"since_tick_us\":\"2000\"},\"state\":{\"players\":[]},\"last_action_id\":null,\"last_applied_input_tick\":\"42\",\"used_fallback_input\":false,\"input_feedback\":{\"target_tick\":\"43\",\"t1_us\":\"123456\",\"hold_us\":\"20\",\"arrival_margin_us\":\"-1\",\"disposition\":\"late\"}}",
-    "valid": false
-  },
-  {
-    "name": "disposition-unknown",
-    "packet": "NetworkSyncSnapshotV1",
-    "payload": "{\"anchor\":{\"match_id\":\"match-1\",\"epoch\":\"1\",\"tick\":\"42\",\"tick_us\":\"16667\",\"since_tick_us\":\"2000\"},\"state\":{\"players\":[]},\"last_action_id\":null,\"last_applied_input_tick\":\"42\",\"used_fallback_input\":false,\"input_feedback\":{\"target_tick\":\"43\",\"t1_us\":\"123456\",\"hold_us\":\"20\",\"arrival_margin_us\":\"-1\",\"disposition\":\"Unknown\"}}",
-    "valid": false
-  },
-  {
-    "name": "disposition-number",
-    "packet": "NetworkSyncSnapshotV1",
-    "payload": "{\"anchor\":{\"match_id\":\"match-1\",\"epoch\":\"1\",\"tick\":\"42\",\"tick_us\":\"16667\",\"since_tick_us\":\"2000\"},\"state\":{\"players\":[]},\"last_action_id\":null,\"last_applied_input_tick\":\"42\",\"used_fallback_input\":false,\"input_feedback\":{\"target_tick\":\"43\",\"t1_us\":\"123456\",\"hold_us\":\"20\",\"arrival_margin_us\":\"-1\",\"disposition\":1}}",
-    "valid": false
-  },
-  {
-    "name": "disposition-ordinal-string",
-    "packet": "NetworkSyncSnapshotV1",
-    "payload": "{\"anchor\":{\"match_id\":\"match-1\",\"epoch\":\"1\",\"tick\":\"42\",\"tick_us\":\"16667\",\"since_tick_us\":\"2000\"},\"state\":{\"players\":[]},\"last_action_id\":null,\"last_applied_input_tick\":\"42\",\"used_fallback_input\":false,\"input_feedback\":{\"target_tick\":\"43\",\"t1_us\":\"123456\",\"hold_us\":\"20\",\"arrival_margin_us\":\"-1\",\"disposition\":\"1\"}}",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"-1\",\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":null}]}",
     "valid": false
   },
   {
     "name": "view-reversed-ticks",
     "packet": "NetworkSyncInputV1",
-    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":{\"from_tick\":\"42\",\"to_tick\":\"41\",\"fraction_q16\":\"1\"}}]}",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":{\"from_tick\":\"42\",\"to_tick\":\"41\",\"fraction_q16\":\"1\"}}]}",
     "valid": false
   },
   {
     "name": "view-fraction-out-of-range",
     "packet": "NetworkSyncInputV1",
-    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":{\"from_tick\":\"41\",\"to_tick\":\"42\",\"fraction_q16\":\"65536\"}}]}",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true},\"view\":{\"from_tick\":\"41\",\"to_tick\":\"42\",\"fraction_q16\":\"65536\"}}]}",
     "valid": false
   },
   {
     "name": "action-view-missing",
     "packet": "NetworkSyncInputV1",
-    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true}}]}",
-    "valid": false
-  },
-  {
-    "name": "snapshot-missing-last-action-id",
-    "packet": "NetworkSyncSnapshotV1",
-    "payload": "{\"anchor\":{\"match_id\":\"match-1\",\"epoch\":\"1\",\"tick\":\"42\",\"tick_us\":\"16667\",\"since_tick_us\":\"2000\"},\"state\":{\"players\":[]},\"last_applied_input_tick\":null,\"used_fallback_input\":false,\"input_feedback\":null}",
-    "valid": false
-  },
-  {
-    "name": "snapshot-us",
-    "packet": "NetworkSyncSnapshotV1",
-    "payload": "{\"anchor\":{\"match_id\":\"match-1\",\"epoch\":\"1\",\"tick\":\"42\",\"tick_us\":\"33334\",\"since_tick_us\":\"2000\",\"snapshot_us\":\"50000\"},\"state\":{\"players\":[]},\"last_action_id\":null,\"last_applied_input_tick\":null,\"used_fallback_input\":false,\"input_feedback\":null}",
-    "valid": true
-  },
-  {
-    "name": "snapshot-delta",
-    "packet": "NetworkSyncSnapshotV1",
-    "payload": "{\"anchor\":{\"match_id\":\"match-1\",\"epoch\":\"1\",\"tick\":\"42\",\"tick_us\":\"33334\",\"since_tick_us\":\"2000\",\"snapshot_us\":\"50000\"},\"base_tick\":\"40\",\"delta\":{\"moved\":[1]},\"last_action_id\":null,\"last_applied_input_tick\":null,\"used_fallback_input\":false,\"input_feedback\":null}",
-    "valid": true
-  },
-  {
-    "name": "snapshot-delta-missing-base-tick",
-    "packet": "NetworkSyncSnapshotV1",
-    "payload": "{\"anchor\":{\"match_id\":\"match-1\",\"epoch\":\"1\",\"tick\":\"42\",\"tick_us\":\"33334\",\"since_tick_us\":\"2000\"},\"delta\":{\"moved\":[1]},\"last_action_id\":null,\"last_applied_input_tick\":null,\"used_fallback_input\":false,\"input_feedback\":null}",
-    "valid": false
-  },
-  {
-    "name": "snapshot-state-and-delta",
-    "packet": "NetworkSyncSnapshotV1",
-    "payload": "{\"anchor\":{\"match_id\":\"match-1\",\"epoch\":\"1\",\"tick\":\"42\",\"tick_us\":\"33334\",\"since_tick_us\":\"2000\"},\"state\":{\"players\":[]},\"base_tick\":\"40\",\"delta\":{},\"last_action_id\":null,\"last_applied_input_tick\":null,\"used_fallback_input\":false,\"input_feedback\":null}",
-    "valid": false
-  },
-  {
-    "name": "snapshot-without-state-or-delta",
-    "packet": "NetworkSyncSnapshotV1",
-    "payload": "{\"anchor\":{\"match_id\":\"match-1\",\"epoch\":\"1\",\"tick\":\"42\",\"tick_us\":\"33334\",\"since_tick_us\":\"2000\"},\"last_action_id\":null,\"last_applied_input_tick\":null,\"used_fallback_input\":false,\"input_feedback\":null}",
-    "valid": false
-  },
-  {
-    "name": "snapshot-us-zero",
-    "packet": "NetworkSyncSnapshotV1",
-    "payload": "{\"anchor\":{\"match_id\":\"match-1\",\"epoch\":\"1\",\"tick\":\"42\",\"tick_us\":\"33334\",\"since_tick_us\":\"2000\",\"snapshot_us\":\"0\"},\"state\":{\"players\":[]},\"last_action_id\":null,\"last_applied_input_tick\":null,\"used_fallback_input\":false,\"input_feedback\":null}",
-    "valid": false
-  },
-  {
-    "name": "snapshot-us-numeric",
-    "packet": "NetworkSyncSnapshotV1",
-    "payload": "{\"anchor\":{\"match_id\":\"match-1\",\"epoch\":\"1\",\"tick\":\"42\",\"tick_us\":\"33334\",\"since_tick_us\":\"2000\",\"snapshot_us\":50000},\"state\":{\"players\":[]},\"last_action_id\":null,\"last_applied_input_tick\":null,\"used_fallback_input\":false,\"input_feedback\":null}",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"input\":{\"x\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":{\"fire\":true}}]}",
     "valid": false
   },
   {
     "name": "input-protobuf",
     "packet": "NetworkSyncInputV1",
-    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":\"CgF4\",\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":\"\",\"view\":null}],\"payload_codec\":\"application/x-protobuf\"}",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"input\":\"CgF4\",\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":\"\",\"view\":null}],\"payload_codec\":\"application/x-protobuf\"}",
     "valid": true
   },
   {
     "name": "input-protobuf-invalid-base64",
     "packet": "NetworkSyncInputV1",
-    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":\"@=\",\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":\"\",\"view\":null}],\"payload_codec\":\"application/x-protobuf\"}",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"input\":\"@=\",\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":\"\",\"view\":null}],\"payload_codec\":\"application/x-protobuf\"}",
     "valid": false
-  },
-  {
-    "name": "snapshot-msgpack",
-    "packet": "NetworkSyncSnapshotV1",
-    "payload": "{\"anchor\":{\"match_id\":\"match-1\",\"epoch\":\"1\",\"tick\":\"42\",\"tick_us\":\"16667\",\"since_tick_us\":\"2000\"},\"state\":\"oXg=\",\"last_action_id\":\"2\",\"last_applied_input_tick\":\"42\",\"used_fallback_input\":false,\"input_feedback\":{\"target_tick\":\"43\",\"t1_us\":\"123456\",\"hold_us\":\"20\",\"arrival_margin_us\":\"-1\",\"disposition\":\"Late\"},\"payload_codec\":\"application/x-msgpack\"}",
-    "valid": true
-  },
-  {
-    "name": "snapshot-delta-msgpack",
-    "packet": "NetworkSyncSnapshotV1",
-    "payload": "{\"anchor\":{\"match_id\":\"match-1\",\"epoch\":\"1\",\"tick\":\"42\",\"tick_us\":\"16667\",\"since_tick_us\":\"2000\"},\"last_action_id\":\"2\",\"last_applied_input_tick\":\"42\",\"used_fallback_input\":false,\"input_feedback\":{\"target_tick\":\"43\",\"t1_us\":\"123456\",\"hold_us\":\"20\",\"arrival_margin_us\":\"-1\",\"disposition\":\"Late\"},\"payload_codec\":\"application/x-msgpack\",\"base_tick\":\"41\",\"delta\":\"oXg=\"}",
-    "valid": true
   },
   {
     "name": "input-binary-codec-with-json-object",
     "packet": "NetworkSyncInputV1",
-    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":\"\",\"view\":null}],\"payload_codec\":\"application/x-protobuf\"}",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"input\":{},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":\"\",\"view\":null}],\"payload_codec\":\"application/x-protobuf\"}",
     "valid": false
   },
   {
     "name": "input-unknown-codec",
     "packet": "NetworkSyncInputV1",
-    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":\"Bw==\",\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":\"\",\"view\":null}],\"payload_codec\":\"application/x-unknown\"}",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"input\":\"Bw==\",\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":\"\",\"view\":null}],\"payload_codec\":\"application/x-unknown\"}",
     "valid": false
   },
   {
     "name": "input-uppercase-codec",
     "packet": "NetworkSyncInputV1",
-    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":\"Bw==\",\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":\"\",\"view\":null}],\"payload_codec\":\"APPLICATION/X-PROTOBUF\"}",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"input\":\"Bw==\",\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":\"\",\"view\":null}],\"payload_codec\":\"APPLICATION/X-PROTOBUF\"}",
     "valid": false
   },
   {
     "name": "input-null-codec-is-json",
     "packet": "NetworkSyncInputV1",
-    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{\"move\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":\"\",\"view\":null}],\"payload_codec\":null}",
-    "canonical_payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":{\"move\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":\"\",\"view\":null}]}",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"input\":{\"move\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":\"\",\"view\":null}],\"payload_codec\":null}",
+    "canonical_payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"input\":{\"move\":1},\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":\"\",\"view\":null}]}",
     "valid": true
   },
   {
     "name": "input-base64-nonzero-padding-bits",
     "packet": "NetworkSyncInputV1",
-    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"last_snapshot_tick\":null,\"input\":\"Bx==\",\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":\"\",\"view\":null}],\"payload_codec\":\"application/x-protobuf\"}",
+    "payload": "{\"match_id\":\"match-1\",\"epoch\":\"1\",\"target_tick\":\"43\",\"t1_us\":\"123456\",\"input\":\"Bx==\",\"actions\":[{\"action_id\":\"18446744073709551615\",\"payload\":\"\",\"view\":null}],\"payload_codec\":\"application/x-protobuf\"}",
     "valid": true
   }
 ]

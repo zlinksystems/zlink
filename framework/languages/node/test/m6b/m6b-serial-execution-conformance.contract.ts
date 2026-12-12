@@ -61,8 +61,7 @@ test('owner-local work waits for terminal progress and does not block another ow
       started.resolve();
       await terminal.promise;
       order.push('first-terminal');
-    },
-    { payloadBytes: 128 }
+    }
   );
   await started.promise;
   const queued = serial.submit(() => {
@@ -99,8 +98,7 @@ test('a transferred record remains queued until terminal completion', async () =
       localStarted.resolve();
       await localTerminal.promise;
       order.push('local-terminal');
-    },
-    { payloadBytes: 32, metadataBytes: 16 }
+    }
   );
   await localStarted.promise;
 
@@ -110,8 +108,7 @@ test('a transferred record remains queued until terminal completion', async () =
       transferredStarted.resolve();
       await transferredTerminal.promise;
       order.push('transferred-terminal');
-    },
-    { payloadBytes: 48, metadataBytes: 16 }
+    }
   );
   assert.deepEqual(order, ['local-started']);
   localTerminal.resolve();

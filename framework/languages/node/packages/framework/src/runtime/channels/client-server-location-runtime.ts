@@ -1,3 +1,4 @@
+import { scheduleDeadline } from '../execution/deadline-timer';
 import { routingIdsEqual } from '../routing-id';
 import type { Message } from '../../contracts/Common/Message';
 import { ZLINK_DEFAULT_PUBLIC_WEIGHT } from '../../contracts/Configuration/RegistrationBuilderPolicy';
@@ -52,7 +53,7 @@ export class ZLinkClientServerLocationRuntime {
   private readonly localDescriptors = new Map<string, ZLinkClientServerServerDescriptor>();
   private readonly connections = new Map<string, ActiveClientServerTarget>();
   private controller?: AbortController;
-  private timer?: NodeJS.Timeout;
+  private timer?: ReturnType<typeof scheduleDeadline>;
 
   constructor(
     private readonly registration: ZLinkFrameworkRegistration,
@@ -100,7 +101,7 @@ export class ZLinkClientServerLocationRuntime {
       this.timer = undefined;
       return current;
     });
-    if (timer !== undefined) clearTimeout(timer);
+    if (timer !== undefined) timer.cancel();
     await this.disconnectClients();
     await this.drainAndRemoveServers(signal);
   }
@@ -490,7 +491,7 @@ export class ZLinkClientServerLocationRuntime {
   private schedule(): void {
     const controller = this.controller;
     if (controller === undefined || controller.signal.aborted) return;
-    this.timer = setTimeout(() => {
+    this.timer = scheduleDeadline(() => {
       this.timer = undefined;
       void this.tickCore(controller.signal)
         .catch((error) => this.locationRuntime.reportDiscoveryFailure(error))

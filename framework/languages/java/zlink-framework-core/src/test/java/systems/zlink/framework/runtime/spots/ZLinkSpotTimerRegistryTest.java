@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -17,6 +18,8 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
+import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
@@ -39,6 +42,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Delayed;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -971,6 +975,99 @@ final class ZLinkSpotTimerRegistryTest {
     }
 
     @Test
+    void failedTimerIsTerminalBeforeTheNextSpotTurn() throws Exception {
+        assertTimerTerminalBeforeTheNextSpotTurn(true);
+    }
+
+    @Test
+    void cancelledTimerIsTerminalBeforeTheNextSpotTurn() throws Exception {
+        assertTimerTerminalBeforeTheNextSpotTurn(false);
+    }
+
+    private static void assertTimerTerminalBeforeTheNextSpotTurn(boolean failHandler)
+            throws Exception {
+        var stateWork = new LinkedBlockingQueue<Runnable>();
+        var holdStateWork = new AtomicBoolean();
+        var lane =
+                new ZLinkStateLane(
+                        work -> {
+                            if (holdStateWork.get()) stateWork.add(work);
+                            else work.run();
+                        });
+        var started = new CountDownLatch(1);
+        var handler = new CompletableFuture<Void>();
+        var serial = new ZLinkRelocatedTimerLifecycleTest.DirectExecutor();
+        var queue = new ZLinkSerialExecutionQueue(serial, ZLinkExecutionLanePolicy.spot());
+        try (serial;
+                var scheduler = new ZLinkRelocatedTimerRebindTest.ManualScheduler();
+                var registry =
+                        new ZLinkSpotTimerRegistry(
+                                "spot",
+                                scheduler,
+                                new ZLinkHandlerInstanceOwner(
+                                        ignored -> new BlockingTimerHandler(started, handler)),
+                                List.of(),
+                                "timer-terminal",
+                                (name, operation) -> queue.enqueue(operation, null),
+                                lane)) {
+            registry.setSpot(new TestSpot());
+            var timer =
+                    registry.add(
+                                    "timer",
+                                    Duration.ofMillis(1),
+                                    BlockingTimerHandler.class,
+                                    new ZLinkTimerOptions(
+                                            ZLinkTimerOverrunPolicy.SKIP_LATE_TICKS, 1, true))
+                            .toCompletableFuture()
+                            .get(2, TimeUnit.SECONDS);
+            var due = scheduler.due.poll(2, TimeUnit.SECONDS);
+            assertNotNull(due);
+            due.run();
+            assertTrue(started.await(2, TimeUnit.SECONDS));
+
+            if (!failHandler) {
+                // A repeating timer that returns normally is terminal only if it was cancelled.
+                assertFalse(timer.cancel().toCompletableFuture().isDone());
+                assertTrue(timer.isDisposed());
+            }
+            var nextTurn =
+                    queue.enqueueLifecycleBarrier(
+                                    () -> {
+                                        boolean disposed = timer.isDisposed();
+                                        var terminal = timer.cancel().toCompletableFuture();
+                                        assertAll(
+                                                () ->
+                                                        assertTrue(
+                                                                disposed,
+                                                                "timer disposed at next turn"),
+                                                () ->
+                                                        assertTrue(
+                                                                terminal.isDone(),
+                                                                "cancel completed at next turn"));
+                                        return terminal;
+                                    })
+                            .toCompletableFuture();
+            assertFalse(nextTurn.isDone(), "timer callback still owns the Spot turn");
+
+            // Hold timer completion work until the handler has returned to the Spot gate.
+            holdStateWork.set(true);
+            try {
+                if (failHandler) {
+                    handler.completeExceptionally(new RuntimeException("timer failed"));
+                } else {
+                    handler.complete(null);
+                }
+            } finally {
+                holdStateWork.set(false);
+                var completion = stateWork.poll();
+                assertNotNull(completion, "handler completion was submitted to the state lane");
+                completion.run();
+            }
+            nextTurn.get(2, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
     void slowFailureObserverDoesNotDelayTimerCompletion() throws Exception {
         var executor = new ZLinkRelocatedTimerRebindTest.ManualScheduler();
         var registry =
@@ -984,18 +1081,22 @@ final class ZLinkSpotTimerRegistryTest {
         registry.setSpot(new TestSpot());
         var logger = Logger.getLogger(ZLinkSpotTimerRegistry.class.getName());
         var delivered = new CompletableFuture<Thread>();
-        var delay = Duration.ofMillis(500);
+        var timeout = Duration.ofSeconds(2);
+        var observerEntered = new CountDownLatch(1);
+        var releaseObserver = new CountDownLatch(1);
         var observer =
                 new Handler() {
                     @Override
                     public void publish(LogRecord record) {
                         if (!record.getMessage().contains("source=slow-observer")) return;
-                        long end = System.nanoTime() + delay.toNanos();
-                        long remaining;
-                        while ((remaining = end - System.nanoTime()) > 0) {
-                            LockSupport.parkNanos(remaining);
+                        observerEntered.countDown();
+                        try {
+                            releaseObserver.await();
+                            delivered.complete(Thread.currentThread());
+                        } catch (InterruptedException failure) {
+                            Thread.currentThread().interrupt();
+                            delivered.completeExceptionally(failure);
                         }
-                        delivered.complete(Thread.currentThread());
                     }
 
                     @Override
@@ -1015,18 +1116,29 @@ final class ZLinkSpotTimerRegistryTest {
                                             ZLinkTimerOverrunPolicy.SKIP_LATE_TICKS, 1, true))
                             .toCompletableFuture()
                             .join();
-            var due = executor.due.poll(2, TimeUnit.SECONDS);
+            var due = executor.due.poll(timeout.toNanos(), TimeUnit.NANOSECONDS);
             assertNotNull(due);
             long start = System.nanoTime();
             due.run();
             var elapsed = Duration.ofNanos(System.nanoTime() - start);
             System.out.println("Timer completion elapsed: " + elapsed);
-            assertTrue(timer.isDisposed());
             assertTrue(
                     elapsed.compareTo(Duration.ofMillis(250)) < 0,
-                    () -> "timer completion took " + elapsed + " with a " + delay + " JUL handler");
-            assertEquals("zlink-process-telemetry", delivered.get(2, TimeUnit.SECONDS).getName());
+                    () -> "scheduler work took " + elapsed + " with a blocked JUL handler");
+            long deadline = System.nanoTime() + timeout.toNanos();
+            while (!timer.isDisposed() && System.nanoTime() < deadline) {
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+            }
+            assertTrue(timer.isDisposed(), "timer automatically disposed before cancel");
+            assertTrue(observerEntered.await(timeout.toNanos(), TimeUnit.NANOSECONDS));
+            timer.cancel().toCompletableFuture().get(timeout.toNanos(), TimeUnit.NANOSECONDS);
+            assertFalse(delivered.isDone(), "JUL handler is still waiting");
+            releaseObserver.countDown();
+            assertEquals(
+                    "zlink-process-telemetry",
+                    delivered.get(timeout.toNanos(), TimeUnit.NANOSECONDS).getName());
         } finally {
+            releaseObserver.countDown();
             logger.removeHandler(observer);
             registry.close();
             executor.shutdownNow();

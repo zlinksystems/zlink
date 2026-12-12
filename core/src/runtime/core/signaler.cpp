@@ -28,6 +28,7 @@
 #endif
 
 #include "core/signaler.hpp"
+#include "core/poller_test_hook.hpp"
 #include "utils/likely.hpp"
 #include "utils/stdint.hpp"
 #include "utils/config.hpp"
@@ -217,6 +218,9 @@ void zlink::signaler_t::send ()
         return;
 #endif
 #if defined ZLINK_HAVE_EVENTFD
+#ifdef ZLINK_BUILD_TESTS
+    test_poller_phase (poller_test_phase_t::before_eventfd_write, _w);
+#endif
     const uint64_t inc = 1;
     ssize_t sz;
     do {
@@ -421,6 +425,32 @@ void zlink::signaler_t::recv ()
 #endif
 }
 
+#if defined ZLINK_BUILD_TESTS && defined ZLINK_HAVE_EVENTFD
+namespace
+{
+thread_local void (*eventfd_read_hook) (zlink::fd_t) = NULL;
+thread_local zlink::poller_test_hook_t poller_test_hook = NULL;
+thread_local void *poller_test_data = NULL;
+}
+
+void zlink::test_set_poller_hook (poller_test_hook_t hook_, void *data_)
+{
+    poller_test_hook = hook_;
+    poller_test_data = data_;
+}
+
+void zlink::test_poller_phase (poller_test_phase_t phase_, fd_t fd_)
+{
+    if (poller_test_hook)
+        poller_test_hook (phase_, fd_, poller_test_data);
+}
+
+void zlink::signaler_t::test_set_eventfd_read_hook (void (*hook_) (fd_t))
+{
+    eventfd_read_hook = hook_;
+}
+#endif
+
 int zlink::signaler_t::recv_failable ()
 {
 #if !defined ZLINK_HAVE_WINDOWS
@@ -430,6 +460,10 @@ int zlink::signaler_t::recv_failable ()
 //  Attempt to read a signal.
 #if defined ZLINK_HAVE_EVENTFD
     uint64_t dummy;
+#ifdef ZLINK_BUILD_TESTS
+    if (eventfd_read_hook)
+        eventfd_read_hook (_r);
+#endif
     ssize_t sz = read (_r, &dummy, sizeof (dummy));
     if (sz == -1) {
         if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR || errno == EBADF) {

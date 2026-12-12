@@ -1,3 +1,4 @@
+import { scheduleDeadline } from '../execution/deadline-timer';
 import { logDiagnostic, type ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
 import { ZLinkStreamHeaderFlags, type ZLinkStreamFrameHeader } from './protocol';
 import {
@@ -174,7 +175,7 @@ export class ZLinkActorSessionBindingRegistry<
     string,
     {
       readonly result: SessionRelocationResult;
-      readonly expiry: ReturnType<typeof setTimeout>;
+      readonly expiry: ReturnType<typeof scheduleDeadline>;
     }
   >();
   private readonly terminalRelocations = new Map<ZLinkActorSessionRelocationState, true>();
@@ -939,7 +940,7 @@ export class ZLinkActorSessionBindingRegistry<
         ready: Promise.resolve()
       };
       const expiry = startOutsideStateLane(() =>
-        setTimeout(() => {
+        scheduleDeadline(() => {
           void (async () => {
             await this.lane.run(() => this.absentSessionRelocationResults.delete(key));
           })().catch((error) =>
@@ -1021,7 +1022,7 @@ export class ZLinkActorSessionBindingRegistry<
 
   async clearSessionRelocationResults(): Promise<void> {
     await this.lane.run(() => {
-      for (const { expiry } of this.absentSessionRelocationResults.values()) clearTimeout(expiry);
+      for (const { expiry } of this.absentSessionRelocationResults.values()) expiry.cancel();
       this.absentSessionRelocationResults.clear();
       for (const route of this.routes.values()) route.sessionRelocationResult = undefined;
     });
@@ -1373,9 +1374,9 @@ export class ZLinkActorSessionBindingRegistry<
     return new Promise<void>((resolve, reject) => {
       const waiters = this.sealWaiters.get(actorId) ?? new Set();
       let settled = false;
-      let timer: ReturnType<typeof setTimeout> | undefined;
+      let timer: ReturnType<typeof scheduleDeadline> | undefined;
       const cleanup = () => {
-        if (timer !== undefined) clearTimeout(timer);
+        if (timer !== undefined) timer.cancel();
         signal?.removeEventListener('abort', onAbort);
       };
       const resolveWaiter = () => {
@@ -1398,7 +1399,7 @@ export class ZLinkActorSessionBindingRegistry<
         if (waiters.size === 0) this.sealWaiters.delete(actorId);
       };
       timer = startOutsideStateLane(() =>
-        setTimeout(() => {
+        scheduleDeadline(() => {
           this.lane.tryPost(() => {
             removeWaiter();
             rejectWaiter(
@@ -1440,9 +1441,9 @@ export class ZLinkActorSessionBindingRegistry<
     return new Promise<void>((resolve, reject) => {
       const waiters = this.activeFrameWaiters.get(actorId) ?? new Set();
       let settled = false;
-      let timer: ReturnType<typeof setTimeout> | undefined;
+      let timer: ReturnType<typeof scheduleDeadline> | undefined;
       const cleanup = () => {
-        if (timer !== undefined) clearTimeout(timer);
+        if (timer !== undefined) timer.cancel();
         signal?.removeEventListener('abort', onAbort);
       };
       const waiter: ZLinkActorSessionActiveFrameWaiter = {
@@ -1472,7 +1473,7 @@ export class ZLinkActorSessionBindingRegistry<
       //  relocation: the sealing side must not wait forever for active
       //  frames that themselves may be waiting on this relocation.
       timer = startOutsideStateLane(() =>
-        setTimeout(() => {
+        scheduleDeadline(() => {
           this.lane.tryPost(() => {
             waiters.delete(waiter);
             if (waiters.size === 0) this.activeFrameWaiters.delete(actorId);

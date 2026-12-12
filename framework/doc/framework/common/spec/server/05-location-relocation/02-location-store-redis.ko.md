@@ -28,8 +28,9 @@ relocation phase의 의미를 알아야 하는 것은 아니다. Framework가 �
 설정 이름만으로 이 보장을 충족한다고 간주하지 않는다. 운영자는 복구·승격 뒤 성공한 쓰기를
 잃지 않고 이전 primary의 쓰기가 차단되는 구성을 사용해야 한다. 마지막 성공 변경 이후의 쓰기를
 담지 않은 백업으로 같은 namespace를 복원하는 것도 후퇴다. 비동기 복제와 자동 승격을 함께 쓰는
-Redis·Valkey 구성은 이 요구를 만족하지 않는다. 합의(Raft)로 이 요구를 만족하는 공식 provider는
-[07. Location Store (etcd)](07-location-store-etcd.ko.md)가 정의한다. 후퇴를 감지하면 Framework는
+Redis·Valkey 구성은 이 요구를 만족하지 않는다. 이 요구를 만족하는 공식 provider는 합의(Raft)로 복제하는
+[07. Location Store (etcd)](07-location-store-etcd.ko.md)와 동기 복제하는
+[08. Location·Relocation Store (PostgreSQL)](08-location-store-postgresql.ko.md)가 정의한다. 후퇴를 감지하면 Framework는
 보존 없이 local 객체를 모두 정리하고 빈 상태로 재참여한다([Location runtime §5.1](01-location-runtime.ko.md#51-짧은-장애의-보존과-재참여)).
 Node는 같은 발급 counter 자체의 현재값을 관측하고, 그 이전 관측 뒤에 수행했음이 확인되는
 현재값 관측이 더 작을 때만 후퇴로 판정한다. 기존 object record의 과거 generation read나
@@ -60,7 +61,8 @@ provider(Redis가 아닌 provider 포함)가 지켜야 하는 SPI 계약이다 �
 구현 계약이다. 이 중 §8~§9에서 서로 다른 언어의 Redis provider가 상호 읽어야 하는
 부분(counter 발급 key, 여섯 record의 opaque 저장 형식)은 **MUST-level 공개 계약**이며 코드가
 이와 다르면 코드를 고친다 — Redis가 아닌 provider는 이 부분을 따를 필요가 없다. 공식 etcd
-provider의 저장 형식은 [07. Location Store (etcd)](07-location-store-etcd.ko.md)가 소유한다. 그 밖에
+provider의 저장 형식은 [07. Location Store (etcd)](07-location-store-etcd.ko.md)가, 공식 PostgreSQL provider의
+저장 형식은 [08. Location·Relocation Store (PostgreSQL)](08-location-store-postgresql.ko.md)가 소유한다. 그 밖에
 Redis provider가 내부적으로 선택하는 세부 구현(Lua script 분할, connection 관리)은 §9
 끝에서 명시적으로 구분하며, 이 부분은 구현이 바뀌면 문서를 코드에 맞춘다.
 

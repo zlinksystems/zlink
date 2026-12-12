@@ -4,12 +4,7 @@ using System.Text.Json.Serialization;
 
 namespace Zlink.NetworkSync.Server;
 
-/// <summary>
-/// Serializer options that give the same bytes the Framework json-v1 payload profile writes for application
-/// DTOs: camelCase names, 64-bit integers as strings, enums by name. The Framework's own options object is
-/// internal, so the size comparison in <see cref="SnapshotDelta{TState, TDelta}"/> uses this copy; a test
-/// checks it against the Framework profile.
-/// </summary>
+/// <summary>JSON encoding for game values in the binary envelope, using the Framework JSON profile.</summary>
 internal static class WireJson
 {
     public static JsonSerializerOptions Options { get; } = Create();
