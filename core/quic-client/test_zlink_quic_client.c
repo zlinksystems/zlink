@@ -409,10 +409,13 @@ static void test_unreliable_submit(void)
     zlink_quic_test_set_path(client, 1200, 16);
     CHECK(zlink_quic_client_send_unreliable(client, 255, 9, 1, NULL, 1)
           == ZLINK_QUIC_SUBMIT_INVALID_ARGUMENT && errno == EINVAL);
+    errno = 0;
     CHECK(zlink_quic_client_send_unreliable(client, 255, 9, 0, body, 1)
           == ZLINK_QUIC_SUBMIT_INVALID_ARGUMENT && errno == EINVAL);
+    errno = 0;
     CHECK(zlink_quic_client_send_unreliable(client, 255, 9, 2, body, 1)
           == ZLINK_QUIC_SUBMIT_INVALID_ARGUMENT && errno == EINVAL);
+    errno = 0;
     CHECK(zlink_quic_client_send_unreliable(client, 255, 9, 1, body, 0)
           == ZLINK_QUIC_SUBMIT_INVALID_ARGUMENT && errno == EINVAL);
     CHECK(zlink_quic_client_send_unreliable(client, 255, 9, 1, body, 891)
@@ -439,9 +442,11 @@ static void test_unreliable_submit(void)
     zlink_quic_test_set_path(client, 114, 16);
     CHECK(zlink_quic_client_send_unreliable(client, 0, 9, 1, body, 64)
           == ZLINK_QUIC_SUBMIT_OK);
+    errno = 0;
     CHECK(zlink_quic_client_send_unreliable(client, 0, 9, 1, body, 65)
           == ZLINK_QUIC_SUBMIT_MESSAGE_TOO_LARGE && errno == EMSGSIZE);
     zlink_quic_test_set_path(client, 20, 16);
+    errno = 0;
     CHECK(zlink_quic_client_send_unreliable(client, 20, 9, 1, body, 1)
           == ZLINK_QUIC_SUBMIT_MESSAGE_TOO_LARGE && errno == EMSGSIZE);
 
@@ -457,10 +462,14 @@ static void test_unreliable_submit(void)
     CHECK(extended.stats.size == sizeof(stats) && extended.extension == 123);
     stats.size = sizeof(stats.size);
     CHECK(zlink_quic_client_get_stats(client, &stats) == -1 && errno == EINVAL);
+    errno = 0;
     CHECK(zlink_quic_client_get_stats(client, NULL) == -1 && errno == EINVAL);
     zlink_quic_client *retired = client;
     zlink_quic_client_destroy(&client);
+    stats.size = sizeof(stats);
+    errno = 0;
     CHECK(zlink_quic_client_get_stats(retired, &stats) == -1 && errno == EFAULT);
+    errno = 0;
     CHECK(zlink_quic_client_send_unreliable(retired, 0, 9, 1, body, 1)
           == ZLINK_QUIC_SUBMIT_INVALID_HANDLE && errno == EFAULT);
 }
@@ -510,6 +519,38 @@ static void test_unreliable_receive(void)
     zlink_quic_client_destroy(&client);
 }
 
+static void test_unreliable_receive_queue_full(void)
+{
+    /* §5.1 (8): the 4,096-slot unreliable event queue drops and counts the
+     * next DATAGRAM while the app has not polled. */
+    zlink_quic_client *client = zlink_quic_client_create(&valid);
+    CHECK(client);
+    zlink_quic_test_mark_connected(client);
+    enum { SLOTS = 4096, TOTAL = SLOTS + 1 };
+    static uint8_t frames[TOTAL][12];
+    static const uint8_t *wire[TOTAL];
+    static size_t sizes[TOTAL];
+    for (uint32_t i = 0; i < TOTAL; ++i) {
+        const uint8_t frame[12] = {1, 7, (uint8_t)(i >> 24), (uint8_t)(i >> 16), (uint8_t)(i >> 8),
+                                   (uint8_t)i, 0, 0, 0, 1, 7, 8};
+        memcpy(frames[i], frame, sizeof(frame));
+        wire[i] = frames[i];
+        sizes[i] = sizeof(frame);
+    }
+    zlink_quic_test_receive_datagrams(client, wire, sizes, SLOTS);
+    zlink_quic_test_receive_datagrams(client, wire + SLOTS, sizes + SLOTS, 1);
+    zlink_quic_receive_drops drops = get_stats(client).receive_drops;
+    CHECK(drops.receive_queue_full == 1 && drops.stale_sequence == 0);
+    zlink_quic_packet_event packet;
+    size_t received = 0;
+    while (zlink_quic_client_poll_packet(client, &packet, 1) == 1) {
+        zlink_quic_event_release(&packet.event);
+        ++received;
+    }
+    CHECK(received == SLOTS);
+    zlink_quic_client_destroy(&client);
+}
+
 int main(void)
 {
     test_input();
@@ -530,6 +571,7 @@ int main(void)
     test_unreliable_submit();
     puts("PASS six DATAGRAM submit results, current path limits and latest-per-channel");
     test_unreliable_receive();
+    test_unreliable_receive_queue_full();
     puts("PASS DATAGRAM receive format, serial arithmetic, drop stats and legacy poll");
     test_close_once();
     puts("PASS single DISCONNECTED");

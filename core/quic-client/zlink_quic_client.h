@@ -71,6 +71,7 @@ typedef struct zlink_quic_receive_drops {
     uint64_t invalid_frame;
     uint64_t oversized_frame;
     uint64_t discarded_by_legacy_poll;
+    uint64_t receive_queue_full;     /* Queue full because the app did not poll, or no memory for the event. */
 } zlink_quic_receive_drops;
 
 typedef struct zlink_quic_client_stats {

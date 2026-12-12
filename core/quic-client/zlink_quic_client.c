@@ -449,16 +449,21 @@ static int receive_datagram(ngtcp2_conn *quic, uint32_t flags, const uint8_t *wi
         ++io->receive_drops.stale_sequence;
         return 0;
     }
-    if (io->received_datagrams >= io->datagram_receive_room)
+    if (io->received_datagrams >= io->datagram_receive_room) {
+        ++io->receive_drops.receive_queue_full;
         return 0;
+    }
 
     event_node *node = calloc(1, sizeof(*node));
-    if (!node)
+    if (!node) {
+        ++io->receive_drops.receive_queue_full;
         return 0;
+    }
     node->event.len = PACKET_PREFIX_SIZE + body_size;
     node->event.data = malloc(node->event.len);
     if (!node->event.data) {
         free(node);
+        ++io->receive_drops.receive_queue_full;
         return 0;
     }
     encode_packet(node->event.data, header, wire + DATAGRAM_PREFIX_SIZE, body_size);
@@ -557,6 +562,7 @@ static void publish_received(connection *io)
     client->stats.receive_drops.stale_sequence += io->receive_drops.stale_sequence;
     client->stats.receive_drops.invalid_frame += io->receive_drops.invalid_frame;
     client->stats.receive_drops.oversized_frame += io->receive_drops.oversized_frame;
+    client->stats.receive_drops.receive_queue_full += io->receive_drops.receive_queue_full;
     io->receive_drops = (zlink_quic_receive_drops){0};
     if (io->quic)
         client->unreliable_body_limit = unreliable_body_limit(
