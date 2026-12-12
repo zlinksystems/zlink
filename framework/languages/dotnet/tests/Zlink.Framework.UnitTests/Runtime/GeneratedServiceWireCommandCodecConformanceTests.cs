@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Google.Protobuf;
 using Systems.Zlink.Framework.Runtime.Protocol;
+using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
@@ -422,12 +423,15 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
                 continue;
             }
 
+            if (name is "boundary-constraint-accept" or "boundary-constraint-reject")
+                cases.Add(() => AssertParticipantInventoryWriter(name == "boundary-constraint-reject"));
+
             if (operationCase.GetProperty("surface").GetProperty("format").GetString()
                 == "authority-payload-v1")
                 cases.Add(() => AssertPersistedAuthorityVector(operationCase));
         }
 
-        Assert.Equal(67, cases.Count);
+        Assert.Equal(69, cases.Count);
         Assert.Equal(
             32,
             operationCases.Count(item => item.GetProperty("expect").GetString() == "accept")
@@ -458,6 +462,87 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         foreach (var testCase in cases)
             testCase();
     }
+
+    // The canonical length component sorts lexically: "10" precedes "2".
+    private const string TenByteActorKey = "zla1:a:10:aaaaaaaaaa";
+    private const string TwoByteActorKey = "zla1:a:2:zz";
+    private const string OrderedInventoryDigest =
+        "24af5c71ca071b6c71a6d461cb8e4453ccfcafa68311e8c13eee9822e27ff982";
+
+    private static void AssertParticipantInventoryWriter(bool reversed)
+    {
+        var participants = new[]
+        {
+            new ZLinkAggregateInventory.Participant(InventoryEntry(
+                reversed ? TwoByteActorKey : TenByteActorKey, 0), ReadOnlyMemory<byte>.Empty, "[]"u8.ToArray()),
+            new ZLinkAggregateInventory.Participant(InventoryEntry(
+                reversed ? TenByteActorKey : TwoByteActorKey, 1), ReadOnlyMemory<byte>.Empty, "[]"u8.ToArray()),
+        };
+        if (reversed)
+        {
+            var failure = Assert.Throws<ArgumentException>(() =>
+                ZLinkAggregateInventory.PlanPrepared(participants));
+            Assert.Contains("authority keys must be strictly ordered", failure.Message);
+        }
+        else
+            Assert.Equal(OrderedInventoryDigest, ZLinkAggregateInventory.PlanPrepared(participants).Digest);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task V2_participant_inventory_preserves_lexical_authority_key_order(bool reversed)
+    {
+        const string prefix = "";
+        var fence = new ZLinkAggregateFence(new Guid("01a94ba7-16a8-463a-a651-1b614fa06236"), 1);
+        var store = new ZLinkInMemoryProviderLocationStore();
+        var root = ZLinkAggregateInventory.RootKey(prefix, fence);
+        var page = ZLinkAggregateInventory.PageKey(prefix, fence, 0, 0);
+        var digest = reversed
+            ? "9f74a8133c7d22bf454459e245a50ffad3510a1049e75ec9a0a09b637c546fa8"
+            : OrderedInventoryDigest;
+        var hash = reversed
+            ? "862af4047f21bf4313eb9826113649312bd0cbd90ee83673f0b8a7dae247640a"
+            : "c7253af6ac09d982828a249e30498b60570b208e900e58c8e84349d4687352d7";
+        var rootJson = $$"""{"digestSha256":"{{digest}}","topLevel":0,"topPages":[{"entryCount":2,"index":0,"level":0,"sha256":"{{hash}}","startIndex":0}],"totalCount":2}""";
+        var first = EntryJson(reversed ? TwoByteActorKey : TenByteActorKey, 0);
+        var second = EntryJson(reversed ? TenByteActorKey : TwoByteActorKey, 1);
+        var pageJson = $$"""{"children":[],"entries":[{{first}},{{second}}],"entryCount":2,"index":0,"level":0,"startIndex":0}""";
+        Assert.IsType<ZLinkStoreWriteResult.Applied>(await store.WriteAsync(new(
+            [],
+            [
+                new ZLinkStoreMutation.Put(root, System.Text.Encoding.UTF8.GetBytes(rootJson), null),
+                new ZLinkStoreMutation.Put(page, System.Text.Encoding.UTF8.GetBytes(pageJson), null),
+            ]
+        )));
+
+        if (reversed)
+        {
+            var failure = await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(async () =>
+                await ZLinkAggregateInventory.ReadEntriesAsync(store, prefix, fence, digest, default)
+            );
+            Assert.Contains(page.Value, failure.Message);
+            return;
+        }
+
+        var entries = await ZLinkAggregateInventory.ReadEntriesAsync(store, prefix, fence, digest, default);
+        Assert.Collection(entries,
+            entry => Assert.Equal((TenByteActorKey, 0), (entry.AuthorityKey, entry.Index)),
+            entry => Assert.Equal((TwoByteActorKey, 1), (entry.AuthorityKey, entry.Index)));
+
+        static string EntryJson(string key, int index) =>
+            $$"""{"authorityKey":"{{key}}","authorityPayloadSha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","expectedStoreVersion":"v","index":{{index}},"membershipMutationSha256":"4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945","ownerTransition":"preserve"}""";
+    }
+
+    private static ZLinkAggregateInventory.Entry InventoryEntry(string key, int index) =>
+        new(
+            key,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "v",
+            index,
+            "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+            "preserve"
+        );
 
     private static void AssertPersistedAuthorityVector(JsonElement vector)
     {
