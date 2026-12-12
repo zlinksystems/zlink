@@ -571,7 +571,8 @@ provider_location_repository_t::compare_exchange_authority_core (
                                      ? std::optional{framework_error_kind_t::unavailable}
                                      : std::nullopt;
         if (snapshot.store_version != expected_store_version)
-            co_return co_await authority_conflict (row_key, std::move (current), conflict_kind);
+            co_return authority_compare_exchange_result_t{
+              authority_conflict_t{std::move (snapshot), conflict_kind}};
         const bool replaces_attempt =
           observed.participation && snapshot.aggregate->relocation
           && snapshot.aggregate->relocation->relocation_id
