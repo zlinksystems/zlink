@@ -9132,6 +9132,74 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     }
 
     [Fact]
+    public async Task SharedOpaqueProvider_StartupRecoveryPreservesMarkedTerminalBeforeCursorExpiry()
+    {
+        var (provider, repository, request) = await SeedInventoryFixtureAsync(2);
+        var damaged = Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
+            await repository.PrepareAggregateAsync(request with
+            {
+                AggregateId = new Guid(1, 0, 0, new byte[8]),
+            })
+        );
+        var authority = Assert.IsType<ZLinkStoreScanResult.Page>(
+            await provider.ScanAsync(new("authority\0", null, 1))
+        );
+        var marker = Assert.Single(authority.Value.Items);
+        Assert.NotNull(authority.Value.NextCursor);
+        Assert.Equal(ZLinkAggregateAbortResult.Aborted, await repository.AbortAggregateAsync(damaged.Fence));
+
+        var empty = request with
+        {
+            AggregateId = new Guid(2, 0, 0, new byte[8]),
+            Participants = [],
+            Capacity = new ZLinkCapacityVector(0, 0, null),
+        };
+        var healthy = Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
+            await repository.PrepareAggregateAsync(empty)
+        );
+        var healthyKey = new ZLinkStoreKey(AggregatePrefix(healthy.Fence));
+        var rootKey = new ZLinkStoreKey(InventoryPrefix(healthyKey.Value) + "root");
+        var root = Assert.IsType<ZLinkStoreReadResult.Found>(await provider.ReadAsync(rootKey));
+        Assert.Equal(ZLinkAggregateCommitResult.Committed, await repository.CommitAggregateAsync(healthy.Fence));
+
+        var damagedKey = new ZLinkStoreKey(AggregatePrefix(damaged.Fence));
+        var terminal = Assert.IsType<ZLinkStoreReadResult.Found>(await provider.ReadAsync(damagedKey));
+        var written = Assert.IsType<ZLinkStoreWriteResult.Applied>(await provider.WriteAsync(new(
+            [new ZLinkStoreCondition.Missing(rootKey)],
+            [
+                new ZLinkStoreMutation.Put(marker.Key, marker.Value.Bytes, null),
+                new ZLinkStoreMutation.Put(rootKey, root.Value.Bytes, null),
+            ]
+        )));
+        var store = new InspectAuthorityBatchLocationStore(provider);
+        var authorityScans = 0;
+        store.ScanOverride = async scan =>
+        {
+            if (scan.Prefix != "authority\0")
+                return await store.InnerScanAsync(scan);
+            authorityScans++;
+            return scan.Cursor is null
+                ? await store.InnerScanAsync(scan with { Limit = 1 })
+                : new ZLinkStoreScanResult.Expired();
+        };
+
+        var recovering = new ZLinkProviderLocationRepository(store);
+        Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
+            await recovering.PrepareAggregateAsync(empty with { AggregateId = Guid.NewGuid() })
+        );
+
+        Assert.Equal(1, authorityScans);
+        var retained = Assert.IsType<ZLinkStoreReadResult.Found>(await provider.ReadAsync(damagedKey));
+        Assert.Equal(terminal.Value.Version, retained.Value.Version);
+        Assert.Equal(terminal.Value.Bytes.ToArray(), retained.Value.Bytes.ToArray());
+        var retainedMarker = Assert.IsType<ZLinkStoreReadResult.Found>(await provider.ReadAsync(marker.Key));
+        Assert.Equal(written.PutVersions[marker.Key], retainedMarker.Value.Version);
+        Assert.Equal(marker.Value.Bytes.ToArray(), retainedMarker.Value.Bytes.ToArray());
+        Assert.IsType<ZLinkStoreReadResult.Missing>(await provider.ReadAsync(healthyKey));
+        Assert.IsType<ZLinkStoreReadResult.Missing>(await provider.ReadAsync(rootKey));
+    }
+
+    [Fact]
     public async Task SharedOpaqueProvider_StartupRecoveryScansAuthorityOnceForCleanTerminals()
     {
         const int authorityCount = 257;
