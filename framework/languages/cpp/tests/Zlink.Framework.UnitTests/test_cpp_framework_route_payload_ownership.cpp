@@ -2349,7 +2349,9 @@ enum class held_stream_action_t
     peer_close,
     local_close,
     replace,
-    reject_replacement
+    reject_replacement,
+    reject_overlapping_replacements,
+    reject_overlapping_route_publication
 };
 
 void expect_held_stream_push (held_stream_action_t action)
@@ -2380,6 +2382,12 @@ void expect_held_stream_push (held_stream_action_t action)
           return task_t<void> (result_t<void>::success ());
       });
     ASSERT_TRUE (manager.bind (actor).async ().result ());
+    const auto owner = zlink::routing_id_t::from ("actor-node");
+    const bool publish_route = action == held_stream_action_t::reject_overlapping_route_publication;
+    if (publish_route) {
+        ASSERT_TRUE (gateway.record_bound_session_route (
+          actor, owner, zlink::routing_id_t::from ("old-route"), 1, 1, 1, 11));
+    }
     auto held = std::async (std::launch::async, [&] {
         return gateway.actor_context (actor).bound_session ().send (42).async ().result ();
     });
@@ -2393,7 +2401,8 @@ void expect_held_stream_push (held_stream_action_t action)
     ASSERT_FALSE (queued.await_ready ());
 
     if (action == held_stream_action_t::replace
-        || action == held_stream_action_t::reject_replacement) {
+        || action == held_stream_action_t::reject_replacement
+        || action == held_stream_action_t::reject_overlapping_replacements || publish_route) {
         auto replacement = gateway.manager ();
         auto next = streams.open_session ("fifo-close");
         detail::session_actor_manager_access_t::attach (replacement, next);
@@ -2410,6 +2419,68 @@ void expect_held_stream_push (held_stream_action_t action)
                                                "test rejected the provisional bind");
                   co_return;
               });
+        }
+        if (action == held_stream_action_t::reject_overlapping_replacements || publish_route) {
+            task_completion_source_t<void> reject_first;
+            auto first_terminal = reject_first.task ();
+            detail::session_actor_manager_access_t::bind_native (
+              replacement, [state, &first_terminal] (actor_ref_t, std::uint64_t, std::uint16_t,
+                                                     std::function<void ()> publish)
+                -> request_task_t<void> {
+                  state->sync (publish);
+                  co_await first_terminal;
+              });
+            auto first = replacement.bind (actor).async ();
+            test::scope_exit_t settle_first ([&] {
+                reject_first.complete (result_t<void>::failure (
+                  framework_error_kind_t::rejected, "first replacement rejected"));
+            });
+            ASSERT_FALSE (first.await_ready ());
+
+            auto other = gateway.manager ();
+            auto last = streams.open_session ("fifo-close");
+            detail::session_actor_manager_access_t::attach (other, last);
+            streams.attach_transport_writer (
+              last, [] (const detail::stream_header_t &, const zlink::message_t &) {
+                  return task_t<void> (result_t<void>::success ());
+              });
+            detail::session_actor_manager_access_t::bind_native (
+              other, [&](actor_ref_t actor, std::uint64_t token, std::uint16_t,
+                           std::function<void ()> publish) -> request_task_t<void> {
+                  if (publish_route) {
+                      const auto published = gateway.record_bound_session_route_transition (
+                        actor,
+                        {owner, zlink::routing_id_t::from ("provisional-route"), 1, 1, 1, 1, 12},
+                        std::move (publish));
+                      EXPECT_TRUE (published);
+                      if (published && published.value ().current)
+                          EXPECT_EQ (published.value ().current->binding_token, token);
+                      EXPECT_FALSE (queued.await_ready ())
+                        << "route publication settled another bind's FIFO";
+                  } else {
+                      state->sync (publish);
+                  }
+                  throw framework_exception_t (framework_error_kind_t::rejected,
+                                               "second replacement rejected");
+                  co_return;
+              });
+            const auto second = other.bind (actor).async ();
+            ASSERT_EQ (detail::request_task_access_t::physical_reply (second).result ().error_kind (),
+                       framework_error_kind_t::rejected);
+            EXPECT_FALSE (queued.await_ready ()) << "second rollback settled the first bind's FIFO";
+            ASSERT_TRUE (reject_first.complete (result_t<void>::failure (
+              framework_error_kind_t::rejected, "first replacement rejected")));
+            ASSERT_EQ (detail::request_task_access_t::physical_reply (first).result ().error_kind (),
+                       framework_error_kind_t::rejected);
+            ASSERT_TRUE (manager.find ("fifo-close-actor"));
+            writer_released = true;
+            release.set_value ();
+            ASSERT_TRUE (held.get ());
+            const auto resumed = queued.result_for (std::chrono::seconds (5));
+            ASSERT_TRUE (resumed);
+            EXPECT_TRUE (*resumed);
+            EXPECT_EQ (writer_calls.load (), 2u);
+            return;
         }
         const auto binding = replacement.bind (actor).async ().result ();
         if (action == held_stream_action_t::replace) {
@@ -2481,6 +2552,16 @@ TEST (RoutePayloadOwnership, BoundSessionUnreliablePushQueuedAtDirectStreamRepla
 TEST (RoutePayloadOwnership, BoundSessionQueuedPushSurvivesRejectedDirectStreamReplacement)
 {
     expect_held_stream_push (held_stream_action_t::reject_replacement);
+}
+
+TEST (RoutePayloadOwnership, BoundSessionQueuedPushSurvivesOverlappingBindRollbacks)
+{
+    expect_held_stream_push (held_stream_action_t::reject_overlapping_replacements);
+}
+
+TEST (RoutePayloadOwnership, BoundSessionQueuedPushSurvivesOverlappingRoutePublication)
+{
+    expect_held_stream_push (held_stream_action_t::reject_overlapping_route_publication);
 }
 
 TEST (RoutePayloadOwnership, BoundSessionPushWithoutBindingIsInvalidOperation)

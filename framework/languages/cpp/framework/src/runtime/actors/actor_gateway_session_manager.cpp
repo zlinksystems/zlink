@@ -546,8 +546,7 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
         const auto registrar = state->sync ([&] { return state->bound_session_registrar; });
         if (registrar)
             registrar (actor_ref).value ();
-        detail::actor_gateway_state_t::settle_bound_session_replacement (state, actor_id, token,
-                                                                         false);
+        detail::actor_gateway_state_t::settle_bound_session_replacement (state, actor_id, token);
         co_await detail::request_admitted_t{};
         state->sync ([&] {
             const auto current = binding_context->actor_tokens.find (actor_id);
@@ -556,8 +555,7 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
         });
     }
     catch (...) {
-        detail::actor_gateway_state_t::bound_session_send_queues_t cancelled;
-        const bool restored = state->sync ([&] {
+        detail::actor_gateway_state_t::settle_bound_session_replacement (state, actor_id, token, [&] {
             const auto current = binding_context->actor_tokens.find (actor_id);
             if (current == binding_context->actor_tokens.end () || current->second != token)
                 return false;
@@ -573,17 +571,10 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
                 binding_context->actor_streams[actor_id] = previous_stream;
             else
                 binding_context->actor_streams.erase (actor_id);
-            const bool restored =
-              publication->previous
-              && detail::restore_session_stream_on_lane (state, actor_id, session_id, token,
-                                                         std::move (*publication->previous));
-            if (restored)
-                state->take_bound_session_sends_on_lane (actor_id, cancelled, token);
-            return restored;
+            return publication->previous
+                   && detail::restore_session_stream_on_lane (state, actor_id, session_id, token,
+                                                              std::move (*publication->previous));
         });
-        detail::actor_gateway_state_t::finish_bound_session_sends (cancelled);
-        detail::actor_gateway_state_t::settle_bound_session_replacement (state, actor_id, token,
-                                                                         restored);
         throw;
     }
     co_return bound_actor ();

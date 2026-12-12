@@ -373,13 +373,14 @@ class actor_gateway_state_t
     ~actor_gateway_state_t ();
     void take_bound_session_sends_on_lane (const std::string &actor_id,
                                            bound_session_send_queues_t &cancelled,
-                                           std::uint64_t keep_suspended_by = 0);
+                                           bool keep_suspended = false);
     void suspend_bound_session_sends_on_lane (const std::string &actor_id,
                                               std::uint64_t binding_token);
-    static void settle_bound_session_replacement (const std::shared_ptr<actor_gateway_state_t> &state,
-                                                  const std::string &actor_id,
-                                                  std::uint64_t binding_token,
-                                                  bool restored);
+    static void settle_bound_session_replacement (
+      const std::shared_ptr<actor_gateway_state_t> &state,
+      const std::string &actor_id,
+      std::uint64_t binding_token,
+      const std::function<bool ()> &restore = {});
     static void finish_bound_session_sends (
       const bound_session_send_queues_t &queues,
       bound_session_stop_reason_t reason = bound_session_stop_reason_t::binding_lost);

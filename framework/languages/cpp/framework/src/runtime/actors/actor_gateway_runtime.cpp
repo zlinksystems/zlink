@@ -884,15 +884,22 @@ void detail::actor_gateway_state_t::settle_bound_session_replacement (
   const std::shared_ptr<actor_gateway_state_t> &state,
   const std::string &actor_id,
   std::uint64_t binding_token,
-  bool restored)
+  const std::function<bool ()> &restore)
 {
     bound_session_send_queues_t cancelled;
     std::vector<bound_session_send_queue_key_t> resumed;
     state->sync ([&] {
+        const bool restored = restore && restore ();
         auto &pending = state->pending_bound_session_sends;
         auto it = pending.lower_bound ({actor_id, {}, {}});
         while (it != pending.end () && it->first.actor_id == actor_id) {
             auto queue = it++;
+            // Rollback rejects sends admitted against this provisional binding.
+            // The suspension owner independently controls its predecessor's FIFO.
+            if (restore && queue->first.binding_token == binding_token) {
+                cancelled.insert (pending.extract (queue));
+                continue;
+            }
             if (queue->second.suspended_by != binding_token)
                 continue;
             if (restored) {

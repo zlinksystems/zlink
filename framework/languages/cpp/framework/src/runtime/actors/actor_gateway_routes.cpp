@@ -969,9 +969,9 @@ record_bound_session_route_on_lane (const std::shared_ptr<actor_gateway_state_t>
           found->second.bound_session_route->binding_generation;
         found->second.next_session_relay_sequence = 1;
     }
+    // Provisional publication leaves suspended FIFOs to their bind attempts.
     if (transition.previous)
-        state->take_bound_session_sends_on_lane (
-          actor_id, cancelled, publish ? found->second.binding_token : 0);
+        state->take_bound_session_sends_on_lane (actor_id, cancelled, static_cast<bool> (publish));
     return result_t<actor_bound_session_transition_t>::success (std::move (transition));
 }
 } // namespace
@@ -1213,12 +1213,12 @@ actor_gateway_state_t::~actor_gateway_state_t ()
 void actor_gateway_state_t::take_bound_session_sends_on_lane (
   const std::string &actor_id,
   bound_session_send_queues_t &cancelled,
-  std::uint64_t keep_suspended_by)
+  bool keep_suspended)
 {
     auto it = pending_bound_session_sends.lower_bound ({actor_id, {}, {}});
     while (it != pending_bound_session_sends.end () && it->first.actor_id == actor_id) {
         auto queue = it++;
-        if (keep_suspended_by == 0 || queue->second.suspended_by != keep_suspended_by)
+        if (!keep_suspended || queue->second.suspended_by == 0)
             cancelled.insert (pending_bound_session_sends.extract (queue));
     }
 }
