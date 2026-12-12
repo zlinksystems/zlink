@@ -211,6 +211,48 @@ class CompletionStrandContractTest {
     }
 
     @Test
+    void continuationsCanSubmitSyncToEachOthersSockets() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            var entered = new java.util.concurrent.CountDownLatch(2);
+            var start = new CompletableFuture<Void>();
+            var a = request(fixture.a, "A").thenApply(parts ->
+                crossSocketReply(parts, fixture.b, "from A", entered, start));
+            var b = request(fixture.b, "B").thenApply(parts ->
+                crossSocketReply(parts, fixture.a, "from B", entered, start));
+            fixture.echo("A");
+            fixture.waitFor(1);
+            fixture.echo("B");
+            fixture.waitFor(2);
+            try {
+                assertTrue(entered.await(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS));
+                assertTrue(fixture.poller.remove(fixture.a));
+                assertTrue(fixture.poller.remove(fixture.b));
+            } finally {
+                start.complete(null);
+            }
+            var first = fixture.echoNext();
+            var second = fixture.echoNext();
+            assertEquals(java.util.Set.of("from A", "from B"), java.util.Set.of(first, second));
+            assertEquals("from A", await(a));
+            assertEquals("from B", await(b));
+        }
+    }
+
+    private static String crossSocketReply(List<Message> parts, DealerSocket destination,
+                                          String id, java.util.concurrent.CountDownLatch entered,
+                                          CompletableFuture<Void> start) {
+        Message.closeAll(parts);
+        entered.countDown();
+        start.join();
+        var reply = destination.request().message(Message.from(id)).timeout(TIMEOUT).submit_sync();
+        try {
+            return reply.getFirst().toUtf8String();
+        } finally {
+            Message.closeAll(reply);
+        }
+    }
+
+    @Test
     void closeCompletesQueuedSettlementsOnce() throws Exception {
         for (boolean closeFromContinuation : List.of(false, true)) {
             try (Fixture fixture = new Fixture()) {
@@ -369,10 +411,21 @@ class CompletionStrandContractTest {
         }
 
         void echo(String expected) {
+            echo(expected, true);
+        }
+
+        String echoNext() {
+            return echo(null, false);
+        }
+
+        private String echo(String expected, boolean checkOrder) {
             try (Received received = new Received()) {
                 TestSupport.awaitCondition(() -> router.recv(received, RecvFlags.DONT_WAIT));
-                assertEquals(expected, received.firstPart().toUtf8String());
+                String actual = received.firstPart().toUtf8String();
+                if (checkOrder)
+                    assertEquals(expected, actual);
                 received.reply().message(received.firstPart()).submit();
+                return actual;
             }
         }
 
