@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/runtime_failure_fixture.hpp"
+#include "../support/spot_authority_fixture.hpp"
 #include "../support/location_reclaim_clock.hpp"
 #include "../support/manual_deadlines.hpp"
 #include "../support/telemetry_observation.hpp"
@@ -127,9 +128,7 @@ TEST (CppFrameworkInstanceSpotActivation, StartupReleasesPreviousLifecycleBefore
     request.intent = {"room", "startup-root", {}, 4};
     request.target = {descriptor.mesh_name, fw::node_rid_t::from_string ("startup-target"), 1,
                       owner};
-    const std::string marker = "zlink:instance-spot:creating:v1";
-    for (const auto ch : marker)
-        request.creating_payload.push_back (static_cast<std::byte> (ch));
+    request.creating_payload = fw::test::spot_authority_fixture (request, true);
     request.capacity_bundle.spot_slots = 1;
     request.capacity_bundle.spot_type =
       fw::spot_type_capacity_delta_t{fw::placement_object_kind_t::instance_spot, "room", 1};
