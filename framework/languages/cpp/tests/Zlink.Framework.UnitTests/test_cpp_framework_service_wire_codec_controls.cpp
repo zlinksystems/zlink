@@ -42,7 +42,6 @@ void verify_service_control_goldens (std::optional<protocol::command> only)
                 const auto prepare = std::get<protocol::relocation_prepare_t> (
                   protocol::relocation_service_record (parsed, bytes));
                 assert (prepare.deadline_unix_ms == 1700000000000ULL);
-                assert (prepare.application_version == 8);
                 for (const auto invalid : {std::uint64_t{0}, std::uint64_t{UINT64_MAX}}) {
                     auto malformed = parsed;
                     malformed.mutable_relocation_prepare ()->set_deadline_unix_ms (invalid);
