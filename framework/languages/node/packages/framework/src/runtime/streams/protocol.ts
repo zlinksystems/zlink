@@ -14,6 +14,8 @@ import {
   encodeStreamWireSessionClosingPayload,
   lz4PickleUncompressed,
   lz4UnpicklePayload,
+  rejectStreamWireUnreliableOnDatagram,
+  type ZLinkStreamWireHeader,
   tryDecodeStreamWireFrame,
   streamCodecContentType as wireCodecContentType,
   streamCodecForContentType as wireCodecForContentType
@@ -30,6 +32,7 @@ export {
 } from '@zlink-systems/stream-wire';
 
 export { utf8Decode, utf8Encode } from '@zlink-systems/stream-wire';
+export { rejectStreamWireUnreliableOnDatagram as rejectUnreliableOnDatagram };
 
 const admissionTicketMetadataKey = '$zlink.admission.ticket';
 const actorRequestDeadlineMetadataKey = '$zlink.actor-request-deadline-unix-ms';
@@ -70,6 +73,9 @@ export interface ZLinkStreamFrameHeader {
   readonly flowId?: string;
   readonly flowOrigin?: ZLinkFlowOrigin;
   readonly actorSlot?: number;
+  /** `Unreliable` (kind 6) only. */
+  readonly channel?: number;
+  readonly bindingGeneration?: number;
 }
 
 export type ZLinkStreamReplyMessageKind =
@@ -77,6 +83,11 @@ export type ZLinkStreamReplyMessageKind =
 
 export interface ZLinkStreamFrame {
   readonly header: Uint8Array;
+  readonly payload: Uint8Array;
+}
+
+export interface ZLinkUnencodedStreamFrame {
+  readonly header: ZLinkStreamWireHeader;
   readonly payload: Uint8Array;
 }
 
@@ -166,6 +177,10 @@ export function tryDecodeStreamFrame(frame: Uint8Array): ZLinkStreamFrame | unde
 }
 
 export function encodeStreamHeader(header: ZLinkStreamFrameHeader): Uint8Array {
+  return encodeStreamWireHeader(streamWireHeader(header));
+}
+
+export function streamWireHeader(header: ZLinkStreamFrameHeader): ZLinkStreamWireHeader {
   const hasRequestSeq = header.requestSeq !== undefined;
   const hasMetadata = header.metadata.size > 0;
   const hasCorrelation = header.correlationId !== undefined && header.correlationId.length > 0;
@@ -181,7 +196,7 @@ export function encodeStreamHeader(header: ZLinkStreamFrameHeader): Uint8Array {
   }
   //  Explicit construction: this runs for every outbound frame, so avoid a
   //  per-message spread of the whole header.
-  return encodeStreamWireHeader({
+  return {
     kind: header.kind,
     codec: header.codec,
     flags: header.flags,
@@ -191,8 +206,10 @@ export function encodeStreamHeader(header: ZLinkStreamFrameHeader): Uint8Array {
     correlationId: header.correlationId,
     flowId: header.flowId,
     flowOrigin: encodeFlowOrigin(header.flowOrigin),
-    actorSlot: header.actorSlot
-  });
+    actorSlot: header.actorSlot,
+    channel: header.channel,
+    bindingGeneration: header.bindingGeneration
+  };
 }
 
 export function decodeStreamHeader(header: Uint8Array, flowEnabled = true): ZLinkStreamFrameHeader {
@@ -213,7 +230,9 @@ export function decodeStreamHeader(header: Uint8Array, flowEnabled = true): ZLin
     correlationId: decoded.correlationId,
     flowId: decoded.flowId,
     flowOrigin: decodeFlowOrigin(decoded.flowOrigin),
-    actorSlot: decoded.actorSlot
+    actorSlot: decoded.actorSlot,
+    channel: decoded.channel,
+    bindingGeneration: decoded.bindingGeneration
   };
 }
 

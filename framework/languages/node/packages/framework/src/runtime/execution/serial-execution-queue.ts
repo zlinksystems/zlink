@@ -218,6 +218,21 @@ export class ZLinkSerialExecutionQueue {
     return this.admit(operation, { lane: 'lifecycle' }, context, undefined, true);
   }
 
+  /** Admits the owner's terminal turn even after ordinary admission has closed. */
+  submitFinal<T>(operation: () => Promise<T> | T): Promise<T> {
+    const permit = currentApplicationJobPermit();
+    return this.admit(
+      permit === undefined ? bindApplicationJobPermit(operation) : operation,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      undefined,
+      permit,
+      true
+    );
+  }
+
   get diagnosticActive(): boolean {
     return this.activeRecord !== undefined;
   }
@@ -314,7 +329,8 @@ export class ZLinkSerialExecutionQueue {
     preparation?: ZLinkSerialWorkPreparation,
     operationEnvelope = false,
     packetAdmission?: () => Promise<T> | T,
-    applicationAdmission?: ApplicationJobPermitPort
+    applicationAdmission?: ApplicationJobPermitPort,
+    terminal = false
   ): Promise<T> {
     if (this.closed === 'pending') {
       throw createInternalFrameworkException(
@@ -322,7 +338,7 @@ export class ZLinkSerialExecutionQueue {
         'Actor admission is closed while destroy is being accepted.'
       );
     }
-    if (this.closed !== false) {
+    if (this.closed !== false && !(terminal && this.closed === true)) {
       throw createInternalFrameworkException(
         this.closed === 'destroyed'
           ? ZLinkFrameworkInternalErrorKind.RequestTargetNotFound

@@ -93,6 +93,7 @@ function fixture(t, { enabled = true, startedAt = Date.now() } = {}) {
       },
       `token-session-${nextSessionId++}`
     );
+    runtime.enqueueConnected('tcp://local', 'tcp://peer');
     t.after(() => runtime.dispose());
     return {
       runtime,

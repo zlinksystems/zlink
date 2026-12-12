@@ -10,6 +10,8 @@ import {
   encodeStreamFrame,
   lz4Pickle,
   lz4Unpickle,
+  streamWireHeader,
+  type ZLinkUnencodedStreamFrame,
   utf8Decode,
   utf8Encode,
   ZLinkStreamCodec,
@@ -76,10 +78,7 @@ export class ZLinkStreamFrameMessageFactory {
     correlationId?: string,
     actorSlot?: number
   ): Message {
-    const flow =
-      (this.options.flowCreationEnabled?.() ?? true)
-        ? currentOrCreateFlow('Application')
-        : undefined;
+    const flow = this.outboundFlow();
     return this.createJsonFrameMessageWithHeader(
       payload,
       compressed,
@@ -101,6 +100,33 @@ export class ZLinkStreamFrameMessageFactory {
         actorSlot
       })
     );
+  }
+
+  createJsonSendFrame(
+    packetName: string,
+    metadata: ReadonlyMap<string, string>,
+    payload: unknown
+  ): ZLinkUnencodedStreamFrame {
+    const flow = this.outboundFlow();
+    const encoded = this.encodePayload(payload, packetName, 'Send');
+    return {
+      header: streamWireHeader({
+        kind: ZLinkStreamMessageKind.Send,
+        codec: encoded.codec,
+        flags: ZLinkStreamHeaderFlags.None,
+        name: packetName,
+        metadata,
+        flowId: flow?.flowId,
+        flowOrigin: flow?.flowOrigin
+      }),
+      payload: encoded.payload
+    };
+  }
+
+  private outboundFlow(): ReturnType<typeof currentOrCreateFlow> | undefined {
+    return (this.options.flowCreationEnabled?.() ?? true)
+      ? currentOrCreateFlow('Application')
+      : undefined;
   }
 
   createJsonReplyFrameMessage(
