@@ -240,6 +240,9 @@ function publicTypes() {
   }
   while (pending.length) {
     const type = pending.pop();
+    if (type.isUnionOrIntersection()) {
+      for (const constituent of type.types) enqueue(constituent);
+    }
     for (const argument of type.typeArguments ?? type.aliasTypeArguments ?? []) enqueue(argument);
     const symbol = type.aliasSymbol ?? type.getSymbol?.();
     const declaration = symbol?.getDeclarations()?.find((node) =>
