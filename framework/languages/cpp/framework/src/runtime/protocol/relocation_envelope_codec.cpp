@@ -270,25 +270,35 @@ std::optional<std::uint64_t> read_reply_route (const pb::FrozenReplyRoute &wire)
     }
 }
 
-template <typename Body, typename Fence>
-pb::PayloadDescriptor *write_saved_spot (Body &body, const Fence &target, std::string_view id,
+template <typename Fence>
+pb::PayloadDescriptor *write_saved_spot (pb::FrozenRecordBody &wire, frozen_record_kind_t kind,
+                                         const Fence &target, std::string_view id,
                                          std::uint64_t lease_generation)
 {
-    auto &spot = *body.mutable_target_spot ();
-    write_target_fence (target, lease_generation, spot);
-    spot.set_spot_id (id);
-    spot.set_spot_object_generation (target.object_generation);
-    return body.mutable_payload_descriptor ();
+    const auto write = [&] (auto &body) {
+        auto &spot = *body.mutable_target_spot ();
+        write_target_fence (target, lease_generation, spot);
+        spot.set_spot_id (id);
+        spot.set_spot_object_generation (target.object_generation);
+        return body.mutable_payload_descriptor ();
+    };
+    return kind == frozen_record_kind_t::spot_send ? write (*wire.mutable_case_5 ())
+                                                   : write (*wire.mutable_case_6 ());
 }
 
-template <typename Body, typename Fence>
-pb::PayloadDescriptor *write_saved_actor (Body &body, const Fence &target, std::string_view id)
+template <typename Fence>
+pb::PayloadDescriptor *write_saved_actor (pb::FrozenRecordBody &wire, frozen_record_kind_t kind,
+                                          const Fence &target, std::string_view id)
 {
-    auto &actor = *body.mutable_target_actor ();
-    write_target_fence (target, target.owner_lease_generation, actor);
-    actor.set_actor_id (id);
-    actor.set_actor_object_generation (target.object_generation);
-    return body.mutable_payload_descriptor ();
+    const auto write = [&] (auto &body) {
+        auto &actor = *body.mutable_target_actor ();
+        write_target_fence (target, target.owner_lease_generation, actor);
+        actor.set_actor_id (id);
+        actor.set_actor_object_generation (target.object_generation);
+        return body.mutable_payload_descriptor ();
+    };
+    return kind == frozen_record_kind_t::actor_send ? write (*wire.mutable_case_9 ())
+                                                    : write (*wire.mutable_case_10 ());
 }
 
 pb::PayloadDescriptor *write_saved_instance (pb::FrozenRecordBody &wire,
@@ -345,18 +355,13 @@ pb::PayloadDescriptor *write_saved_body (const frozen_record_t &record, pb::Froz
         case frozen_record_kind_t::spot_send:
         case frozen_record_kind_t::spot_request: {
             const auto &target = record.target.value ();
-            return record.kind == frozen_record_kind_t::spot_send
-                     ? write_saved_spot (*wire.mutable_case_5 (), target, target.object_id,
-                                         target.owner_lease_generation)
-                     : write_saved_spot (*wire.mutable_case_6 (), target, target.object_id,
-                                         target.owner_lease_generation);
+            return write_saved_spot (wire, record.kind, target, target.object_id,
+                                     target.owner_lease_generation);
         }
         case frozen_record_kind_t::actor_send:
         case frozen_record_kind_t::actor_request: {
             const auto &target = record.target.value ();
-            return record.kind == frozen_record_kind_t::actor_send
-                     ? write_saved_actor (*wire.mutable_case_9 (), target, target.object_id)
-                     : write_saved_actor (*wire.mutable_case_10 (), target, target.object_id);
+            return write_saved_actor (wire, record.kind, target, target.object_id);
         }
         case frozen_record_kind_t::instance_spot_activation:
             return write_saved_instance (wire, record.instance_route.value (),
@@ -469,15 +474,6 @@ void write_payload_descriptor (const application_payload_t &payload, pb::Payload
 {
     descriptor.set_packet_name (payload.packet_name ());
     descriptor.set_content_type (payload.content_type ());
-}
-
-template <typename Body>
-const Body &capture_body (const frozen_application_record_t &capture)
-{
-    const auto *body = std::get_if<Body> (&capture.body);
-    if (!body)
-        throw service_wire_error_t ("typed frozen application body does not match its record kind");
-    return *body;
 }
 
 void require_valid (const service_wire::ValidationResult &error)
@@ -609,44 +605,25 @@ stored_frozen_record_t freeze_saved_record (const frozen_record_t &record)
 
 stored_frozen_record_t freeze_saved_record (const frozen_application_record_t &capture)
 {
+    validate_frozen_application_capture (capture);
     stored_frozen_record_t saved;
     write_frozen_identity (capture, capture.metadata, saved.record);
     auto &wire = *saved.record.mutable_body ();
-    pb::PayloadDescriptor *descriptor;
-    switch (capture.kind) {
-        case frozen_record_kind_t::spot_send:
-        case frozen_record_kind_t::spot_request: {
-            const auto &body = capture_body<frozen_spot_application_body_t> (capture);
-            descriptor = capture.kind == frozen_record_kind_t::spot_send
-              ? write_saved_spot (*wire.mutable_case_5 (), body.target, body.target.spot_id,
-                                  body.expected_owner_lease_generation)
-              : write_saved_spot (*wire.mutable_case_6 (), body.target, body.target.spot_id,
-                                  body.expected_owner_lease_generation);
-            break;
-        }
-        case frozen_record_kind_t::actor_send:
-        case frozen_record_kind_t::actor_request: {
-            const auto &body = capture_body<frozen_actor_application_body_t> (capture);
-            descriptor = capture.kind == frozen_record_kind_t::actor_send
-              ? write_saved_actor (*wire.mutable_case_9 (), body.target, body.target.actor_id)
-              : write_saved_actor (*wire.mutable_case_10 (), body.target, body.target.actor_id);
-            break;
-        }
-        case frozen_record_kind_t::instance_spot_activation: {
-            const auto &body = capture_body<frozen_instance_spot_application_body_t> (capture);
-            if (body.request != (capture.operation_kind != pb::MESH_OPERATION_KIND_UNSPECIFIED))
-                throw service_wire_error_t ("typed Instance activation does not match its operation");
-            descriptor = write_saved_instance (wire, body.route, body.request);
-            break;
-        }
-        default:
-            throw service_wire_error_t ("unsupported typed frozen application record");
-    }
-    const auto &payload = std::visit ([] (const auto &body) -> const application_payload_t & {
-        return body.application;
-    }, capture.body);
-    write_payload_descriptor (payload, *descriptor);
-    saved.payload = encode_service_payload_frame (payload);
+    std::visit (
+      [&] (const auto &body) {
+          using body_t = std::decay_t<decltype (body)>;
+          pb::PayloadDescriptor *descriptor;
+          if constexpr (std::is_same_v<body_t, frozen_spot_application_body_t>)
+              descriptor = write_saved_spot (wire, capture.kind, body.target, body.target.spot_id,
+                                              body.expected_owner_lease_generation);
+          else if constexpr (std::is_same_v<body_t, frozen_actor_application_body_t>)
+              descriptor = write_saved_actor (wire, capture.kind, body.target, body.target.actor_id);
+          else
+              descriptor = write_saved_instance (wire, body.route, body.request);
+          write_payload_descriptor (body.application, *descriptor);
+          saved.payload = encode_service_payload_frame (body.application);
+      },
+      capture.body);
     return saved;
 }
 
