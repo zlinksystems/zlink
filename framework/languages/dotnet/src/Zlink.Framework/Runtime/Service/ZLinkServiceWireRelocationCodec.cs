@@ -154,7 +154,7 @@ internal static partial class ZLinkServiceWireCodec
                     SourceNodeRid = ByteString.CopyFrom(record.RequestSource.NodeRid.ToBytes()),
                     SourceNodeGeneration = record.RequestSource.NodeGeneration,
                 },
-                Status = (Pb.ReplyRelayAckStatus)(record.Status + 1),
+                Status = RelayAcknowledgements.ToWire((ZLinkRelocationReplyCompletionState)record.Status),
             },
         };
         if (ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = 1 }) is { } error)
@@ -174,7 +174,7 @@ internal static partial class ZLinkServiceWireCodec
                 RoutingId.From(ack.RequestSource.SourceNodeRid.Span),
                 ack.RequestSource.SourceNodeGeneration
             ),
-            (byte)((int)ack.Status - 1)
+            (byte)RelayAcknowledgements.FromWire(ack.Status)
         );
 
 }

@@ -84,7 +84,7 @@ internal static class ZLinkCanonicalSpotRelocationWriter
                         ?? snapshot.Snapshot.HandlerType.FullName
                         ?? snapshot.Snapshot.HandlerType.Name,
                     PeriodMilliseconds = checked((ulong)Math.Max(1, Math.Ceiling(timer.Period.TotalMilliseconds))),
-                    OverrunPolicy = (Pb.TimerOverrunPolicyKind)((int)timer.Options.OverrunPolicy + 1),
+                    OverrunPolicy = ZLinkServiceWireCodec.ToWireTimerOverrunPolicy(timer.Options.OverrunPolicy),
                     MaxCatchUpTicks = checked((ulong)Math.Max(1, timer.Options.MaxCatchUpTicks)),
                     StopOnUnhandledException = timer.Options.StopOnUnhandledException,
                     LastCompletedDeliveryIndex = timer.DeliveryIndex,

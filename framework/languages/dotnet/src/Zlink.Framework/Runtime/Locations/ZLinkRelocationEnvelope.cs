@@ -628,7 +628,7 @@ internal static class ZLinkRelocationEnvelopeCodec
                         checked((long)timer.NextScheduledAtUnixMilliseconds),
                         checked((long)timer.PeriodMilliseconds),
                         timer.HandlerType,
-                        checked((byte)(timer.OverrunPolicy - 1)),
+                        (byte)ZLinkServiceWireCodec.FromWireTimerOverrunPolicy(timer.OverrunPolicy),
                         timer.MaxCatchUpTicks,
                         timer.StopOnUnhandledException,
                         timer.LastCompletedDeliveryIndex,

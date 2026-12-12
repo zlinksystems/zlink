@@ -609,7 +609,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             prepare.Target.OwnerLeaseGeneration,
             prepare.Object.ObjectId,
             stableType,
-            prepare.Object.Kind == (byte)ServiceWireCodec.StatefulObjectKind.InstanceSpot,
+            prepare.Object.Kind == (byte)ZLinkPlacementObjectKind.InstanceSpot,
             string.Empty,
             prepare.PayloadChecksumCrc32c,
             actors,
@@ -778,7 +778,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             return;
         ZLinkFrameworkDebugLog.SpotDiscovery($"cutover_timeout object=spot");
         ZLinkRuntimeMetrics.RecordRelocationCutoverTimeout(
-            prepare.Object.Kind == (byte)ServiceWireCodec.StatefulObjectKind.InstanceSpot
+            prepare.Object.Kind == (byte)ZLinkPlacementObjectKind.InstanceSpot
                 ? ZLinkRuntimeMetrics.NormalizedInstanceSpotKind
                 : ZLinkRuntimeMetrics.NormalizedUserSpotKind
         );
@@ -1049,7 +1049,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                             ZLinkRuntimeMetrics.RecordRelocationTargetResume(
                                 Stopwatch.GetElapsedTime(resumeStartedTimestamp),
                                 cutover.Object.Kind
-                                == (byte)ServiceWireCodec.StatefulObjectKind.InstanceSpot
+                                == (byte)ZLinkPlacementObjectKind.InstanceSpot
                                     ? ZLinkRuntimeMetrics.NormalizedInstanceSpotKind
                                     : ZLinkRuntimeMetrics.NormalizedUserSpotKind
                             )

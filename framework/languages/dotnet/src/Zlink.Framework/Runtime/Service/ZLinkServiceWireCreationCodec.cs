@@ -185,7 +185,7 @@ internal static partial class ZLinkServiceWireCodec
             {
                 Case5 = new()
                 {
-                    CreateResult = (Pb.UserSpotCreateResult)((byte)created.Result + 1),
+                    CreateResult = SpotCreationResults.ToWire(created.Result),
                     SpotId = created.SpotId,
                     SpotObjectGeneration = created.ObjectGeneration,
                 },
@@ -262,7 +262,7 @@ internal static partial class ZLinkServiceWireCodec
             completion = body.Tail switch
             {
                 { Case5: { } created } => new UserSpotCreateCompletion(
-                    (UserSpotCreateResult)((int)created.CreateResult - 1),
+                    SpotCreationResults.FromWire(created.CreateResult),
                     created.SpotId,
                     created.SpotObjectGeneration
                 ),

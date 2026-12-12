@@ -114,7 +114,7 @@ internal static partial class ZLinkServiceWireCodec
             {
                 Relocation = new() { High = record.RelocationId.High, Low = record.RelocationId.Low },
                 Coordinator = ToWireRelocationCoordinator(record.Coordinator),
-                SenderRole = (Pb.RelocationRole)(record.SenderRole + 1),
+                SenderRole = RelocationRoles.ToWire(record.SenderRole),
                 Actor = ToWireActorRouteFence(record.Actor.Actor.ActorId, record.Actor.Actor.ObjectGeneration,
                     record.Actor.TargetNodeRid, record.Actor.TargetNodeGeneration,
                     record.Actor.AuthorityOwnerGeneration, record.Actor.OwnerLeaseGeneration),
@@ -162,7 +162,7 @@ internal static partial class ZLinkServiceWireCodec
             {
                 Relocation = new() { High = record.RelocationId.High, Low = record.RelocationId.Low },
                 Coordinator = ToWireRelocationCoordinator(record.Coordinator),
-                SenderRole = (Pb.RelocationRole)(record.SenderRole + 1),
+                SenderRole = RelocationRoles.ToWire(record.SenderRole),
                 ActorId = record.Actor.ActorId,
                 ActorObjectGeneration = record.Actor.ObjectGeneration,
                 SessionOwnerNodeRid = ByteString.CopyFrom(record.Session.SessionOwnerNodeRid.ToBytes()),
@@ -189,7 +189,7 @@ internal static partial class ZLinkServiceWireCodec
         new(
             new(body.Relocation.High, body.Relocation.Low),
             ProjectRelocationCoordinator(body.Coordinator),
-            (byte)(body.SenderRole - 1),
+            RelocationRoles.FromWire(body.SenderRole),
             ProjectSessionActorFence(body.Actor),
             new(RoutingId.From(body.SessionOwnerNodeRid.Span), body.SessionOwnerNodeGeneration, body.SessionOwnerId,
                 body.SessionOwnerLeaseGeneration, RoutingId.From(body.SessionRid.Span), body.BindingGeneration),
@@ -210,7 +210,7 @@ internal static partial class ZLinkServiceWireCodec
         out SessionRelocationRouteRecord record)
     {
         record = default;
-        var role = (byte)(body.SenderRole - 1);
+        var role = RelocationRoles.FromWire(body.SenderRole);
         var action = body.Route.Case1 is null ? SessionRelocationRouteAction.Abort : SessionRelocationRouteAction.Commit;
         if (!IsSessionRelocationRouteSender(role, action))
             return false;

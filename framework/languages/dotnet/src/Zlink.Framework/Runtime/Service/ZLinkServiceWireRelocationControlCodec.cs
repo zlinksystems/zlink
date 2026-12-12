@@ -114,7 +114,7 @@ internal static partial class ZLinkServiceWireCodec
             TargetAttemptGeneration = record.TargetAttemptGeneration,
             Coordinator = ToWireRelocationCoordinator(record.Coordinator),
             Target = ToWireRelocationTarget(record.Target),
-            InitiatorRole = record.InitiatorRole == 1 ? Pb.RelocationRole.Source : default,
+            InitiatorRole = RelocationRoles.ToWire(record.InitiatorRole),
             Object = ToWireRelocationObject(record.Object),
             SourceNodeRid = ByteString.CopyFrom(record.SourceNodeRid.ToBytes()),
             SourceNodeGeneration = record.SourceNodeGeneration,
@@ -191,7 +191,7 @@ internal static partial class ZLinkServiceWireCodec
                 Coordinator = ToWireRelocationCoordinator(record.Coordinator),
                 Target = ToWireRelocationTarget(record.Target),
                 Object = ToWireRelocationObject(record.Object),
-                SenderRole = (Pb.RelocationRole)(record.SenderRole + 1),
+                SenderRole = RelocationRoles.ToWire(record.SenderRole),
             },
         });
 
@@ -205,7 +205,7 @@ internal static partial class ZLinkServiceWireCodec
                 Coordinator = ToWireRelocationCoordinator(record.Coordinator),
                 Target = ToWireRelocationTarget(record.Target),
                 Object = ToWireRelocationObject(record.Object),
-                SenderRole = (Pb.RelocationRole)(record.SenderRole + 1),
+                SenderRole = RelocationRoles.ToWire(record.SenderRole),
                 FailureCode = record.FailureCode,
             },
         });
@@ -228,7 +228,7 @@ internal static partial class ZLinkServiceWireCodec
                 Relocation = new() { High = record.RelocationId.High, Low = record.RelocationId.Low },
                 TargetAttemptGeneration = record.TargetAttemptGeneration,
                 Coordinator = ToWireRelocationCoordinator(record.Coordinator),
-                SenderRole = (Pb.RelocationRole)(record.SenderRole + 1),
+                SenderRole = RelocationRoles.ToWire(record.SenderRole),
                 Object = ToWireRelocationObject(record.Object),
                 Record = record.FrozenRecord.Head,
             },
@@ -254,7 +254,7 @@ internal static partial class ZLinkServiceWireCodec
                 Relocation = new() { High = record.RelocationId.High, Low = record.RelocationId.Low },
                 TargetAttemptGeneration = record.TargetAttemptGeneration,
                 Coordinator = ToWireRelocationCoordinator(record.Coordinator),
-                SenderRole = (Pb.RelocationRole)(record.SenderRole + 1),
+                SenderRole = RelocationRoles.ToWire(record.SenderRole),
                 Object = ToWireRelocationObject(record.Object),
                 BoundaryRecordCount = record.BoundaryRecordCount,
                 BoundaryChecksumCrc32C = record.BoundaryChecksumCrc32c,
@@ -274,7 +274,7 @@ internal static partial class ZLinkServiceWireCodec
                 Relocation = new() { High = record.RelocationId.High, Low = record.RelocationId.Low },
                 TargetAttemptGeneration = record.TargetAttemptGeneration,
                 Coordinator = ToWireRelocationCoordinator(record.Coordinator),
-                SenderRole = record.SenderRole == 1 ? Pb.RelocationRole.Source : default,
+                SenderRole = RelocationRoles.ToWire(record.SenderRole),
                 Object = ToWireRelocationObject(record.Object),
                 ChunkOrdinal = record.ChunkOrdinal,
                 ChunkData = UnsafeByteOperations.UnsafeWrap(record.ChunkData),
@@ -291,7 +291,7 @@ internal static partial class ZLinkServiceWireCodec
             prepare.TargetAttemptGeneration,
             ProjectRelocationCoordinator(prepare.Coordinator),
             ProjectRelocationTarget(prepare.Target),
-            1,
+            RelocationRoles.FromWire(prepare.InitiatorRole),
             ProjectRelocationObject(prepare.Object),
             RoutingId.From(prepare.SourceNodeRid.Span),
             prepare.SourceNodeGeneration,
@@ -338,7 +338,7 @@ internal static partial class ZLinkServiceWireCodec
             ProjectRelocationCoordinator(ready.Coordinator),
             ProjectRelocationTarget(ready.Target),
             ProjectRelocationObject(ready.Object),
-            (byte)((int)ready.SenderRole - 1)
+            RelocationRoles.FromWire(ready.SenderRole)
         );
 
     internal static RelocationFailedRecord ProjectRelocationFailed(Pb.RelocationFailed failed) =>
@@ -348,7 +348,7 @@ internal static partial class ZLinkServiceWireCodec
             ProjectRelocationCoordinator(failed.Coordinator),
             ProjectRelocationTarget(failed.Target),
             ProjectRelocationObject(failed.Object),
-            (byte)((int)failed.SenderRole - 1),
+            RelocationRoles.FromWire(failed.SenderRole),
             failed.FailureCode
         );
 
@@ -359,7 +359,7 @@ internal static partial class ZLinkServiceWireCodec
             new(data.Relocation.High, data.Relocation.Low),
             data.TargetAttemptGeneration,
             ProjectRelocationCoordinator(data.Coordinator),
-            (byte)((int)data.SenderRole - 1),
+            RelocationRoles.FromWire(data.SenderRole),
             ProjectRelocationObject(data.Object),
             new(data.Record, payload) { ReceivedBytes = ReadFrozenRecordField(receivedHead) }
         );
@@ -423,7 +423,7 @@ internal static partial class ZLinkServiceWireCodec
             new(cutover.Relocation.High, cutover.Relocation.Low),
             cutover.TargetAttemptGeneration,
             ProjectRelocationCoordinator(cutover.Coordinator),
-            (byte)((int)cutover.SenderRole - 1),
+            RelocationRoles.FromWire(cutover.SenderRole),
             ProjectRelocationObject(cutover.Object),
             cutover.BoundaryRecordCount,
             cutover.BoundaryChecksumCrc32C
@@ -434,7 +434,7 @@ internal static partial class ZLinkServiceWireCodec
             new(state.Relocation.High, state.Relocation.Low),
             state.TargetAttemptGeneration,
             ProjectRelocationCoordinator(state.Coordinator),
-            1,
+            RelocationRoles.FromWire(state.SenderRole),
             ProjectRelocationObject(state.Object),
             state.ChunkOrdinal,
             state.ChunkData.Memory
