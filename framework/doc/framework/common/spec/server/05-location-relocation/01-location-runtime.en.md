@@ -2091,6 +2091,10 @@ takes it over.
 **Retention.** Rows are kept by Location Store expiry. `accepted` and `pending` rows keep 24 hours, and the writer extends
 them by rewriting the same value before they expire. A terminal-state row is shortened to 5 minutes by that CAS (as for the
 creation terminal). The Store removes expired rows, so there's no separate deleter.
+An unreadable row (undecodable value, or a field that differs from its key) is only observed as `DataLost`; the writer does not
+extend it, because without its state it cannot pick the extension period (24 hours or 5 minutes). The Store removes that row at
+the expiry it was last written with. The runtime neither deletes nor overwrites it, and a scan skips only that row and keeps
+processing the rest.
 
 **Relocation end and the next relocation.** When dispatch opens, the relocation publication is released and `Completed` is
 recorded. `Completed` doesn't wait for row states. Remaining `pending` rows don't block the object's next `Relocate`; the
