@@ -39,7 +39,7 @@ class BingoEntrySpot implements ZLinkEntrySpot<PlayerActor> {
     actor: PlayerActor,
     createRequest: ZLinkMessage
   ): Promise<ZLinkActorCreateResponse> {
-    const request = createRequest.decode<PlayerActorCreateReq>();
+    const request = createRequest.decode(PlayerActorCreateReq);
     actor.displayName = request.displayName;
     return { accepted: true };
   }
@@ -68,6 +68,8 @@ class BingoEntrySpot implements ZLinkEntrySpot<PlayerActor> {
   packetName: 'DestroyBingoActorMsg'
 })
 class DestroyBingoActorMsgHandler {
+  static readonly messageType = () => DestroyBingoActorMsg;
+
   async handle(
     spot: BingoEntrySpot,
     actor: PlayerActor,

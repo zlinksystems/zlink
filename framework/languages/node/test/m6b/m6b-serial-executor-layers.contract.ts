@@ -39,13 +39,11 @@ function executor(
 function runActor<T>(
   serialExecutor: ZLinkSpotSerialExecutor,
   actorId: string,
-  operation: () => Promise<T> | T,
-  payloadBytes?: number
+  operation: () => Promise<T> | T
 ): Promise<T> {
   return serialExecutor.executeActor(
     actorId,
-    (serial) => serial.execute(operation),
-    payloadBytes === undefined ? undefined : { payloadBytes }
+    (serial) => serial.execute(operation)
   );
 }
 
@@ -165,7 +163,7 @@ test('Actor mailbox queues work for the same Actor while another Actor remains i
   await Promise.all([first, queued]);
 });
 
-test('SpotWide Actor mailbox queues large and small payloads in FIFO order', async () => {
+test('SpotWide Actor mailbox retains FIFO order for records from the same Actor', async () => {
   const serialExecutor = executor(ZLinkUserSpotExecutionMode.SpotWide, undefined);
   const release = deferred<void>();
   const started = deferred<void>();
@@ -175,19 +173,18 @@ test('SpotWide Actor mailbox queues large and small payloads in FIFO order', asy
     async () => {
       started.resolve();
       await release.promise;
-    },
-    80
+    }
   );
   await started.promise;
 
-  const large = runActor(serialExecutor, 'actor-a', () => undefined, 80);
-  const small = runActor(serialExecutor, 'actor-a', () => undefined, 10);
+  const large = runActor(serialExecutor, 'actor-a', () => undefined);
+  const small = runActor(serialExecutor, 'actor-a', () => undefined);
   release.resolve();
   await Promise.all([first, large, small]);
 });
 
-test('SpotWide mailbox accepts work count independent of payload size', async () => {
-  const queuedAfterOne = async (payloadBytes: number): Promise<void> => {
+test('SpotWide mailbox accepts work for a second Actor while the first is pending', async () => {
+  const queuedAfterOne = async (): Promise<void> => {
     const serialExecutor = executor(ZLinkUserSpotExecutionMode.SpotWide);
     const release = deferred<void>();
     const started = deferred<void>();
@@ -197,17 +194,15 @@ test('SpotWide mailbox accepts work count independent of payload size', async ()
       async () => {
         started.resolve();
         await release.promise;
-      },
-      1
+      }
     );
     await started.promise;
-    const queued = runActor(serialExecutor, 'actor-b', () => undefined, payloadBytes);
+    const queued = runActor(serialExecutor, 'actor-b', () => undefined);
     release.resolve();
     await Promise.all([first, queued]);
   };
 
-  await queuedAfterOne(1);
-  await queuedAfterOne(10_000);
+  await queuedAfterOne();
 });
 
 test('lifecycle work overtakes application only up to lifecycleBurstLimit', async () => {

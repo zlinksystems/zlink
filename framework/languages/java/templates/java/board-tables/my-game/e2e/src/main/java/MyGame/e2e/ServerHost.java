@@ -221,9 +221,13 @@ public final class ServerHost implements ServerControl, AutoCloseable {
     }
 
     public synchronized void replace(String id) throws Exception {
+        startNode(id, stop(id));
+    }
+
+    synchronized String stop(String id) throws Exception {
         var node = Objects.requireNonNull(nodes.remove(id), "Unknown node " + id);
         node.cleanup();
-        startNode(id, node.title);
+        return node.title;
     }
 
     public synchronized void close() throws Exception {

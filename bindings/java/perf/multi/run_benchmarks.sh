@@ -1170,16 +1170,16 @@ run_stream_case() {
   CASE_METRIC_LOG="${client_log}"
 }
 
-relay_pubsub_phases() {
-  exec python3 - "$1" "${server_log}" "${client_log}" 3>&"$2" 4>&"$3" <<'PY'
+relay_one_way_phases() {
+  exec python3 - "$1" "$2" "$3" 3>&"$4" 4>&"$5" <<'PY'
 import os
 import re
 import sys
 import time
 
-size, server_log, client_log = sys.argv[1:]
-server_signal = re.compile(rf"PHASE_DONE,{size},[13]")
-client_signal = re.compile(rf"(?:PHASE_DRAINED,{size},[1-9][0-9]*|"
+size, sender_log, receiver_log = sys.argv[1:]
+sender_signal = re.compile(rf"PHASE_DONE,{size},[13]")
+receiver_signal = re.compile(rf"(?:PHASE_DRAINED,{size},[1-9][0-9]*|"
                            rf"PHASE_CATCHUP,{size}|PHASE_COMPLETE,{size},[0-9]+)")
 
 
@@ -1197,12 +1197,12 @@ def forward(source, target, accepted):
                 return True
 
 
-with open(server_log, encoding="utf-8") as server, open(client_log, encoding="utf-8") as client, \
-     os.fdopen(3, "w") as to_server, os.fdopen(4, "w") as to_client:
+with open(sender_log, encoding="utf-8") as sender, open(receiver_log, encoding="utf-8") as receiver, \
+     os.fdopen(3, "w") as to_sender, os.fdopen(4, "w") as to_receiver:
     try:
         while True:
-            forward(server, to_client, server_signal)
-            if forward(client, to_server, client_signal):
+            forward(sender, to_receiver, sender_signal)
+            if forward(receiver, to_sender, receiver_signal):
                 break
             time.sleep(0.001)
     except BrokenPipeError:
@@ -1267,7 +1267,8 @@ run_socket_case() {
     case_budget_ms="$(awk -F, -v size="${size}" \
       '$1=="PUBSUB_CASE_BUDGET_MS" && $2==size && $3 ~ /^[1-9][0-9]*$/ {print $3; exit}' "${client_log}")"
     if [[ -n "${case_budget_ms}" ]]; then
-      relay_pubsub_phases "${size}" "${server_fd}" "${client_fd}" &
+      relay_one_way_phases "${size}" "${server_log}" "${client_log}" \
+        "${server_fd}" "${client_fd}" &
       relay_pid=$!
       wait_for_pid_or_kill "${client_pid}" "${case_budget_ms}" "client" || client_exit=$?
     else
@@ -1313,13 +1314,29 @@ run_socket_case() {
   else
     local client_wait_seconds=$(( DURATION + 20 ))
     local routed_echo=0
+    local relay_pid=""
     case "${bare_pattern}" in
+      DEALER_DEALER)
+        relay_one_way_phases "${size}" "${client_log}" "${server_log}" \
+          "${client_fd}" "${server_fd}" &
+        relay_pid=$!
+        # Match the C DD split runner budget for a single size per client.
+        client_wait_seconds=$(( DURATION * 12 + 120 ))
+        if (( client_wait_seconds < 240 )); then
+          client_wait_seconds=240
+        fi
+        client_wait_seconds=$(( client_wait_seconds + 10#${LATENCY_DURATION} ))
+        ;;
       DEALER_ROUTER|DEALER_ROUTER_SENDSEND|ROUTER_ROUTER|ROUTER_ROUTER_SENDSEND)
         routed_echo=1
         client_wait_seconds=$(( client_wait_seconds + 10#${LATENCY_DURATION} ))
         ;;
     esac
     wait_for_pid_or_kill "${client_pid}" "$(( client_wait_seconds * 1000 ))" "client" || client_exit=$?
+    if [[ -n "${relay_pid}" ]]; then
+      kill "${relay_pid}" 2>/dev/null || true
+      wait "${relay_pid}" 2>/dev/null || true
+    fi
     # C's comparison runner sends STOP to a routed relay after the client
     # reports completion. Raw one-way servers end on their wire stop tokens.
     if (( routed_echo )); then

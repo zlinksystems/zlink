@@ -141,7 +141,6 @@ export interface ZLinkActorHandoffPrefixRecord {
     prepare(signal: AbortSignal): Promise<void>;
     cancel(): void;
   };
-  readonly payloadBytes: number;
 }
 
 /**
@@ -670,7 +669,6 @@ export class ZLinkActorHandoffCoordinator {
             ? withdraw
             : () => pending.confirmation === undefined && withdraw();
       },
-      payloadBytes: packetBytes(pending.packet),
       reject: (error) => this.failReleasedPending(pending, error),
       preparation: {
         prepare: async (signal) => {

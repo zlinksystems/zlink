@@ -1,5 +1,9 @@
 rootProject.name = "zlink-java-perf"
 
+includeBuild("..") {
+    name = "zlink-java"
+}
+
 include(":perf-single")
 include(":perf-multi")
 

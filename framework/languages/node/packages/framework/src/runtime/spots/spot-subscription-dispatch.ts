@@ -28,7 +28,6 @@ import type { ZLinkSpotHandlerRegistration } from './spot-handler-registry';
 import { resolveMessageTypeForDecode } from '../../contracts/Common/HandlerMessageType';
 import { ZLINK_RECV_DONT_WAIT } from './spot-native-flags';
 import type { ZLinkSpotSerialTurnExecutor } from './spot-serial-turn-executor';
-import { zlinkMetadataByteLength, zlinkSerialWorkOptions } from '../execution/serial-work-size';
 import {
   ZLinkFrameworkInternalErrorKind,
   internalFrameworkErrorKind
@@ -233,11 +232,7 @@ export class ZLinkSpotSubscriptionDispatch {
                 throw error;
               }
             }
-          }),
-        zlinkSerialWorkOptions(
-          envelope.payload.byteLength,
-          zlinkMetadataByteLength(envelope.header.metadata)
-        )
+          })
       );
     } catch (error) {
       if (

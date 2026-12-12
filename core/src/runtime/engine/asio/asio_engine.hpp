@@ -12,7 +12,6 @@
 #include <optional>
 #include <utility>
 #include <vector>
-#include <deque>
 
 #include "utils/fd.hpp"
 #include "engine/i_engine.hpp"
@@ -228,7 +227,6 @@ class asio_engine_t : public i_engine
     drain_result_t classify_input_result (int rc_);
     drain_result_t retry_stopped_message ();
     drain_result_t drain_current_input ();
-    drain_result_t drain_pending_chunks ();
     int retry_decoder_allocation ();
     void stop_input_for_current_backpressure ();
 
@@ -239,8 +237,6 @@ class asio_engine_t : public i_engine
     //  Drain a bounded number of immediately available STREAM reads after an
     //  async callback to reduce callback churn on small payloads.
     void maybe_drain_stream_reads ();
-
-    bool buffer_stream_backpressure_read (size_t bytes_transferred_);
 
     //  Prepare output buffer from encoder (called by speculative_write).
     //  Returns true if data is available in _outpos/_outsize.
@@ -272,20 +268,10 @@ class asio_engine_t : public i_engine
     //  use) and return its size.
     size_t select_handshake_read_buffer ();
 
-    static const size_t read_buffer_size = 8192;
-
     //  Handshake-phase reads (no decoder yet) use a small lazily-allocated
     //  buffer; frames are parsed incrementally so a small buffer only costs
     //  extra reads.
     static const size_t handshake_read_buffer_size = 512;
-    enum
-    {
-        pending_buffer_pool_max = 4
-    };
-
-    //  Maximum total size of pending buffers (10MB default)
-    static const size_t max_pending_buffer_size = 10 * 1024 * 1024;
-
     //  STREAM-only custom allocator slots for high-frequency callbacks.
     handler_allocator _stream_read_handler_allocator;
     handler_allocator _stream_write_handler_allocator;

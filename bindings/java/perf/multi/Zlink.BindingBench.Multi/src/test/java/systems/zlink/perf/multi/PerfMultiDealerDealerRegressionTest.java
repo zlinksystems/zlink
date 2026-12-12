@@ -61,6 +61,9 @@ class PerfMultiDealerDealerRegressionTest {
         writeLine(server.getOutputStream(), "START,64");
         writeLine(client.getOutputStream(), "START,64");
 
+        relayPhase(server, serverOutput, client, "PHASE_DRAINED,", "PHASE_PACED,");
+        relayPhase(server, serverOutput, client, "PHASE_COMPLETE,", "PHASE_COMPLETE,");
+
         String clientOut = waitAndRead(client, clientOutput, PROCESS_TIMEOUT, "client");
         String serverOut = waitAndRead(server, serverOutput, PROCESS_TIMEOUT, "server");
 
@@ -70,8 +73,23 @@ class PerfMultiDealerDealerRegressionTest {
         assertTrue(throughput.find(), "missing throughput:\n" + serverOut);
         assertTrue(Double.parseDouble(throughput.group(1)) > 0.0,
             "async client traffic was not delivered:\n" + serverOut);
+        for (String metric : List.of("latency", "latency_p95", "latency_p99")) {
+            var result = Pattern.compile("RESULT,current,DEALER_DEALER,tcp,64,"
+                + metric + ",([0-9.]+)").matcher(serverOut);
+            assertTrue(result.find() && Double.parseDouble(result.group(1)) > 0.0,
+                "missing positive " + metric + ":\n" + serverOut);
+        }
         assertTrue(!clientOut.contains("RESULT,current,DEALER_DEALER,tcp,64,throughput,"),
             "unexpected client output:\n" + clientOut);
+    }
+
+    private static void relayPhase(Process server, ProcessOutput output, Process client,
+                                   String received, String forwarded) throws Exception {
+        waitForOutput(server, output, received, PROCESS_TIMEOUT, received);
+        String line = output.snapshot().lines()
+            .filter(value -> value.startsWith(received))
+            .findFirst().orElseThrow();
+        writeLine(client.getOutputStream(), forwarded + line.substring(received.length()));
     }
 
     private static Process startPerfProcess(List<String> args) throws Exception {
@@ -94,7 +112,8 @@ class PerfMultiDealerDealerRegressionTest {
         long deadline = System.nanoTime() + timeout.toNanos();
         while (System.nanoTime() < deadline) {
             String current = output.snapshot();
-            if (current.contains(token)) {
+            if (current.lines().anyMatch(line -> line.startsWith(token))
+                && current.endsWith("\n")) {
                 return;
             }
             if (!process.isAlive()) {

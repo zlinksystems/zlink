@@ -20,7 +20,9 @@ env:
 jobs:
   ios-static:
     name: iOS arm64 static library (iphoneos SDK, build only)
-    runs-on: macos-15
+    # GitHub-hosted arm64 macOS runners have not picked up jobs since 2026-12-10 ("not acquired"); the Intel
+    # label is assigned and builds the same arm64 iOS output with Xcode 16.4. Return to macos-15 once it is assigned again.
+    runs-on: macos-15-intel
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
@@ -67,8 +69,10 @@ jobs:
           retention-days: 7
 
   ios-simulator:
-    name: iOS Simulator (arm64) connect + echo
-    runs-on: macos-15
+    name: iOS Simulator (x86_64 on the Intel runner) connect + echo
+    # GitHub-hosted arm64 macOS runners have not picked up jobs since 2026-12-10 ("not acquired"); the Intel
+    # label is assigned and runs only an x86_64 simulator, so the simulator build uses IOS_ARCH=x86_64. Return to macos-15 once it is assigned again.
+    runs-on: macos-15-intel
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
@@ -88,7 +92,7 @@ jobs:
       - name: Build simulator client library and probe
         run: |
           set -euo pipefail
-          IOS_SDK=iphonesimulator sh core/udp/unity/native/build_ios.sh build-sim device_probe 2>&1 | tail -n 20
+          IOS_SDK=iphonesimulator IOS_ARCH=x86_64 sh core/udp/unity/native/build_ios.sh build-sim device_probe 2>&1 | tail -n 20
           vtool -show-build build-sim/device_probe | tr -s ' \n' ' '; echo
       - name: Boot simulator
         run: |
@@ -145,7 +149,7 @@ jobs:
           [ "${RX0:-x}" = "${TX0:-y}" ] || OK=0
           [ "${RX1:-0}" -ge 1 ] || OK=0
           {
-            echo "## iOS Simulator (arm64, iphonesimulator SDK) -- simulator only, real device NOT checked"
+            echo "## iOS Simulator (x86_64, iphonesimulator SDK) -- simulator only, real device NOT checked"
             echo
             echo "- Simulator: \`$(xcrun simctl list devices booted | grep -E 'Booted' | sed 's/^ *//')\`"
             echo "- Server: prototype zlink_udp_server on host macOS (127.0.0.1:$PORT), probe runs in the simulator via \`xcrun simctl spawn\`"

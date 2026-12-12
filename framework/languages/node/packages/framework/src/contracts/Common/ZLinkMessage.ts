@@ -36,11 +36,6 @@ export class ZLinkMessage<TValue = unknown> {
       }
       return runtimeDecodedValues.get(this) as T;
     }
-    if (this.encoded.isEmpty()) {
-      runtimeDecoded.add(this);
-      runtimeDecodedValues.set(this, undefined);
-      return undefined as T;
-    }
     const decoder = runtimeDecoders.get(this);
     if (decoder !== undefined) {
       try {
@@ -53,6 +48,11 @@ export class ZLinkMessage<TValue = unknown> {
         runtimeDecodeFailures.set(this, error);
         throw error;
       }
+    }
+    if (this.encoded.isEmpty()) {
+      runtimeDecoded.add(this);
+      runtimeDecodedValues.set(this, undefined);
+      return undefined as T;
     }
     const text = this.encoded.getString('utf8');
     try {
@@ -90,6 +90,11 @@ export function createZLinkMessageFromEncoded(
   const message = ZLinkMessage.fromEncoded(payload);
   runtimeDecoders.set(message, decoder);
   return message;
+}
+
+/** Identifies an encoded message already prepared by the runtime for a callback. */
+export function hasRuntimeMessageDecoder(value: unknown): value is ZLinkMessage {
+  return isZLinkMessage(value) && runtimeDecoders.has(value);
 }
 
 export function isZLinkMessage(value: unknown): value is ZLinkMessage {

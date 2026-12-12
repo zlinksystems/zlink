@@ -282,6 +282,11 @@ public interface IZLinkSpotCreateCall
     IZLinkSpotCreateCall Request<TRequest>(TRequest request);
     IZLinkSpotCreateCall Timeout(TimeSpan timeout);
     ValueTask<ZLinkSpotCreateResult> Async(CancellationToken cancellationToken = default);
+    ZLinkSpotCreateResult Submit(CancellationToken cancellationToken = default)
+    {
+        Zlink.Framework.Runtime.Execution.ZLinkApplicationExecutionContext.EnsureBlockingSubmitAllowed();
+        return Async(cancellationToken).AsTask().GetAwaiter().GetResult();
+    }
     ValueTask<ZLinkSpotCreateResult> Yield(CancellationToken cancellationToken = default);
 }
 
@@ -292,6 +297,11 @@ public interface IZLinkSpotGetOrCreateCall
     IZLinkSpotGetOrCreateCall Request<TRequest>(TRequest request);
     IZLinkSpotGetOrCreateCall Timeout(TimeSpan timeout);
     ValueTask<ZLinkSpotCreateResult> Async(CancellationToken cancellationToken = default);
+    ZLinkSpotCreateResult Submit(CancellationToken cancellationToken = default)
+    {
+        Zlink.Framework.Runtime.Execution.ZLinkApplicationExecutionContext.EnsureBlockingSubmitAllowed();
+        return Async(cancellationToken).AsTask().GetAwaiter().GetResult();
+    }
     ValueTask<ZLinkSpotCreateResult> Yield(CancellationToken cancellationToken = default);
 }
 

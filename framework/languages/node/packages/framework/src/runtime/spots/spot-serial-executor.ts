@@ -229,7 +229,7 @@ export class ZLinkSpotSerialExecutor {
             )
           ),
         preparation: record.preparation,
-        workOptions: { payloadBytes: record.payloadBytes, onWithdrawable: record.onWithdrawable }
+        workOptions: { onWithdrawable: record.onWithdrawable }
       }))
     );
     const settled = terminals.map((terminal, index) =>

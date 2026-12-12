@@ -917,17 +917,19 @@ class DefaultZLinkNestMeshNodeBuilder
   }
 
   addSendHandler(packetName: string, handlerType: Type): this {
+    const messageType = framework.resolveHandlerMessageType(handlerType);
     this.spotOptions.routeSendHandlers = [
       ...(this.spotOptions.routeSendHandlers ?? []),
-      { packetName, handlerType }
+      { packetName, handlerType, ...(messageType === undefined ? {} : { messageType }) }
     ];
     return this;
   }
 
   addRequestHandler(packetName: string, handlerType: Type): this {
+    const messageType = framework.resolveHandlerMessageType(handlerType);
     this.spotOptions.routeRequestHandlers = [
       ...(this.spotOptions.routeRequestHandlers ?? []),
-      { packetName, handlerType }
+      { packetName, handlerType, ...(messageType === undefined ? {} : { messageType }) }
     ];
     return this;
   }
