@@ -1,6 +1,10 @@
 import { createHash } from 'node:crypto';
 import type { ServiceRelocationMembership } from '../foundation/service-relocation-runtime';
 import type { ZLinkLocationStore, ZLinkStoreKey, ZLinkStoreScanCursor } from '../../contracts';
+import {
+  ZLINK_PROVIDER_MAX_WRITE_BYTES,
+  ZLINK_PROVIDER_MAX_WRITE_KEYS
+} from '../../contracts/Locations/Stores';
 import { decodeAuthorityKey } from './authority-key-codec';
 import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
 import { aggregateKey } from './legacy-aggregate-record';
@@ -229,23 +233,68 @@ export class ZLinkAggregateInventoryStore {
       digest: tree.root.digestSha256,
       entries,
       write: async (writeSignal?: AbortSignal) => {
-        await parallelForEach(
-          participants,
-          async ({ entry, authorityPayload, membershipMutation }) => {
-            await this.putImmutable(
-              request,
-              participantKey(request, entry.index, 'authorityPayload'),
-              authorityPayload,
-              writeSignal
-            );
-            await this.putImmutable(
-              request,
-              participantKey(request, entry.index, 'membershipMutation'),
-              membershipMutation,
-              writeSignal
-            );
-          }
+        const recordsPerParticipant = 2;
+        const maxParticipantsPerWrite = Math.floor(
+          ZLINK_PROVIDER_MAX_WRITE_KEYS / recordsPerParticipant
         );
+        for (let offset = 0; offset < participants.length;) {
+          const batch: (typeof participants)[number][] = [];
+          const records: { key: ZLinkStoreKey; bytes: Uint8Array }[] = [];
+          let batchBytes = 0;
+          while (offset < participants.length && batch.length < maxParticipantsPerWrite) {
+            const participant = participants[offset]!;
+            const participantRecords = [
+              {
+                key: participantKey(request, participant.entry.index, 'authorityPayload'),
+                bytes: participant.authorityPayload
+              },
+              {
+                key: participantKey(request, participant.entry.index, 'membershipMutation'),
+                bytes: participant.membershipMutation
+              }
+            ];
+            const participantBytes = participantRecords.reduce(
+              (total, record) =>
+                // The write bound counts one key for Missing and one for put.
+                total + Buffer.byteLength(record.key.value) * 2 + record.bytes.byteLength,
+              0
+            );
+            if (
+              batch.length > 0 &&
+              batchBytes + participantBytes > ZLINK_PROVIDER_MAX_WRITE_BYTES
+            ) {
+              break;
+            }
+            batch.push(participant);
+            records.push(...participantRecords);
+            batchBytes += participantBytes;
+            offset += 1;
+          }
+
+          const result = await this.provider.write(
+            {
+              conditions: records.map(({ key }) => ({ kind: 'missing' as const, key })),
+              mutations: records.map(({ key, bytes }) => ({ kind: 'put' as const, key, bytes }))
+            },
+            writeSignal
+          );
+          if (result.kind !== 'applied') {
+            await parallelForEach(batch, async ({ entry, authorityPayload, membershipMutation }) => {
+              await this.putImmutable(
+                request,
+                participantKey(request, entry.index, 'authorityPayload'),
+                authorityPayload,
+                writeSignal
+              );
+              await this.putImmutable(
+                request,
+                participantKey(request, entry.index, 'membershipMutation'),
+                membershipMutation,
+                writeSignal
+              );
+            });
+          }
+        }
         await parallelForEach(tree.pages, async ({ position, bytes }) => {
           await this.putImmutable(request, pageKey(request, position), bytes, writeSignal);
         });
