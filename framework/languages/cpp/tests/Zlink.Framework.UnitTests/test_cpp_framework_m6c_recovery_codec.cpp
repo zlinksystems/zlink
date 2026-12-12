@@ -147,7 +147,13 @@ void test_envelope_round_trip (test_context_t &test)
     std::uint32_t retained_crc = 0;
     const auto retained_bytes = maintenance_runtime_t::encode_envelope (
       {with_retained_turn}, relocation, 1, {}, &retained_crc);
-    const auto retained_envelope = read_stream (retained_bytes, retained_bytes.size (), retained_crc);
+    // protoc --encode of the Root, ApplicationState, SavedWork and TimerRegistration
+    // headers with their length prefixes and raw payloads gives this stream fixture.
+    constexpr std::size_t retained_size = 297;
+    constexpr std::uint32_t retained_expected_crc = 0x1e64ca74;
+    test.require (retained_bytes.size () == retained_size && retained_crc == retained_expected_crc,
+                  "the saved-work stream must have the reference length and CRC-32C");
+    const auto retained_envelope = read_stream (retained_bytes, retained_size, retained_expected_crc);
     test.require (retained_envelope && retained_envelope->saved_work.size () == 1
                     && retained_envelope->saved_work.front ().order == 4,
                   "a retained turn without saved work must preserve the next saved sequence");
