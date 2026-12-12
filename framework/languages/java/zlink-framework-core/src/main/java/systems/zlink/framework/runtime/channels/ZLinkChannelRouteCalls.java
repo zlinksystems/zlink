@@ -203,6 +203,7 @@ final class RouteSendCall
         ZLinkApplicationMetadata metadata =
                 this.metadata == null ? ZLinkApplicationMetadata.empty() : this.metadata;
         traceSent();
+        boolean local = node.routingId().equals(target);
         List<Message> sendParts =
                 ZLinkChannelCallRuntime.envelopeParts(
                         systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.KIND_COMMAND,
@@ -210,11 +211,11 @@ final class RouteSendCall
                         packetName,
                         payload,
                         contentType,
-                        metadata.values());
+                        local ? metadata.values() : Map.of());
         try {
-            if (node.routingId().equals(target)) {
+            if (local) {
                 return ZLinkOneWayCalls.closeAfterAdmission(
-                                submitLocal(node, target, metadata.frame(), sendParts), sendParts)
+                                submitLocal(node, target, MetadataFrame.getDefaultInstance(), sendParts), sendParts)
                         .thenCompose(ZLinkOneWayCalls::oneWayStatus);
             }
             Optional<Integer> classified = node.classifyNodeSendTarget(target);
@@ -522,7 +523,7 @@ final class RouteRequestCall implements ZLinkRequestCall, Runnable {
         ZLinkApplicationMetadata metadata =
                 this.metadata == null ? ZLinkApplicationMetadata.empty() : this.metadata;
         var operationId = ZLinkServiceOperationIds.next();
-        List<Message> requestParts = requestParts(operationId, metadata.values());
+        List<Message> requestParts = requestParts(operationId, Map.of());
         var result = requestResult(replyType, metric, started, operationId, requestParts);
         try {
             runtime.requestNode(
@@ -826,7 +827,7 @@ final class ChannelSendCall
                         metadata.values());
         try {
             return ZLinkOneWayCalls.closeAfterAdmission(
-                    node.sendToChannel(channelName, metadata.frame(), parts), parts);
+                    node.sendToChannel(channelName, MetadataFrame.getDefaultInstance(), parts), parts);
         } catch (RuntimeException | Error failure) {
             ZLinkFrameworkMultipartView.closeAll(parts);
             return CompletableFuture.failedFuture(failure);
@@ -1149,7 +1150,7 @@ final class ChannelRequestCall implements ZLinkRequestCall, Runnable {
                     operationId,
                     node,
                     channelName,
-                    metadata.frame(),
+                    MetadataFrame.getDefaultInstance(),
                     parts,
                     timeout,
                     requestAdmission,
