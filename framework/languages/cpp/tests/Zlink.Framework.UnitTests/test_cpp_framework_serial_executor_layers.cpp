@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <future>
 #include <mutex>
 #include <thread>
@@ -18,6 +19,23 @@ using namespace zlink::framework;
 using namespace zlink::framework::runtime;
 using zlink::framework::detail::spot_serial_executor_t;
 using namespace std::chrono_literals;
+
+// Completion timeout detects a stuck test; it is not a performance assertion.
+constexpr auto completion_timeout = 30s;
+
+struct release_guard_t
+{
+    std::promise<void> &promise;
+    bool released = false;
+    void release ()
+    {
+        if (!released) {
+            released = true;
+            promise.set_value ();
+        }
+    }
+    ~release_guard_t () { release (); }
+};
 
 struct fixture_t
 {
@@ -32,17 +50,6 @@ struct fixture_t
     ~fixture_t () { spot->close (); }
 };
 
-template <typename Predicate> bool eventually (Predicate predicate)
-{
-    const auto deadline = std::chrono::steady_clock::now () + 3s;
-    while (std::chrono::steady_clock::now () < deadline) {
-        if (predicate ())
-            return true;
-        std::this_thread::yield ();
-    }
-    return predicate ();
-}
-
 // Spec §38-109: each semantic entrypoint selects its owned Spot, Actor, timer,
 // and session queue without callers supplying a queue.
 TEST (ZLinkFrameworkSerialExecutorLayers, SubmissionEntrypointsSelectOwnedQueues)
@@ -51,10 +58,19 @@ TEST (ZLinkFrameworkSerialExecutorLayers, SubmissionEntrypointsSelectOwnedQueues
     session_serial_executor_t session (fixture.worker);
     std::promise<void> done;
     auto done_future = done.get_future ();
-    std::atomic<int> count{0};
+    std::mutex count_mutex;
+    std::condition_variable count_changed;
+    int count = 0;
+    auto increment = [&] {
+        {
+            std::lock_guard lock (count_mutex);
+            ++count;
+        }
+        count_changed.notify_one ();
+    };
     auto mark = [&] (std::shared_ptr<std::promise<void>> completion) {
         return [&, completion = std::move (completion)] (auto resume) {
-            ++count;
+            increment ();
             completion->set_value ();
             resume ([] {});
         };
@@ -66,12 +82,13 @@ TEST (ZLinkFrameworkSerialExecutorLayers, SubmissionEntrypointsSelectOwnedQueues
     ASSERT_TRUE (fixture.spot->execute_actor ("actor", "actor", mark (actor_done)));
     ASSERT_TRUE (fixture.spot->execute_timer ("timer", "timer", mark (timer_done)));
     ASSERT_TRUE (session.execute_application ([&] (auto resume) {
-        ++count;
+        increment ();
         done.set_value ();
         resume ([] {});
     }));
-    EXPECT_EQ (done_future.wait_for (3s), std::future_status::ready);
-    EXPECT_TRUE (eventually ([&] { return count == 4; }));
+    EXPECT_EQ (done_future.wait_for (completion_timeout), std::future_status::ready);
+    std::unique_lock lock (count_mutex);
+    EXPECT_TRUE (count_changed.wait_for (lock, completion_timeout, [&] { return count == 4; }));
 }
 
 // Spec §111-153: PerActor gives distinct Actor queues independent turns.
@@ -79,6 +96,7 @@ TEST (ZLinkFrameworkSerialExecutorLayers, PerActorRunsDistinctActorsConcurrently
 {
     fixture_t fixture (serial_lane_policy_t::per_actor_spot ());
     std::promise<void> release;
+    release_guard_t release_guard{release};
     auto gate = release.get_future ().share ();
     std::atomic<int> started{0};
     std::promise<void> both;
@@ -89,8 +107,7 @@ TEST (ZLinkFrameworkSerialExecutorLayers, PerActorRunsDistinctActorsConcurrently
             gate.wait ();
             resume ([] {});
         }));
-    EXPECT_EQ (both.get_future ().wait_for (3s), std::future_status::ready);
-    release.set_value ();
+    EXPECT_EQ (both.get_future ().wait_for (completion_timeout), std::future_status::ready);
 }
 
 // Spec §155-168: SpotWide queues only Actor turns at Spot level; the next Actor
@@ -100,6 +117,7 @@ TEST (ZLinkFrameworkSerialExecutorLayers, SpotWideSerializesActorsAndActorQueueI
 {
     fixture_t fixture (serial_lane_policy_t::spot_wide ());
     std::promise<void> release, first_started, second_started;
+    release_guard_t release_guard{release};
     auto first_future = first_started.get_future ();
     auto second_future = second_started.get_future ();
     auto gate = release.get_future ().share ();
@@ -108,14 +126,14 @@ TEST (ZLinkFrameworkSerialExecutorLayers, SpotWideSerializesActorsAndActorQueueI
         gate.wait ();
         resume ([] {});
     }));
-    ASSERT_EQ (first_future.wait_for (3s), std::future_status::ready);
+    ASSERT_EQ (first_future.wait_for (completion_timeout), std::future_status::ready);
     ASSERT_TRUE (fixture.spot->execute_actor ("b", "second", [&] (auto resume) {
         second_started.set_value ();
         resume ([] {});
     }));
     EXPECT_EQ (second_future.wait_for (50ms), std::future_status::timeout);
-    release.set_value ();
-    EXPECT_EQ (second_future.wait_for (3s), std::future_status::ready);
+    release_guard.release ();
+    EXPECT_EQ (second_future.wait_for (completion_timeout), std::future_status::ready);
 }
 
 // Spec §111-153: a single Actor queue preserves submission order in both modes.
@@ -125,6 +143,7 @@ TEST (ZLinkFrameworkSerialExecutorLayers, SameActorPreservesSubmissionOrderInBot
                                serial_lane_policy_t::spot_wide ()}) {
         fixture_t fixture (policy);
         std::promise<void> release, first_started, second_started;
+        release_guard_t release_guard{release};
         auto first_future = first_started.get_future ();
         auto second_future = second_started.get_future ();
         auto gate = release.get_future ().share ();
@@ -139,7 +158,7 @@ TEST (ZLinkFrameworkSerialExecutorLayers, SameActorPreservesSubmissionOrderInBot
             }
             resume ([] {});
         }));
-        ASSERT_EQ (first_future.wait_for (3s), std::future_status::ready);
+        ASSERT_EQ (first_future.wait_for (completion_timeout), std::future_status::ready);
         ASSERT_TRUE (fixture.spot->execute_actor ("a", "second", [&] (auto resume) {
             {
                 std::lock_guard lock (mutex);
@@ -149,8 +168,8 @@ TEST (ZLinkFrameworkSerialExecutorLayers, SameActorPreservesSubmissionOrderInBot
             resume ([] {});
         }));
         EXPECT_EQ (second_future.wait_for (50ms), std::future_status::timeout);
-        release.set_value ();
-        ASSERT_EQ (second_future.wait_for (3s), std::future_status::ready);
+        release_guard.release ();
+        ASSERT_EQ (second_future.wait_for (completion_timeout), std::future_status::ready);
         EXPECT_EQ (order, (std::vector<int>{1, 2}));
     }
 }
@@ -160,6 +179,7 @@ TEST (ZLinkFrameworkSerialExecutorLayers, PerActorTimerNamesOverlapAndRetainFifo
 {
     fixture_t fixture (serial_lane_policy_t::per_actor_spot ());
     std::promise<void> release, first_started, second_started, other_started;
+    release_guard_t release_guard{release};
     auto first_future = first_started.get_future ();
     auto second_future = second_started.get_future ();
     auto other_future = other_started.get_future ();
@@ -169,7 +189,7 @@ TEST (ZLinkFrameworkSerialExecutorLayers, PerActorTimerNamesOverlapAndRetainFifo
         gate.wait ();
         resume ([] {});
     }));
-    ASSERT_EQ (first_future.wait_for (3s), std::future_status::ready);
+    ASSERT_EQ (first_future.wait_for (completion_timeout), std::future_status::ready);
     ASSERT_TRUE (fixture.spot->execute_timer ("tick", "tick-second", [&] (auto resume) {
         second_started.set_value ();
         resume ([] {});
@@ -178,10 +198,10 @@ TEST (ZLinkFrameworkSerialExecutorLayers, PerActorTimerNamesOverlapAndRetainFifo
         other_started.set_value ();
         resume ([] {});
     }));
-    EXPECT_EQ (other_future.wait_for (3s), std::future_status::ready);
+    EXPECT_EQ (other_future.wait_for (completion_timeout), std::future_status::ready);
     EXPECT_EQ (second_future.wait_for (50ms), std::future_status::timeout);
-    release.set_value ();
-    EXPECT_EQ (second_future.wait_for (3s), std::future_status::ready);
+    release_guard.release ();
+    EXPECT_EQ (second_future.wait_for (completion_timeout), std::future_status::ready);
 }
 
 } // namespace
