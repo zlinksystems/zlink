@@ -2677,6 +2677,52 @@ TEST (RoutePayloadOwnership, BoundSessionQueuedPushSurvivesRejectedDirectStreamR
     expect_held_stream_push (held_stream_action_t::reject_replacement);
 }
 
+TEST (RoutePayloadOwnership, StreamlessSessionBindLeavesNoProvisionalBinding)
+{
+    serializer_registry_t serializers;
+    auto state = std::make_shared<detail::actor_gateway_state_t> ();
+    detail::actor_gateway_runtime_t gateway (state);
+    gateway.bind_serializers (serializers);
+    auto original = gateway.manager ();
+    const auto actor = detail::actor_ref_access_t::make (
+      node_rid_t::from_string ("actor-node"), "player", "streamless-bind-actor", 1);
+
+    // Exercise the no-record and existing-record branches before attaching a STREAM.
+    ASSERT_TRUE (original.bind (actor).async ().result ());
+    EXPECT_TRUE (state->sync ([&] { return state->provisional_session_bindings.empty (); }));
+    ASSERT_TRUE (original.bind (actor).async ().result ());
+    EXPECT_TRUE (state->sync ([&] { return state->provisional_session_bindings.empty (); }));
+
+    auto builder = test::runtime_failure_builder ();
+    builder.stream ("streamless-bind").bind ("tcp://127.0.0.1:0");
+    auto streams = detail::stream_runtime_t::from (builder);
+    auto original_stream = streams.open_session ("streamless-bind");
+    auto replacement_stream = streams.open_session ("streamless-bind");
+    const auto write = [] (const detail::stream_header_t &, const zlink::message_t &) {
+        return task_t<void> (result_t<void>::success ());
+    };
+    streams.attach_transport_writer (original_stream, write);
+    streams.attach_transport_writer (replacement_stream, write);
+    detail::session_actor_manager_access_t::attach (original, original_stream);
+    ASSERT_TRUE (original.bind (actor).async ().result ());
+
+    auto replacement = gateway.manager ();
+    detail::session_actor_manager_access_t::attach (replacement, replacement_stream);
+    detail::session_actor_manager_access_t::bind_native (
+      replacement, [state] (actor_ref_t, std::uint64_t, std::uint16_t,
+                            std::function<void ()> publish) -> request_task_t<void> {
+          state->sync (publish);
+          throw framework_exception_t (framework_error_kind_t::rejected,
+                                       "test rejected the provisional bind");
+          co_return;
+      });
+    EXPECT_EQ (replacement.bind (actor).async ().result ().error_kind (),
+               framework_error_kind_t::rejected);
+    EXPECT_TRUE (original.find ("streamless-bind-actor"));
+    EXPECT_FALSE (replacement.find ("streamless-bind-actor"));
+    EXPECT_TRUE (state->sync ([&] { return state->provisional_session_bindings.empty (); }));
+}
+
 TEST (RoutePayloadOwnership, BoundSessionQueuedPushSurvivesOverlappingBindRollbacks)
 {
     expect_held_stream_push (held_stream_action_t::reject_overlapping_replacements);
