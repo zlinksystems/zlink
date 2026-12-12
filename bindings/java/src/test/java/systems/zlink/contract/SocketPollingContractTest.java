@@ -170,6 +170,7 @@ public class SocketPollingContractTest {
         TestSupport.assumeNative();
 
         CountDownLatch completed = new CountDownLatch(1);
+        CountDownLatch waitReturned = new CountDownLatch(1);
         AtomicReference<byte[]> replyPayload = new AtomicReference<>();
         AtomicReference<Throwable> callbackFailure = new AtomicReference<>();
 
@@ -202,12 +203,17 @@ public class SocketPollingContractTest {
                             callbackFailure.set(failure);
                         } finally {
                             Message.closeAll(received);
-                            // Closing from the completion callback is a
-                            // reentrant poller destroy. Core must report
-                            // BUSY until wait returns, and the binding must
-                            // finish the close after that wait.
-                            clientPoller.close();
-                            completed.countDown();
+                            try {
+                                // Closing a poller can report BUSY while Core is
+                                // in wait. Allow the final wait to return first.
+                                assertTrue(waitReturned.await(TestSupport.DEFAULT_TIMEOUT_MS,
+                                    TimeUnit.MILLISECONDS));
+                                clientPoller.close();
+                            } catch (Throwable failure) {
+                                callbackFailure.compareAndSet(null, failure);
+                            } finally {
+                                completed.countDown();
+                            }
                         }
                         });
             }
@@ -225,10 +231,18 @@ public class SocketPollingContractTest {
             PollEvents clientEvents = new PollEvents(1);
             long deadline = System.nanoTime()
                 + TimeUnit.MILLISECONDS.toNanos(TestSupport.DEFAULT_TIMEOUT_MS);
-            while (completed.getCount() != 0 && System.nanoTime() < deadline) {
-                clientPoller.wait(clientEvents, Duration.ofMillis(25));
+            try {
+                do {
+                    clientPoller.wait(clientEvents, Duration.ofMillis(25));
+                    if (clientEvents.readyCount() != 0
+                            && clientEvents.hasEvent(0, PollEventFlags.POLLCOMPLETION))
+                        break;
+                } while (System.nanoTime() < deadline);
+            } finally {
+                waitReturned.countDown();
             }
-            assertTrue(completed.await(0, TimeUnit.MILLISECONDS),
+            assertTrue(completed.await(Math.max(0, deadline - System.nanoTime()),
+                TimeUnit.NANOSECONDS),
                 "public POLLIN|POLLCOMPLETION poller did not dispatch request callback");
             assertNull(callbackFailure.get(), "request callback raised");
             assertEquals("completion-reply",

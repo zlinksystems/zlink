@@ -187,18 +187,14 @@ class CompletionStrandContractTest {
                     assertFalse(queued.stream().anyMatch(CompletableFuture::isDone),
                         "later replies must queue behind the first continuation");
                     if (!closeFromContinuation) {
-                        var closing = new CompletableFuture<Void>();
                         var close = new FutureTask<>(() -> {
-                            closing.complete(null);
                             fixture.a.close();
                             return null;
                         });
                         Thread.ofPlatform().daemon().start(close);
-                        await(closing);
-                        release.complete(null);
                         close.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
-                        assertTrue(queued.stream().allMatch(CompletableFuture::isDone),
-                            "external close must settle the queued replies before returning");
+                        assertFalse(queued.stream().anyMatch(CompletableFuture::isDone),
+                            "external close must leave the queue with its active runner");
                     }
                 } finally {
                     release.complete(null);

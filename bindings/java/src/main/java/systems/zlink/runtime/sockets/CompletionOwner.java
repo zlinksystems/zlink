@@ -34,6 +34,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -96,6 +97,7 @@ final class CompletionOwner implements AutoCloseable {
     private final ReentrantLock inlineDrainLock = new ReentrantLock();
     private final ConcurrentLinkedQueue<Pending<?>> retries =
         new ConcurrentLinkedQueue<>();
+    private final CompletionStrand strand = new CompletionStrand();
     private PublicSettlement publicSettlementHead;
     private PublicSettlement publicSettlementTail;
     private boolean finalized;
@@ -450,17 +452,31 @@ final class CompletionOwner implements AutoCloseable {
     }
 
     int drain() {
-        PublicSettlement settlements = null;
+        drainLock.lock();
         try {
-            drainLock.lock();
-            try {
-                return drainLocked(true);
-            } finally {
-                settlements = detachPublicSettlements();
-                drainLock.unlock();
-            }
+            return drainLocked(true);
         } finally {
-            completePublicSettlements(settlements);
+            if (publicSettlementHead == null) {
+                drainLock.unlock();
+            } else {
+                PublicSettlement head;
+                PublicSettlement tail;
+                boolean closed;
+                boolean schedule;
+                // Keep the handoff ordered with respect to the next capture.
+                synchronized (strand) {
+                    tail = publicSettlementTail;
+                    head = detachPublicSettlements();
+                    drainLock.unlock();
+                    closed = strand.closed;
+                    schedule = !closed && strand.enqueue(head, tail);
+                }
+                if (closed) {
+                    strand.completeLate(head, tail);
+                } else if (schedule) {
+                    ForkJoinPool.commonPool().execute(strand);
+                }
+            }
         }
     }
 
@@ -480,40 +496,43 @@ final class CompletionOwner implements AutoCloseable {
         return head;
     }
 
-    private static void completePublicSettlements(PublicSettlement state) {
-        while (state != null) {
-            PublicSettlement next = state.next;
-            state.next = null;
-            state.complete();
-            state = next;
-        }
-    }
-
     private void drainInline(Pending<List<Message>> target) {
+        if (hasPublicOwner())
+            return;
+        // Wait without the native or ownership locks. A running continuation
+        // can itself use a blocking terminal after the poller releases ownership.
+        boolean acquired = strand.enterInline();
         inlineDrainLock.lock();
         try {
             if (hasPublicOwner())
                 return;
             while (!target.future.isDone()) {
-                PublicSettlement settlements = null;
+                drainLock.lock();
                 try {
-                    drainLock.lock();
-                    try {
+                    // A final public drain may have captured the target before
+                    // the poller released ownership. Consume it before reading.
+                    if (!strand.hasQueued()) {
                         receiveOneBlocking();
                         drainLocked(true);
-                    } catch (RuntimeException | Error failure) {
-                        target.reject(failure, true);
-                        throw failure;
-                    } finally {
-                        settlements = detachPublicSettlements();
+                    }
+                } catch (RuntimeException | Error failure) {
+                    target.reject(failure, true);
+                    throw failure;
+                } finally {
+                    synchronized (strand) {
+                        if (publicSettlementHead != null) {
+                            PublicSettlement tail = publicSettlementTail;
+                            strand.enqueue(detachPublicSettlements(), tail);
+                        }
                         drainLock.unlock();
                     }
-                } finally {
-                    completePublicSettlements(settlements);
+                    strand.completeQueued(false);
                 }
             }
         } finally {
             inlineDrainLock.unlock();
+            if (acquired)
+                strand.completeQueued(true);
         }
     }
 
@@ -819,6 +838,7 @@ final class CompletionOwner implements AutoCloseable {
             earlyWritable.clear();
         }
         retries.clear();
+        strand.close();
     }
 
     private static SubmitAttempt classifyFailure(SubmitResult result, int errno,
@@ -900,6 +920,109 @@ final class CompletionOwner implements AutoCloseable {
             CompletionStage<Void> admitted,
             CompletionStage<List<Message>> reply)
             implements RequestSubmission {
+    }
+
+    private static final class CompletionStrand implements Runnable {
+        private static final Object SCHEDULED = new Object();
+
+        private PublicSettlement head;
+        private PublicSettlement tail;
+        // Guarded by this monitor. An active runner is represented by its thread.
+        private Object runner;
+        private boolean closed;
+
+        // Called with the strand monitor held. The existing nodes form the FIFO.
+        boolean enqueue(PublicSettlement batch, PublicSettlement last) {
+            if (tail == null) {
+                head = batch;
+            } else {
+                tail.next = batch;
+            }
+            tail = last;
+            if (runner != null)
+                return false;
+            runner = SCHEDULED;
+            return true;
+        }
+
+        synchronized boolean hasQueued() {
+            return head != null;
+        }
+
+        @Override
+        public void run() {
+            synchronized (this) {
+                if (runner != SCHEDULED)
+                    return;
+                runner = Thread.currentThread();
+            }
+            completeQueued(true);
+        }
+
+        boolean enterInline() {
+            Thread current = Thread.currentThread();
+            boolean interrupted = false;
+            synchronized (this) {
+                if (runner == current)
+                    return false;
+                while (runner != null) {
+                    try {
+                        wait();
+                    } catch (InterruptedException failure) {
+                        interrupted = true;
+                    }
+                }
+                runner = current;
+            }
+            if (interrupted)
+                current.interrupt();
+            return true;
+        }
+
+        void completeLate(PublicSettlement batch, PublicSettlement last) {
+            boolean acquired = enterInline();
+            synchronized (this) {
+                enqueue(batch, last);
+            }
+            completeQueued(acquired);
+        }
+
+        void close() {
+            boolean acquired;
+            synchronized (this) {
+                closed = true;
+                Thread current = Thread.currentThread();
+                acquired = runner == SCHEDULED;
+                if (acquired)
+                    runner = current;
+                if (runner != current)
+                    return;
+                // An active runner on another thread finishes its own queue.
+                // Waiting for user code here could deadlock a closing caller.
+            }
+            completeQueued(acquired);
+        }
+
+        void completeQueued(boolean releaseWhenEmpty) {
+            while (true) {
+                PublicSettlement next;
+                synchronized (this) {
+                    next = head;
+                    if (next == null) {
+                        if (releaseWhenEmpty) {
+                            runner = null;
+                            notifyAll();
+                        }
+                        return;
+                    }
+                    head = next.next;
+                    if (head == null)
+                        tail = null;
+                    next.next = null;
+                }
+                next.complete();
+            }
+        }
     }
 
     private abstract static class PublicSettlement {
