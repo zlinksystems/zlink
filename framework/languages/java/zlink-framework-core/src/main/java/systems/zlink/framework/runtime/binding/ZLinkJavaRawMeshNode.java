@@ -7653,8 +7653,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 ? null : applicationPayload(result.applicationReply());
                         UserSpotTerminalReply reply =
                                 new UserSpotTerminalReply(
-                                        0,
-                                        0,
+                                        RequestResult.OK.value(),
+                                        FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
                                         new ZLinkServiceM6BWireCodec.UserSpotCreateTerminal(
                                                 result.result(),
                                                 result.spotId(),

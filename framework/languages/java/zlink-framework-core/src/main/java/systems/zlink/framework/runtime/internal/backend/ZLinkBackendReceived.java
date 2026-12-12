@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.internal.backend;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
@@ -89,7 +91,7 @@ public class ZLinkBackendReceived implements AutoCloseable {
             Clock clock) {
         this(
                 result,
-                0,
+                FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
                 routingId,
                 spotId,
                 requestSeq,
@@ -120,7 +122,7 @@ public class ZLinkBackendReceived implements AutoCloseable {
             Instant receivedAt) {
         this.receivedAt = Objects.requireNonNull(receivedAt, "receivedAt");
         this.result = result == null ? ZLinkBackendRequestResult.OK : result;
-        this.failureCode = Math.max(0, failureCode);
+        this.failureCode = Math.max(FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE, failureCode);
         this.routingId = routingId == null ? Optional.empty() : routingId;
         this.spotId = spotId == null ? Optional.empty() : spotId;
         this.requestSeq = requestSeq == null ? Optional.empty() : requestSeq;
@@ -148,7 +150,7 @@ public class ZLinkBackendReceived implements AutoCloseable {
             String contentType) {
         return new ZLinkBackendReceived(
                 result,
-                0,
+                FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
                 routingId,
                 spotId,
                 requestSeq,

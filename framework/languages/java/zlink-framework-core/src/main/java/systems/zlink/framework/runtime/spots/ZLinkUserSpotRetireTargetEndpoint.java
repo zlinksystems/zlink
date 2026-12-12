@@ -1162,7 +1162,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                         sourceNodeGeneration,
                         acceptedSequence,
                         terminal == null ? 0 : terminal[0],
-                        terminal == null ? 0 : terminal[1],
+                        terminal == null ? FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE : terminal[1],
                         failure == null ? payload : null);
         var delivery =
                 completions.complete(
