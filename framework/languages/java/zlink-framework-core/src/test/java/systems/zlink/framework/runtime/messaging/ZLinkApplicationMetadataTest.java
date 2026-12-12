@@ -26,6 +26,7 @@ final class ZLinkApplicationMetadataTest {
 
         Map<String, String> decoded = ZLinkApplicationMetadata.values(metadata.frame());
         assertEquals(Map.of("trace-id", "last", "tenant", "blue"), decoded);
+        Assertions.assertSame(metadata.frame(), metadata.frame());
         assertThrows(UnsupportedOperationException.class, () -> decoded.put("late", "value"));
     }
 
