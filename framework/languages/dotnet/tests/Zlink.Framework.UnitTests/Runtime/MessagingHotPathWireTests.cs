@@ -1,7 +1,6 @@
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Buffers.Binary;
 using System.Text;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Codecs.Protobuf;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Codecs;

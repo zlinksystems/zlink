@@ -1,6 +1,5 @@
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using Google.Protobuf;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;

@@ -1,6 +1,5 @@
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Globalization;
-using Systems.Zlink.Framework.Runtime.Protocol;
 
 namespace Zlink.Framework.Runtime.Spots;
 

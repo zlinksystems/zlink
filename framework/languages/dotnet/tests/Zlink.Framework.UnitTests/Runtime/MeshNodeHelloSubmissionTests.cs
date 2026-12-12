@@ -2,7 +2,6 @@ using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord
 using System.Diagnostics;
 using Google.Protobuf;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
-using Systems.Zlink.Framework.Runtime.Protocol;
 
 namespace Zlink.Framework.UnitTests;
 

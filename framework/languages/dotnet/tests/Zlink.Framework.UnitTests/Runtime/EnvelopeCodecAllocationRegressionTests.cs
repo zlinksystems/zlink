@@ -2,7 +2,6 @@ using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord
 using Google.Protobuf;
 using System.Text;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Systems.Zlink.Stream.Connector.Runtime;
 using Xunit.Abstractions;
