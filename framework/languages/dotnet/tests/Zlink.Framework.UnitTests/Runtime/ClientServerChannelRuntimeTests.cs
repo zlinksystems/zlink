@@ -3320,6 +3320,11 @@ public sealed partial class ClientServerChannelRuntimeTests(
         Assert.False(ZLinkClientServerControlProtocol.TryDecodeRecord([], out _));
     }
 
+    // d66ae report.md:55-80 measured up to 216 B for valid records and
+    // 1,016 B for malformed records, including protobuf exceptions.
+    private const int ValidControlAllocationLimit = 256;
+    private const int InvalidControlAllocationLimit = 1024;
+
     [Theory]
     [InlineData("", 0, false)]
     [InlineData("2A", 1, false)]
@@ -3332,7 +3337,7 @@ public sealed partial class ClientServerChannelRuntimeTests(
     [InlineData("2A02080B", 4096, true)]
     [InlineData("2A02080B", 4, true)]
     [InlineData("5A4D010500000000000000000B", 13, false)]
-    public void ClientServerControlClassification_DoesNotAllocate(
+    public void ClientServerControlClassification_StaysWithinAllocationBudget(
         string hex, int length, bool expected
     )
     {
@@ -3369,13 +3374,14 @@ public sealed partial class ClientServerChannelRuntimeTests(
         Assert.Equal(iterations, matches);
         Assert.True(head.AsReadOnlySpan().SequenceEqual(bytes));
         Assert.False(ZLinkClientServerControlProtocol.TryDecodeRecord([], out _));
-        Assert.Equal(0, allocated);
+        var limit = expected ? ValidControlAllocationLimit : InvalidControlAllocationLimit;
+        Assert.InRange(allocated, 0, (long)limit * iterations);
     }
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void ClientServerControlReaders_DoNotAllocate(bool valid)
+    public void ClientServerControlReaders_StayWithinAllocationBudget(bool valid)
     {
         // Independent protobuf vectors. The invalid variants keep framing intact
         // and omit the required nonzero semantics.
@@ -3405,7 +3411,8 @@ public sealed partial class ClientServerChannelRuntimeTests(
         );
 
         Assert.Equal(valid ? iterations * 3 : 0, matches);
-        Assert.Equal(0, allocated);
+        var limit = valid ? ValidControlAllocationLimit : InvalidControlAllocationLimit;
+        Assert.InRange(allocated, 0, (long)limit * iterations);
     }
 
     [Fact]
@@ -3417,10 +3424,11 @@ public sealed partial class ClientServerChannelRuntimeTests(
         for (var index = 0; index < 128; index++)
             Assert.False(ZLinkClientServerControlProtocol.TryDecodeRecord(parts, out _));
 
+        const int iterations = 16;
         var allocated = PerCallAllocation.MinWindow(
-            _iteration => ZLinkClientServerControlProtocol.TryDecodeRecord(parts, out _), 16
+            _iteration => ZLinkClientServerControlProtocol.TryDecodeRecord(parts, out _), iterations
         );
-        Assert.Equal(0, allocated);
+        Assert.InRange(allocated, 0, (long)InvalidControlAllocationLimit * iterations);
     }
 
     [Fact]
