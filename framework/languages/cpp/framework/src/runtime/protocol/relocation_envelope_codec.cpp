@@ -528,8 +528,15 @@ append_record (std::vector<std::uint8_t> &stream, pb::RelocationRecordHeader &he
     const auto *new_join = payload.empty () ? join : nullptr;
     const auto payload_size = new_join ? new_join->ByteSizeLong () : payload.size ();
     header.set_payload_length (payload_size);
-    // A read Join's attachment was already validated against its FrozenRecord.
-    if (!new_join)
+    const auto validate_payload = [&] (std::span<const std::uint8_t> bytes) {
+        service_wire::RelocationAttachment attachment;
+        require_valid (service_wire::validate_relocation_record_payload (
+          header, std::as_bytes (bytes), attachment));
+    };
+    if (!join)
+        validate_payload (payload);
+    else if (!new_join)
+        // A read Join's attachment was already validated against its FrozenRecord.
         require_valid (service_wire::validate (header));
     // The stream bounds apply to the serialized header and cumulative frame extent.
     const auto serialized_size = header.ByteSizeLong ();
@@ -550,9 +557,7 @@ append_record (std::vector<std::uint8_t> &stream, pb::RelocationRecordHeader &he
         auto bytes = std::span (stream).subspan (payload_offset);
         if (!new_join->SerializeToArray (bytes.data (), static_cast<int> (bytes.size ())))
             throw service_wire_error_t ("cannot serialize saved Join relocation attachment");
-        service_wire::RelocationAttachment attachment;
-        require_valid (service_wire::validate_relocation_record_payload (
-          header, std::as_bytes (bytes), attachment));
+        validate_payload (bytes);
     } else {
         stream.insert (stream.end (), payload.begin (), payload.end ());
     }
