@@ -273,7 +273,9 @@ test('unreadable stored terminal reply fails with DataLost without delivery', as
     assert.deepEqual(f.relays, []);
     assert.deepEqual(await f.replies.rows(), before);
   } finally {
+    const closed = assert.rejects(f.pending.promise, { name: 'OperationCancelledError' });
     f.requester.close();
+    await closed;
   }
 });
 
