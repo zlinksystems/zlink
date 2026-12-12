@@ -7,7 +7,6 @@
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime_failure_fixture.hpp"
-#include <service_wire_codec.hpp>
 #include <zlink/framework/contracts/detail/handler_invocation.hpp>
 #include <future>
 
@@ -720,18 +719,10 @@ void verify_multicast_admission (bool has_target)
         target->get_or_create_spot ("multicast-target").set_subscription ("c", "topic");
     auto permit = jobs->try_reserve_supply ();
     require (permit.has_value (), "multicast fixture admission failed");
-    namespace wire = runtime::protocol::generated::detail;
-    wire::logicalMulticast_23_t header;
-    header.channelName.value = "c";
-    header.topic.value = "topic";
-    header.sourceSpotId.value = "source";
-    wire::writer_t writer;
-    require (wire::encode_head_logicalMulticast_23 (writer, header) == wire::error_code::ok,
-             "multicast fixture header failed");
-    std::vector<zlink::message_t> parts;
-    parts.push_back (zlink::message_t::from (std::move (writer.data)));
-    parts.push_back (zlink::message_t::from (protocol::encode_application_payload (
-      protocol::application_payload_t::from_parts ({zlink::message_t::from ("payload")}))));
+    auto frames = mesh::raw_mesh_node_owner_t::prepare_logical_multicast (
+      "c", "topic", "source",
+      protocol::application_payload_t::from_parts ({zlink::message_t::from ("payload")}), {});
+    std::vector<zlink::message_t> parts{std::move (frames[0]), std::move (frames[1])};
     auto original =
       mesh::service_mailbox_record_t::from_parts (owner, domain, std::move (parts), request_source);
     original.application_permit.emplace (std::move (*permit));
