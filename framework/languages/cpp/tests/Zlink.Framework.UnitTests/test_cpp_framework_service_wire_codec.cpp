@@ -145,6 +145,18 @@ int main (int argc, char **argv)
     assert (protocol::read_bound_session_send (bound_ingress.record.bound_session_send ())
             == bound_send);
 
+    for (const std::uint8_t channel : {std::uint8_t{0}, std::uint8_t{255}}) {
+        auto unreliable = bound_ingress.record;
+        unreliable.mutable_bound_session_send ()->set_channel (channel);
+        const auto bytes = unreliable.SerializeAsString ();
+        const auto decoded = read_ingress_head (
+          {reinterpret_cast<const std::uint8_t *> (bytes.data ()), bytes.size ()}, 2, false, 1);
+        const auto send = protocol::read_bound_session_send (decoded.bound_session_send ());
+        assert (send.actor == bound_actor);
+        assert (send.expected_binding_generation == 7);
+        assert (send.channel == channel);
+    }
+
     const protocol::bound_session_replaced_t replaced_golden{
       {"actor-a", 1, {'a', 'c', 't', 'o', 'r', '-', 'o', 'w', 'n', 'e', 'r'}, 2, 3, 4},
       {{'s', 'e', 's', 's', 'i', 'o', 'n', '-', 'o', 'w', 'n', 'e', 'r'},

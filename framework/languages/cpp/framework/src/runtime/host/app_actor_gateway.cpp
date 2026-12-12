@@ -599,7 +599,7 @@ void configure_app_actor_gateway (
                 {}, send.actor.actor_id, send.actor.object_generation);
               auto [header, payload] = stream_runtime.decode_frame (parts);
               const auto dispatched = actor_gateway_runtime.dispatch_bound_session_send (
-                actor, std::string (header.packet_name ()), header.codec (), payload);
+                actor, std::string (header.packet_name ()), header.codec (), payload, send.channel);
               return dispatched ? runtime::stateful::stateful_error_t::none
                                 : runtime::stateful::stateful_error_t::conflict;
           }
@@ -648,7 +648,7 @@ void configure_app_actor_gateway (
               zlink::routing_id_t::from (send.actor.target_node_routing_id).to_string ()),
             {}, send.actor.actor_id, send.actor.object_generation);
           auto admitted = actor_gateway_runtime.admit_bound_session_delivery (
-            actor, send.expected_binding_generation);
+            actor, send.expected_binding_generation, send.channel);
           if (!admitted)
               return std::nullopt;
           return [admitted = std::move (*admitted),
