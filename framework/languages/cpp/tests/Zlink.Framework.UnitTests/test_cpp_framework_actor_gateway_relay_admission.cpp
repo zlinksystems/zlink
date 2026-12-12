@@ -400,6 +400,8 @@ int bound_session_actor_dispatch_uses_current_binding_without_location_reread ()
     relay.source_session_sequence = 4;
     relay.message_follow_hop_count = 1;
     relay.actor_route = exact_target;
+    // A changed owner or lease fence means the followed route expired: Unavailable
+    // (01-location-runtime.ko.md:1324-1326; only ObjectGeneration mismatch is InvalidOperation).
     for (const auto &fence : {stale_authority, stale_lease}) {
         auto stale_follow = relay;
         stale_follow.kind = host::record_kind_t::actor_request;
@@ -408,7 +410,7 @@ int bound_session_actor_dispatch_uses_current_binding_without_location_reread ()
         stale_follow.reply_token.host = native;
         stale_follow.reply_token.local_reply = [rejections] (const auto &parts) {
             const auto reply = decode_actor_reply (messaging::message_parts_t::borrow (parts));
-            if (!reply && reply.error_kind () == framework_error_kind_t::invalid_operation)
+            if (!reply && reply.error_kind () == framework_error_kind_t::unavailable)
                 ++*rejections;
             return true;
         };
