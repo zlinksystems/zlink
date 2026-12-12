@@ -729,10 +729,9 @@ void verify_relocation_data_duplicates_are_distinct_arrivals ()
     const auto frozen = protocol::summarize_frozen_application_record (accepted);
     const protocol::relocation_data_t data{
       relocation, 31, coordinator, protocol::relocation_role_t::source, wire_object, protocol::freeze_saved_record (frozen)};
-    const auto encoded_data = protocol::encode_relocation_service_frames (data);
     auto wire_record = mesh::service_mailbox_record_t::from_parts (
       "duplicate-data-target", mesh::service_mailbox_domain_t::infrastructure,
-      zlink::framework::detail::backend::materialize_binding_parts (encoded_data),
+      protocol::encode_relocation_data_parts (data),
       source_routing_id, std::nullopt, source_generation);
     wire_record.relocation_control =
       std::make_unique<protocol::relocation_control_t> (data);

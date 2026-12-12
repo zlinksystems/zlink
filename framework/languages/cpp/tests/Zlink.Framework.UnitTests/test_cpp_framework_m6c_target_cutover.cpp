@@ -201,8 +201,9 @@ void test_relocation_target_cutover_and_authority_settlement (test_context_t &te
                               const std::vector<protocol::relocation_data_t> &batch) {
         std::string frozen_records;
         for (const auto &data : batch) {
-            const auto frames = protocol::encode_relocation_service_frames (data);
-            frozen_records += zlink::framework::tests::received_frozen_record (frames.front ());
+            const auto frames = protocol::encode_relocation_data_parts (data);
+            frozen_records += zlink::framework::tests::received_frozen_record (
+              protocol::message_bytes (frames.front ()));
         }
         protocol::relocation_cutover_t value{relocation, target_descriptor.lifecycle_generation,
                                              coordinator, protocol::relocation_role_t::source,

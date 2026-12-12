@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/frozen_record_fixture.hpp"
 #include "../support/service_control_fixture.hpp"
 
 #include "../support/service_wire_codec_test_support.hpp"
@@ -1156,7 +1157,7 @@ int main (int argc, char **argv)
         assert (entry != entries.end ());
         auto frames = golden_frames (*entry);
         const auto decoded = decode_control (frames);
-        assert (protocol::encode_relocation_service_frames (decoded) == frames);
+        assert (zlink::framework::tests::relocation_frame_bytes (decoded) == frames);
         decoded_controls.push_back (decoded);
         frames.front ().pop_back ();
         bool rejected = false;
@@ -1229,7 +1230,7 @@ int main (int argc, char **argv)
           ready.object,
           protocol::relocation_role_t::target,
           static_cast<std::uint32_t> (protocol::framework_error_code::relocationDataLost)};
-        const auto encoded = protocol::encode_relocation_service_frames (failure);
+        const auto encoded = zlink::framework::tests::relocation_frame_bytes (failure);
         frozen_pb::ServiceRecord wire;
         assert (protocol::parse_service_record_head (encoded.front (), wire));
         assert (wire.has_relocation_failed ());
@@ -1247,7 +1248,7 @@ int main (int argc, char **argv)
             invalid.deadline_unix_ms = deadline;
             bool rejected = false;
             try {
-                (void) protocol::encode_relocation_service_frames (invalid);
+                (void) zlink::framework::tests::relocation_frame_bytes (invalid);
             }
             catch (const protocol::service_wire_error_t &) {
                 rejected = true;
@@ -1664,10 +1665,16 @@ int main (int argc, char **argv)
         auto data = std::get<protocol::relocation_data_t> (decoded_controls[1]);
         auto frozen = protocol::decode_saved_record (frozen_records[1]);
         data.record = std::move (frozen);
-        const auto encoded = protocol::encode_relocation_service_frames (data);
+        const auto encoded = zlink::framework::tests::relocation_frame_bytes (data);
         const auto decoded = std::get<protocol::relocation_data_t> (decode_control (encoded));
         assert (decoded.record == data.record);
         assert (fixture::encode_saved_turn_fixture (decoded.record) == frozen_records[1]);
+
+        auto large = data;
+        large.record.payload = zlink::message_t (4096);
+        const auto native_parts = protocol::encode_relocation_data_parts (large);
+        assert (native_parts.size () == 2 && native_parts[1].size () == large.record.payload.size ());
+        assert (native_parts[1].data () == std::as_const (large.record.payload).data ());
 
         // Protobuf merges repeated scalar fields. The CRC still covers both wire occurrences.
         frozen_pb::ServiceRecord duplicate_field;

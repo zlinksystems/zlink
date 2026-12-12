@@ -1258,6 +1258,13 @@ raw_mesh_node_owner_t::send_start_state_t raw_mesh_node_owner_t::submit_header_o
 task_t<bool> raw_mesh_node_owner_t::send_control (std::vector<std::uint8_t> target_routing_id,
                                                   detail::backend::raw_message_t parts)
 {
+    return send_control_parts (std::move (target_routing_id),
+                               detail::backend::materialize_binding_parts (std::move (parts)));
+}
+
+task_t<bool> raw_mesh_node_owner_t::send_control_parts (
+  std::vector<std::uint8_t> target_routing_id, std::vector<zlink::message_t> parts)
+{
     const auto local = _topology.local_descriptor ();
     if (target_routing_id == local.node_routing_id) {
         const auto accepted =
@@ -1265,16 +1272,15 @@ task_t<bool> raw_mesh_node_owner_t::send_control (std::vector<std::uint8_t> targ
                          service_mailbox_record_t::from_parts (
                            owner_key (local.node_routing_id),
                            service_mailbox_domain_t::infrastructure,
-                           detail::backend::materialize_binding_parts (parts),
-                           local.node_routing_id, std::nullopt, local.lifecycle_generation))
+                           std::move (parts), local.node_routing_id, std::nullopt,
+                           local.lifecycle_generation))
           == raw_mesh_pump_result_t::infrastructure;
         if (accepted)
             signal_activity ();
         co_return accepted;
     }
     // The owner borrows the target id during its synchronous submission.
-    auto wire = detail::backend::materialize_binding_parts (std::move (parts));
-    co_return co_await submit_owned_send_result (target_routing_id, wire, {})
+    co_return co_await submit_owned_send_result (target_routing_id, parts, {})
       == zlink::submit_result_t::ok;
 }
 
@@ -1371,11 +1377,18 @@ task_t<bool>
 raw_mesh_node_owner_t::send_relocation_control (const std::vector<std::uint8_t> &target_routing_id,
                                                 const protocol::relocation_control_t &control)
 {
-    if (const auto *data = std::get_if<protocol::relocation_data_t> (&control);
-        data && data->outbound_frames)
-        co_return co_await send_control (target_routing_id, *data->outbound_frames);
+    if (const auto *data = std::get_if<protocol::relocation_data_t> (&control)) {
+        if (!data->outbound_frames)
+            co_return co_await send_control_parts (
+              target_routing_id, protocol::encode_relocation_data_parts (*data));
+        std::vector<zlink::message_t> parts;
+        parts.reserve (data->outbound_frames->size ());
+        for (const auto &part : *data->outbound_frames)
+            parts.push_back (part.copy ());
+        co_return co_await send_control_parts (target_routing_id, std::move (parts));
+    }
     co_return co_await send_control (target_routing_id,
-                                     protocol::encode_relocation_service_frames (control));
+                                     {protocol::encode_relocation_service_record (control)});
 }
 
 task_t<relocation_prepare_response_t> raw_mesh_node_owner_t::request_relocation_prepare (

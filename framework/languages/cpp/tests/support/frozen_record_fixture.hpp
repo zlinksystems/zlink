@@ -82,6 +82,23 @@ inline std::string_view fixture_byte_view (std::span<const std::uint8_t> bytes)
     return {reinterpret_cast<const char *> (bytes.data ()), bytes.size ()};
 }
 
+inline std::vector<std::vector<std::uint8_t>>
+relocation_frame_bytes (const runtime::protocol::relocation_control_t &control)
+{
+    namespace wire = runtime::protocol;
+    if (const auto *data = std::get_if<wire::relocation_data_t> (&control)) {
+        const auto parts = wire::encode_relocation_data_parts (*data);
+        std::vector<std::vector<std::uint8_t>> frames;
+        frames.reserve (parts.size ());
+        for (const auto &part : parts) {
+            const auto bytes = wire::message_bytes (part);
+            frames.emplace_back (bytes.begin (), bytes.end ());
+        }
+        return frames;
+    }
+    return {wire::encode_relocation_service_record (control)};
+}
+
 inline std::string_view received_frozen_record (std::span<const std::uint8_t> bytes)
 {
     const auto relocation_data = fixture_message_field (

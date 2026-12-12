@@ -339,7 +339,7 @@ void test_instance_spot_relocation (test_context_t &test)
                                                 {}}),
                   "Command 31 must register the Instance Spot participant");
     const auto receive = [&] (const wire::relocation_data_t &data, std::uint64_t generation = 7) {
-        auto frames = wire::encode_relocation_service_frames (data);
+        auto frames = fw::tests::relocation_frame_bytes (data);
         fw::service::v1::ServiceRecord header;
         if (!wire::parse_service_record_head (frames.front (), header))
             throw std::runtime_error ("cannot parse Instance Spot relay");
@@ -365,7 +365,7 @@ void test_instance_spot_relocation (test_context_t &test)
     const auto request = wire::decode_saved_record (instance_saved_turn (true));
     auto data =
       wire::relocation_data_t{relocation, 1, fence, wire::relocation_role_t::source, object, send};
-    const auto send_frames = wire::encode_relocation_service_frames (data);
+    const auto send_frames = fw::tests::relocation_frame_bytes (data);
     const std::vector<std::uint8_t> expected_payload (instance_payload.begin (),
                                                        instance_payload.end ());
     test.require (send_frames == std::vector{bytes_from_hex (relay_head_hex[0]), expected_payload},
@@ -373,7 +373,7 @@ void test_instance_spot_relocation (test_context_t &test)
     test.require (receive (data) == replay_result::applied,
                   "Command 31 must accept the zero-ID Instance Spot send");
     data.record = request;
-    const auto request_frames = wire::encode_relocation_service_frames (data);
+    const auto request_frames = fw::tests::relocation_frame_bytes (data);
     test.require (request_frames
                     == std::vector{bytes_from_hex (relay_head_hex[1]), expected_payload},
                   "Command 31 request must match the v2 fixture and separate raw payload");

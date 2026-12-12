@@ -2603,28 +2603,24 @@ std::vector<std::uint8_t> encode_relocation_service_record (const relocation_con
     return serialize_service_record (record);
 }
 
-std::vector<std::vector<std::uint8_t>>
-encode_relocation_service_frames (const relocation_control_t &control)
+std::vector<zlink::message_t> encode_relocation_data_parts (const relocation_data_t &source)
 {
-    const auto *source = std::get_if<relocation_data_t> (&control);
-    if (!source)
-        return {encode_relocation_service_record (control)};
     pb::ServiceRecord record;
     auto &target = *record.mutable_relocation_data ();
-    write_relocation_identity (*source, target);
-    *target.mutable_record () = source->record.record;
-    const auto payload = message_bytes (source->record.payload);
-    const bool has_payload = saved_application_descriptor (source->record.record) != nullptr;
+    write_relocation_identity (source, target);
+    *target.mutable_record () = source.record.record;
+    const bool has_payload = saved_application_descriptor (source.record.record) != nullptr;
     validate_service_record (record, has_payload ? 2 : 1,
-                              has_payload ? std::optional{payload.size ()} : std::nullopt);
-    std::vector<std::vector<std::uint8_t>> frames;
-    frames.reserve (has_payload ? 2 : 1);
-    frames.emplace_back (record.ByteSizeLong ());
-    if (!record.SerializeToArray (frames.front ().data (), static_cast<int> (frames.front ().size ())))
+                              has_payload ? std::optional{source.record.payload.size ()}
+                                          : std::nullopt);
+    std::vector<zlink::message_t> parts;
+    parts.reserve (has_payload ? 2 : 1);
+    auto &head = parts.emplace_back (record.ByteSizeLong ());
+    if (!record.SerializeToArray (head.data (), static_cast<int> (head.size ())))
         throw service_wire_error_t ("cannot serialize relocation data");
     if (has_payload)
-        frames.emplace_back (payload.begin (), payload.end ());
-    return frames;
+        parts.push_back (source.record.payload.copy ());
+    return parts;
 }
 
 namespace
@@ -2673,10 +2669,10 @@ std::vector<std::uint8_t> relocation_data_frozen_bytes (std::span<const std::uin
 
 void prepare_relocation_data (relocation_data_t &record)
 {
-    auto frames = encode_relocation_service_frames (record);
-    record.frozen_wire_bytes = relocation_data_frozen_bytes (frames.front ());
+    auto parts = encode_relocation_data_parts (record);
+    record.frozen_wire_bytes = relocation_data_frozen_bytes (message_bytes (parts.front ()));
     record.outbound_frames =
-      std::make_shared<const std::vector<std::vector<std::uint8_t>>> (std::move (frames));
+      std::make_shared<const std::vector<zlink::message_t>> (std::move (parts));
 }
 
 relocation_control_t relocation_service_record (pb::ServiceRecord record,
