@@ -521,6 +521,7 @@ struct stored_frozen_record_t
 {
     service::v1::FrozenRecord record;
     zlink::message_t payload;
+    // A newly captured Join has only its typed attachment. A read Join also retains its wire bytes.
     std::optional<service::v1::JoinRelocationSavedWorkPayload> join_attachment;
 
     friend bool operator== (const stored_frozen_record_t &, const stored_frozen_record_t &);
