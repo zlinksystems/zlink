@@ -507,12 +507,14 @@ class actor_gateway_runtime_t
     result_t<void> dispatch_bound_session_send (const actor_ref_t &actor_ref,
                                                 std::string packet_name,
                                                 stream_codec_t codec,
-                                                const zlink::message_t &payload) const;
+                                                const zlink::message_t &payload,
+                                                std::optional<std::uint8_t> channel = std::nullopt) const;
     using admitted_bound_session_delivery_t =
       std::function<task_t<void> (std::string, stream_codec_t, const zlink::message_t &)>;
     std::optional<admitted_bound_session_delivery_t>
     admit_bound_session_delivery (const actor_ref_t &actor_ref,
-                                  std::uint64_t binding_generation) const;
+                                  std::uint64_t binding_generation,
+                                  std::optional<std::uint8_t> channel = std::nullopt) const;
     std::shared_ptr<bound_session_replacement_handler_t>
     register_bound_session_replacement_handler (const zlink::routing_id_t &session_rid,
                                                 bound_session_replacement_handler_t handler);
