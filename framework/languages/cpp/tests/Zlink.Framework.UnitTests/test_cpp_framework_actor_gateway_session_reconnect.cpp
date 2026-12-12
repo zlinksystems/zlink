@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cstdint>
 #include <future>
+#include <iostream>
 #include <memory>
 #include <optional>
 #include <string>
@@ -196,7 +197,7 @@ int reconnect_push_reaches_new_session_across_two_hosts ()
             const auto current = actor_gateway_runtime_t (owner_state)
                                    .resolve_bound_session_push_route (actor, staged_route);
             if (!current) {
-                throw framework_exception_t (framework_error_kind_t::not_configured,
+                throw framework_exception_t (framework_error_kind_t::unavailable,
                                              "current reconnect route is unavailable");
             }
             const stream_header_t header (stream_message_kind_t::send, codec,
@@ -238,8 +239,11 @@ int reconnect_push_reaches_new_session_across_two_hosts ()
       (*staged_old_sink) ("reconnected-push", stream_codec_t::message_pack,
                           zlink::message_t::from ("payload"), std::nullopt, nullptr)
         .result ();
-    if (!stale_capability_push)
+    if (stale_capability_push
+        || stale_capability_push.error_kind () != framework_error_kind_t::unavailable) {
+        std::cerr << "Replaced Session sink did not return Unavailable\n";
         return 6;
+    }
 
     const auto public_push = actor_owner.actor_context (actor)
                                .bound_session ()
@@ -249,13 +253,13 @@ int reconnect_push_reaches_new_session_across_two_hosts ()
     if (!public_push)
         return 7;
     const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (1);
-    while ((new_client_received->load (std::memory_order_acquire) != 2
+    while ((new_client_received->load (std::memory_order_acquire) != 1
             || !saw_correlated_split->load (std::memory_order_acquire))
            && std::chrono::steady_clock::now () < deadline) {
         std::this_thread::yield ();
     }
     return old_client_received->load (std::memory_order_acquire) == 0
-               && new_client_received->load (std::memory_order_acquire) == 2
+               && new_client_received->load (std::memory_order_acquire) == 1
                && saw_correlated_split->load (std::memory_order_acquire)
              ? 0
              : 8;

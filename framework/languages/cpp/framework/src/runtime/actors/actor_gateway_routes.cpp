@@ -454,6 +454,9 @@ actor_gateway_runtime_t::resolve_bound_session_push_route (
           },
           staged_route.session_rid ? &*staged_route.session_rid : nullptr);
     }
+    if (!current || !current->is_same_physical_session (staged_route)
+        || current->binding_generation != staged_route.binding_generation)
+        return std::nullopt;
     return current;
 }
 

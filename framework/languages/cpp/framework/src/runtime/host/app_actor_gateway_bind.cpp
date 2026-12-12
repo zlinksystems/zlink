@@ -73,10 +73,21 @@ apply_bound_session_bind_async (
                                 std::nullopt};
     }
 
+    actor_bound_session_route_t incoming_route{
+      session_owner,
+      session_rid,
+      bind.actor.object_generation,
+      session_owner_generation,
+      bind.actor.authority_owner_generation,
+      bind.actor.owner_lease_generation,
+      bind.binding.generation,
+      0,
+      0,
+      false,
+      session_owner_token.owner_id,
+      static_cast<std::uint64_t> (session_owner_token.lease_generation)};
     auto sink = [native_owner = std::move (native_owner), weak_actor_gateway_runtime, actor,
-                 session_owner, session_rid, binding_generation = bind.binding.generation,
-                 authority_owner_generation = bind.actor.authority_owner_generation,
-                 owner_lease_generation = bind.actor.owner_lease_generation] (
+                 staged_route = incoming_route] (
                   std::string packet_name, stream_codec_t codec, const zlink::message_t &payload,
                   std::optional<std::uint8_t> channel,
                   std::optional<message_flow_reason_t> *) mutable -> task_t<void> {
@@ -86,15 +97,6 @@ apply_bound_session_bind_async (
         const stream_header_t header (stream_message_kind_t::send, codec,
                                       stream_header_flags_t::none, std::nullopt,
                                       std::move (packet_name));
-        const actor_bound_session_route_t staged_route{session_owner,
-                                                       session_rid,
-                                                       actor.object_generation (),
-                                                       0,
-                                                       authority_owner_generation,
-                                                       owner_lease_generation,
-                                                       binding_generation,
-                                                       0,
-                                                       0};
         const auto current_route =
           actor_gateway_runtime.resolve_bound_session_push_route (actor, staged_route);
         if (!current_route || !current_route->session_rid)
@@ -117,19 +119,6 @@ apply_bound_session_bind_async (
         co_return;
     };
 
-    actor_bound_session_route_t incoming_route{
-      session_owner,
-      session_rid,
-      bind.actor.object_generation,
-      session_owner_generation,
-      bind.actor.authority_owner_generation,
-      bind.actor.owner_lease_generation,
-      bind.binding.generation,
-      0,
-      0,
-      false,
-      session_owner_token.owner_id,
-      static_cast<std::uint64_t> (session_owner_token.lease_generation)};
     auto replace_binding =
       [actor_gateway_runtime, actor, bind, incoming_route, sink = std::move (sink),
        submit_terminal_reply] () mutable -> ::zlink::framework::result_t<bind_result_t> {
