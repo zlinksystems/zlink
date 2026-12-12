@@ -440,7 +440,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation, StoredActivationMismatchPreservesAut
                   true};
                 rt::protocol::application_payload_t payload{"probe", "application/json", {1}};
                 const auto metadata =
-                  fw::detail::mesh_metadata_codec_t::encode ({{"key", "value"}});
+                  std::map<std::string, std::string>{{"key", "value"}};
                 const auto encoded =
                   rt::protocol::encode_instance_activation_recovery ({original, metadata, payload});
                 const auto receipt =
@@ -493,7 +493,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation, StoredActivationMismatchPreservesAut
                     .result ()
                     .value ());
                 auto wrong = original;
-                auto changed_metadata = std::optional<std::vector<std::uint8_t>> (metadata);
+                auto changed_metadata = std::optional<std::map<std::string, std::string>> (metadata);
                 switch (input) {
                     case 0:
                         wrong.target.mesh_name = "other-mesh";
@@ -517,7 +517,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation, StoredActivationMismatchPreservesAut
                         break;
                     case 6:
                         changed_metadata =
-                          fw::detail::mesh_metadata_codec_t::encode ({{"key", "other"}});
+                          std::map<std::string, std::string>{{"key", "other"}};
                         break;
                     case 7:
                         break; // Matching retransmission uses the current authority.

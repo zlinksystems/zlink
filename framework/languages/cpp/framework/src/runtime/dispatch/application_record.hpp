@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include <map>
+
 #include "runtime/operations/call_id.hpp"
 #include "runtime/dispatch/application_job_queue.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
@@ -229,7 +231,7 @@ struct receive_record_t
     std::uint64_t reply_route_id = 0;
     std::string channel_name;
     std::string topic;
-    std::shared_ptr<const std::vector<std::uint8_t>> metadata;
+    std::shared_ptr<const std::map<std::string, std::string>> metadata;
     int terminal_result = 0;
     int failure_errno = 0;
     reply_token_t reply_token;

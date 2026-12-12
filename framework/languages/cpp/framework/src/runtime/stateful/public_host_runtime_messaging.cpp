@@ -425,7 +425,7 @@ task_t<void> spot_handle_t::publish (
   std::string channel_name,
   std::string topic,
   std::vector<zlink::message_t> parts,
-  std::vector<std::uint8_t> metadata,
+  std::map<std::string, std::string> metadata,
   std::function<void (const zlink::routing_id_t &, zlink::submit_result_t)> failure_observer)
 {
     if (!_host) {
@@ -485,8 +485,8 @@ task_t<void> spot_handle_t::publish (
     if (local_targets) {
         auto local_metadata =
           metadata.empty ()
-            ? std::shared_ptr<const std::vector<std::uint8_t>>{}
-            : std::make_shared<const std::vector<std::uint8_t>> (std::move (metadata));
+            ? std::shared_ptr<const std::map<std::string, std::string>>{}
+            : std::make_shared<const std::map<std::string, std::string>> (std::move (metadata));
         co_await _host->enqueue_local_multicast (
           std::move (*local_targets), std::move (channel_name), std::move (topic),
           std::move (parts), std::move (local_metadata),

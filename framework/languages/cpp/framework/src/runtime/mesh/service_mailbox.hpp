@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include <map>
+
 #include <zlink/framework/contracts/dispatch/task.hpp>
 #include <atomic>
 #include <cstddef>
@@ -219,7 +221,7 @@ struct service_mailbox_record_t
     std::string service_channel;
     std::string multicast_topic;
     mutable std::shared_ptr<const service_application_route_t> application_route;
-    std::shared_ptr<const std::vector<std::uint8_t>> service_metadata;
+    std::shared_ptr<const std::map<std::string, std::string>> service_metadata;
     messaging::envelope_header_t envelope_header{.content_type = {}};
     service_mailbox_settlement_t transferred;
     // Read once by the publication owner before the mailbox accepts the record.
