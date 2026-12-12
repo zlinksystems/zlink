@@ -666,7 +666,8 @@ class maintenance_runtime_t
                        std::uint64_t target_attempt_generation,
                        const protocol::relocation_coordinator_fence_t &coordinator,
                        std::uint64_t participant_id,
-                       const protocol::frozen_record_t &record);
+                       const protocol::wire_operation_id_t &operation,
+                       std::uint64_t reply_route_id);
     /* The derived inventory digest (no wrapper digest exists any more):
      * SHA-256 over the (kind, key)-sorted participants' key bytes and
      * interleaved generation bytes — the same value every source computes

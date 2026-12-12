@@ -215,8 +215,11 @@ public_host_runtime_t::stage_relocation_record (const stateful::object_ref_t &ta
         co_return false;
     std::optional<store_put_t> row;
     std::function<bool (const std::optional<protocol::application_payload_t> &)> complete;
-    if (data.record.record.has_reply_route ()) {
-        const auto frozen = protocol::project_saved_record_header (data.record.record);
+    const auto &frozen = data.record.record;
+    if (const auto reply_route = protocol::saved_reply_route_id (frozen)) {
+        auto source = protocol::saved_request_source (frozen);
+        const protocol::wire_operation_id_t operation{frozen.operation_id ().high (),
+                                                      frozen.operation_id ().low ()};
         (void) relocation_replies ();
         const auto local = _transport->topology ().local_descriptor ();
         const protocol::relocation_coordinator_fence_t relay_peer{
@@ -224,17 +227,18 @@ public_host_runtime_t::stage_relocation_record (const stateful::object_ref_t &ta
           local.node_routing_id, local.lifecycle_generation,
           data.coordinator.expected_authority_store_version};
         auto relay = stateful::maintenance_runtime_t::terminal_identity (
-          data.relocation, data.target_attempt_generation, relay_peer, participant_id, frozen);
-        auto identity = completion_identity (target, frozen.source, relay, writer);
+          data.relocation, data.target_attempt_generation, relay_peer, participant_id, operation,
+          *reply_route);
+        auto identity = completion_identity (target, source, relay, writer);
         row = relocation_completion::accepted (identity);
-        complete = [this, source = frozen.source, identity = std::move (identity), relay,
-                    kind = frozen.kind] (
+        complete = [this, source = std::move (source), identity = std::move (identity), relay,
+                    instance_activation = frozen.body ().has_case_14 ()] (
                      const std::optional<protocol::application_payload_t> &reply) {
             auto terminal = relay;
             const auto failure = !reply
                                    ? messaging::request_failure_mapper_t{}.target_failure_reply (
                                        framework_error_kind_t::internal_failure)
-                                 : kind == protocol::frozen_record_kind_t::instance_spot_activation
+                                 : instance_activation
                                    ? messaging::instance_spot_reply_failure (*reply)
                                    : std::nullopt;
             if (failure) {

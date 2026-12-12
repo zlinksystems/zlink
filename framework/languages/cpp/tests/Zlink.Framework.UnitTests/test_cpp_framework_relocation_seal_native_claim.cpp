@@ -457,8 +457,9 @@ TEST (FrameworkRelocationSealContract, native_public_requester_terminal_uses_reg
     const protocol::relocation_coordinator_fence_t coordinator{
       lease->owner_id, 3, host->status ().routing_id ().to_bytes (),
       host->status ().lifecycle_generation (), "native-local-authority"};
+    const auto request = protocol::project_saved_record (*saved.front ().frozen_record);
     const auto relay = stateful::maintenance_runtime_t::terminal_identity (
-      {2119, 6}, 1, coordinator, 1, protocol::project_saved_record (*saved.front ().frozen_record));
+      {2119, 6}, 1, coordinator, 1, request.operation, request.reply_route_id.value ());
     header.kind = messaging::message_kind_t::response;
     std::vector<zlink::message_t> response;
     response.push_back (messaging::envelope_codec_t{}.encode_header (header));

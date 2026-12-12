@@ -520,15 +520,16 @@ protocol::reply_relay_t maintenance_runtime_t::terminal_identity (
   std::uint64_t target_attempt_generation,
   const protocol::relocation_coordinator_fence_t &coordinator,
   std::uint64_t participant_id,
-  const protocol::frozen_record_t &record)
+  const protocol::wire_operation_id_t &operation,
+  std::uint64_t reply_route_id)
 {
-    return {record.operation,
-            record.reply_route_id.value (),
+    return {operation,
+            reply_route_id,
             relocation,
             target_attempt_generation,
             coordinator,
             participant_id,
-            record.operation.low != 0 ? record.operation.low : record.operation.high,
+            operation.low != 0 ? operation.low : operation.high,
             0,
             protocol::framework_error_code::none};
 }
