@@ -98,7 +98,9 @@ void complete_close_step (const close_completion_t &completion, spot_close_commi
 }
 
 spot_close_commit_t
-close_step_failure (framework_error_kind_t kind, const char *message, std::uint32_t cause_code = 0)
+close_step_failure (framework_error_kind_t kind,
+                    const char *message,
+                    std::uint32_t cause_code = protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)
 {
     return {detail::result_access_t::failure<bool> (
               detail::with_failure_code (framework_exception_t (kind, message), cause_code)),

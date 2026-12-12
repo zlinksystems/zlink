@@ -65,8 +65,9 @@ class request_failure_mapper_t
                                                   std::uint32_t failure_code,
                                                   const std::string &operation_name) const;
     // Encodes a target Framework failure; source/native completion uses its own mapper.
-    std::optional<request_wire_failure_t> target_failure_reply (framework_error_kind_t kind,
-                                                                std::uint32_t cause_code = 0) const;
+    std::optional<request_wire_failure_t> target_failure_reply (
+      framework_error_kind_t kind,
+      std::uint32_t cause_code = service::v1::FRAMEWORK_ERROR_CODE_UNSPECIFIED) const;
     std::optional<request_wire_failure_t>
     target_failure_reply (const framework_exception_t &error) const
     {
@@ -74,8 +75,9 @@ class request_failure_mapper_t
     }
     std::optional<request_wire_failure_t>
     target_failure_reply (const std::exception_ptr &error) const;
-    std::uint32_t target_failure_code (framework_error_kind_t kind,
-                                       std::uint32_t cause_code = 0) const noexcept;
+    std::uint32_t target_failure_code (
+      framework_error_kind_t kind,
+      std::uint32_t cause_code = service::v1::FRAMEWORK_ERROR_CODE_UNSPECIFIED) const noexcept;
     framework_error_kind_t failure_code_kind (std::uint32_t failure_code) const noexcept;
 };
 
