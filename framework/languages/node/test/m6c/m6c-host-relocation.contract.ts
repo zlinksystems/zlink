@@ -5558,7 +5558,7 @@ for (const mode of ['explicit-failed', 'never-started', 'preserve', 'target'] as
       });
       const harness = createActorJoinHostHarness({
         metrics: new ZLinkRuntimeMetrics(collector.provider as never),
-        ...(mode === 'explicit-failed' ? { explicitFailureCode: 35 } : {}),
+        ...(mode === 'explicit-failed' ? { explicitFailureCode: code.relocationDataLost } : {}),
         ...(mode === 'never-started' ? { submitFailure: original } : {}),
         ...(mode === 'preserve'
           ? {
