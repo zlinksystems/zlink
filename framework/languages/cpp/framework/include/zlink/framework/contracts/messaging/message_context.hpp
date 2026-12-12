@@ -2,6 +2,7 @@
 #pragma once
 
 #include <zlink/Contracts/Core/routing_id.hpp>
+#include <zlink/detail/stream_packet_name.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -105,6 +106,17 @@ struct handler_filter_context_t : message_context_t
 
 namespace detail
 {
+
+template <typename Entries>
+message_metadata_t application_metadata_snapshot (const Entries &entries)
+{
+    std::map<std::string, std::string> application_metadata;
+    for (const auto &[key, value] : entries) {
+        if (!zlink::detail::stream_wire::is_reserved_metadata_key (key))
+            application_metadata.emplace (key, value);
+    }
+    return message_metadata_t (std::move (application_metadata));
+}
 
 /// Runtime-private carrier for one inbound message. Dispatch fills it once from the wire envelope
 /// and each typed invoker projects the exact public context its handler declared, so no public

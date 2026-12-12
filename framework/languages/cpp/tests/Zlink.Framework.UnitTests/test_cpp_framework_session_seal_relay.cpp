@@ -572,18 +572,11 @@ void verify_native_fallback_header (stream_metadata_t reserved_metadata = {})
         return;
 
     send (24, std::move (reserved_metadata));
-    try {
-        const auto unexpected = peer.read (wire);
-        ADD_FAILURE () << "Reserved client metadata was accepted, reply kind="
-                       << static_cast<int> (unexpected.header.kind ());
-    }
-    catch (const boost::system::system_error &error) {
-        EXPECT_TRUE (error.code () == boost::asio::error::eof
-                     || error.code () == boost::asio::error::connection_reset)
-          << error.what ();
-    }
-    EXPECT_EQ (handler_calls.load (), 1u);
-    EXPECT_EQ (target_receives.load (), 1u);
+    const auto filtered_reply = peer.read (wire);
+    EXPECT_EQ (filtered_reply.header.kind (), stream_message_kind_t::response);
+    EXPECT_EQ (filtered_reply.header.request_seq (), 24u);
+    EXPECT_EQ (handler_calls.load (), 2u);
+    EXPECT_EQ (target_receives.load (), 2u);
 }
 
 } // namespace
@@ -593,7 +586,7 @@ TEST (FrameworkSessionSealRelay, public_request_preserves_wire_correlation_and_f
     verify_native_fallback_header ();
 }
 
-TEST (FrameworkSessionSealRelay, stream_rejects_client_handoff_metadata)
+TEST (FrameworkSessionSealRelay, stream_hides_client_handoff_metadata_from_handler)
 {
     constexpr auto max_id = std::numeric_limits<std::uint64_t>::max ();
     stream_metadata_t metadata;
@@ -607,7 +600,7 @@ TEST (FrameworkSessionSealRelay, stream_rejects_client_handoff_metadata)
     verify_native_fallback_header (std::move (metadata));
 }
 
-TEST (FrameworkSessionSealRelay, stream_rejects_client_protocol_metadata)
+TEST (FrameworkSessionSealRelay, stream_hides_client_protocol_metadata_from_handler)
 {
     stream_metadata_t metadata;
     metadata.with ("$zlink.sealWireProbe", "client-value");

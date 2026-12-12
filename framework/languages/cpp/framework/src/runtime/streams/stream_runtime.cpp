@@ -607,6 +607,7 @@ task_t<void> dispatch_packet_session (
         }
         context.actor = std::make_shared<session_actor_t> (std::move (*actor));
     }
+    context.metadata = detail::application_metadata_snapshot (header.metadata ().values ());
     if (flow_tracer.enabled_for (message_flow_outcome_t::dispatched)) {
         flow_tracer.trace (message_flow_outcome_t::dispatched, [&] {
             return stream_packet_flow_event (message_flow_outcome_t::dispatched, header);
@@ -2270,7 +2271,6 @@ result_t<void> stream_runtime_t::dispatch_packet (packet_stream_session_t &sessi
     auto packet = std::make_shared<packet_dispatch_state_t> (header);
     packet->reply_submission = dispatch_stream._reply_submission;
     packet->context.packet_name = std::string (header.packet_name ());
-    packet->context.metadata = message_metadata_t (header.metadata ().values ());
     packet->context.can_reply = header.request_seq ().has_value ();
     if (compressed && header.unreliable)
         packet->deferred_compressed_payload.emplace (std::move (handler_payload));
@@ -2348,7 +2348,6 @@ result_t<void> stream_runtime_t::dispatch_packet_async (packet_stream_session_t 
     packet->ticket_used = std::move (ticket_used);
     dispatch_stream._reply_submission = packet->reply_submission;
     packet->context.packet_name = std::string (header.packet_name ());
-    packet->context.metadata = message_metadata_t (header.metadata ().values ());
     packet->context.can_reply = header.request_seq ().has_value ();
     if (compressed && header.unreliable)
         packet->deferred_compressed_payload.emplace (std::move (handler_payload));
