@@ -2,12 +2,16 @@
 
 #include "service-wire-v1.pb.h"
 
+#include "../support/m6c_relocation_store_fixture.hpp"
 #include "../support/m6c_runtime_cases.hpp"
+#include "../support/m6c_stateful_fixture.hpp"
+#include "../support/m6c_task.hpp"
 #include "runtime/protocol/actor_join_recovery_record.hpp"
 #include "runtime/stateful/maintenance_runtime.hpp"
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -274,6 +278,49 @@ void test_actor_join_recovery_round_trip (test_context_t &test)
         && protocol::decode_actor_join_recovery_saved_work (
              protocol::project_saved_record (envelope->saved_work.front ().record)),
       "Join relocation must carry descriptor applicationVersion and one canonical ZLJR record");
+
+    stateful_object_runtime_t objects;
+    objects.configure_relocation_state (
+      [] (const auto &, const auto &, std::stop_token)
+        -> zlink::framework::task_t<frozen_object_state_t> { co_return frozen_object_state_t{}; },
+      [] (const auto &, const auto &, std::stop_token)
+        -> zlink::framework::task_t<bool> { co_return true; });
+    const auto source = create_actor (objects, "invalid-join-recovery");
+    auto authority = std::make_shared<settlement_authority_t> ();
+    authority->preserved_authority = relocation_authority_t::source_preserved;
+    const auto store = std::make_shared<memory_relocation_repository_t> ();
+    maintenance_runtime_t maintenance (objects, authority, store);
+    auto invalid_recovery = recovery;
+    invalid_recovery.payload.clear_metadata ();
+    const auto invalid_work =
+      protocol::encode_actor_join_recovery_saved_work (std::move (invalid_recovery));
+    int target_prepares = 0;
+    const eligible_relocation_unit_t::canonical_wire_context_t wire{
+      .relocation = relocation,
+      .target_attempt_generation = 1,
+      .coordinator = {"owner-a", 17, {'s', 'r', 'c'}, 13, "store-v1"},
+      .target_node_routing_id = {'d', 's', 't'},
+      .target_node_generation = 19,
+      .application_version = 42,
+      .augment_frozen = [&] (std::vector<frozen_object_state_t> &participants) {
+          participants.front ().pending_application.push_back (
+            {1, {}, std::nullopt, std::nullopt, protocol::freeze_saved_record (invalid_work)});
+          return true;
+      },
+      .prepare_target = [&] (const auto &, const auto &)
+        -> zlink::framework::task_t<relocation_prepare_result_t> {
+          ++target_prepares;
+          co_return relocation_reason_t::restore_failed;
+      },
+      .abort_target_before_cutover = [] { return true; }};
+    const auto result = await_task (maintenance.relocate (
+      source, "target", {"target-owner", 2}, 1024 * 1024, digest_with (0x41), wire));
+    test.require (result.terminal == relocation_terminal_t::blocked
+                    && result.reason == relocation_reason_t::payload_bound_exceeded,
+                  "invalid Join saved work must keep the writer's encode failure terminal");
+    test.require (target_prepares == 0 && store->log.empty (),
+                  "invalid Join saved work must fail before target preparation or a Store write");
+
 }
 
 } // namespace m6c_test
