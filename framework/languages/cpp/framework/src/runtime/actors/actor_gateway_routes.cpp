@@ -1218,7 +1218,8 @@ result_t<void>
 actor_gateway_runtime_t::dispatch_bound_session_send (const actor_ref_t &actor_ref,
                                                       std::string packet_name,
                                                       stream_codec_t codec,
-                                                      const zlink::message_t &payload) const
+                                                      const zlink::message_t &payload,
+                                                      std::optional<std::uint8_t> channel) const
 {
     std::shared_ptr<detail::bound_session_sink_t> sink;
     std::optional<task_t<void>> submitted;
@@ -1255,13 +1256,13 @@ actor_gateway_runtime_t::dispatch_bound_session_send (const actor_ref_t &actor_r
         }
         sink = found_sink->second;
         if (found->second.bound_session_stream_sink || !found->second.bound_session_route)
-            submitted.emplace ((*sink) (std::move (packet_name), codec, payload, std::nullopt));
+            submitted.emplace ((*sink) (std::move (packet_name), codec, payload, channel));
         return result_t<void>::success ();
     });
     if (!admitted)
         return admitted;
     if (!submitted)
-        submitted.emplace ((*sink) (std::move (packet_name), codec, payload, std::nullopt));
+        submitted.emplace ((*sink) (std::move (packet_name), codec, payload, channel));
     auto sent = detail::task_result_access_t::read (*submitted);
     if (!sent) {
         return result_t<void>::failure (sent.error_kind (),
@@ -1273,7 +1274,8 @@ actor_gateway_runtime_t::dispatch_bound_session_send (const actor_ref_t &actor_r
 
 std::optional<actor_gateway_runtime_t::admitted_bound_session_delivery_t>
 actor_gateway_runtime_t::admit_bound_session_delivery (const actor_ref_t &actor_ref,
-                                                       std::uint64_t binding_generation) const
+                                                       std::uint64_t binding_generation,
+                                                       std::optional<std::uint8_t> channel) const
 {
     std::shared_ptr<detail::bound_session_sink_t> sink;
     const auto actor_id = std::string (actor_ref.actor_id ().value ());
@@ -1322,7 +1324,7 @@ actor_gateway_runtime_t::admit_bound_session_delivery (const actor_ref_t &actor_
                                               sink = std::move (sink),
                                               admitted_session_rid =
                                                 std::move (admitted_session_rid),
-                                              binding_token] (
+                                              binding_token, channel] (
                                                std::string packet_name, stream_codec_t codec,
                                                const zlink::message_t &payload) -> task_t<void> {
         std::optional<task_t<void>> submitted;
@@ -1338,13 +1340,13 @@ actor_gateway_runtime_t::admit_bound_session_delivery (const actor_ref_t &actor_
                   admitted_session_rid ? &*admitted_session_rid : nullptr);
             }
             if (current->second.bound_session_stream_sink || !current->second.bound_session_route)
-                submitted.emplace ((*sink) (std::move (packet_name), codec, payload, std::nullopt));
+                submitted.emplace ((*sink) (std::move (packet_name), codec, payload, channel));
             return result_t<void>::success ();
         });
         if (!admitted)
             return task_t<void> (admitted);
         if (!submitted)
-            submitted.emplace ((*sink) (std::move (packet_name), codec, payload, std::nullopt));
+            submitted.emplace ((*sink) (std::move (packet_name), codec, payload, channel));
         std::function<void (const result_t<void> &)> observe;
         if (detail::message_flow_tracer_t (state->dispatch).capture_enabled ()) {
             observe = [actor_gateway, state, actor_id,

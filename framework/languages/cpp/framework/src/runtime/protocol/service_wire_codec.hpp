@@ -200,6 +200,7 @@ struct bound_session_send_t
 {
     actor_route_fence_t actor;
     std::uint64_t expected_binding_generation = 0;
+    std::optional<std::uint8_t> channel;
 
     friend bool operator== (const bound_session_send_t &, const bound_session_send_t &) = default;
 };
