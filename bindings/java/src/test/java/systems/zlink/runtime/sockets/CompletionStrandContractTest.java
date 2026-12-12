@@ -72,7 +72,6 @@ class CompletionStrandContractTest {
                 release.join();
             });
             var late = request(fixture.a, "late").thenAccept(Message::closeAll);
-            var other = request(fixture.b, "other").thenAccept(Message::closeAll);
             fixture.echo("first");
             fixture.waitFor(1);
             await(entered);
@@ -93,6 +92,7 @@ class CompletionStrandContractTest {
             long start;
             try {
                 fixture.echo("late");
+                var other = request(fixture.b, "other").thenAccept(Message::closeAll);
                 synchronized (strand) {
                     Thread poller = Thread.ofPlatform().daemon().start(measured);
                     // Pause the poller after native capture and before strand handoff.
