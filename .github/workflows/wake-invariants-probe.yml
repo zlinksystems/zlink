@@ -50,6 +50,10 @@ jobs:
           lb v4_size57352 --senders 4 --assign fixed --size 57352
           lb v5_size8192_nowait --senders 4 --assign fixed --size 8192 --wait 0
           lb v6_size8192_recv4 --senders 4 --assign fixed --size 8192 --receivers 4
+          # Probe 10: from v2 (senders 4, fixed, 64 KiB), one ZLink-side condition at a time.
+          lb v7_zlink_tune --senders 4 --assign fixed --tune zlink
+          lb v8_zmp_pattern --senders 4 --assign fixed --tune zlink --pattern zmp
+          lb v9_burst_connect --senders 4 --assign fixed --tune zlink --pattern zmp --connect burst
           grep -E '^(LOOPBACK_VARIANT|loopback_rc)' probe-logs/loopback-baseline.txt | cut -c1-400
       - name: Build Core tests
         run: |

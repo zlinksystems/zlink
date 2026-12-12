@@ -55,6 +55,10 @@ const int socket_buffer = 4096;
 const int wait_timeout_ms = 1000;
 const uint64_t slow_ns = 100ull * 1000000ull;
 const int total_timeout_s = 120;
+//  Pattern seen in the macOS syscall records (run 48855895387 attempt 3):
+//  send 57352 B then 8192 B. 57352 + 8192 = 65544 = 64 KiB + 8.
+const size_t zmp_first_chunk = 57352;
+const size_t zmp_message_bytes = 65544;
 
 enum kind_t
 {
@@ -162,6 +166,12 @@ struct poller_t
     }
 };
 
+//  Bytes one client must send / receive in total.
+size_t per_client_bytes (bool zmp_)
+{
+    return (zmp_ ? zmp_message_bytes : message_size) * messages_per_client;
+}
+
 std::atomic<uint64_t> g_received (0);
 std::atomic<bool> g_stop (false);
 std::atomic<size_t> g_sender_done (0);
@@ -175,13 +185,19 @@ struct cfg_t
     bool fixed;           //  --assign fixed|shared  socket -> one thread only
     size_t send_size;     //  --size B         bytes per send() call
     bool kq_wait;         //  --wait 1|0       EVFILT_WRITE/EPOLLOUT vs busy retry
+    bool zmp_pattern;     //  --pattern zmp    per message 57352 B then 8192 B
+    bool burst_connect;   //  --connect burst  all clients connect() first
+    bool zl_tune;         //  --tune zlink     buffers set at ZLink's points
     cfg_t ()
         : clients (100),
           senders (1),
           receivers (1),
           fixed (true),
           send_size (message_size),
-          kq_wait (true)
+          kq_wait (true),
+          zmp_pattern (false),
+          burst_connect (false),
+          zl_tune (false)
     {
     }
 };
@@ -203,9 +219,15 @@ enum svc_t
 svc_t service (const std::vector<int> &clients_, size_t i_, stats_t *st_,
                const unsigned char *msg_)
 {
-    const size_t target = message_size * messages_per_client;
+    const size_t target = per_client_bytes (g_cfg.zmp_pattern);
     while (g_sent[i_] < target) {
-        const size_t len = std::min (g_cfg.send_size, target - g_sent[i_]);
+        size_t chunk = g_cfg.send_size;
+        if (g_cfg.zmp_pattern) {
+            const size_t pos = g_sent[i_] % zmp_message_bytes;
+            chunk = pos < zmp_first_chunk ? zmp_first_chunk - pos
+                                          : zmp_message_bytes - pos;
+        }
+        const size_t len = std::min (chunk, target - g_sent[i_]);
         const uint64_t t0 = now_ns ();
         const ssize_t n = send (clients_[i_], msg_, len, 0);
         const int e = errno;
@@ -324,7 +346,7 @@ void receiver_thread (const std::vector<int> *servers_, size_t tid_,
     std::vector<unsigned char> buf (message_size);
     std::vector<size_t> ready;
     const uint64_t target =
-      static_cast<uint64_t> (message_size) * messages_per_client
+      static_cast<uint64_t> (per_client_bytes (g_cfg.zmp_pattern))
       * servers_->size ();
     for (size_t i = tid_; i < servers_->size (); i += g_cfg.receivers)
         poller.arm ((*servers_)[i], false, i);
@@ -413,6 +435,12 @@ int main (int argc, char **argv)
             g_cfg.send_size = static_cast<size_t> (atol (v.c_str ()));
         else if (k == "--wait")
             g_cfg.kq_wait = (v != "0");
+        else if (k == "--pattern")
+            g_cfg.zmp_pattern = (v == "zmp");
+        else if (k == "--connect")
+            g_cfg.burst_connect = (v == "burst");
+        else if (k == "--tune")
+            g_cfg.zl_tune = (v == "zlink");
         else {
             fprintf (stderr, "unknown arg %s\n", k.c_str ());
             return 2;
@@ -438,24 +466,63 @@ int main (int argc, char **argv)
     getsockname (listener, reinterpret_cast<sockaddr *> (&addr), &alen);
 
     std::vector<int> clients, servers;
-    for (size_t i = 0; i < client_count; ++i) {
-        const int c = socket (AF_INET, SOCK_STREAM, 0);
-        set_buffers (c);
-        if (connect (c, reinterpret_cast<sockaddr *> (&addr), sizeof (addr))
-            != 0) {
-            perror ("connect");
-            return 2;
+    if (!g_cfg.burst_connect) {
+        for (size_t i = 0; i < client_count; ++i) {
+            const int c = socket (AF_INET, SOCK_STREAM, 0);
+            set_buffers (c);
+            if (connect (c, reinterpret_cast<sockaddr *> (&addr), sizeof (addr))
+                != 0) {
+                perror ("connect");
+                return 2;
+            }
+            const int s = accept (listener, NULL, NULL);
+            if (s < 0) {
+                perror ("accept");
+                return 2;
+            }
+            set_buffers (s);
+            set_nonblocking (c);
+            set_nonblocking (s);
+            clients.push_back (c);
+            servers.push_back (s);
         }
-        const int s = accept (listener, NULL, NULL);
-        if (s < 0) {
-            perror ("accept");
-            return 2;
+    } else {
+        //  Same moment, like the test creating 100 clients that each call
+        //  zlink_connect (test_wake_invariants.cpp:923-924): every client
+        //  socket is opened, tuned and connect()ed non-blocking before any
+        //  accept() runs. The listener has a backlog of 256.
+        for (size_t i = 0; i < client_count; ++i) {
+            const int c = socket (AF_INET, SOCK_STREAM, 0);
+            set_buffers (c);
+            set_nonblocking (c);
+            if (connect (c, reinterpret_cast<sockaddr *> (&addr), sizeof (addr))
+                    != 0
+                && errno != EINPROGRESS) {
+                perror ("connect");
+                return 2;
+            }
+            clients.push_back (c);
         }
-        set_buffers (s);
-        set_nonblocking (c);
-        set_nonblocking (s);
-        clients.push_back (c);
-        servers.push_back (s);
+        set_nonblocking (listener);
+        const uint64_t acc_start = now_ns ();
+        while (servers.size () < client_count) {
+            const int s = accept (listener, NULL, NULL);
+            if (s < 0) {
+                if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+                    if ((now_ns () - acc_start) / 1000000000ull > 20) {
+                        fprintf (stderr, "accept timeout\n");
+                        return 2;
+                    }
+                    usleep (200);
+                    continue;
+                }
+                perror ("accept");
+                return 2;
+            }
+            set_buffers (s);
+            set_nonblocking (s);
+            servers.push_back (s);
+        }
     }
 
     int got_snd = 0, got_rcv = 0;
@@ -464,9 +531,13 @@ int main (int argc, char **argv)
     getsockopt (clients[0], SOL_SOCKET, SO_RCVBUF, &got_rcv, &l);
     printf ("LOOPBACK_CONFIG clients=%zu message_size=%zu messages_per_client=%zu "
             "so_sndbuf_set=%d so_rcvbuf_set=%d so_sndbuf_effective=%d "
-            "so_rcvbuf_effective=%d tcp_nodelay=1 wait_timeout_ms=%d\n",
+            "so_rcvbuf_effective=%d tcp_nodelay=1 wait_timeout_ms=%d "
+            "pattern=%s connect=%s tune=%s\n",
             client_count, message_size, messages_per_client, socket_buffer,
-            socket_buffer, got_snd, got_rcv, wait_timeout_ms);
+            socket_buffer, got_snd, got_rcv, wait_timeout_ms,
+            g_cfg.zmp_pattern ? "zmp57352+8192" : "single",
+            g_cfg.burst_connect ? "burst" : "sequential",
+            g_cfg.zl_tune ? "zlink" : "default");
 
     g_sent.assign (client_count, 0);
     std::vector<stats_t> tx_st (g_cfg.senders), rx_st (g_cfg.receivers);
@@ -487,7 +558,7 @@ int main (int argc, char **argv)
     }
     //  Watchdog on this thread.
     const uint64_t target =
-      static_cast<uint64_t> (message_size) * messages_per_client * client_count;
+      static_cast<uint64_t> (per_client_bytes (g_cfg.zmp_pattern)) * client_count;
     while (g_received.load () < target && !g_stop.load ()) {
         usleep (20000);
         if ((now_ns () - t_start) / 1000000000ull > total_timeout_s) {
@@ -519,11 +590,14 @@ int main (int argc, char **argv)
     {
         std::vector<uint64_t> &v = send_stats.dur[k_send];  //  sorted by report
         printf ("LOOPBACK_VARIANT name=%s senders=%zu receivers=%zu assign=%s "
-                "size=%zu wait=%d clients=%zu ok=%d send_calls=%zu "
+                "size=%zu pattern=%s connect=%s tune=%s wait=%d clients=%zu ok=%d send_calls=%zu "
                 "send_p50_us=%.1f send_p99_us=%.1f send_max_ms=%.3f "
                 "over_100ms=%llu wall_ms=%.3f\n",
                 name.c_str (), g_cfg.senders, g_cfg.receivers,
                 g_cfg.fixed ? "fixed" : "shared", g_cfg.send_size,
+                g_cfg.zmp_pattern ? "zmp" : "single",
+                g_cfg.burst_connect ? "burst" : "seq",
+                g_cfg.zl_tune ? "zlink" : "default",
                 g_cfg.kq_wait ? 1 : 0, client_count, ok ? 1 : 0, v.size (),
                 pct (v, 0.5) / 1e3, pct (v, 0.99) / 1e3,
                 (v.empty () ? 0 : v.back ()) / 1e6,
