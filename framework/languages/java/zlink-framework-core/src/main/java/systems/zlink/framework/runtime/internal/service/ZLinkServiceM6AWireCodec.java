@@ -415,7 +415,8 @@ public final class ZLinkServiceM6AWireCodec {
             int operationKind, List<Message> parts) {
         // A null list denotes success without an application payload.
         int size = parts == null ? -1 : multipartSize(parts);
-        byte[] head = encodeReplyRecord(correlation, 0, 0, tail, size, operationKind);
+        byte[] head = encodeReplyRecord(
+                correlation, RequestResult.OK.value(), FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE, tail, size, operationKind);
         Message headFrame = Message.from(head);
         if (parts == null) {
             return List.of(headFrame);
