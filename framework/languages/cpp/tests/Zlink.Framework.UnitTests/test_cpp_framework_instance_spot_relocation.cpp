@@ -115,7 +115,8 @@ void check_codec (test_context_t &test, bool request)
     const auto decoded = wire::decode_frozen_record (bytes);
     const wire::wire_operation_id_t operation =
       request ? wire::wire_operation_id_t{0x8000000000000000ULL, 37} : wire::wire_operation_id_t{};
-    test.require (decoded.operation == operation && decoded.operation_kind == (request ? 12 : 0)
+    test.require (decoded.operation == operation && decoded.operation_kind == (request ? ::zlink::framework::service::v1::MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST
+                                               : ::zlink::framework::service::v1::MESH_OPERATION_KIND_UNSPECIFIED)
                     && decoded.reply_route_id
                          == (request ? std::optional<std::uint64_t>{41} : std::nullopt),
                   "kind 14 codec must retain the Java operation and reply route");
@@ -148,7 +149,8 @@ void check_codec (test_context_t &test, bool request)
         typed.source_spot_id = decoded.source_spot_id;
         typed.metadata = decoded.instance_metadata;
         typed.operation = operation;
-        typed.operation_kind = request ? 12 : 0;
+        typed.operation_kind = request ? ::zlink::framework::service::v1::MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST
+                                               : ::zlink::framework::service::v1::MESH_OPERATION_KIND_UNSPECIFIED;
         typed.reply_route_id = decoded.reply_route_id;
         typed.body = wire::frozen_instance_spot_application_body_t{*decoded.instance_route, request,
                                                                    *decoded.application};
@@ -170,7 +172,7 @@ void check_codec (test_context_t &test, bool request)
                                  "typed kind 14 writer must reject the reversed operation ID");
         if (request) {
             auto wrong_kind = typed;
-            wrong_kind.operation_kind = 0;
+            wrong_kind.operation_kind = ::zlink::framework::service::v1::MESH_OPERATION_KIND_UNSPECIFIED;
             require_writer_rejected (
               std::move (wrong_kind),
               "typed kind 14 writer must reject request with none operation");
@@ -235,6 +237,7 @@ void check_codec (test_context_t &test, bool request)
     auto truncated = bytes;
     truncated.pop_back ();
     require_rejected (truncated, "kind 14 decoder must reject a truncated saved payload");
+    std::uint32_t expected_checksum = 0;
     const auto envelope = wire::encode_relocation_envelope (
       {{1, 2},
        {wire::relocation_object_kind_t::instance_spot, "Room", "room", 17, 0},
@@ -243,7 +246,7 @@ void check_codec (test_context_t &test, bool request)
        {{1, 1, wire::decode_frozen_record (bytes)}},
        {},
        {},
-       {}});
+       {}}, &expected_checksum);
     auto invalid_intent = envelope;
     const auto intent_field = std::search (invalid_intent.begin (), invalid_intent.end (),
                                            store_version.begin (), store_version.end ());
@@ -257,7 +260,9 @@ void check_codec (test_context_t &test, bool request)
                       "Ready route must encode the instance_intent field after authority");
         invalid_intent.at (intent_offset + 1) = 0x80;
         try {
-            (void) wire::decode_relocation_envelope (invalid_intent);
+            wire::relocation_stream_reader_t reader (envelope.size (), expected_checksum);
+            reader.push (invalid_intent);
+            (void) reader.finish ();
             test.require (false, "relocation decoder must reject a truncated Instance intent varint");
         }
         catch (const wire::service_wire_error_t &) {

@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service-wire-v1.pb.h"
+
 #include "../support/m6c_relocation_store_fixture.hpp"
 #include "../support/m6c_runtime_cases.hpp"
 #include "../support/m6c_stateful_fixture.hpp"
@@ -70,7 +72,7 @@ void test_relocation_request_source_registration (test_context_t &test,
     request.source = {"source-owner", 1, {'s'}, 1};
     request.operation = boundary ? protocol::wire_operation_id_t{0x1786, 0}
                                  : protocol::wire_operation_id_t{0x1786, 0x1771};
-    request.operation_kind = 4;
+    request.operation_kind = ::zlink::framework::service::v1::MESH_OPERATION_KIND_ACTOR_REQUEST;
     request.reply_route_id = 77;
     request.body = protocol::frozen_actor_application_body_t{
       {actor.key, actor.object_generation, {'s'}, 1, actor.authority_owner_generation, 1},

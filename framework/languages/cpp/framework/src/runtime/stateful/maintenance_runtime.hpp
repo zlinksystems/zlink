@@ -654,8 +654,6 @@ class maintenance_runtime_t
                      std::uint64_t application_version = 1,
                      const std::vector<relocation_session_binding_t> &session_bindings = {},
                      std::uint32_t *checksum = nullptr);
-    static std::optional<protocol::relocation_envelope_t>
-    decode_envelope (const std::vector<std::uint8_t> &payload) noexcept;
     /* Target-side model mapping: the caller supplies the store-derived
      * participant inventory (authority rows), which this method sorts by
      * UTF-8 authority-key bytes to assign participantId = index + 1. */

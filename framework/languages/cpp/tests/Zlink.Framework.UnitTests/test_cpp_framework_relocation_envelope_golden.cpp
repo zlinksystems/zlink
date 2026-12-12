@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service-wire-v1.pb.h"
+
 #include "runtime/protocol/relocation_envelope_codec.hpp"
 #include "runtime/stateful/maintenance_runtime.hpp"
 
@@ -68,7 +70,7 @@ int main ()
     saved.kind = protocol::frozen_record_kind_t::spot_request;
     saved.source = {"request-source", 6, {'n'}, 1};
     saved.operation = {0, 42};
-    saved.operation_kind = 3;
+    saved.operation_kind = ::zlink::framework::service::v1::MESH_OPERATION_KIND_SPOT_REQUEST;
     saved.reply_route_id = 99;
     saved.target = protocol::frozen_target_identity_t{
       protocol::relocation_object_kind_t::user_spot, "room", 1, {'m'}, 2, 7, 1};
@@ -88,7 +90,9 @@ int main ()
     require (protocol::encode_relocation_envelope (expected, &encoded_crc) == stream,
              "v2 encoder must match every golden header and payload byte");
     require (encoded_crc == crc, "v2 stream encoder must accumulate the golden checksum");
-    const auto envelope = protocol::decode_relocation_envelope (stream);
+    protocol::relocation_stream_reader_t reader (length, crc);
+    reader.push (stream);
+    const auto envelope = reader.finish ();
     require (envelope == expected, "v2 decoder must preserve every golden field");
     for (std::size_t split = 0; split <= stream.size (); ++split) {
         protocol::relocation_stream_reader_t reader (length, crc);
