@@ -985,6 +985,8 @@ static void *worker(void *data)
 
 static void free_client(client_state *client)
 {
+    /* The client owns frames still queued when no attempt retired them. */
+    retire_frames(client, UINT64_MAX);
     free_event_list(client->events_head);
     free(client->host);
     free(client->name);
