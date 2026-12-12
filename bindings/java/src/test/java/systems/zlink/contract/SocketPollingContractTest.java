@@ -170,22 +170,24 @@ public class SocketPollingContractTest {
         TestSupport.assumeNative();
 
         CountDownLatch completed = new CountDownLatch(1);
-        CountDownLatch waitReturned = new CountDownLatch(1);
         AtomicReference<byte[]> replyPayload = new AtomicReference<>();
         AtomicReference<Throwable> callbackFailure = new AtomicReference<>();
 
         try (Context ctx = Zlink.createContext();
              RouterSocket server = ctx.createRouterSocket();
              DealerSocket client = ctx.createDealerSocket();
+             DealerSocket wake = ctx.createDealerSocket();
              Poller serverPoller = Zlink.createPoller();
              Poller clientPoller = Zlink.createPoller()) {
             String endpoint = TestSupport.inprocEndpoint("poller-completion-owner");
             client.setRoutingId(RoutingId.from("completion-client"));
             server.bind(endpoint);
             client.connect(endpoint);
+            wake.connect(endpoint);
             serverPoller.add(server, 18L, PollEventFlags.POLLIN);
             clientPoller.add(client, 19L,
                 PollEventFlags.POLLIN, PollEventFlags.POLLCOMPLETION);
+            clientPoller.add(wake, 20L, PollEventFlags.POLLCOMPLETION);
 
             try (Message request = Message.from("completion-request")) {
                 client.request()
@@ -204,10 +206,18 @@ public class SocketPollingContractTest {
                         } finally {
                             Message.closeAll(received);
                             try {
-                                // Closing a poller can report BUSY while Core is
-                                // in wait. Allow the final wait to return first.
-                                assertTrue(waitReturned.await(TestSupport.DEFAULT_TIMEOUT_MS,
-                                    TimeUnit.MILLISECONDS));
+                                // A second wait on another thread keeps Core busy
+                                // while this strand requests close. The binding
+                                // must finish closing when that wait returns.
+                                TestSupport.awaitCondition(() -> {
+                                    try {
+                                        clientPoller.size();
+                                        return false;
+                                    } catch (ZlinkConfigException busy) {
+                                        assertEquals(ConfigResult.BUSY, busy.result());
+                                        return true;
+                                    }
+                                });
                                 clientPoller.close();
                             } catch (Throwable failure) {
                                 callbackFailure.compareAndSet(null, failure);
@@ -231,20 +241,32 @@ public class SocketPollingContractTest {
             PollEvents clientEvents = new PollEvents(1);
             long deadline = System.nanoTime()
                 + TimeUnit.MILLISECONDS.toNanos(TestSupport.DEFAULT_TIMEOUT_MS);
-            try {
-                do {
-                    clientPoller.wait(clientEvents, Duration.ofMillis(25));
-                    if (clientEvents.readyCount() != 0
-                            && clientEvents.hasEvent(0, PollEventFlags.POLLCOMPLETION))
-                        break;
-                } while (System.nanoTime() < deadline);
-            } finally {
-                waitReturned.countDown();
+            do {
+                clientPoller.wait(clientEvents, Duration.ofMillis(25));
+                if (clientEvents.readyCount() != 0
+                        && clientEvents.hasEvent(0, PollEventFlags.POLLCOMPLETION))
+                    break;
+            } while (System.nanoTime() < deadline);
+            assertTrue(clientEvents.hasEvent(0, PollEventFlags.POLLCOMPLETION));
+            var wakeReply = wake.request().message(Message.from("wake"))
+                .timeout(Duration.ofMillis(TestSupport.DEFAULT_TIMEOUT_MS))
+                .submit().reply().toCompletableFuture();
+            var wakeWait = new java.util.concurrent.FutureTask<>(() ->
+                clientPoller.wait(new PollEvents(1),
+                    Duration.ofNanos(Math.max(0, deadline - System.nanoTime()))));
+            Thread.ofPlatform().daemon().start(wakeWait);
+            try (Received received = new Received()) {
+                TestSupport.awaitCondition(() -> server.recv(received, RecvFlags.DONT_WAIT));
+                assertEquals("wake", received.firstPart().toUtf8String());
+                assertTrue(completed.await(Math.max(0, deadline - System.nanoTime()),
+                    TimeUnit.NANOSECONDS),
+                    "public POLLIN|POLLCOMPLETION poller did not dispatch request callback");
+                received.reply().message(received.firstPart()).submit();
             }
-            assertTrue(completed.await(Math.max(0, deadline - System.nanoTime()),
-                TimeUnit.NANOSECONDS),
-                "public POLLIN|POLLCOMPLETION poller did not dispatch request callback");
+            assertEquals(1, wakeWait.get(TestSupport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS));
+            Message.closeAll(wakeReply.get(TestSupport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS));
             assertNull(callbackFailure.get(), "request callback raised");
+            assertThrows(IllegalStateException.class, clientPoller::size);
             assertEquals("completion-reply",
                 new String(replyPayload.get(), java.nio.charset.StandardCharsets.UTF_8));
         }
