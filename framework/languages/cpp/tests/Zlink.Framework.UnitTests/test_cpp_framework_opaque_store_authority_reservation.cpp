@@ -404,11 +404,14 @@ TEST (CppFrameworkOpaqueLocationStore, PrivateRepositoryPersistsAuthorityLifecyc
                capacity.at ("pending").at ("actors").get<std::uint64_t> ());
     EXPECT_EQ (nodes.items.front ().capacity.actors.active, 0u);
 
+    const auto actor_record = [&] (std::string_view entry) {
+        return ready_actor_record (request.key.global_id, request.intent.stable_type, entry, target);
+    };
     const auto ready =
-      repository.commit ({request.key, reservation->fence, bytes ("ready")}).result ().value ();
+      repository.commit ({request.key, reservation->fence, actor_record ("ready")}).result ().value ();
     const auto *committed = std::get_if<object_committed_t> (&ready);
     ASSERT_NE (committed, nullptr);
-    EXPECT_EQ (committed->ready.payload, bytes ("ready"));
+    EXPECT_EQ (committed->ready.payload, actor_record ("ready"));
     EXPECT_EQ (committed->ready.allocation.state, placement_allocation_state_t::active);
     nodes = repository.list_mesh_nodes ("play").result ().value ();
     ASSERT_EQ (nodes.items.size (), 1u);
@@ -428,26 +431,26 @@ TEST (CppFrameworkOpaqueLocationStore, PrivateRepositoryPersistsAuthorityLifecyc
     const auto found = reopened.read_authority (actor_key).result ().value ();
     const auto *snapshot = std::get_if<authority_snapshot_t> (&found);
     ASSERT_NE (snapshot, nullptr);
-    EXPECT_EQ (snapshot->payload, bytes ("ready"));
+    EXPECT_EQ (snapshot->payload, actor_record ("ready"));
 
     const auto restored =
       reopened
         .compare_exchange_authority (actor_key, snapshot->store_version,
-                                     authority_restore_t{bytes ("restored"), claimed->token})
+                                     authority_restore_t{actor_record ("restored"), claimed->token})
         .result ()
         .value ();
     const auto *stored = std::get_if<authority_stored_t> (&restored);
     ASSERT_NE (stored, nullptr);
-    EXPECT_EQ (stored->snapshot.payload, bytes ("restored"));
+    EXPECT_EQ (stored->snapshot.payload, actor_record ("restored"));
 
     const auto moved = reopened
                          .compare_exchange_authority (actor_key, stored->snapshot.store_version,
-                                                      authority_retarget_t{bytes ("moved"), target})
+                                                      authority_retarget_t{actor_record ("moved"), target})
                          .result ()
                          .value ();
     const auto *moved_authority = std::get_if<authority_stored_t> (&moved);
     ASSERT_NE (moved_authority, nullptr);
-    EXPECT_EQ (moved_authority->snapshot.payload, bytes ("moved"));
+    EXPECT_EQ (moved_authority->snapshot.payload, actor_record ("moved"));
     capacity = capacity_record (provider, descriptor);
     EXPECT_EQ (capacity.at ("pending").at ("actors"), 0);
     EXPECT_EQ (capacity.at ("active").at ("actors"), 1);
@@ -477,7 +480,7 @@ TEST (CppFrameworkOpaqueLocationStore, PrivateRepositoryPersistsAuthorityLifecyc
     aggregate.participants = {{actor_key,
                                moved_authority->snapshot.store_version,
                                authority_generation_transition_t::new_owner,
-                               bytes ("actor-aggregate"),
+                               actor_record ("actor-aggregate"),
                                {}},
                               {spot_key,
                                spot_ready->ready.store_version,
@@ -510,7 +513,7 @@ TEST (CppFrameworkOpaqueLocationStore, PrivateRepositoryPersistsAuthorityLifecyc
     const auto aggregated_actor = reopened.read_authority (actor_key).result ().value ();
     ASSERT_TRUE (std::holds_alternative<authority_snapshot_t> (aggregated_actor));
     EXPECT_EQ (std::get<authority_snapshot_t> (aggregated_actor).payload,
-               bytes ("actor-aggregate"));
+               actor_record ("actor-aggregate"));
 
     const auto page = reopened.list_authorities ("zla1:a:", std::nullopt, 10).result ().value ();
     const auto *items = std::get_if<authority_page_t> (&page);
@@ -528,12 +531,12 @@ TEST (CppFrameworkOpaqueLocationStore, PrivateRepositoryPersistsAuthorityLifecyc
     fenced_aggregate.participants = {{actor_key,
                                       current_actor.store_version,
                                       authority_generation_transition_t::new_owner,
-                                      bytes ("fenced-actor"),
+                                      actor_record ("fenced-actor"),
                                       {}},
                                      {spot_key,
                                       current_spot.store_version,
                                       authority_generation_transition_t::new_owner,
-                                      bytes ("fenced-spot"),
+                                      zlink::framework::test::spot_authority_fixture (spot_request, false),
                                       {}}};
     fenced_aggregate.inventory_digest = {};
     fenced_aggregate.target_descriptor = {descriptor.mesh_name, descriptor.rid};
@@ -672,24 +675,28 @@ TEST (CppFrameworkOpaqueLocationStore, EveryAuthorityMutationRechecksConflictQua
             request.capacity_bundle.actor_slots = 1;
             const auto reserved =
               std::get<object_reserved_t> (repository.reserve (request).result ().value ());
+            const auto actor_record = [&] (std::string_view entry) {
+                return ready_actor_record (
+                  request.key.global_id, request.intent.stable_type, entry, request.target);
+            };
             const auto ready = std::get<object_committed_t> (
-                                 repository.commit ({request.key, reserved.fence, bytes ("ready")})
+                                 repository.commit ({request.key, reserved.fence, actor_record ("ready")})
                                    .result ()
                                    .value ())
                                  .ready;
             const auto key = actor_authority_key (request.key.global_id);
             const auto capacity_before = capacity_record (provider.inner, descriptor);
             const std::vector<authority_mutation_t> mutations{
-              authority_put_t{bytes ("changed")}, authority_reincarnate_t{bytes ("changed")},
-              authority_restore_t{bytes ("changed"), owner},
-              authority_retarget_t{bytes ("changed"), request.target}, authority_delete_t{}};
+              authority_put_t{actor_record ("changed")}, authority_reincarnate_t{actor_record ("changed")},
+              authority_restore_t{actor_record ("changed"), owner},
+              authority_retarget_t{actor_record ("changed"), request.target}, authority_delete_t{}};
             provider.remaining_conflicts = loss == 0 ? 65 : 1;
             provider.on_conflict = [&] () -> task_t<void> {
                 if (loss == 2) {
                     EXPECT_TRUE (std::holds_alternative<owner_lease_released_t> (
                       co_await repository.release_owner_lease (owner)));
                 } else if (loss == 1) {
-                    authority_mutation_t concurrent = authority_put_t{bytes ("ready")};
+                    authority_mutation_t concurrent = authority_put_t{actor_record ("ready")};
                     EXPECT_TRUE (std::holds_alternative<authority_stored_t> (
                       co_await repository.compare_exchange_authority (key, ready.store_version,
                                                                       std::move (concurrent))));
@@ -712,7 +719,7 @@ TEST (CppFrameworkOpaqueLocationStore, EveryAuthorityMutationRechecksConflictQua
                 EXPECT_EQ (provider.rejected, 1u);
                 const auto current = std::get<authority_snapshot_t> (
                   repository.read_authority (key).result ().value ());
-                EXPECT_EQ (current.payload, bytes ("ready"));
+                EXPECT_EQ (current.payload, actor_record ("ready"));
                 EXPECT_EQ (capacity_before, capacity_record (provider.inner, descriptor));
             } else {
                 EXPECT_EQ (provider.rejected, 65u);
@@ -726,7 +733,7 @@ TEST (CppFrameworkOpaqueLocationStore, EveryAuthorityMutationRechecksConflictQua
                     EXPECT_NE (stored, nullptr);
                     if (!stored)
                         continue;
-                    EXPECT_EQ (stored->snapshot.payload, bytes ("changed"));
+                    EXPECT_EQ (stored->snapshot.payload, actor_record ("changed"));
                     EXPECT_NE (stored->snapshot.store_version, ready.store_version);
                     EXPECT_EQ (capacity_before, capacity_record (provider.inner, descriptor));
                 }
@@ -767,6 +774,10 @@ TEST (CppFrameworkOpaqueLocationStore, ReincarnateAtomicallyIssuesPairAndPreserv
     request.intent.stable_type = "player";
     request.target = {descriptor.mesh_name, node_rid_t::from_string ("reincarnate-node"), 1, owner};
     request.capacity_bundle.actor_slots = 1;
+    const auto actor_record = [&] (std::string_view entry) {
+        return ready_actor_record (
+          request.key.global_id, request.intent.stable_type, entry, request.target);
+    };
     const auto reservation =
       std::get<object_reserved_t> (repository.reserve (request).result ().value ());
     const auto key = actor_authority_key (request.key.global_id);
@@ -780,19 +791,19 @@ TEST (CppFrameworkOpaqueLocationStore, ReincarnateAtomicallyIssuesPairAndPreserv
     EXPECT_TRUE (std::holds_alternative<authority_conflict_t> (
       repository
         .compare_exchange_authority (key, reservation.creating.store_version,
-                                     authority_reincarnate_t{bytes ("new")})
+                                     authority_reincarnate_t{actor_record ("new")})
         .result ()
         .value ()));
     EXPECT_EQ (object_before.version.value, counter (object_counter).version.value);
     EXPECT_EQ (owner_before.version.value, counter (owner_counter).version.value);
     const auto ready =
       std::get<object_committed_t> (
-        repository.commit ({request.key, reservation.fence, bytes ("ready")}).result ().value ())
+        repository.commit ({request.key, reservation.fence, actor_record ("ready")}).result ().value ())
         .ready;
     const auto capacity_before = capacity_record (provider, descriptor);
     auto result = repository
                     .compare_exchange_authority (key, ready.store_version,
-                                                 authority_reincarnate_t{bytes ("new")})
+                                                 authority_reincarnate_t{actor_record ("new")})
                     .result ()
                     .value ();
     auto *stored = std::get_if<authority_stored_t> (&result);
@@ -824,13 +835,13 @@ TEST (CppFrameworkOpaqueLocationStore, ReincarnateAtomicallyIssuesPairAndPreserv
         conflict_store.conflict_key = conflict_key;
         result = repository
                    .compare_exchange_authority (key, stored->snapshot.store_version,
-                                                authority_reincarnate_t{bytes ("counter-conflict")})
+                                                authority_reincarnate_t{actor_record ("counter-conflict")})
                    .result ()
                    .value ();
         stored = std::get_if<authority_stored_t> (&result);
         ASSERT_NE (stored, nullptr);
         EXPECT_FALSE (conflict_store.conflict_key);
-        EXPECT_EQ (bytes ("counter-conflict"), stored->snapshot.payload);
+        EXPECT_EQ (actor_record ("counter-conflict"), stored->snapshot.payload);
         EXPECT_EQ (bytes (std::to_string (stored->snapshot.object_generation + 1)),
                    counter (object_counter).bytes);
         EXPECT_EQ (bytes (std::to_string (stored->snapshot.authority_owner_generation + 1)),
@@ -1018,7 +1029,9 @@ TEST (CppFrameworkOpaqueLocationStore, RetargetUsesCapacityRowsAtomically)
         if (!reservation)
             return authority_snapshot_t{};
         const auto committed =
-          repository.commit ({request.key, reservation->fence, bytes ("ready")}).result ().value ();
+          repository.commit ({request.key, reservation->fence,
+                              ready_actor_record (request.key.global_id, "player", "source-entry",
+                                                  source_target)}).result ().value ();
         const auto *ready = std::get_if<object_committed_t> (&committed);
         EXPECT_NE (ready, nullptr);
         return ready ? ready->ready : authority_snapshot_t{};
@@ -1030,7 +1043,7 @@ TEST (CppFrameworkOpaqueLocationStore, RetargetUsesCapacityRowsAtomically)
     const auto moved =
       repository
         .compare_exchange_authority (actor_authority_key ("actor-moved"), moved_actor.store_version,
-                                     authority_retarget_t{bytes ("moved"), target_target})
+                                     authority_retarget_t{ready_actor_record ("actor-moved", "player", "target-entry", target_target), target_target})
         .result ()
         .value ();
     const auto *moved_snapshot = std::get_if<authority_stored_t> (&moved);
@@ -1058,7 +1071,7 @@ TEST (CppFrameworkOpaqueLocationStore, RetargetUsesCapacityRowsAtomically)
     const auto rejected = repository
                             .compare_exchange_authority (
                               actor_authority_key ("actor-atomic"), atomic_actor.store_version,
-                              authority_retarget_t{bytes ("must-not-commit"), target_target})
+                              authority_retarget_t{ready_actor_record ("actor-atomic", "player", "target-entry", target_target), target_target})
                             .result ()
                             .value ();
     ASSERT_TRUE (std::holds_alternative<authority_conflict_t> (rejected));
@@ -1091,7 +1104,7 @@ TEST (CppFrameworkOpaqueLocationStore, RetargetUsesCapacityRowsAtomically)
     const auto underflow = repository
                              .compare_exchange_authority (
                                actor_authority_key ("actor-atomic"), atomic_actor.store_version,
-                               authority_retarget_t{bytes ("underflow"), target_target})
+                               authority_retarget_t{ready_actor_record ("actor-atomic", "player", "target-entry", target_target), target_target})
                              .result ();
     ASSERT_FALSE (underflow);
     EXPECT_EQ (underflow.error_kind (), framework_error_kind_t::data_lost);

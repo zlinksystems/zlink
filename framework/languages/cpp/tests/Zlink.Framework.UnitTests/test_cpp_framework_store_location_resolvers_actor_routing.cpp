@@ -497,7 +497,9 @@ TEST (ZLinkFrameworkStoreLocationResolvers, RejectsMalformedActorAuthorityPayloa
                                 .node_lifecycle_generation = 1,
                                 .owner = owner}}};
     store.set_authority ("zla1:a:14:actor-observed", authority);
-    EXPECT_FALSE (resolvers.resolve_actor_address ("actor-observed").result ().value ());
+    const auto malformed = resolvers.resolve_actor_address ("actor-observed").result ();
+    ASSERT_FALSE (malformed);
+    EXPECT_EQ (malformed.error_kind (), zlink::framework::framework_error_kind_t::data_lost);
     authority.payload = zlink::framework::runtime::encode_actor_authority_payload (
       zlink::framework::detail::actor_ref_access_t::make (
         zlink::framework::node_rid_t::from_string ("node"), "player", "actor-observed", 3),
