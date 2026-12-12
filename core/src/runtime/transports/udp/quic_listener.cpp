@@ -4,6 +4,7 @@
 
 #include "transports/udp/quic_listener.hpp"
 #include "transports/udp/quic_datagram_limit.hpp"
+#include "transports/udp/quic_listener_test_hook.hpp"
 #include "transports/udp/quic_send_buffers.hpp"
 
 #include "core/session_base.hpp"
@@ -108,6 +109,16 @@ int bind_error (QUIC_STATUS status_)
 
 namespace zlink
 {
+#ifdef ZLINK_BUILD_TESTS
+static std::atomic<quic_receive_blocked_test_hook_fn>
+  quic_receive_blocked_test_hook{nullptr};
+
+void set_quic_receive_blocked_test_hook (quic_receive_blocked_test_hook_fn hook_)
+{
+    quic_receive_blocked_test_hook.store (hook_, std::memory_order_release);
+}
+#endif
+
 struct quic_listener_t::connection_t final : i_engine, io_object_t
 {
     struct receive_t
@@ -115,20 +126,11 @@ struct quic_listener_t::connection_t final : i_engine, io_object_t
         receive_t (const QUIC_BUFFER *buffers_, uint32_t count_, uint64_t size_) :
             buffers (buffers_, buffers_ + count_), size (size_)
         {
-            const int rc = chunk.init ();
-            errno_assert (rc == 0);
-        }
-
-        ~receive_t ()
-        {
-            const int rc = chunk.close ();
-            errno_assert (rc == 0);
         }
 
         std::vector<QUIC_BUFFER> buffers;
         uint64_t size;
         size_t index = 0;
-        msg_t chunk;
     };
 
     struct send_t
@@ -214,24 +216,41 @@ struct quic_listener_t::connection_t final : i_engine, io_object_t
         if (!receive || !session || closing)
             return true;
 
+        msg_t chunk;
+#ifdef ZLINK_BUILD_TESTS
+        const int init_rc = chunk.init ();
+        errno_assert (init_rc == 0);
+#endif
         while (receive->index != receive->buffers.size ()) {
             auto &buffer = receive->buffers[receive->index];
-            if (receive->chunk.size () == 0) {
-                size_t size = buffer.Length;
-                // Pipe writes reject raw messages larger than MAXMSGSIZE.
-                // The STREAM parser checks the reassembled PACKET separately.
-                if (owner.options.maxmsgsize > 0)
-                    size = std::min<uint64_t> (size, owner.options.maxmsgsize);
-                // The STREAM socket parses PACKET on its own thread. The
-                // pipe message must outlive StreamReceiveComplete.
-                if (receive->chunk.init_buffer (buffer.Buffer, size) != 0) {
-                    fail_stream ();
-                    return false;
-                }
+            uint32_t size = buffer.Length;
+            // The STREAM parser checks the reassembled PACKET separately.
+            if (owner.options.maxmsgsize > 0)
+                size = std::min<uint64_t> (size, owner.options.maxmsgsize);
+
+            void *reservation = nullptr;
+            if (session_base_t::reserve_decoder_frame (
+                  session, size, 0, &reservation) != 0) {
+#ifdef ZLINK_BUILD_TESTS
+                if (const auto hook = quic_receive_blocked_test_hook.load (
+                      std::memory_order_acquire); hook && errno == EAGAIN)
+                    hook (chunk.size ());
+#endif
+                session->flush ();
+                return true;
             }
 
-            const auto size = static_cast<uint32_t> (receive->chunk.size ());
-            if (session->push_msg (&receive->chunk) != 0) {
+            // The pipe message must outlive StreamReceiveComplete.
+            if (chunk.init_buffer (buffer.Buffer, size) != 0) {
+                session_base_t::release_decoder_frame (session, reservation);
+                fail_stream ();
+                return false;
+            }
+            if (session->push_msg_with_decoder_reservation (
+                  &chunk, &reservation) != 0) {
+                session_base_t::release_decoder_frame (session, reservation);
+                const int rc = chunk.close ();
+                errno_assert (rc == 0);
                 session->flush ();
                 return true;
             }

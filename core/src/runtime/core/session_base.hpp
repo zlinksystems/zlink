@@ -134,6 +134,8 @@ class session_base_t : public own_t, public io_object_t, public i_pipe_events
     ~session_base_t () ZLINK_OVERRIDE;
 
   private:
+    friend class quic_listener_t;
+
     static int reserve_decoder_frame (void *subject_,
                                       uint32_t payload_bytes_,
                                       unsigned char msg_flags_,
