@@ -89,6 +89,9 @@ memory.
 
 Kernel buffers may grow according to platform autotuning. TLS adds record and handshake storage.
 Monitor snapshots report the applied HWM plan but do not measure all allocator and kernel overhead.
+Core may keep closed large message bodies on the thread that released them, up to 4 MiB per thread, for
+reuse. That retained memory is outside the Core budget and monitor snapshots and is returned when the
+thread exits (only bodies of the same size are reused; no public contract changes).
 
 Because DEALER-ROUTER uses one physical connection per logical peer, it uses one fewer idle session,
 engine, and file descriptor, and one connection less of underlying kernel, TLS, or WebSocket storage

@@ -564,6 +564,111 @@ void assert_no_ready_completion (void *socket_)
     TEST_ASSERT_EQUAL_INT (0, completion_error);
 }
 
+void test_dealer_size_credit_wakes_writable_token_below_lwm ()
+{
+    void *sender = test_context_socket (ZLINK_SOCKET_DEALER);
+    void *receiver = test_context_socket (ZLINK_SOCKET_DEALER);
+    TEST_ASSERT_NOT_NULL (sender);
+    TEST_ASSERT_NOT_NULL (receiver);
+    configure_socket (sender);
+    configure_socket (receiver);
+
+    const uint64_t hwm = 1048576;
+    const uint64_t unlimited = 0;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (sender, ZLINK_OPT_SNDHWM, &hwm, sizeof (hwm)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (receiver, ZLINK_OPT_RCVHWM, &unlimited,
+                        sizeof (unlimited)));
+    const char *endpoint = "inproc://dealer-size-credit";
+    TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (receiver, endpoint));
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (sender, endpoint));
+
+    std::string payload (65536, 'h');
+    int context = 0;
+    zlink_completion_id_t token = UINT64_MAX;
+    // The reader has no background consumer. Complete the failed submission,
+    // including token registration, before allowing one receive.
+    for (size_t i = 0; i != 15; ++i) {
+        token = UINT64_MAX;
+        TEST_ASSERT_EQUAL_INT (
+          ZLINK_SUBMIT_OK,
+          submit_dontwait_part_copy (sender, payload.data (), payload.size (),
+                                     &context, &token));
+        TEST_ASSERT_EQUAL_UINT64 (0, token);
+    }
+    payload[0] = 'r';
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_SUBMIT_BACKPRESSURED,
+      submit_dontwait_part_copy (sender, payload.data (), payload.size (),
+                                 &context, &token));
+    TEST_ASSERT_EQUAL_INT (EAGAIN, zlink_errno ());
+    TEST_ASSERT_NOT_EQUAL (0, token);
+    assert_no_ready_completion (sender);
+
+    void *poller = zlink_poller_new ();
+    TEST_ASSERT_NOT_NULL (poller);
+    const short interests = ZLINK_POLLOUT | ZLINK_POLLCOMPLETION;
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK, zlink_poller_add (poller, sender, &context, interests));
+    zlink_poller_event_t event = {};
+    zlink_config_result_t poll_error = ZLINK_CONFIG_INTERNAL_ERROR;
+    TEST_ASSERT_EQUAL_INT (0, zlink_poller_wait (poller, &event, 1, 0,
+                                              &poll_error));
+
+    std::string received (payload.size (), '\0');
+    // A DONTWAIT receive may return before the receiver processes the pending
+    // inproc attach command (macOS run 48923064098 runner 4). Wait within the
+    // socket's RCVTIMEO (configure_socket) for the first queued record.
+    TEST_ASSERT_EQUAL_INT (payload.size (),
+                           zlink_recv (receiver, &received[0], received.size (),
+                                       ZLINK_RECV_FLAGS_NONE));
+    TEST_ASSERT_EQUAL_INT ('h', received[0]);
+
+    const int ready = zlink_poller_wait (poller, &event, 1, 0, &poll_error);
+    int completion_error = 0;
+    const bool completed = receive_writable_completion (
+      sender, token, &context, &completion_error);
+    assert_no_ready_completion (sender);
+    zlink_completion_id_t resubmit_token = UINT64_MAX;
+    zlink_submit_result_t resubmit = ZLINK_SUBMIT_INTERNAL_ERROR;
+    if (completed) {
+        resubmit = submit_dontwait_part_copy (sender, payload.data (),
+                                            payload.size (), &context,
+                                            &resubmit_token);
+        assert_no_ready_completion (sender);
+    }
+
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_poller_destroy (&poller));
+    // Opening a monitor installs an async mailbox owner. Read the effective
+    // HWM after the synchronous poll and completion observations.
+    zlink_socket_monitor_open_options_t options = {};
+    options.events = ZLINK_EVENT_CONNECTION_READY;
+    void *monitor = zlink_socket_monitor_open (sender, &options);
+    TEST_ASSERT_NOT_NULL (monitor);
+    zlink_monitor_status_t status = {};
+    status.struct_size = sizeof (status);
+    status.abi_version = ZLINK_MONITOR_STATUS_ABI_VERSION;
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_monitor_status (monitor, &status));
+    TEST_ASSERT_EQUAL_UINT64 (hwm, status.auto_hwm_applied_sndhwm_bytes);
+    TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_monitor_close (&monitor));
+    test_context_socket_close_zero_linger (sender);
+    test_context_socket_close_zero_linger (receiver);
+
+    TEST_ASSERT_EQUAL_INT_MESSAGE (1, ready,
+                                   "one dequeue must restore readiness");
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, poll_error);
+    TEST_ASSERT_EQUAL_PTR (&context, event.user_data);
+    TEST_ASSERT_EQUAL_INT (interests, event.events & interests);
+    TEST_ASSERT_TRUE (completed);
+    TEST_ASSERT_EQUAL_INT (0, completion_error);
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, resubmit);
+    TEST_ASSERT_EQUAL_UINT64 (0, resubmit_token);
+}
+
 void run_hwm_pollout_recovery (bool keep_monitor_owner_, size_t serial_)
 {
     fixture_t fixture (dealer_router, "inproc", serial_);
@@ -1577,6 +1682,7 @@ int main ()
     setup_test_environment (180);
     UNITY_BEGIN ();
     RUN_TEST (test_monitor_close_first_message_wakes_public_waiters);
+    RUN_TEST (test_dealer_size_credit_wakes_writable_token_below_lwm);
     RUN_TEST (
       test_hwm_eagain_drain_wakes_pollout_with_and_without_async_owner);
     RUN_TEST (

@@ -136,7 +136,10 @@ jobs:
         # PR-stage queue checks and main queue batches run linux-x64 only: batches share
         # 20 hosted-runner slots and arm64 left 10+ batch jobs waiting (2026-11-21). Hosted macOS arm64 capacity runs out often enough
         # to fail whole batches, so macOS runs in schedule, manual and release runs.
-        target: ${{ fromJSON(inputs.single_worker && '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"}]' || inputs.queue_checks_only && '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"}]' || '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"},{"name":"linux-arm64","runner":"ubuntu-24.04-arm","rid":"linux-arm64","core_platform":"linux-arm64"},{"name":"osx-arm64","runner":"macos-15","rid":"osx-arm64","core_platform":"macos-arm64"}]') }}
+        # The macOS cell runs on macos-15-intel (x86_64, Core built from the checkout): GitHub-hosted arm64 macOS
+        # runners have not picked up jobs since 2026-12-10 ("not acquired"). Return to macos-15 / osx-arm64 and the
+        # Core release archive once macos-15 is assigned again.
+        target: ${{ fromJSON(inputs.single_worker && '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"}]' || inputs.queue_checks_only && '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"}]' || '[{"name":"linux-x64","runner":"ubuntu-24.04","rid":"linux-x64","core_platform":"linux-x64"},{"name":"linux-arm64","runner":"ubuntu-24.04-arm","rid":"linux-arm64","core_platform":"linux-arm64"},{"name":"osx-x64","runner":"macos-15-intel","rid":"osx-x64","core_platform":"macos-x64"}]') }}
         # Windows runs on schedule, manual and release runs; queue batches and queue checks omit Windows.
         include: ${{ fromJSON((inputs.single_worker || inputs.queue_checks_only) && '[]' || '[{"target":{"name":"win-x64","runner":"windows-latest","rid":"win-x64","core_platform":"windows-x64"}}]') }}
     env:
@@ -233,7 +236,7 @@ jobs:
           cp "$ZLINK_UDP_NATIVE_DIR/build/"{libzlink_udp_issuer.so,zlink_udp_server,udp_auth_probe,libzlink_udp_test_reader.so} "$ZLINK_UDP_NATIVE_DIR/"
 
       - name: Install OpenSSL for the native UDP issuer (macOS)
-        if: ${{ matrix.target.name == 'osx-arm64' }}
+        if: ${{ matrix.target.name == 'osx-x64' }}
         shell: bash
         run: brew install openssl@3
 
@@ -243,7 +246,7 @@ jobs:
         run: '"$VCPKG_INSTALLATION_ROOT/vcpkg" install openssl:x64-windows'
 
       - name: Build native UDP issuer and test reader (Windows/macOS)
-        if: ${{ matrix.target.name == 'win-x64' || matrix.target.name == 'osx-arm64' }}
+        if: ${{ matrix.target.name == 'win-x64' || matrix.target.name == 'osx-x64' }}
         shell: bash
         env:
           ZLINK_UDP_NATIVE_DIR: ${{ runner.temp }}/zlink-udp-native/build
@@ -273,7 +276,7 @@ jobs:
           echo "ZLINK_UDP_NATIVE_DIR=$native_output_dir" >> "$GITHUB_ENV"
 
       - name: Run native UDP issuer tests (Windows/macOS, Debug, net8.0)
-        if: ${{ matrix.target.name == 'win-x64' || matrix.target.name == 'osx-arm64' }}
+        if: ${{ matrix.target.name == 'win-x64' || matrix.target.name == 'osx-x64' }}
         run: bash scripts/ci/dotnet-test.sh ${{ env.FRAMEWORK_UNIT_TESTS }} Debug net8.0 'native=true&native-server!=true'
 
       - name: Run native UDP issuer tests (Debug, net8.0)
@@ -390,5 +393,5 @@ jobs:
         if: ${{ !inputs.skip_tests }}
         run: |
           echo "Framework .NET release gate passed."
-          echo "RID matrix: win-x64, linux-x64, linux-arm64, osx-arm64 (Core ships no macOS Intel release)"
+          echo "RID matrix: win-x64, linux-x64, linux-arm64, osx-x64 (Core ships no macOS Intel release; the osx-x64 job builds Core from the checkout)"
           echo "Test matrix: framework unit, contract, and stream connector tests on net8.0 Debug and net10.0 Release"

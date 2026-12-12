@@ -4,10 +4,14 @@ binding_version=$(node -p "require('./framework/languages/node/packages/framewor
 # The binding package version and the Core release it embeds differ
 # (binding 0.17.6 ships Core 0.17.5); the Core version is owned by VERSION.
 core_version=$(sed -n 's/^LIBZLINK_VERSION=//p' VERSION)
-core_prefix=$(bash scripts/local-package/core/fetch-release.sh \
-  --version "${core_version}" \
-  --platform "${1}" \
-  --cache-dir "${ZLINK_CORE_CACHE_DIR:-.artifacts/core-release}")
+if [ "${1}" = "macos-x64" ]; then
+  core_prefix=$(bash scripts/ci/core-macos-x64-from-checkout.sh)
+else
+  core_prefix=$(bash scripts/local-package/core/fetch-release.sh \
+    --version "${core_version}" \
+    --platform "${1}" \
+    --cache-dir "${ZLINK_CORE_CACHE_DIR:-.artifacts/core-release}")
+fi
 if [ "${RUNNER_OS}" = "Windows" ]; then
   core_prefix=$(cygpath -w "${core_prefix}")
   # The binding's Windows loader searches ZLINK_CORE_PREFIX\bin.

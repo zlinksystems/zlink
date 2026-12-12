@@ -35,9 +35,13 @@ public final class ZLinkSpotCloseCallAccess {
 
         void acceptActorDestroyAdmission(ZLinkSerialExecutionQueue queue, Object attempt);
 
-        CompletionStage<Void> enqueueActorWithPayloadBytes(
+        CompletionStage<Void> enqueueApplication(
                 ZLinkSerialExecutionQueue queue,
-                long payloadBytes,
+                Supplier<CompletionStage<Void>> operation,
+                CompletableFuture<Void> admission);
+
+        CompletionStage<Void> enqueueActor(
+                ZLinkSerialExecutionQueue queue,
                 Supplier<CompletionStage<Void>> operation,
                 Runnable release,
                 CompletableFuture<Void> admission);
@@ -99,20 +103,23 @@ public final class ZLinkSpotCloseCallAccess {
                         Objects.requireNonNull(attempt, "attempt"));
     }
 
-    /** Enqueues accepted Actor work whose payload is released when the work ends. */
-    public static CompletionStage<Void> enqueueActorWithPayloadBytes(
+    public static CompletionStage<Void> enqueueApplication(
             ZLinkSerialExecutionQueue queue,
-            long payloadBytes,
+            Supplier<CompletionStage<Void>> operation,
+            CompletableFuture<Void> admission) {
+        return selectedAccess()
+                .enqueueApplication(Objects.requireNonNull(queue, "queue"), operation, admission);
+    }
+
+    /** Returns the Actor candidate's submission result. */
+    public static CompletionStage<Void> enqueueActor(
+            ZLinkSerialExecutionQueue queue,
             Supplier<CompletionStage<Void>> operation,
             Runnable release,
             CompletableFuture<Void> admission) {
         return selectedAccess()
-                .enqueueActorWithPayloadBytes(
-                        Objects.requireNonNull(queue, "queue"),
-                        payloadBytes,
-                        operation,
-                        release,
-                        admission);
+                .enqueueActor(
+                        Objects.requireNonNull(queue, "queue"), operation, release, admission);
     }
 
     public static CompletionStage<List<CompletableFuture<Void>>> admitDurablePrefix(

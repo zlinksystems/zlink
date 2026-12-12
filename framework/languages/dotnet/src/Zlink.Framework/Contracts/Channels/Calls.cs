@@ -56,9 +56,19 @@ public interface IZLinkPublishCall : IZLinkMetadataCall<IZLinkPublishCall>
     ///     wait for a remote Spot queue, subscriber handler, or remote ACK.
     /// </summary>
     ValueTask Async(CancellationToken cancellationToken = default);
+    void Submit(CancellationToken cancellationToken = default)
+    {
+        ZLinkApplicationExecutionContext.EnsureBlockingSubmitAllowed();
+        Async(cancellationToken).AsTask().GetAwaiter().GetResult();
+    }
 }
 
 public interface IZLinkFanoutPublishCall
 {
     ValueTask Async(CancellationToken cancellationToken = default);
+    void Submit(CancellationToken cancellationToken = default)
+    {
+        ZLinkApplicationExecutionContext.EnsureBlockingSubmitAllowed();
+        Async(cancellationToken).AsTask().GetAwaiter().GetResult();
+    }
 }

@@ -1,3 +1,4 @@
+import { ZLinkStreamBindingRuntime } from '../../packages/framework/src/runtime/streams';
 import { goldenPath } from '../../scripts/wire-paths';
 import { ZLinkHostServiceRelocationRuntime } from '../../packages/framework/src/runtime/host/service-relocation-host-runtime';
 import { inspectRuntime } from '../../packages/framework/src/runtime/internal-observation';
@@ -385,14 +386,7 @@ test('routed bound-session sends use infrastructure node routing after native bi
   let infrastructureSubmits = 0;
   let spotRoute: unknown;
   const session = new ZLinkNativeFallbackBoundSession({
-    runtime: {
-      async submitLocalBoundSession() {
-        return { status: ZLinkSubmitStatus.TargetNotFound };
-      },
-      async sendNativeBoundSession() {
-        return { status: ZLinkSubmitStatus.TargetNotFound };
-      }
-    } as never,
+    runtime: new ZLinkStreamBindingRuntime(),
     routedTransport: {
       async submit() {
         directSubmits += 1;

@@ -1,7 +1,7 @@
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { ZLinkHostServiceRelocationRuntime } = require('../../packages/framework/dist/internal');
+const { ZLinkHostServiceRelocationRuntime, ZLinkStreamBindingRuntime } = require('../../packages/framework/dist/internal');
 const { encodeServiceRelocationEnvelope } = require('../../packages/framework/dist/runtime/foundation/service-relocation-runtime');
 const { ZLinkNativeFallbackBoundSession } = require('../../packages/framework/dist/runtime/streams/native-fallback-bound-session');
 const { ZLinkSubmitStatus } = require('../../packages/framework/dist/runtime/messaging/submission-result');
@@ -77,7 +77,7 @@ function fixture() {
   }, staging: {}, target: {} });
   runtime.reserveTargetForPrepare = async () => ({ prepared: {} });
   const session = new ZLinkNativeFallbackBoundSession({
-    runtime: {}, actorId: 'a', reportError() {}, flowCreationEnabled: () => false,
+    runtime: new ZLinkStreamBindingRuntime(), actorId: 'a', reportError() {}, flowCreationEnabled: () => false,
     targetProvider: () => ({
       actorRef: undefined,
       remoteTarget: { routerChannelId: 'mesh', targetNodeRid: 'session-owner', spotId: 'entry' }

@@ -2503,7 +2503,8 @@ export class ServiceStatefulRuntime {
     try {
       binding = this.registry.validateBoundSession(actor, expectedBindingGeneration);
     } catch (error) {
-      if (error instanceof ServiceStaleGenerationError) return SubmitResult.NotFound;
+      // Session-Actor binding §12: a stale binding fence ends Unavailable wherever the owner is.
+      if (error instanceof ServiceStaleGenerationError) return SubmitResult.NotConnected;
       throw error;
     }
     const actorFence = this.tryActorFence(actor);
@@ -2514,13 +2515,13 @@ export class ServiceStatefulRuntime {
         delivery === undefined ||
         delivery.binding.bindingGeneration !== expectedBindingGeneration
       ) {
-        return SubmitResult.NotFound;
+        return SubmitResult.NotConnected;
       }
       try {
         const delivered = await this.enqueueSessionDelivery(delivery, () =>
           delivery.deliver(delivery.binding.sessionRid, encodeApplicationPayload(payload))
         );
-        return delivered ? SubmitResult.Ok : SubmitResult.NotFound;
+        return delivered ? SubmitResult.Ok : SubmitResult.NotConnected;
       } catch (error) {
         return localSubmitFailure(error);
       }

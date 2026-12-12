@@ -58,6 +58,27 @@ namespace service = zlink::framework::runtime::host;
 
 class actor_dispatch_admission_token_t;
 class spot_context_state_t;
+
+// Application-signaled readiness state of one Spot context. Only the node state lane
+// reads or changes it, and every transition happens in one lane turn, so the host poll,
+// the source capture and the completion owner decide from the same value.
+enum class relocation_ready_phase_t
+{
+    unregistered,      // no readiness registered
+    source_registered, // registered before the boundary; the barrier may carry the capture
+    completing,        // completion owned; the callback has not run yet
+    target_pending     // target Spot waits for its commit to complete readiness
+};
+
+struct relocation_ready_state_t
+{
+    relocation_ready_phase_t phase = relocation_ready_phase_t::unregistered;
+    // Set only in source_registered.
+    std::shared_ptr<deferred_barrier_t> barrier;
+    // The serial turn that registered the deferral; only that turn rejects
+    // later Framework operations (Spot model §5.1).
+    std::weak_ptr<serial_turn_t> turn;
+};
 class spot_node_builder_state_t;
 
 extern thread_local constinit const spot_context_state_t *current_callback_context;
@@ -968,6 +989,9 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
     void defer_relocation_ready ();
     void ensure_relocation_turn_open () const;
     void complete_relocation_ready (spot_relocation_ready_outcome_t outcome);
+    // Runs the completion that the caller owns (phase completing), outside the lane.
+    void run_relocation_ready_completion (std::shared_ptr<deferred_barrier_t> barrier,
+                                          spot_relocation_ready_outcome_t outcome);
     void drain_serial ();
     void cancel_timers () noexcept;
 
@@ -987,11 +1011,7 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
       spot_relocation_coordination_mode_t::framework_managed;
     spot_lifecycle_domain_t lifecycle_domain = spot_lifecycle_domain_t::user ();
     bool relocation_boundary_active = false;
-    bool relocation_ready_deferred = false;
-    std::shared_ptr<deferred_barrier_t> relocation_ready_barrier;
-    // The serial turn that registered the deferral; only that turn rejects
-    // later Framework operations (Spot model §5.1).
-    std::weak_ptr<serial_turn_t> relocation_ready_turn;
+    relocation_ready_state_t relocation_ready;
     std::vector<spot_packet_descriptor_t> packets;
     std::vector<spot_handler_descriptor_t> handlers;
     std::vector<spot_handler_registry_t::invoker_t> handler_invokers;
@@ -1074,6 +1094,15 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
             return false;
         merged_close_results.push_back (done);
         return true;
+    }
+
+    // Spots whose capture waits for the application's readiness registration.
+    bool uses_application_readiness () const noexcept
+    {
+        return !is_entry_spot () && !is_instance_spot ()
+               && execution_mode == user_spot_execution_mode_t::spot_wide
+               && relocation_coordination_mode
+                    == spot_relocation_coordination_mode_t::application_signaled;
     }
 
     bool is_entry_spot () const noexcept { return lifecycle_domain.is_entry (); }

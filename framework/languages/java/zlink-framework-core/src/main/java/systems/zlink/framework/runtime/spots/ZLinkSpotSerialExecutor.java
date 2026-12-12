@@ -2,6 +2,8 @@ package systems.zlink.framework.runtime.spots;
 
 import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode;
 import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget;
 import systems.zlink.framework.runtime.actors.ZLinkActorSerialExecutor;
@@ -10,6 +12,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmissi
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRetainedSerialQueueCommit;
+import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -41,6 +44,8 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     private final ZLinkStateLane stateLane;
     private final Map<String, ZLinkSerialExecutionQueue> timerQueues = new LinkedHashMap<>();
     final Map<String, ZLinkActorSerialExecutor> actorQueues = new LinkedHashMap<>();
+    // State lane only. Set by the clearing turn; later lookups must not create open queues.
+    private boolean childQueuesCompleted;
 
     public ZLinkSpotSerialExecutor(
             ZLinkSerialExecutionQueue spotQueue,
@@ -93,21 +98,12 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
         ZLinkSpotCloseCallAccess.requireExecution(spotQueue, application);
     }
 
-    CompletionStage<Void> executeSpot(
-            long payloadBytes, Supplier<CompletionStage<Void>> operation) {
-        return spotQueue.enqueueWithPayloadBytes(payloadBytes, operation, null);
+    CompletionStage<Void> executeSpot(Supplier<CompletionStage<Void>> operation) {
+        return ZLinkSpotCloseCallAccess.enqueueApplication(spotQueue, operation, null);
     }
 
     CompletionStage<Void> executeInfrastructure(Supplier<CompletionStage<Void>> operation) {
-        return infrastructureQueue.enqueueWithPayloadBytes(0, operation, null);
-    }
-
-    @Override
-    public CompletionStage<Void> executeActor(
-            String actorId,
-            Supplier<CompletionStage<Void>> operation,
-            CompletableFuture<Void> admission) {
-        return executeActor(actorId, 0, operation, admission);
+        return ZLinkSpotCloseCallAccess.enqueueApplication(infrastructureQueue, operation, null);
     }
 
     @Override
@@ -118,7 +114,6 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     @Override
     public CompletionStage<Void> executeActor(
             String actorId,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             CompletableFuture<Void> admission) {
         return submitActor(
@@ -128,7 +123,6 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
                                         activation ->
                                                 enqueueActor(
                                                         activation,
-                                                        payloadBytes,
                                                         operation,
                                                         () -> {},
                                                         admission)),
@@ -137,30 +131,26 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
 
     public CompletionStage<Void> executeActor(
             ZLinkActorSerialExecutor activation,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             CompletableFuture<Void> admission) {
-        return executeActor(activation, payloadBytes, operation, () -> {}, admission);
+        return executeActor(activation, operation, () -> {}, admission);
     }
 
     @Override
     public CompletionStage<Void> executeActor(
             ZLinkActorSerialExecutor activation,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable release,
             CompletableFuture<Void> admission) {
-        return submitActor(
-                () -> enqueueActor(activation, payloadBytes, operation, release, admission), null);
+        return submitActor(() -> enqueueActor(activation, operation, release, admission), null);
     }
 
     private CompletionStage<Void> enqueueActor(
             ZLinkActorSerialExecutor activation,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable release,
             CompletableFuture<Void> admission) {
-        return activation.executeActor(payloadBytes, operation, release, admission);
+        return activation.executeActor(operation, release, admission);
     }
 
     @Override
@@ -456,9 +446,16 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     CompletionStage<Void> executeTimer(
             String timerName, Function<Boolean, CompletionStage<Void>> operation) {
         if (sharedSpotGate) {
-            return executeSpot(0, () -> operation.apply(true));
+            return executeSpot(() -> operation.apply(true));
         }
-        return timerQueue(timerName).enqueueWithPayloadBytes(0, () -> operation.apply(false), null);
+        ZLinkSerialExecutionQueue queue;
+        try {
+            queue = timerQueue(timerName);
+        } catch (ZLinkFrameworkException refused) {
+            return CompletableFuture.failedFuture(refused);
+        }
+        return ZLinkSpotCloseCallAccess.enqueueApplication(
+                queue, () -> operation.apply(false), null);
     }
 
     <T> CompletionStage<T> prepareRelocationTarget(Supplier<CompletionStage<T>> operation) {
@@ -717,6 +714,7 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
                                                         List.copyOf(actorQueues.values());
                                                 timerQueues.clear();
                                                 actorQueues.clear();
+                                                childQueuesCompleted = true;
                                                 return (Runnable)
                                                         () -> {
                                                             timers.forEach(
@@ -780,12 +778,14 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     private ZLinkSerialExecutionQueue timerQueue(String timerName) {
         Objects.requireNonNull(timerName, "timerName");
         return inStateLane(
-                () ->
-                        timerQueues.computeIfAbsent(
-                                timerName,
-                                ignored ->
-                                        ZLinkSerialExecutionQueue.spotTimer(
-                                                serialExecutor, spotQueue)));
+                () -> {
+                    requireChildQueuesOpen();
+                    return timerQueues.computeIfAbsent(
+                            timerName,
+                            ignored ->
+                                    ZLinkSerialExecutionQueue.spotTimer(
+                                            serialExecutor, spotQueue));
+                });
     }
 
     private List<ZLinkActorSerialExecutor> actorSnapshot() {
@@ -812,7 +812,15 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
         }
     }
 
+    // The one decision for lookups after the clearing turn (.NET ZLinkSpotSerialExecutor.cs:1932).
+    private void requireChildQueuesOpen() {
+        if (childQueuesCompleted) {
+            throw ZLinkFrameworkErrorOrigin.closingSpot(ZLinkFrameworkErrorKind.SHUTTING_DOWN);
+        }
+    }
+
     private ZLinkActorSerialExecutor actorQueueOnLane(String actorId) {
+        requireChildQueuesOpen();
         return actorQueues.computeIfAbsent(
                 actorId,
                 ignored ->

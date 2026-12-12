@@ -31,6 +31,7 @@ import {
   type ZLinkListenerKind,
   type ZLinkListenerStatus,
   type ZLinkMeshNodeDescriptor,
+  type ZLinkMessage,
   type ZLinkMessageFlowControl,
   type ZLinkMessageFlowLogMode,
   type ZLinkObservedStatus,
@@ -182,8 +183,8 @@ import {
   type ZLinkStoreLocationResolvers
 } from '../locations';
 import {
-  decodeFrameworkCreationPayload,
-  encodeFrameworkCreationPayload
+  encodeFrameworkCreationPayload,
+  readFrameworkCreationPayload
 } from '../messaging/creation-payload-codec';
 import {
   decodeFrameworkPayloadMessage,
@@ -210,7 +211,6 @@ import {
   DefaultZLinkBoundSessionFactory,
   ZLinkStreamBindingRuntime,
   ZLinkStreamRuntimeManager,
-  type DefaultZLinkBoundSession,
   type ZLinkStreamPayloadCodec
 } from '../streams';
 import { ZLinkActorPlacementCoordinator } from './actor-placement-coordinator';
@@ -808,14 +808,7 @@ export class ZLinkFrameworkRuntimeHost
       authorityStore: () => this.locationOwner.currentStores?.locationStore,
       flowCreationEnabled: () => this.flowCreationEnabled(),
       destroyedActorRefs: this.destroyedActorRefs,
-      errorSink: () => this.errorSink ?? this.preStartErrorSink,
-      boundSessionFactory: (actorId) => {
-        const factory = this.createActorManagerOptions().boundSessionFactory;
-        if (factory === undefined) {
-          throw new Error('Bound session factory is not configured.');
-        }
-        return factory(actorId) as DefaultZLinkBoundSession;
-      }
+      errorSink: () => this.errorSink ?? this.preStartErrorSink
     });
     this.entryActorRuntime = new ZLinkEntryActorRuntimeService({
       actorManager: () => this.actorManager,
@@ -2822,7 +2815,7 @@ export class ZLinkFrameworkRuntimeHost
                     )
                   );
                 }
-                const request = decodeFrameworkCreationPayload(
+                const request = readFrameworkCreationPayload(
                   requestPayload,
                   this.options.registration.messageSerializers
                 );
@@ -2924,9 +2917,9 @@ export class ZLinkFrameworkRuntimeHost
                     `RouteMesh '${meshName}' registers no Entry Spot type that accepts Actor type '${record.stableType}'.`
                   );
                 }
-                let request: unknown;
+                let request: ZLinkMessage;
                 try {
-                  request = decodeFrameworkCreationPayload(
+                  request = readFrameworkCreationPayload(
                     requestPayload,
                     this.options.registration.messageSerializers
                   );

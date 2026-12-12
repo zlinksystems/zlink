@@ -44,6 +44,64 @@ class BaselineCampaignTest(unittest.TestCase):
         self.directory.mkdir(parents=True)
         self.log = self.directory / 'lang.log'
 
+    def test_multi_stream_requires_standard_client_before_measurement(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'bindings/c/build/perf').mkdir(parents=True)
+            args = [
+                'baseline_campaign.py', '--out', str(root / 'out'), '--worktree', str(root),
+                '--core-dir', str(root), '--suite', 'multi', '--langs', 'java',
+                '--patterns', 'STREAM', '--transports', 'tcp', '--sizes', '64',
+            ]
+            with patch('sys.argv', args), patch.object(campaign, 'runtime_path', return_value=root), patch.object(
+                campaign, 'execute', return_value={'status': 'complete', 'throughput': 1, 'runtime': str(root)}
+            ) as execute, patch('sys.stderr', new_callable=io.StringIO) as stderr:
+                with self.assertRaises(SystemExit) as raised:
+                    campaign.main()
+            self.assertEqual(raised.exception.code, 2)
+            self.assertIn('bindings/c/build/perf/perf_stream_client', stderr.getvalue())
+            self.assertIn('PERF_POLICY.md §3 작업 폴더 표준 경로', stderr.getvalue())
+            self.assertIn('link bindings/c/build to the C build dir', stderr.getvalue())
+            execute.assert_not_called()
+
+    def test_multi_stream_accepts_executable_standard_client(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            client = root / 'bindings/c/build/perf/perf_stream_client'
+            client.parent.mkdir(parents=True)
+            client.write_text('client')
+            client.chmod(0o755)
+            args = [
+                'baseline_campaign.py', '--out', str(root / 'out'), '--worktree', str(root),
+                '--core-dir', str(root), '--suite', 'multi', '--langs', 'java',
+                '--patterns', 'STREAM', '--transports', 'tcp', '--sizes', '64',
+            ]
+            with patch('sys.argv', args), patch.object(campaign, 'runtime_path', return_value=root), patch.object(
+                campaign, 'execute', return_value={'status': 'complete', 'throughput': 1}
+            ) as execute, patch.object(campaign, 'write_toolchain'), patch.object(
+                campaign, 'write_report'
+            ), patch.object(campaign, 'gated_run'), patch('builtins.print'):
+                campaign.main()
+            execute.assert_called()
+
+    def test_multi_stream_preflight_requires_standard_client_before_measurement(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'bindings/c/build/perf').mkdir(parents=True)
+            args = [
+                'baseline_campaign.py', '--out', str(root / 'out'), '--worktree', str(root),
+                '--core-dir', str(root), '--suite', 'multi', '--langs', 'java',
+                '--patterns', 'STREAM', '--preflight',
+            ]
+            with patch('sys.argv', args), patch.object(campaign, 'runtime_path', return_value=root), patch.object(
+                campaign, 'execute'
+            ) as execute, patch('sys.stderr', new_callable=io.StringIO) as stderr:
+                with self.assertRaises(SystemExit) as raised:
+                    campaign.main()
+            self.assertEqual(raised.exception.code, 2)
+            self.assertIn('perf_stream_client', stderr.getvalue())
+            execute.assert_not_called()
+
     def test_only_explicit_unsupported_results_are_classified_as_unsupported(self):
         for message, expected in (
             ('    Testing tcp: unsupported Done\n- unsupported: 0\n', '미지원'),

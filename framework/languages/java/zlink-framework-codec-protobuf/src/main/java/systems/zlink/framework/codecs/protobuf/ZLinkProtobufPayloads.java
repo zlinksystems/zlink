@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.json.JsonMapper;
 
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.framework.runtime.internal.codecs.ZLinkProtobufMessageSerializer;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -34,7 +35,8 @@ final class ZLinkProtobufPayloads {
             return Message.from(MAPPER.writeValueAsBytes(value));
         } catch (JsonProcessingException ex) {
             throw new IllegalArgumentException(
-                    "failed to encode Protobuf stream payload: " + valueTypeName(value), ex);
+                    "failed to encode Protobuf stream payload: "
+                            + ZLinkProtobufMessageSerializer.valueTypeName(value), ex);
         }
     }
 
@@ -55,9 +57,5 @@ final class ZLinkProtobufPayloads {
             throw new IllegalArgumentException(
                     "failed to decode Protobuf stream payload as " + type.getName(), ex);
         }
-    }
-
-    static String valueTypeName(Object value) {
-        return value == null ? "null" : value.getClass().getName();
     }
 }

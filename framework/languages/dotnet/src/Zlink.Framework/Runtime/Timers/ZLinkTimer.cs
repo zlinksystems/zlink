@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Execution;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
@@ -15,9 +16,28 @@ internal sealed record ZLinkTimerLogicalSnapshot(
     ZLinkTimerTick? PendingTick
 );
 
+internal delegate ValueTask<bool> ZLinkTimerTurn(
+    Func<CancellationToken, ValueTask<bool>> invokeAsync,
+    CancellationToken cancellationToken
+);
+
 internal sealed class ZLinkTimer : IZLinkTimer
 {
-    private readonly ZLinkTimerCallbacks _callbacks;
+    private readonly ZLinkTimerOptions _options;
+    private readonly Func<
+        ZLinkTimerTick,
+        ZLinkTimerTurn,
+        CancellationToken,
+        ValueTask<bool>
+    > _dispatchAsync;
+    private readonly Func<
+        ZLinkTimerTick,
+        Exception,
+        bool,
+        CancellationToken,
+        ValueTask
+    > _reportFailureAsync;
+    private readonly Func<IDisposable>? _enterTickScope;
     private readonly ZLinkStateLane _lane = new();
     private readonly ZLinkTimerScheduler _scheduler;
     private readonly string _name;
@@ -30,9 +50,8 @@ internal sealed class ZLinkTimer : IZLinkTimer
     private DateTimeOffset? _nextScheduledAt;
     private ZLinkTimerTick? _pendingTick;
     private TaskCompletionSource? _resume;
-    private TaskCompletionSource? _activeDispatch;
-    private Exception? _dispatchFailure;
-    private Task? _finalization;
+    private PendingDispatch? _activeDispatch;
+    private readonly TaskCompletionSource _finalization = NewResumeSource();
     private long _scheduleVersion;
     private int _disposed;
 
@@ -64,7 +83,7 @@ internal sealed class ZLinkTimer : IZLinkTimer
                 null
             ),
             spotStopToken,
-            async (tick, cancellationToken) =>
+            async (tick, _, cancellationToken) =>
             {
                 await onTickAsync(tick, cancellationToken).ConfigureAwait(false);
                 return true;
@@ -78,7 +97,7 @@ internal sealed class ZLinkTimer : IZLinkTimer
     internal ZLinkTimer(
         ZLinkTimerLogicalSnapshot snapshot,
         CancellationToken spotStopToken,
-        Func<ZLinkTimerTick, CancellationToken, ValueTask<bool>> onTickAsync,
+        Func<ZLinkTimerTick, ZLinkTimerTurn, CancellationToken, ValueTask<bool>> dispatchAsync,
         Func<
             ZLinkTimerTick,
             Exception,
@@ -95,18 +114,10 @@ internal sealed class ZLinkTimer : IZLinkTimer
         _scheduler = scheduler ?? throw new ArgumentNullException(nameof(scheduler));
         _name = snapshot.Name;
         _period = snapshot.Period;
-        _callbacks = new ZLinkTimerCallbacks(
-            snapshot.Options,
-            onTickAsync,
-            (tick, error, cancellationToken) =>
-                HandleUnhandledExceptionAsync(
-                    tick,
-                    error,
-                    cancellationToken,
-                    onUnhandledExceptionAsync
-                ),
-            enterTickScope
-        );
+        _options = snapshot.Options;
+        _dispatchAsync = dispatchAsync;
+        _reportFailureAsync = onUnhandledExceptionAsync;
+        _enterTickScope = enterTickScope;
         _startedAt = snapshot.StartedAt;
         _startedElapsed =
             _scheduler.Elapsed - (_scheduler.TimeProvider.GetUtcNow() - snapshot.StartedAt);
@@ -123,7 +134,7 @@ internal sealed class ZLinkTimer : IZLinkTimer
             schedule = PrepareScheduleOnLane(_nextScheduledAt ?? ComputeNextScheduledAtOnLane());
         else if (!startFrozen && _pendingTick is not null)
         {
-            _activeDispatch = NewDispatchSource();
+            _activeDispatch = new PendingDispatch();
             startDispatch = true;
         }
         _scheduler.Register(this);
@@ -170,7 +181,7 @@ internal sealed class ZLinkTimer : IZLinkTimer
                 _pendingTick ??= CreateNextTickOnLane(_scheduler.TimeProvider.GetUtcNow());
                 if (_activeDispatch is null)
                 {
-                    _activeDispatch = NewDispatchSource();
+                    _activeDispatch = new PendingDispatch();
                     return true;
                 }
                 return false;
@@ -206,7 +217,7 @@ internal sealed class ZLinkTimer : IZLinkTimer
             {
                 if (_activeDispatch is null)
                 {
-                    _activeDispatch = NewDispatchSource();
+                    _activeDispatch = new PendingDispatch();
                     startDispatch = true;
                 }
             }
@@ -220,18 +231,16 @@ internal sealed class ZLinkTimer : IZLinkTimer
         return (resume, schedule, startDispatch);
     }
 
-    public async ValueTask CancelAsync()
+    public ValueTask CancelAsync()
     {
-        var finalization = await BeginCancellationAsync().ConfigureAwait(false);
-        await finalization.ConfigureAwait(false);
+        if (!IsDisposed)
+            _ = BeginCancellationAsync();
+        return new ValueTask(_finalization.Task);
     }
 
     public ValueTask DisposeAsync() => CancelAsync();
 
     private static TaskCompletionSource NewResumeSource() =>
-        new(TaskCreationOptions.RunContinuationsAsynchronously);
-
-    private static TaskCompletionSource NewDispatchSource() =>
         new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private bool IsDisposedOnLane => IsDisposed;
@@ -241,7 +250,7 @@ internal sealed class ZLinkTimer : IZLinkTimer
         return new ZLinkTimerLogicalSnapshot(
             _name,
             _period,
-            _callbacks.Options,
+            _options,
             _startedAt,
             _deliveryIndex,
             _lastScheduledIndex,
@@ -250,79 +259,47 @@ internal sealed class ZLinkTimer : IZLinkTimer
         );
     }
 
-    internal async ValueTask<Task> BeginCancellationAsync()
+    internal async ValueTask BeginCancellationAsync()
     {
-        TaskCompletionSource? completion = null;
-        var finalization = await _lane
-            .RunAsync(() => GetOrStartFinalizationOnLane(out completion))
-            .ConfigureAwait(false);
-
-        StartFinalization(completion);
-        return finalization;
+        try
+        {
+            StartFinalization(
+                await _lane.RunAsync(TryBeginCancellationOnLane).ConfigureAwait(false)
+            );
+        }
+        catch (Exception exception)
+        {
+            _finalization.TrySetException(exception);
+        }
     }
 
-    private Task GetOrStartFinalizationOnLane(out TaskCompletionSource? completion)
+    private bool TryBeginCancellationOnLane()
     {
-        completion = null;
-        if (_finalization is not null)
-            return _finalization;
+        if (IsDisposedOnLane)
+            return false;
 
         Volatile.Write(ref _disposed, 1);
-        completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        return _finalization = completion.Task;
+        return true;
     }
 
-    private void StartFinalization(TaskCompletionSource? completion)
+    private void StartFinalization(bool start)
     {
         // Start cancellation before returning, outside the state lane: a
         // queued worker could run after the active callback unregisters.
-        if (completion is not null)
-            _ = ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(() =>
-                CompleteFinalizationAsync(completion)
-            );
+        if (start)
+            _ = ZLinkRuntimeTaskRunner.WithoutExecutionContextFlow(CompleteFinalizationAsync);
     }
 
-    private async ValueTask HandleUnhandledExceptionAsync(
-        ZLinkTimerTick tick,
-        Exception error,
-        CancellationToken cancellationToken,
-        Func<ZLinkTimerTick, Exception, bool, CancellationToken, ValueTask> reportFailureAsync
-    )
-    {
-        TaskCompletionSource? completion = null;
-        var stopped = await _lane
-            .RunAsync(() =>
-            {
-                var stopped = _callbacks.Options.StopOnUnhandledException;
-                if (stopped)
-                    _ = GetOrStartFinalizationOnLane(out completion);
-                return stopped;
-            })
-            .ConfigureAwait(false);
-        try
-        {
-            await reportFailureAsync(tick, error, stopped, cancellationToken).ConfigureAwait(false);
-        }
-        catch (Exception reportFailure)
-        {
-            ZLinkFrameworkDebugLog.UnhandledCallbackFailure(reportFailure);
-        }
-        finally
-        {
-            StartFinalization(completion);
-        }
-    }
-
-    private async Task CompleteFinalizationAsync(TaskCompletionSource completion)
+    private async Task CompleteFinalizationAsync()
     {
         try
         {
             await FinalizeAsync().ConfigureAwait(false);
-            completion.TrySetResult();
+            _finalization.TrySetResult();
         }
         catch (Exception exception)
         {
-            completion.TrySetException(exception);
+            _finalization.TrySetException(exception);
         }
     }
 
@@ -332,6 +309,14 @@ internal sealed class ZLinkTimer : IZLinkTimer
         try
         {
             _stopSource.Cancel();
+        }
+        catch (Exception exception)
+        {
+            (failures ??= []).Add(exception);
+        }
+
+        try
+        {
             await _scheduler.UnregisterAsync(this).ConfigureAwait(false);
             var resumeState = await _lane.RunAsync(PrepareResumeOnLane).ConfigureAwait(false);
             resumeState.resume?.TrySetResult();
@@ -363,12 +348,8 @@ internal sealed class ZLinkTimer : IZLinkTimer
             (failures ??= []).Add(exception);
         }
 
-        var dispatchFailure = await _lane.RunAsync(() => _dispatchFailure).ConfigureAwait(false);
-        if (dispatchFailure is not null)
-            (failures ??= []).Add(dispatchFailure);
-
         if (failures is [var failure])
-            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+            ExceptionDispatchInfo.Capture(failure).Throw();
         if (failures is { Count: > 1 })
             throw new AggregateException(failures);
     }
@@ -386,12 +367,12 @@ internal sealed class ZLinkTimer : IZLinkTimer
             {
                 var dispatch = _activeDispatch;
                 if (dispatch is null)
-                    return (Dispatch: (TaskCompletionSource?)null, Tick: default(ZLinkTimerTick?));
+                    return (Dispatch: (PendingDispatch?)null, Tick: default(ZLinkTimerTick?));
                 if (IsDisposedOnLane || _resume is not null || _pendingTick is not { } pending)
                 {
                     _activeDispatch = null;
-                    dispatch.TrySetResult();
-                    return (Dispatch: (TaskCompletionSource?)null, Tick: default(ZLinkTimerTick?));
+                    dispatch.Complete();
+                    return (Dispatch: (PendingDispatch?)null, Tick: default(ZLinkTimerTick?));
                 }
                 return (Dispatch: dispatch, Tick: (ZLinkTimerTick?)pending);
             })
@@ -399,53 +380,154 @@ internal sealed class ZLinkTimer : IZLinkTimer
         if (prepared.Dispatch is null || prepared.Tick is not { } tick)
             return;
 
-        ZLinkTimerDispatchOutcome outcome = default;
-        Exception? failure = null;
+        var stopToken = _stopSource.Token;
+        await RunTickAsync(
+                prepared.Dispatch,
+                tick,
+                DispatchAsync,
+                stopToken,
+                stopToken,
+                inTurn: false
+            )
+            .ConfigureAwait(false);
+
+        async ValueTask<bool> DispatchAsync(CancellationToken ct)
+        {
+            using var tickScope = _enterTickScope?.Invoke();
+            return await _dispatchAsync(tick, RunInTurnAsync, ct).ConfigureAwait(false);
+        }
+
+        ValueTask<bool> RunInTurnAsync(
+            Func<CancellationToken, ValueTask<bool>> invokeAsync,
+            CancellationToken executionToken
+        ) =>
+            RunTickAsync(
+                prepared.Dispatch,
+                tick,
+                invokeAsync,
+                stopToken,
+                executionToken,
+                inTurn: true
+            );
+    }
+
+    private async ValueTask<bool> RunTickAsync(
+        PendingDispatch dispatch,
+        ZLinkTimerTick tick,
+        Func<CancellationToken, ValueTask<bool>> invokeAsync,
+        CancellationToken stopToken,
+        CancellationToken executionToken,
+        bool inTurn
+    )
+    {
+        // Cancellation can end the admission wait while the item is still queued.
+        // The queue callback and the dispatch caller race only to own completion.
+        if (inTurn && !dispatch.TryOwnCompletion())
+            return false;
+
+        var delivered = false;
+        Exception? handlerFailure = null;
         try
         {
-            outcome = await _callbacks
-                .DispatchTickAsync(tick, _stopSource.Token)
-                .ConfigureAwait(false);
+            if (!stopToken.IsCancellationRequested)
+                delivered = await invokeAsync(executionToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (_stopSource.IsCancellationRequested) { }
         catch (Exception exception)
         {
-            failure = exception;
+            handlerFailure = exception;
         }
 
-        var nextSchedule = await _lane
-            .RunAsync(() =>
+        if (!inTurn && !dispatch.TryOwnCompletion())
+            return delivered;
+
+        var reportFailure =
+            handlerFailure is not null
+            && (
+                handlerFailure is not OperationCanceledException
+                || (!stopToken.IsCancellationRequested && !executionToken.IsCancellationRequested)
+            );
+        var stopOnFailure = reportFailure && _options.StopOnUnhandledException;
+        delivered |= reportFailure;
+        try
+        {
+            var (schedule, terminal, startFinalization) = await _lane
+                .RunAsync(() => CompleteDispatchOnLane(dispatch, tick, delivered, stopOnFailure))
+                .ConfigureAwait(false);
+            // Finalization can drain this signal without waiting for the Spot item.
+            dispatch.Complete();
+            StartFinalization(startFinalization);
+            PublishSchedule(schedule);
+            if (inTurn && terminal is not null)
+                await terminal.ConfigureAwait(false);
+        }
+        catch (Exception exception) when (inTurn && handlerFailure is not null)
+        {
+            throw new AggregateException(handlerFailure, exception);
+        }
+        finally
+        {
+            if (reportFailure)
             {
-                SchedulerSchedule? nextSchedule = null;
-                if (failure is not null)
+                try
                 {
-                    _dispatchFailure ??= failure;
+                    // Observers run after the dispatch signal, so a timer
+                    // failure observer can cancel this generation.
+                    await _reportFailureAsync(
+                            tick,
+                            handlerFailure!,
+                            stopOnFailure,
+                            CancellationToken.None
+                        )
+                        .ConfigureAwait(false);
                 }
-                else if (_pendingTick == tick)
+                catch (Exception reportFailureError)
                 {
-                    if (outcome.Delivered)
-                    {
-                        _deliveryIndex = tick.DeliveryIndex;
-                        _lastScheduledIndex = tick.ScheduledIndex;
-                        _pendingTick = null;
-                    }
-
-                    if (!IsDisposedOnLane && _resume is null)
-                    {
-                        var due = outcome.Delivered
-                            ? ComputeNextScheduledAtOnLane()
-                            : _startedAt + (_scheduler.Elapsed - _startedElapsed) + _period;
-                        nextSchedule = PrepareScheduleOnLane(due);
-                    }
+                    ZLinkFrameworkDebugLog.UnhandledCallbackFailure(reportFailureError);
                 }
+            }
+        }
 
-                if (ReferenceEquals(_activeDispatch, prepared.Dispatch))
-                    _activeDispatch = null;
-                return nextSchedule;
-            })
-            .ConfigureAwait(false);
-        prepared.Dispatch.TrySetResult();
-        PublishSchedule(nextSchedule);
+        // The queue still delivers the original handler failure. The timer's
+        // cancellation result contains cleanup failures from its own terminal.
+        if (inTurn && handlerFailure is not null)
+            ExceptionDispatchInfo.Capture(handlerFailure).Throw();
+        return delivered;
+    }
+
+    private (
+        SchedulerSchedule? Schedule,
+        Task? Terminal,
+        bool StartFinalization
+    ) CompleteDispatchOnLane(
+        PendingDispatch dispatch,
+        ZLinkTimerTick tick,
+        bool delivered,
+        bool stopOnFailure
+    )
+    {
+        var startFinalization = stopOnFailure && TryBeginCancellationOnLane();
+        SchedulerSchedule? nextSchedule = null;
+        if (_pendingTick == tick)
+        {
+            if (delivered)
+            {
+                _deliveryIndex = tick.DeliveryIndex;
+                _lastScheduledIndex = tick.ScheduledIndex;
+                _pendingTick = null;
+            }
+
+            if (!IsDisposedOnLane && _resume is null)
+            {
+                var due = delivered
+                    ? ComputeNextScheduledAtOnLane()
+                    : _startedAt + (_scheduler.Elapsed - _startedElapsed) + _period;
+                nextSchedule = PrepareScheduleOnLane(due);
+            }
+        }
+
+        if (ReferenceEquals(_activeDispatch, dispatch))
+            _activeDispatch = null;
+        return (nextSchedule, IsDisposedOnLane ? _finalization.Task : null, startFinalization);
     }
 
     private SchedulerSchedule PrepareScheduleOnLane(DateTimeOffset dueAt)
@@ -463,7 +545,7 @@ internal sealed class ZLinkTimer : IZLinkTimer
 
     private DateTimeOffset ComputeNextScheduledAtOnLane()
     {
-        if (_callbacks.Options.OverrunPolicy == ZLinkTimerOverrunPolicy.DelayNextTick)
+        if (_options.OverrunPolicy == ZLinkTimerOverrunPolicy.DelayNextTick)
             return _startedAt + (_scheduler.Elapsed - _startedElapsed) + _period;
 
         return AddPeriods(_startedAt, _lastScheduledIndex + 1, _period);
@@ -472,7 +554,7 @@ internal sealed class ZLinkTimer : IZLinkTimer
     private ZLinkTimerTick CreateNextTickOnLane(DateTimeOffset startedAt)
     {
         ulong scheduledIndex;
-        if (_callbacks.Options.OverrunPolicy == ZLinkTimerOverrunPolicy.DelayNextTick)
+        if (_options.OverrunPolicy == ZLinkTimerOverrunPolicy.DelayNextTick)
         {
             scheduledIndex = _lastScheduledIndex + 1;
         }
@@ -483,11 +565,7 @@ internal sealed class ZLinkTimer : IZLinkTimer
                 _lastScheduledIndex + 1,
                 (ulong)Math.Max(1, elapsedTicks / _period.Ticks)
             );
-            scheduledIndex = SelectScheduledIndex(
-                _callbacks.Options,
-                _lastScheduledIndex,
-                dueIndex
-            );
+            scheduledIndex = SelectScheduledIndex(_options, _lastScheduledIndex, dueIndex);
         }
 
         var deliveryIndex = _deliveryIndex + 1;
@@ -533,39 +611,17 @@ internal sealed class ZLinkTimer : IZLinkTimer
         return startedAt.AddTicks((long)ticks);
     }
 
-    private readonly struct ZLinkTimerCallbacks(
-        ZLinkTimerOptions options,
-        Func<ZLinkTimerTick, CancellationToken, ValueTask<bool>> onTickAsync,
-        Func<ZLinkTimerTick, Exception, CancellationToken, ValueTask> onUnhandledExceptionAsync,
-        Func<IDisposable>? enterTickScope
-    )
+    private sealed class PendingDispatch : TaskCompletionSource
     {
-        public ZLinkTimerOptions Options => options;
+        private int _completionOwned;
 
-        public async ValueTask<ZLinkTimerDispatchOutcome> DispatchTickAsync(
-            ZLinkTimerTick tick,
-            CancellationToken cancellationToken
-        )
-        {
-            using var tickScope = enterTickScope?.Invoke();
-            try
-            {
-                var delivered = await onTickAsync(tick, cancellationToken).ConfigureAwait(false);
-                return new ZLinkTimerDispatchOutcome(delivered);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex)
-            {
-                await onUnhandledExceptionAsync(tick, ex, cancellationToken).ConfigureAwait(false);
-                return new ZLinkTimerDispatchOutcome(true);
-            }
-        }
+        public PendingDispatch()
+            : base(TaskCreationOptions.RunContinuationsAsynchronously) { }
+
+        internal bool TryOwnCompletion() => Interlocked.Exchange(ref _completionOwned, 1) == 0;
+
+        internal void Complete() => TrySetResult();
     }
 
     private readonly record struct SchedulerSchedule(TimeSpan DueAt, long Version);
-
-    private readonly record struct ZLinkTimerDispatchOutcome(bool Delivered);
 }

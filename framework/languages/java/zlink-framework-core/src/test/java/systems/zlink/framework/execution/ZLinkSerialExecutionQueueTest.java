@@ -16,11 +16,15 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.monitoring.ZLinkFlowOrigin;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerMethodInvoker;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobContext;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionAvailability;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
 
 import java.time.Duration;
@@ -649,7 +653,6 @@ final class ZLinkSerialExecutionQueueTest {
                     queue.enqueueMessage(
                             new Object(),
                             ignored -> false,
-                            0,
                             () -> {
                                 invoked.set(true);
                                 return CompletableFuture.completedFuture(null);
@@ -701,7 +704,6 @@ final class ZLinkSerialExecutionQueueTest {
                     queue.enqueueMessage(
                             firstRecord,
                             ignored -> false,
-                            0,
                             () -> {
                                 events.add("first");
                                 firstStarted.complete(null);
@@ -961,7 +963,6 @@ final class ZLinkSerialExecutionQueueTest {
                 queue.enqueueMessage(
                         new Object(),
                         ignored -> instanceIntent,
-                        0,
                         () -> fail("closed incarnation must not invoke a handler"),
                         () -> {},
                         admission);
@@ -999,7 +1000,6 @@ final class ZLinkSerialExecutionQueueTest {
                 queue.enqueueMessage(
                         original,
                         ignored -> true,
-                        0,
                         () -> {
                             oldCalls.incrementAndGet();
                             return CompletableFuture.completedFuture(null);
@@ -1027,7 +1027,6 @@ final class ZLinkSerialExecutionQueueTest {
                 queue.enqueueMessage(
                         later,
                         ignored -> true,
-                        0,
                         () -> {
                             oldCalls.incrementAndGet();
                             return CompletableFuture.completedFuture(null);
@@ -1062,7 +1061,6 @@ final class ZLinkSerialExecutionQueueTest {
                 queue.enqueueMessage(
                         new Object(),
                         ignored -> true,
-                        0,
                         () -> fail("the old incarnation must not dispatch"),
                         () -> {},
                         null);
@@ -1805,6 +1803,83 @@ final class ZLinkSerialExecutionQueueTest {
     }
 
     @Test
+    void pausedExecutionHoldsAcceptedWorkAndRejectsNewApplicationOperations() throws Exception {
+        class PausedExecution
+                implements ZLinkSpotCloseCallAccess.ExecutionPolicy, ZLinkExecutionAvailability {
+            private boolean paused = true;
+            private Runnable resume;
+
+            @Override
+            public void check(boolean application) {
+                if (application && paused) {
+                    throw new ZLinkFrameworkException(
+                            ZLinkFrameworkErrorKind.SHUTTING_DOWN, "Execution is paused");
+                }
+            }
+
+            @Override
+            public boolean paused() {
+                return paused;
+            }
+
+            @Override
+            public void onResume(Runnable action) {
+                resume = action;
+            }
+
+            void reopen() {
+                paused = false;
+                resume.run();
+            }
+        }
+
+        var executor = new CountingExecutor();
+        var queue = new ZLinkSerialExecutionQueue(executor, ZLinkExecutionLanePolicy.generic());
+        var execution = new PausedExecution();
+        queue.executionPolicy(execution);
+        var executions = new AtomicInteger();
+        var accepted = new CompletableFuture<Void>();
+        var held =
+                queue.enqueue(
+                                () -> {
+                                    executions.incrementAndGet();
+                                    return CompletableFuture.completedFuture(null);
+                                },
+                                accepted)
+                        .toCompletableFuture();
+
+        assertTrue(accepted.isDone());
+        assertFalse(accepted.isCompletedExceptionally());
+        assertFalse(held.isDone());
+        assertEquals(0, executions.get());
+
+        var admission = new CompletableFuture<Void>();
+        var rejected =
+                queue.enqueueApplication(
+                        () -> {
+                            fail("Rejected application operation ran");
+                            return CompletableFuture.completedFuture(null);
+                        },
+                        admission);
+        var rejection =
+                assertThrows(
+                        java.util.concurrent.CompletionException.class,
+                        () -> rejected.toCompletableFuture().join());
+        var error = assertInstanceOf(ZLinkFrameworkException.class, rejection.getCause());
+        assertEquals(ZLinkFrameworkErrorKind.SHUTTING_DOWN, error.kind());
+        assertSame(
+                error,
+                assertThrows(java.util.concurrent.CompletionException.class, admission::join)
+                        .getCause());
+
+        execution.reopen();
+        executor.take().run();
+        assertTrue(held.isDone());
+        held.join();
+        assertEquals(1, executions.get());
+    }
+
+    @Test
     void ownerQueueAcceptsRecordsWhileAnEarlierTurnIsRunning() throws Exception {
         ZLinkSerialExecutionQueue queue =
                 new ZLinkSerialExecutionQueue(
@@ -1824,7 +1899,7 @@ final class ZLinkSerialExecutionQueueTest {
     }
 
     @Test
-    void relocationAcceptsLargePayloadHints() throws Exception {
+    void relocationAcceptsApplicationAndOrdinaryTurns() throws Exception {
         ZLinkSerialExecutionQueue queue =
                 new ZLinkSerialExecutionQueue(
                         null, ZLinkExecutionLanePolicy.generic(), 2, Duration.ofSeconds(1));
@@ -1832,12 +1907,9 @@ final class ZLinkSerialExecutionQueueTest {
                 queue.trySealRelocation().toCompletableFuture().join().orElseThrow();
 
         CompletableFuture<Void> first =
-                queue.enqueueWithPayloadBytes(
-                                Long.MAX_VALUE - 2,
-                                () -> CompletableFuture.completedFuture(null),
-                                null)
+                queue.enqueueApplication(() -> CompletableFuture.completedFuture(null), null)
                         .toCompletableFuture();
-        CompletableFuture<Void> lastRepresentable =
+        CompletableFuture<Void> second =
                 queue.enqueue(() -> CompletableFuture.completedFuture(null), null)
                         .toCompletableFuture();
 
@@ -1849,24 +1921,22 @@ final class ZLinkSerialExecutionQueueTest {
 
         queue.commitRelocation(seal).toCompletableFuture().join().orElseThrow();
         first.get(3, TimeUnit.SECONDS);
-        lastRepresentable.get(3, TimeUnit.SECONDS);
+        second.get(3, TimeUnit.SECONDS);
     }
 
     @Test
-    void ownerQueueAcceptsPayloadAndEmptyTurns() throws Exception {
+    void ownerQueueAcceptsTurnsWhileAnotherIsActive() throws Exception {
         ZLinkSerialExecutionQueue queue =
                 new ZLinkSerialExecutionQueue(
                         null, ZLinkExecutionLanePolicy.generic(), 2, Duration.ofSeconds(1));
         CompletableFuture<Void> active = new CompletableFuture<>();
 
-        queue.enqueueWithPayloadBytes(6, () -> active, null);
-        assertTrue(
-                queue.tryEnqueueWithPayloadBytes(0, () -> CompletableFuture.completedFuture(null)));
+        queue.enqueueApplication(() -> active, null);
+        assertTrue(queue.tryEnqueue(() -> CompletableFuture.completedFuture(null)));
 
         active.complete(null);
         queue.awaitQuiescence().toCompletableFuture().get(3, TimeUnit.SECONDS);
-        assertTrue(
-                queue.tryEnqueueWithPayloadBytes(0, () -> CompletableFuture.completedFuture(null)));
+        assertTrue(queue.tryEnqueue(() -> CompletableFuture.completedFuture(null)));
     }
 
     @Test
@@ -1883,7 +1953,7 @@ final class ZLinkSerialExecutionQueueTest {
         assertTrue(queue.tryEnqueue(failure));
         queue.awaitQuiescence().toCompletableFuture().get(3, TimeUnit.SECONDS);
         assertEquals(1, executions.get());
-        assertTrue(queue.tryEnqueueWithPayloadBytes(0, failure));
+        assertTrue(queue.tryEnqueue(failure));
         queue.awaitQuiescence().toCompletableFuture().get(3, TimeUnit.SECONDS);
         assertEquals(2, executions.get());
         assertTrue(queue.tryEnqueueRelocatable(new byte[] {1}, failure));

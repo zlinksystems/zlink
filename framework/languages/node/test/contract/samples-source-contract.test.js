@@ -133,7 +133,6 @@ test('node topology samples implement the common sample role layout', () => {
       'Server/Configuration/location-store.ts',
       'Server/Configuration/sample-names.ts',
       'Shared/Contracts/bingo_messages.proto',
-      'Shared/Contracts/protobuf-codec.ts',
       'Shared/Contracts/messages.ts'
     ],
     'SupportChat.Ts': [
@@ -1288,9 +1287,9 @@ test('node client scenarios follow the common sample document order', () => {
     'client1.expectNone<PlayerJoinedNotify>',
     'client1MatchRes.roomId.length > 0',
     '4-6. player-2 joins the same room',
-    '.waitFor<PlayerJoinedNotify>',
-    '.waitFor<StateEnvelope>(PacketNames.gameStartedNotify)',
-    '.waitFor<StateEnvelope>(PacketNames.gameStartedNotify)',
+    'client1, PacketNames.playerJoinedNotify, PlayerJoinedNotify, signal',
+    'client1, PacketNames.gameStartedNotify, BingoGameStartedNotify, signal)',
+    'client2, PacketNames.gameStartedNotify, BingoGameStartedNotify, signal)',
     'const [client2MatchRes] = await Promise.all([',
     "client2\n        .request(new MatchBingoReq({ mode: 'two-player' }))",
     'client2.expectNone<PlayerJoinedNotify>',
@@ -1302,7 +1301,8 @@ test('node client scenarios follow the common sample document order', () => {
     'requireSameDraw(client1Draw.payload, client2Draw.payload, drawTask.drawSeq)',
     '9. Both clients receive the final finished state',
     'client1EndedTask',
-    'ended.status === BingoRoomStatus.Finished'
+    'ended.status === BingoRoomStatus.Finished',
+    'const wait = client.waitFor(packetName);'
   ]);
 
   assertOrdered('TicTacToe.Ts/Client/tictactoe-client-scenario.ts', ticTacToeClient, [
@@ -1348,19 +1348,14 @@ test('node samples use the codecs required by the common specs', () => {
   const bingoAuthenticateHandler = readSourceText(path.join(samplesRoot, 'Bingo.Ts', 'Server', 'Session', 'Sessions', 'Handlers', 'authenticate-session-handler.ts'));
   const bingoRoomSpot = readSourceText(path.join(samplesRoot, 'Bingo.Ts', 'Server', 'Play', 'Infrastructure', 'ZLink', 'Spots', 'BingoRoomSpot', 'bingo-room-spot.ts'));
   const bingoContracts = readSourceText(path.join(samplesRoot, 'Bingo.Ts', 'Shared', 'Contracts', 'messages.ts'));
-  const bingoCodec = readSourceText(path.join(samplesRoot, 'Bingo.Ts', 'Shared', 'Contracts', 'protobuf-codec.ts'));
   const bingoBrowserCodec = readSourceText(path.join(samplesRoot, 'Bingo.Ts', 'Shared', 'Contracts', 'protobuf-browser-codec.ts'));
-  const bingoFrameworkCodec = readSourceText(path.join(samplesRoot, 'Bingo.Ts', 'Shared', 'Contracts', 'protobuf-framework-codec.ts'));
   const bingoProto = readSourceText(path.join(samplesRoot, 'Bingo.Ts', 'Shared', 'Contracts', 'bingo_messages.proto'));
   const required = [
     [ticTacToeClient, 'zlinkStreamConnectorFactory.create'],
     [ticTacToePlay, '.addStreamNode(SampleNames.playStream'],
     [bingoClient, 'bingoProtobuf'],
-    [bingoSessionModule, '.use(bingoFrameworkProtobuf)'],
-    [bingoSessionModule, '.codecs()'],
-    [bingoBrowserCodec, 'createZlinkStreamProtobufEnvelopeCodec'],
-    [bingoFrameworkCodec, 'createZlinkProtobufEnvelopeCodec'],
-    [bingoCodec, 'BingoGeneratedProtobufCodec.encode'],
+    [bingoBrowserCodec, 'toProto(value, type, type)'],
+    [bingoBrowserCodec, 'fromProto(payload, messageType'],
     [bingoAuthenticateHandler, 'payload.decode(AuthenticateReq)'],
     [bingoRoomSpot, 'request.decode(BingoRoomJoinReq)'],
     [bingoProto, 'message AuthenticateReq'],
@@ -1940,7 +1935,7 @@ test('Bingo TypeScript sample normalizes wire room settings before creating room
   ));
 
   assert.match(roomModels, /function roomSettingsFromPayload/);
-  assert.match(roomSpot, /const create = request\.decode<BingoRoomCreateReq>/);
+  assert.match(roomSpot, /const create = request\.decode\(BingoRoomCreateReq\)/);
   assert.match(roomSpot, /roomSettingsFromPayload\(create\.settings\)/);
   assert.doesNotMatch(roomSpot, /protobufSerializer\.deserialize/);
 });
@@ -2547,14 +2542,12 @@ function relativePath(base, file) {
 function isAllowedBingoRawSessionCodecFile(relative) {
   return [
     'Bingo.Ts/Shared/Contracts/messages.ts',
-    'Bingo.Ts/Shared/Contracts/protobuf-codec.ts',
     'Bingo.Ts/Server/Session/main.ts'
   ].includes(relative);
 }
 
 function isAllowedSampleRawBoundaryFile(relative) {
   return [
-    'Bingo.Ts/Shared/Contracts/protobuf-codec.ts',
     'Bingo.Ts/Server/Api/bingo-api-module.ts',
     'Bingo.Ts/Server/Play/bingo-play-module.ts',
     'Bingo.Ts/Server/Session/bingo-session-module.ts',

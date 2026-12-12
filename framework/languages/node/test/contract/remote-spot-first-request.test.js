@@ -117,3 +117,84 @@ test(
     }
   }
 );
+
+test('remote Spot requests decode protobuf handler replies with submit and yield',
+  { timeout: 15000 }, async (t) => {
+    const hostClock = fixedRidHostClock(t);
+    const store = new ZLinkInMemoryProviderLocationStore();
+    const mesh = `first-${randomUUID()}`;
+    const apps = [];
+    const { root } = require('protobufjs').parse('syntax = "proto3"; message Reply { string value = 1; }');
+    const Reply = root.lookupType('Reply').ctor;
+    const { ZLinkSpotSerialTurnExecutor } = require('../../packages/framework/dist/runtime/spots/spot-serial-turn-executor');
+    const serial = new ZLinkSpotSerialTurnExecutor(true);
+    class Room {
+      configure() {}
+      onCreate() {
+        return { accepted: true };
+      }
+      onActorJoin() {
+        return { accepted: false };
+      }
+      onJoinedActor() {}
+      onLeaveActor() {}
+    }
+    Injectable({ scope: Scope.TRANSIENT })(Room);
+    class FirstHandler {
+      handle() {
+        return Reply.create({ value: 'spot' });
+      }
+    }
+    n.zlinkSpotPacketHandler({ spot: () => Room, packetName: 'FirstRequest' })(FirstHandler);
+    async function start(role) {
+      const builder = n.zlinkFramework().addLocationStore(store);
+      builder.configureDispatch().messageFlow('normal');
+      builder.configureLocations().ownerLeaseFencingMarginMs(1);
+      builder
+        .addRouteMesh(mesh)
+        .listen('tcp://127.0.0.1:0')
+        .routingId(`${role}-${mesh}`)
+        .objects()
+        .server()
+        .addSpotFactory('Room', Room, (factory) => factory.disableRelocation());
+      class AppModule {}
+      Module({
+        imports: [n.ZLinkModule.forRoot(builder.build())],
+        providers: [Room, FirstHandler]
+      })(AppModule);
+      const app = await NestFactory.createApplicationContext(AppModule, {
+        logger: false,
+        abortOnError: false
+      });
+      apps.push(app);
+      await finishFixedRidHostStartup(
+        app.get(n.ZLINK_FRAMEWORK_RUNTIME),
+        hostClock,
+        framework.ZLinkFrameworkRuntimeState.Preparing
+      );
+      return app;
+    }
+    try {
+      const owner = await start('owner');
+      const created = await owner
+        .get(n.ZLINK_SPOT_MANAGER)
+        .getOrCreate('room', 'Room')
+        .inMesh(mesh)
+        .submit();
+      assert.equal(created.state, framework.ZLinkSpotCreateState.Created);
+      const requester = await start('requester');
+      const outbound = requester.get(n.ZLINK_SPOT_OUTBOUND);
+      const call = () => outbound.requestToSpot('room', new FirstRequest()).timeout(5000);
+      for (const reply of [
+        await call().submit(Reply),
+        await serial.execute(() => call().yield(Reply))
+      ]) {
+        assert.ok(reply instanceof Reply);
+        assert.equal(reply.value, 'spot');
+      }
+    } finally {
+      serial.closeAdmission();
+      for (const app of apps.reverse()) await app.close();
+    }
+  }
+);

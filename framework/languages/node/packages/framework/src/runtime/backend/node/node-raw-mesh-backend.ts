@@ -6,12 +6,7 @@ import type { PendingOperation } from '../../foundation/operation-registry';
 import { routingIdsEqual } from '../../routing-id';
 import { requestDurableService } from '../../foundation/durable-service-request';
 import { encodeRoutingIdStorageHex, toBackendRoutingId } from '../../routing-id';
-import {
-  decodeStreamWireFrame,
-  decodeStreamWireHeader,
-  encodeStreamWireFrame,
-  encodeStreamWireHeader
-} from '@zlink-systems/stream-wire';
+import { streamFrameWithActorSlot } from '../../streams/protocol';
 import {
   RoutingId as BindingRoutingId,
   ConfigError,
@@ -2601,7 +2596,7 @@ class RawStreamSessionService implements StreamSessionService {
       target
     );
     if (actorSlot === undefined) return false;
-    parts[0] = Buffer.from(streamFrameWithActorSlot(parts[0]!, actorSlot));
+    parts[0] = streamFrameWithActorSlot(parts[0]!, actorSlot);
     let submit = operation.message(parts[0]!);
     for (let index = 1; index < parts.length; index++) {
       submit = submit.message(parts[index]!);
@@ -2637,15 +2632,6 @@ class RawStreamSessionService implements StreamSessionService {
       throw new Error('STREAM session service is not started.');
     }
   }
-}
-
-function streamFrameWithActorSlot(frame: Uint8Array, actorSlot: number): Uint8Array {
-  const decodedFrame = decodeStreamWireFrame(frame);
-  const decodedHeader = decodeStreamWireHeader(decodedFrame.header);
-  return encodeStreamWireFrame(
-    encodeStreamWireHeader({ ...decodedHeader, actorSlot }),
-    decodedFrame.payload
-  );
 }
 
 class RawReadyBatch implements ReadyBatch {
@@ -3198,7 +3184,8 @@ export function requestFailureResult(error: unknown): RawServiceRequestResult {
         failure.operation === 'request'
           ? failure.result
           : submitToRequestResult(failure.result, failure.phase),
-      failureCode: 0
+      failureCode: 0,
+      cause: failure
     };
   }
   //  requestProtocolError(16): the schema terminal-failure-integrity rule

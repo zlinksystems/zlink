@@ -56,7 +56,7 @@ import {
 import { publishInitialActorAuthority } from '../../packages/framework/src/runtime/actors/actor-authority-publication';
 import { encodeActorAuthorityPayload } from '../../packages/framework/src/runtime/actors/actor-authority-payload-codec';
 import { DefaultZLinkActorManager } from '../../packages/framework/src/runtime/actors';
-import { decodeFrameworkCreationPayload } from '../../packages/framework/src/runtime/messaging/creation-payload-codec';
+import { readFrameworkCreationPayload } from '../../packages/framework/src/runtime/messaging/creation-payload-codec';
 import {
   internalFrameworkErrorKind,
   internalFrameworkWireReply,
@@ -3008,7 +3008,7 @@ test('Actor payload decode failure aborts without recording a terminal', async (
       return await targetCoordinator.handleRemoteCreate(
         { kind: 'actorCreate', correlation: 1n, ...request },
         async (requestPayload) => {
-          decodeFrameworkCreationPayload(requestPayload);
+          readFrameworkCreationPayload(requestPayload);
           throw new Error('invalid payload must not reach the application callback');
         },
         AbortSignal.timeout(1_000)

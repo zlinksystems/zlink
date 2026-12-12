@@ -11,6 +11,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope.PreparedNames;
 import systems.zlink.framework.runtime.messaging.ZLinkPacketNames;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
+import systems.zlink.framework.runtime.internal.codecs.ZLinkProtobufMessageSerializer;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -24,6 +25,7 @@ public final class ZLinkCodecRegistration
         implements ZLinkCodecRegistryBuilder, ZLinkCodecRegistrar {
     private static final String DEFAULT_JSON_CONTENT_TYPE =
             systems.zlink.framework.runtime.internal.json.ZLinkFrameworkJsonProfile.CONTENT_TYPE;
+    private static final String PROTOBUF_CONTENT_TYPE = "application/x-protobuf";
     public static final String LEGACY_JSON_CONTENT_TYPE = "application/zlink-framework-json-v1";
     private static final PreparedNames DEFAULT_JSON_NAMES =
             new PreparedNames(null, null, DEFAULT_JSON_CONTENT_TYPE);
@@ -38,6 +40,14 @@ public final class ZLinkCodecRegistration
     private final Map<Class<?>, SendSelection> sendTypeCache = new ConcurrentHashMap<>();
     private final Object sendTypeCacheGate = new Object();
     private volatile boolean frozen;
+
+    public ZLinkCodecRegistration() {
+        addSerializer(
+                PROTOBUF_CONTENT_TYPE,
+                ZLinkProtobufMessageSerializer.INSTANCE,
+                ZLinkProtobufMessageSerializer::canSerialize);
+        addStreamCodec(PROTOBUF_CONTENT_TYPE, ZLinkStreamCodec.PROTOBUF);
+    }
 
     @Override
     public synchronized void use(ZLinkCodecExtension extension) {
