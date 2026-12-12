@@ -98,21 +98,12 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
         ZLinkSpotCloseCallAccess.requireExecution(spotQueue, application);
     }
 
-    CompletionStage<Void> executeSpot(
-            long payloadBytes, Supplier<CompletionStage<Void>> operation) {
-        return spotQueue.enqueueWithPayloadBytes(payloadBytes, operation, null);
+    CompletionStage<Void> executeSpot(Supplier<CompletionStage<Void>> operation) {
+        return ZLinkSpotCloseCallAccess.enqueueApplication(spotQueue, operation, null);
     }
 
     CompletionStage<Void> executeInfrastructure(Supplier<CompletionStage<Void>> operation) {
-        return infrastructureQueue.enqueueWithPayloadBytes(0, operation, null);
-    }
-
-    @Override
-    public CompletionStage<Void> executeActor(
-            String actorId,
-            Supplier<CompletionStage<Void>> operation,
-            CompletableFuture<Void> admission) {
-        return executeActor(actorId, 0, operation, admission);
+        return ZLinkSpotCloseCallAccess.enqueueApplication(infrastructureQueue, operation, null);
     }
 
     @Override
@@ -123,7 +114,6 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     @Override
     public CompletionStage<Void> executeActor(
             String actorId,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             CompletableFuture<Void> admission) {
         return submitActor(
@@ -133,7 +123,6 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
                                         activation ->
                                                 enqueueActor(
                                                         activation,
-                                                        payloadBytes,
                                                         operation,
                                                         () -> {},
                                                         admission)),
@@ -142,30 +131,26 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
 
     public CompletionStage<Void> executeActor(
             ZLinkActorSerialExecutor activation,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             CompletableFuture<Void> admission) {
-        return executeActor(activation, payloadBytes, operation, () -> {}, admission);
+        return executeActor(activation, operation, () -> {}, admission);
     }
 
     @Override
     public CompletionStage<Void> executeActor(
             ZLinkActorSerialExecutor activation,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable release,
             CompletableFuture<Void> admission) {
-        return submitActor(
-                () -> enqueueActor(activation, payloadBytes, operation, release, admission), null);
+        return submitActor(() -> enqueueActor(activation, operation, release, admission), null);
     }
 
     private CompletionStage<Void> enqueueActor(
             ZLinkActorSerialExecutor activation,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable release,
             CompletableFuture<Void> admission) {
-        return activation.executeActor(payloadBytes, operation, release, admission);
+        return activation.executeActor(operation, release, admission);
     }
 
     @Override
@@ -461,7 +446,7 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
     CompletionStage<Void> executeTimer(
             String timerName, Function<Boolean, CompletionStage<Void>> operation) {
         if (sharedSpotGate) {
-            return executeSpot(0, () -> operation.apply(true));
+            return executeSpot(() -> operation.apply(true));
         }
         ZLinkSerialExecutionQueue queue;
         try {
@@ -469,7 +454,8 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
         } catch (ZLinkFrameworkException refused) {
             return CompletableFuture.failedFuture(refused);
         }
-        return queue.enqueueWithPayloadBytes(0, () -> operation.apply(false), null);
+        return ZLinkSpotCloseCallAccess.enqueueApplication(
+                queue, () -> operation.apply(false), null);
     }
 
     <T> CompletionStage<T> prepareRelocationTarget(Supplier<CompletionStage<T>> operation) {

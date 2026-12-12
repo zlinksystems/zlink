@@ -55,6 +55,35 @@ struct double_encode_dto_t
 {
     double value;
 };
+struct mixed_item_t
+{
+    int count;
+    std::string id;
+    int slot;
+};
+struct mixed_allocation_dto_t
+{
+    std::vector<mixed_item_t> items;
+    std::string player_id;
+    std::string room_id;
+    std::string session;
+    std::string display_name;
+};
+template <> struct zlink::json::dto_traits<mixed_item_t>
+{
+    static constexpr auto fields = std::tuple{zlink::json::field ("count", &mixed_item_t::count),
+                                              zlink::json::field ("id", &mixed_item_t::id),
+                                              zlink::json::field ("slot", &mixed_item_t::slot)};
+};
+template <> struct zlink::json::dto_traits<mixed_allocation_dto_t>
+{
+    static constexpr auto fields =
+      std::tuple{zlink::json::field ("items", &mixed_allocation_dto_t::items),
+                 zlink::json::field ("player_id", &mixed_allocation_dto_t::player_id),
+                 zlink::json::field ("room_id", &mixed_allocation_dto_t::room_id),
+                 zlink::json::field ("session", &mixed_allocation_dto_t::session),
+                 zlink::json::field ("display_name", &mixed_allocation_dto_t::display_name)};
+};
 template <> struct zlink::json::dto_traits<nested_allocation_dto_t>
 {
     static constexpr auto fields =
@@ -124,10 +153,36 @@ void verify_scalar_encode_allocations ()
     assert (number_new == 1);
 }
 
+void verify_mixed_decode_allocations ()
+{
+    using namespace zlink::detail::json_profile;
+    using zlink::framework::tests::count_allocations;
+    constexpr int item_count = 1527;
+    mixed_allocation_dto_t input{{},
+                                 std::string (64, 'p'),
+                                 std::string (64, 'r'),
+                                 std::string (64, 's'),
+                                 std::string (64, 'd')};
+    input.items.reserve (item_count);
+    for (int i = 0; i < item_count; ++i)
+        input.items.push_back ({i % 9 + 1, "item-" + std::to_string (10000000 + i), i % 32});
+    const auto wire = encode (input);
+    std::optional<mixed_allocation_dto_t> decoded;
+    const auto allocations = count_allocations (
+      [&] { decoded = try_decode<mixed_allocation_dto_t> (wire.begin (), wire.end ()); });
+    // One allocation each for the frame stack and item storage, plus four owned strings.
+    constexpr std::size_t expected_allocations = 6;
+    std::cout << "mixed_items=" << item_count << " decode_new=" << allocations
+              << " expected_new=" << expected_allocations << std::endl;
+    assert (decoded && decoded->items.size () == item_count && encode (*decoded) == wire);
+    assert (allocations == expected_allocations);
+}
+
 int main (int argc, char **argv)
 {
     verify_byte_sequence_allocations ();
     verify_scalar_encode_allocations ();
+    verify_mixed_decode_allocations ();
     const std::string_view injection = argc > 1 ? argv[1] : "";
     const auto inject = [&] (std::string_view direction) {
         if (injection == direction) {

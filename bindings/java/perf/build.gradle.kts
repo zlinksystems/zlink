@@ -2,6 +2,7 @@ plugins {
     java
 }
 
+val bindingBuild = gradle.includedBuild("zlink-java")
 val generatedNativeResourcesDir = layout.buildDirectory.dir(
     "generated/zlink-native-resources/main",
 )
@@ -21,6 +22,10 @@ sourceSets {
         java.setSrcDirs(listOf("../src/main/java"))
         resources.setSrcDirs(listOf("../src/main/resources"))
         resources.srcDir(generatedNativeResourcesDir)
+        output.dir(
+            mapOf("builtBy" to bindingBuild.task(":prepareZlinkErrnoResources")),
+            bindingBuild.projectDir.resolve("build/generated/zlink-errno-resources"),
+        )
     }
 }
 

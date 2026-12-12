@@ -11,6 +11,7 @@ import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
 import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerMethodInvoker;
+import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 
 import java.util.List;
 import java.util.OptionalLong;
@@ -92,8 +93,8 @@ final class ZLinkApplicationJobQueueExecutionBoundaryTest {
         CompletionStage<Void> transferred;
         try (var ignored = ZLinkApplicationJobContext.enter(permit)) {
             transferred =
-                    serial.enqueueWithPayloadBytes(
-                            0,
+                    ZLinkSpotCloseCallAccess.enqueueApplication(
+                            serial,
                             () -> {
                                 ZLinkApplicationJobContext.beforeFirstApplicationInstruction();
                                 transferredStarted.complete(null);

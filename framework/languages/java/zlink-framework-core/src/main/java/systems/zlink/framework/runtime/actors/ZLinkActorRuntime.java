@@ -4033,11 +4033,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     }
 
     public CompletionStage<Void> submitActorDispatch(
-            String actorId, long payloadBytes, Supplier<CompletionStage<Void>> operation) {
-        return submitActorDispatch(null, actorId, null, payloadBytes, operation, () -> {}, null);
-    }
-
-    public CompletionStage<Void> submitActorDispatch(
             String actorId,
             byte[] acceptedJournalRecord,
             Supplier<CompletionStage<Void>> operation) {
@@ -4062,11 +4057,17 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         return submitActorDispatch(
                 null,
                 actorId,
-                acceptedJournalRecord,
-                null,
                 operation,
-                relocationRelease,
-                admission);
+                admission,
+                turn ->
+                        acceptedJournalRecord == null
+                                ? dispatches.enqueue(turn, operation)
+                                : dispatches.enqueue(
+                                        turn,
+                                        acceptedJournalRecord,
+                                        operation,
+                                        relocationRelease,
+                                        admission));
     }
 
     public CompletionStage<Void> submitActorDispatchLazyRecord(
@@ -4087,28 +4088,24 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     public CompletionStage<Void> submitActorDispatch(
             ZLinkActorDispatchTarget target,
             String actorId,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation) {
-        return submitActorDispatch(
-                target, actorId, payloadBytes, operation, () -> {}, null, null, null);
+        return submitActorDispatch(target, actorId, operation, () -> {}, null, null, null);
     }
 
     public CompletionStage<Void> submitActorDispatch(
             ZLinkActorDispatchTarget target,
             String actorId,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             CompletableFuture<Void> admission,
             ZLinkBackendActorReceived header,
             Message payload) {
         return submitActorDispatch(
-                target, actorId, payloadBytes, operation, () -> {}, admission, header, payload);
+                target, actorId, operation, () -> {}, admission, header, payload);
     }
 
     public CompletionStage<Void> submitActorDispatch(
             ZLinkActorDispatchTarget target,
             String actorId,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable release,
             CompletableFuture<Void> admission,
@@ -4119,15 +4116,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                 actorId,
                 operation,
                 admission,
-                turn ->
-                        dispatches.enqueue(
-                                turn,
-                                payloadBytes,
-                                operation,
-                                release,
-                                admission,
-                                header,
-                                payload));
+                turn -> dispatches.enqueue(turn, operation, release, admission, header, payload));
     }
 
     public CompletionStage<Void> submitActorDispatchLazyRecord(
@@ -4174,34 +4163,6 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                 admission,
                                 header,
                                 payload));
-    }
-
-    private CompletionStage<Void> submitActorDispatch(
-            ZLinkActorDispatchTarget target,
-            String actorId,
-            byte[] acceptedJournalRecord,
-            Long payloadBytes,
-            Supplier<CompletionStage<Void>> operation,
-            Runnable relocationRelease,
-            CompletableFuture<Void> admission) {
-        return submitActorDispatch(
-                target,
-                actorId,
-                operation,
-                admission,
-                turn -> {
-                    if (acceptedJournalRecord != null) {
-                        return dispatches.enqueue(
-                                turn,
-                                acceptedJournalRecord,
-                                operation,
-                                relocationRelease,
-                                admission);
-                    }
-                    return payloadBytes == null
-                            ? dispatches.enqueue(turn, operation)
-                            : dispatches.enqueue(turn, payloadBytes, operation, relocationRelease);
-                });
     }
 
     private CompletionStage<Void> submitActorDispatch(

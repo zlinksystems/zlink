@@ -89,18 +89,9 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
     @Override
     CompletionStage<Void> appendSpotHandler(
             CompletionStage<Void> tail,
-            long payloadBytes,
-            Supplier<CompletionStage<Void>> operation) {
-        return context.enqueueDispatch(payloadBytes, operation);
-    }
-
-    @Override
-    CompletionStage<Void> appendSpotHandler(
-            CompletionStage<Void> tail,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             CompletableFuture<Void> admission) {
-        return context.enqueueDispatch(payloadBytes, operation, admission);
+        return context.enqueueDispatch(operation, admission);
     }
 
     CompletionStage<Void> handleDispatchEvent(ZLinkBackendSpotDispatchInfo info) {
@@ -353,7 +344,6 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
                         ? Message.from(new byte[0])
                         : Message.from(read.bodyPart().message());
         return context.enqueueDispatch(
-                payloadCopy.size(),
                 () ->
                         dispatchRemoteJoinedActorPacket(
                                 actor, route.actorRef(), packetHeader, headerCopy, payloadCopy),

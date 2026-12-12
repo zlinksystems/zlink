@@ -30,6 +30,7 @@ from perf_multi_measurement import (
     NS_PER_SECOND, PHASE_ACTIVE, SETTLE_SECONDS, Schedule,
     latency_duration, record_receive, wait_ms,
 )
+from perf_metrics import HEADER_SIZE
 
 
 def submit_managed_request(sock, payload, *, routing_id=None, timeout_s):
@@ -107,7 +108,7 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                 expected_part_count = measurement_part_count()
                 completed = 0
                 accepted = 0
-                pending = {}
+                replies = [[] for _ in sockets]
                 failures = []
                 deadline_ns = int(active_deadline * NS_PER_SECOND)
                 sample_start = (
@@ -161,14 +162,30 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                     finally:
                         _close_reply_parts(reply_parts)
 
-                def observe_reply(reply):
-                    index = pending.pop(reply)
-                    if reply.cancelled():
+                def settle_admission(index):
+                    admission = admissions[index]
+                    if admission is not None and admission[0].done():
+                        terminal, due = admission
+                        terminal.result()
+                        admissions[index] = None
+                        observe_admission(due)
+
+                def settle_replies(index):
+                    waiting = replies[index]
+                    if not waiting:
                         return
-                    try:
-                        receive_reply(index, reply)
-                    except Exception as exc:
-                        failures.append(exc)
+                    unfinished = []
+                    for reply in waiting:
+                        if not reply.done():
+                            unfinished.append(reply)
+                            continue
+                        if reply.cancelled():
+                            continue
+                        try:
+                            receive_reply(index, reply)
+                        except Exception as exc:
+                            failures.append(exc)
+                    replies[index] = unfinished
 
                 # G4 keeps submission stages separate, but the harness still owns
                 # their progress. One completion-only public poller transfers both
@@ -179,14 +196,6 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                     )
                     registered_sockets = []
                     admissions = [None for _ in sockets]
-
-                    def settle_admissions():
-                        for index, admission in enumerate(admissions):
-                            if admission is not None and admission[0].done():
-                                terminal, due = admission
-                                terminal.result()
-                                admissions[index] = None
-                                observe_admission(due)
 
                     try:
                         for index, sock in enumerate(sockets):
@@ -199,10 +208,16 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
 
                         with scoped_relay_eager_task_factory():
                             next_sender = 0
+                            payload_size = max(args.msg_size, HEADER_SIZE)
+                            submit_count = len(sockets)
+                            if args.transport in {"ws", "wss"}:
+                                submit_count = min(
+                                    submit_count,
+                                    max(1, 32 * 1024 // payload_size),
+                                )
                             while now() < active_deadline and not failures:
-                                settle_admissions()
                                 submitted_any = False
-                                for _ in sockets:
+                                for _ in range(submit_count):
                                     current = now()
                                     if current >= active_deadline or (
                                         schedule is not None and not schedule.due(current)
@@ -210,6 +225,9 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                                         break
                                     index = next_sender
                                     next_sender = (next_sender + 1) % len(sockets)
+                                    settle_admission(index)
+                                    if failures:
+                                        break
                                     sock = sockets[index]
                                     if admissions[index] is not None:
                                         continue
@@ -237,8 +255,7 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                                         ),
                                         timeout_s=timeout_s,
                                     )
-                                    pending[submission.reply] = index
-                                    submission.reply.add_done_callback(observe_reply)
+                                    replies[index].append(submission.reply)
                                     submitted_any = True
                                     if (
                                         submission.result
@@ -252,29 +269,43 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                                 until = active_deadline
                                 if schedule is not None and not schedule.due(current):
                                     until = min(until, schedule.next())
-                                completion_poller.wait(
+                                ready_count = completion_poller.wait(
                                     completion_events,
                                     0 if submitted_any else wait_ms(current, until),
                                 )
+                                for offset in range(ready_count):
+                                    if completion_events.has_event(
+                                        offset, zlink.PollEventFlag.POLLCOMPLETION
+                                    ):
+                                        settle_admission(completion_events.slot(offset))
+                                        settle_replies(completion_events.slot(offset))
+                                # doc/perf/PERF_MULTI_TEST_POLICY.md:285-288: one wait(0) per turn,
+                                # then a zero-delay cooperative yield for awaitable continuations.
                                 await asyncio.sleep(0)
 
                         drain_deadline = now() + drain_timeout_s
                         while (
-                            (pending or any(admissions))
+                            (any(replies) or any(admissions))
                             and now() < drain_deadline
                             and not failures
                         ):
-                            settle_admissions()
-                            if not pending and not any(admissions):
+                            if not any(replies) and not any(admissions):
                                 break
-                            completion_poller.wait(
+                            ready_count = completion_poller.wait(
                                 completion_events, wait_ms(now(), drain_deadline)
                             )
+                            for offset in range(ready_count):
+                                if completion_events.has_event(
+                                    offset, zlink.PollEventFlag.POLLCOMPLETION
+                                ):
+                                    settle_admission(completion_events.slot(offset))
+                                    settle_replies(completion_events.slot(offset))
                             await asyncio.sleep(0)
-                        settle_admissions()
 
-                        if pending or any(admissions):
-                            still_pending = tuple(pending)
+                        if any(replies) or any(admissions):
+                            still_pending = tuple(
+                                reply for slot_replies in replies for reply in slot_replies
+                            )
                             for reply in still_pending:
                                 reply.cancel()
                             await asyncio.gather(

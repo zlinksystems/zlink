@@ -653,6 +653,7 @@ class route_send_call_t
 
     route_send_call_t &metadata (std::string key, std::string value);
     task_t<void> async ();
+    void submit ();
 
   private:
     friend class route_client_t;
