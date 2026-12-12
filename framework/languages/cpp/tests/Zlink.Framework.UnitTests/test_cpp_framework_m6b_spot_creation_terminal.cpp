@@ -1478,8 +1478,8 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
             && after_expired_snapshot->store_version == ready->store_version);
 
     // The target classifies each Close request once (§7.1, §9): another
-    // ObjectGeneration is SpotGenerationStale (33, source InvalidOperation);
-    // any other owner fence field is SpotMoving (34, source Unavailable). A
+    // ObjectGeneration is SpotGenerationStale (34, source InvalidOperation);
+    // any other owner fence field is SpotMoving (35, source Unavailable). A
     // wrong target node lifecycle ends at service admission before this step.
     // The authority is unchanged in every case.
     const auto classify_close =
@@ -1523,7 +1523,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     const auto stale =
       static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE);
     const auto moving = static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING);
-    assert (stale == 33 && moving == 34);
+    assert (stale == 34 && moving == 35);
     assert (classify_close (20, [] (auto &fence) { ++fence.object_generation; }) == stale);
     assert (classify_close (21, [] (auto &fence) { fence.expected_store_version += "-other"; })
             == moving);
