@@ -547,28 +547,9 @@ inline bool drain_pending_replies (const endpoint_config_t &config,
     return !any_waiting_reply (*state) && !any_retained_request (*state);
 }
 
-inline size_t request_submit_progress_quantum (size_t msg_size,
-                                                size_t client_count,
-                                                bool websocket_transport)
-{
-    // Bound submission work between completion-poller turns by bytes. This
-    // controls only when completions are progressed: it neither caps
-    // outstanding requests nor waits for a reply before submitting more.
-    if (client_count == 0)
-        return 0;
-    if (!websocket_transport)
-        return client_count;
-    const size_t progress_quantum_bytes = 32 * 1024;
-    const size_t payload_size =
-      std::max<size_t> (msg_size, perf_multi_metric::header_size ());
-    return std::min (client_count,
-                     std::max<size_t> (1, progress_quantum_bytes / payload_size));
-}
-
 inline bool run_measurement_window (const endpoint_config_t &config,
                                     client_state_t *state,
                                     const multi_bench_settings_t &settings,
-                                    bool websocket_transport,
                                     uint32_t run_id,
                                     size_t msg_size,
                                     double duration_seconds,
@@ -611,9 +592,7 @@ inline bool run_measurement_window (const endpoint_config_t &config,
         state->slots[i].next_seq = 1;
 
     perf_multi_measurement::sender_rotation_t senders (state->slots.size ());
-    const size_t submit_count =
-      request_submit_progress_quantum (msg_size, state->slots.size (),
-                                        websocket_transport);
+    const size_t submit_count = state->slots.size ();
 
     const std::chrono::steady_clock::time_point deadline =
       std::chrono::steady_clock::now ()
@@ -701,13 +680,12 @@ inline bool run_measurement_window (const endpoint_config_t &config,
 inline bool run_active_window (const endpoint_config_t &config,
                                client_state_t *state,
                                const multi_bench_settings_t &settings,
-                               bool websocket_transport,
                                uint32_t run_id,
                                size_t msg_size,
                                unsigned long long *reply_count_out,
                                bench_latency_stats_t *latency_out)
 {
-    if (!run_measurement_window (config, state, settings, websocket_transport, run_id, msg_size,
+    if (!run_measurement_window (config, state, settings, run_id, msg_size,
                                  settings.duration_seconds, reply_count_out, latency_out))
         return false;
     const unsigned long long active_replies = *reply_count_out;
@@ -718,7 +696,7 @@ inline bool run_active_window (const endpoint_config_t &config,
       perf_multi_measurement::target_rate (active_replies, settings.duration_seconds),
       perf_multi_metric::now_ns ());
     unsigned long long paced_replies = 0;
-    const bool ok = run_measurement_window (config, state, settings, websocket_transport, run_id,
+    const bool ok = run_measurement_window (config, state, settings, run_id,
                                             msg_size, 0.5 + settings.latency_duration_seconds,
                                             &paced_replies, latency_out, &schedule);
     state->schedule = NULL;
@@ -841,14 +819,12 @@ inline int run_client_benchmark (const endpoint_config_t &config,
         return 1;
     }
 
-    const bool websocket_transport = transport == "ws" || transport == "wss";
-
     for (size_t si = 0; si < msg_sizes.size (); ++si) {
         const size_t msg_size = msg_sizes[si];
         const uint32_t run_id = perf_multi_client::next_metric_run_id ();
         unsigned long long reply_count = 0;
         bench_latency_stats_t latency;
-        if (!run_active_window (config, &state, settings, websocket_transport,
+        if (!run_active_window (config, &state, settings,
                                 run_id, msg_size, &reply_count, &latency)) {
             close_client_state (&state);
             return 1;
