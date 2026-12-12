@@ -1777,6 +1777,7 @@ export const operationKindToWire = {
   [OperationKind.ChannelRequest]: MeshOperationKind.MESH_OPERATION_KIND_CHANNEL_REQUEST,
   [OperationKind.SpotRequest]: MeshOperationKind.MESH_OPERATION_KIND_SPOT_REQUEST,
   [OperationKind.ActorRequest]: MeshOperationKind.MESH_OPERATION_KIND_ACTOR_REQUEST,
+  [OperationKind.ActorLookup]: MeshOperationKind.MESH_OPERATION_KIND_ACTOR_LOOKUP,
   [OperationKind.ActorDestroy]: MeshOperationKind.MESH_OPERATION_KIND_ACTOR_DESTROY,
   [OperationKind.ActorJoin]: MeshOperationKind.MESH_OPERATION_KIND_ACTOR_JOIN,
   [OperationKind.ActorLeave]: MeshOperationKind.MESH_OPERATION_KIND_ACTOR_LEAVE,
