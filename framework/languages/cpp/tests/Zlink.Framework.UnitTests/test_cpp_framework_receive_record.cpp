@@ -628,6 +628,16 @@ TEST (ReceiveRecordClassification, WholePartsReplacementReclassifiesAndBodyEdits
       wire::service_command_t::kNodeRequest,
       {17, wire::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR,
        wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR}))});
+    EXPECT_FALSE (record.classified_command ());
+    // A free-standing mailbox record lacks the original request context.
+    EXPECT_THROW ((void) record.service_header (), wire::service_wire_validation_error_t);
+    const auto head = wire::message_bytes (record.parts ().front ());
+    const auto terminal = wire::decode_route_mesh_reply (
+      wire::service_command_t::kNodeRequest, 17, head, 1, std::nullopt);
+    EXPECT_EQ (terminal.terminal_result, wire::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR);
+    wire::pb::ServiceRecord validated;
+    ASSERT_TRUE (wire::parse_service_record_head (head, validated));
+    record.classify ({validated.command_case (), 0});
     EXPECT_EQ (record.service_header ().kind, wire::service_command_t::kReply);
     EXPECT_FALSE (record.application_kind ());
     EXPECT_EQ (probe.classifications, 3u);
