@@ -17,7 +17,10 @@ inline bool valid_service_reply_failure (
     if (failure != service::v1::FRAMEWORK_ERROR_CODE_UNSPECIFIED)
         reply.set_failure_code (failure);
     (void) reply.mutable_tail ()->mutable_otherwise_case ();
-    return !runtime::protocol::service_wire::validate (reply);
+    runtime::protocol::service_wire::ValidatorContext context;
+    context.frameCount = 1;
+    context.originalOperationKind = service::v1::MESH_OPERATION_KIND_NODE_REQUEST;
+    return !runtime::protocol::service_wire::validate (reply, context);
 }
 
 inline bool valid_service_reply_failure (const runtime::messaging::request_wire_failure_t &failure)
