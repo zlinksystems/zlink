@@ -311,6 +311,8 @@ void test_actor_join_recovery_round_trip (test_context_t &test)
         && protocol::decode_actor_join_recovery_saved_work (
              protocol::project_saved_record (envelope->saved_work.front ().record)),
       "Join relocation must carry descriptor applicationVersion and one canonical ZLJR record");
+    test.require (envelope && protocol::encode_relocation_envelope (*envelope) == envelope_bytes,
+                  "the stream writer must preserve the validated Join frame bytes");
 
     auto oversized_recovery = recovery;
     oversized_recovery.payload.mutable_metadata ()->set_reservation_token (
