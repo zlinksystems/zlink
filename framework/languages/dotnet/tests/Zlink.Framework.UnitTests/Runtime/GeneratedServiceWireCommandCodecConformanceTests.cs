@@ -188,19 +188,21 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     [InlineData((int)Pb.ServiceRecord.CommandOneofCase.SpotRequest)]
     [InlineData((int)Pb.ServiceRecord.CommandOneofCase.ActorSend)]
     [InlineData((int)Pb.ServiceRecord.CommandOneofCase.ActorRequest)]
-    public void Stateful_wire_codec_allocates_only_retained_header_storage(int command)
+    public void Stateful_wire_codec_stays_within_allocation_budget(int command)
     {
         var vectors = StatefulWireSchemaConformanceTests.ReadCanonical(command).ToArray();
         Assert.NotEmpty(vectors);
-        foreach (var (header, payloadLength, name) in vectors)
+        Assert.All(vectors, vector =>
         {
-            var (encode, decode, encodeOutput, decodeOutput) =
+            var (header, payloadLength, name) = vector;
+            var (encode, decode, encodeOutput) =
                 StatefulWireSchemaConformanceTests.MeasureCanonicalHeader(header, payloadLength, 1000, 1000);
+            var decodeLimit = StatefulWireSchemaConformanceTests.CanonicalDecodeBudget(name);
             output.WriteLine(
-                $"{name}: encode {encode / 1000}/{encodeOutput / 1000} B, decode {decode / 1000}/{decodeOutput / 1000} B");
+                $"{name}: encode {encode / 1000}/{encodeOutput / 1000} B, decode {decode / 1000}/{decodeLimit} B");
             Assert.True(encode <= encodeOutput, $"{name}: encode={encode}, output={encodeOutput}");
-            Assert.True(decode <= decodeOutput, $"{name}: decode={decode}, retained={decodeOutput}");
-        }
+            Assert.True(decode <= (long)decodeLimit * 1000, $"{name}: decode={decode}, budget={decodeLimit * 1000}");
+        });
     }
 
     [Fact]
@@ -228,15 +230,19 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     [InlineData((int)Pb.ServiceRecord.CommandOneofCase.SpotRequest)]
     [InlineData((int)Pb.ServiceRecord.CommandOneofCase.ActorSend)]
     [InlineData((int)Pb.ServiceRecord.CommandOneofCase.ActorRequest)]
-    public void Stateful_mesh_header_allocates_only_retained_storage(int command)
+    public void Stateful_mesh_header_stays_within_allocation_budget(int command)
     {
-        foreach (var (header, payloadLength, name) in StatefulWireSchemaConformanceTests.ReadCanonical(command))
+        Assert.All(StatefulWireSchemaConformanceTests.ReadCanonical(command), vector =>
         {
-            var (encode, decode, encodeOutput, decodeOutput) =
+            var (header, payloadLength, name) = vector;
+            var (encode, decode, encodeOutput) =
                 StatefulWireSchemaConformanceTests.MeasureCanonicalHeader(header, payloadLength, 1000, 1000);
+            var decodeLimit = StatefulWireSchemaConformanceTests.CanonicalDecodeBudget(name);
+            output.WriteLine(
+                $"{name}: encode {encode / 1000}/{encodeOutput / 1000} B, decode {decode / 1000}/{decodeLimit} B");
             Assert.True(encode <= encodeOutput, $"{name}: encode={encode}, output={encodeOutput}");
-            Assert.True(decode <= decodeOutput, $"{name}: decode={decode}, output={decodeOutput}");
-        }
+            Assert.True(decode <= (long)decodeLimit * 1000, $"{name}: decode={decode}, budget={decodeLimit * 1000}");
+        });
     }
 
     [Fact]

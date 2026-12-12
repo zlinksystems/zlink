@@ -757,6 +757,22 @@ internal static partial class ZLinkServiceWireCodec
     private static readonly MessageParser<Pb.ServiceRecord> DiscardingUnknownFieldsParser =
         Pb.ServiceRecord.Parser.WithDiscardUnknownFields(true);
 
+    [ThreadStatic]
+    private static Pb.ServiceRecord? _decodeScratch;
+
+    internal static Pb.ServiceRecord TakeDecodeScratch()
+    {
+        var scratch = _decodeScratch;
+        _decodeScratch = null;
+        return scratch ?? new();
+    }
+
+    internal static void ReturnDecodeScratch(Pb.ServiceRecord scratch)
+    {
+        scratch.Clear();
+        _decodeScratch = scratch;
+    }
+
     internal static bool TryDecodeServiceRecord(
         ReadOnlySpan<byte> head,
         int frameCount,
@@ -764,13 +780,19 @@ internal static partial class ZLinkServiceWireCodec
         out DecodeError error,
         long? payloadBytes = null,
         Pb.MeshOperationKind? originalOperationKind = null,
-        bool discardUnknownFields = false
+        bool discardUnknownFields = false,
+        Pb.ServiceRecord? scratch = null
     )
     {
         try
         {
-            var parser = discardUnknownFields ? DiscardingUnknownFieldsParser : Pb.ServiceRecord.Parser;
-            wire = parser.ParseFrom(head);
+            if (discardUnknownFields)
+                wire = DiscardingUnknownFieldsParser.ParseFrom(head);
+            else
+            {
+                wire = scratch ?? new();
+                wire.MergeFrom(head);
+            }
         }
         catch (InvalidProtocolBufferException)
         {

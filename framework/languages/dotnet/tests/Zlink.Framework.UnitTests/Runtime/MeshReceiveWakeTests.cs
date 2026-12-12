@@ -7,6 +7,7 @@ using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -1566,6 +1567,8 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
             // The baseline retains the one uncontended source lane turn that reads
             // route currency and generation together, the shared ServiceRecord
             // parser, and the existing record/mailbox containers.
+            // The ready callback runs within ingress and owns a separate warm record.
+            var baselineScratch = new Pb.ServiceRecord();
             var mailbox = baselineMailbox = new ZLinkMeshNodeOwnedMailbox(
                 static _ => { },
                 static _ => { },
@@ -1577,8 +1580,9 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
                 // properties; both counters run on this same receive thread.
                 lastActual = GC.GetAllocatedBytesForCurrentThread() - router.RecordStart;
                 var start = GC.GetAllocatedBytesForCurrentThread();
+                baselineScratch.Clear();
                 if (!ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                    head, 2, out var baselineWire, out _, payloadBytes
+                    head, 2, out var baselineWire, out _, payloadBytes, scratch: baselineScratch
                 ) || baselineWire.NodeSend is null)
                     throw new InvalidOperationException("Baseline NodeSend header was rejected.");
                 _ = lane.RunAsync(static value => value, 0).GetAwaiter().GetResult();

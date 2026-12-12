@@ -13485,7 +13485,8 @@ public sealed partial class EntrySpotActorDispatchTests
             authorityOwnerGeneration: record.AuthorityOwnerGeneration,
             ownerLeaseGeneration: record.OwnerLeaseGeneration,
             messageFollowHopCount: record.MessageFollowHopCount,
-            replyRouteId: record.Correlation, deadlineUnixMs: deadlineUnixMs, actorPacket: wire.Packet
+            replyRouteId: record.Correlation, deadlineUnixMs: deadlineUnixMs,
+            actorPacket: ZLinkServiceWireCodec.ActorCommand(wire.Packet)
         );
         batch.Add(incoming, [Message.From(wire.Header), Message.From(wire.Body)]);
         var parts = ZLinkMeshRecordAdapters.ToActorParts(

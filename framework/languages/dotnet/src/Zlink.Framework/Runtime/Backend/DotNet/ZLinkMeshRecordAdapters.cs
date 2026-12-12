@@ -191,11 +191,13 @@ internal static class ZLinkMeshRecordAdapters
             return Array.Empty<ZLinkBackendActorPart>();
 
         var packet = record.ActorPacket;
-        var boundSession = packet?.ActorSend?.BoundSessionTail ?? packet?.ActorRequest?.BoundSessionTail;
+        var send = packet as Pb.ActorSend;
+        var request = packet as Pb.ActorRequest;
+        var boundSession = send?.BoundSessionTail ?? request?.BoundSessionTail;
         // A first-hop Actor client addresses the current mailbox. Bound
         // Session and followed packets retain the exact incoming incarnation.
         var target = boundSession is not null || record.MessageFollowHopCount != 0
-            ? packet?.ActorSend?.TargetActor ?? packet?.ActorRequest?.TargetActor
+            ? send?.TargetActor ?? request?.TargetActor
             : null;
         var actorRef = target is not null
             ? new ActorRef(target.ActorId, target.ActorObjectGeneration, ownerActor.MeshName, ownerActor.NodeRid)
@@ -229,8 +231,7 @@ internal static class ZLinkMeshRecordAdapters
             BoundSession: boundSession
         )
         {
-            WireMetadata = record.ApplicationMetadata
-                ?? packet?.ActorSend?.Metadata ?? packet?.ActorRequest?.Metadata,
+            WireMetadata = record.ApplicationMetadata ?? send?.Metadata ?? request?.Metadata,
         };
         var parts = new ZLinkBackendActorPart[partCount];
         var messages = batch.TakeMessage(index);

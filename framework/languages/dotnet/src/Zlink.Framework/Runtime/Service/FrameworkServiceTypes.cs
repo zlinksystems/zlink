@@ -930,7 +930,7 @@ internal struct MeshReceiveRecord
         ServiceWireCodec.InstanceRouteV1Case0? readyInstanceRoute = null,
         ZlinkSubmitException? submitFailure = null,
         ZLinkManagedMeshNode.NativeApplicationReply? nativeApplicationReply = null,
-        Protocol.ServiceWireV1.ServiceRecord? actorPacket = null
+        Google.Protobuf.IMessage? actorPacket = null
     )
     {
         Kind = kind;
@@ -995,8 +995,7 @@ internal struct MeshReceiveRecord
     // Ingress records carry the payload size once it is known. This keeps the
     // mailbox and dispatch pump from rediscovering envelope boundaries.
     internal ulong? ApplicationPayloadBytes { get; set; }
-    internal Protocol.ServiceWireV1.ServiceRecord? ActorPacket =>
-        _kindData as Protocol.ServiceWireV1.ServiceRecord;
+    internal Google.Protobuf.IMessage? ActorPacket => _kindData as Google.Protobuf.IMessage;
     internal SpotTargetAdmission? SpotTargetAdmission => KindData as SpotTargetAdmission;
 
     public ActorControlRecord? ActorControl => KindData as ActorControlRecord;

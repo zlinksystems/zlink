@@ -232,34 +232,100 @@ public sealed class StatefulWireSchemaConformanceTests
         }
     }
 
-    internal static (long Encode, long Decode, long EncodeOutput, long DecodeOutput)
+    [Fact]
+    public void Reused_record_drops_failed_input_and_retains_independent_actor_command()
+    {
+        var (actorHead, actorPayload, _) = ReadCanonical().Single(
+            vector => vector.Name == "actorSend-source-metadata");
+        var (spotHead, spotPayload, _) = ReadCanonical().Single(vector => vector.Name == "spotSend-plain");
+        // Field 15 is reserved in ServiceRecord and is retained by the protobuf parser.
+        byte[] actorWithUnknownField = [.. actorHead, 0x78, 0x01];
+        var scratch = ZLinkServiceWireCodec.TakeDecodeScratch();
+        Pb.ActorSend retained;
+        try
+        {
+            Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                actorWithUnknownField, 2, out var decoded, out _, actorPayload, scratch: scratch));
+            Assert.Equal(actorWithUnknownField, decoded.ToByteArray());
+            retained = Assert.IsType<Pb.ActorSend>(ZLinkServiceWireCodec.ActorCommand(decoded));
+            var nested = ZLinkServiceWireCodec.TakeDecodeScratch();
+            try
+            {
+                Assert.NotSame(scratch, nested);
+                Assert.False(ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                    [.. spotHead, 0], 2, out _, out _, spotPayload, scratch: nested));
+            }
+            finally
+            {
+                ZLinkServiceWireCodec.ReturnDecodeScratch(nested);
+            }
+            AssertStartsClean(nested);
+            Assert.Same(retained, scratch.ActorSend);
+        }
+        finally
+        {
+            ZLinkServiceWireCodec.ReturnDecodeScratch(scratch);
+        }
+
+        AssertStartsClean(scratch);
+        Assert.Equal(actorHead, new Pb.ServiceRecord { ActorSend = retained }.ToByteArray());
+
+        void AssertStartsClean(Pb.ServiceRecord expected)
+        {
+            var reused = ZLinkServiceWireCodec.TakeDecodeScratch();
+            try
+            {
+                Assert.Same(expected, reused);
+                Assert.Equal(WireCommand.None, reused.CommandCase);
+                Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                    spotHead, 2, out var decoded, out _, spotPayload, scratch: reused));
+                Assert.Equal(spotHead, decoded.ToByteArray());
+            }
+            finally
+            {
+                ZLinkServiceWireCodec.ReturnDecodeScratch(reused);
+            }
+        }
+    }
+
+    // Maxima in d66ai/allocation-measure-{1,2,3}.log. Original breakdown in d66ah/report.md, lines 67–75.
+    internal static int CanonicalDecodeBudget(string name) => name switch
+    {
+        "spotSend-plain" => 488, // 456 B generated decode plus 32 B RID copy.
+        "spotRequest-plain" => 496, // 464 B generated decode plus 32 B RID copy.
+        "actorSend-plain" => 464, // 432 B generated decode plus 32 B RID copy.
+        "actorRequest-plain" => 472, // 440 B generated decode plus 32 B RID copy.
+        "actorSend-source-metadata" => 720, // 688 B generated decode with source and metadata plus 32 B RID copy.
+        "actorRequest-source-metadata" => 728, // 696 B generated decode with source and metadata plus 32 B RID copy.
+        _ => throw new ArgumentOutOfRangeException(nameof(name), name, "Missing measured decode budget."),
+    };
+
+    internal static (long Encode, long Decode, long EncodeOutput)
         MeasureCanonicalHeader(byte[] header, int payloadLength, int calls, int warmup)
     {
         Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(
             header, 2, out var wire, out _, payloadLength));
         Assert.Equal(header, ZLinkServiceWireCodec.EncodeApplicationRecord(wire, payloadLength));
-        var value = ZLinkServiceWireCodec.ProjectStateful(wire, "mesh");
-        var source = value.SourceActor?.ActorId ?? value.SourceSpotId;
-        var target = value.TargetActor.ActorId ?? value.TargetSpotId;
-        var bindingRidLength = value.BoundSession?.SourceSessionRid.Length ?? 0;
-        var decodeOutput = Allocated(() => new byte[value.TargetNodeRid.Size])
-            + Allocated(() => new string('x', source.Length))
-            + Allocated(() => new string('x', target.Length));
-        if (bindingRidLength != 0)
-            decodeOutput += Allocated(() => new byte[bindingRidLength]);
-
         return (
             Allocated(() => ZLinkServiceWireCodec.EncodeApplicationRecord(wire, payloadLength)),
             Allocated(Decode),
-            Allocated(() => new byte[header.Length]),
-            decodeOutput
+            Allocated(() => new byte[header.Length])
         );
 
         ZLinkServiceWireCodec.StatefulRecord Decode()
         {
-            if (!ZLinkServiceWireCodec.TryDecodeServiceRecord(header, 2, out var received, out _, payloadLength))
-                throw new InvalidOperationException("The golden stateful record was rejected.");
-            return ZLinkServiceWireCodec.ProjectStateful(received, "mesh");
+            var scratch = ZLinkServiceWireCodec.TakeDecodeScratch();
+            try
+            {
+                if (!ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                    header, 2, out var received, out _, payloadLength, scratch: scratch))
+                    throw new InvalidOperationException("The golden stateful record was rejected.");
+                return ZLinkServiceWireCodec.ProjectStateful(received, "mesh");
+            }
+            finally
+            {
+                ZLinkServiceWireCodec.ReturnDecodeScratch(scratch);
+            }
         }
 
         long Allocated<T>(Func<T> run)

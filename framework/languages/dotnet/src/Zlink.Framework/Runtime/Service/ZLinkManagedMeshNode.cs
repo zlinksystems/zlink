@@ -5726,7 +5726,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 ownerLeaseGeneration: stateful.OwnerLeaseGeneration,
                 messageFollowHopCount: stateful.MessageFollowHopCount,
                 replyRouteId: correlation,
-                actorPacket: wire
+                actorPacket: ZLinkServiceWireCodec.ActorCommand(wire)
             )
             {
                 ApplicationPayloadBytes = SumParts(parts, 1),
@@ -7048,7 +7048,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 or WireCommand.InstanceSpot;
 
     internal static bool TryDecodeIngressRecord(
-        IReadOnlyList<Message> parts, out Pb.ServiceRecord wire
+        IReadOnlyList<Message> parts, out Pb.ServiceRecord wire, Pb.ServiceRecord? scratch = null
     )
     {
         wire = null!;
@@ -7057,7 +7057,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         var head = parts[0].AsReadOnlySpan();
         return head.Length <= MaxRelocationStateHeadBytes
             && ZLinkServiceWireCodec.TryDecodeServiceRecord(
-                head, parts.Count, out wire, out _, parts.Count == 2 ? parts[1].Size : null
+                head, parts.Count, out wire, out _, parts.Count == 2 ? parts[1].Size : null,
+                scratch: scratch
             )
             && (head.Length <= MaxInfrastructureControlBytes || wire.RelocationState is not null);
     }
@@ -7308,13 +7309,27 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
     private bool ProcessReceived(ref RawIngressOwnership ownership)
     {
+        // Only the decoded fields and independently allocated command bodies can leave this scope.
+        var scratch = ZLinkServiceWireCodec.TakeDecodeScratch();
+        try
+        {
+            return ProcessReceived(ref ownership, scratch);
+        }
+        finally
+        {
+            ZLinkServiceWireCodec.ReturnDecodeScratch(scratch);
+        }
+    }
+
+    private bool ProcessReceived(ref RawIngressOwnership ownership, Pb.ServiceRecord scratch)
+    {
         var received = ownership.Receipt;
         if (received.RoutingId is not { } sourceRid || received.Parts.Count == 0)
         {
             Publish(MeshMonitorEventKind.ProtocolError);
             return false;
         }
-        if (!TryDecodeIngressRecord(received.Parts, out var wire))
+        if (!TryDecodeIngressRecord(received.Parts, out var wire, scratch))
         {
             ObserveInvalidServiceRecord(sourceRid, wire);
             if (TryClaimIngressSource(sourceRid, received.RouteGeneration,
@@ -7365,8 +7380,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
             var metadata = wire.NodeSend?.Metadata ?? wire.NodeRequest?.Metadata
                 ?? wire.ActorSend?.Metadata ?? wire.ActorRequest?.Metadata;
-            var actorPacket = wire.ActorSend is not null || wire.ActorRequest is not null
-                ? wire : null;
+            var actorPacket = ZLinkServiceWireCodec.ActorCommand(wire);
             if (wire.SpotSend is not null || wire.SpotRequest is not null || actorPacket is not null)
                 return ProcessStateful(
                     sourceRid, generation, ZLinkServiceWireCodec.ProjectStateful(wire, _meshName),
@@ -8766,7 +8780,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         ZLinkMultipartPayloadView rawPayload,
         Pb.MetadataFrame? rawMetadata,
         bool instanceFollow = false,
-        Pb.ServiceRecord? actorPacket = null
+        IMessage? actorPacket = null
     )
     {
         var instanceReadyRoute = instanceFollow || stateful.ReadyInstanceRoute is not null;
