@@ -8971,6 +8971,90 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         );
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SharedOpaqueProvider_AbortedInventoryWithoutRootPreservesRemainingRows(
+        bool recoverOnStartup
+    )
+    {
+        var fixture = await PrepareInventoryFixtureAsync(1025);
+        var fence = fixture.Prepared.Fence;
+        var aggregate = new ZLinkStoreKey(AggregatePrefix(fence));
+        var prefix = InventoryPrefix(aggregate.Value);
+        var root = new ZLinkStoreKey(prefix + "root");
+        var parent = new ZLinkStoreKey(prefix + "page:1:0");
+        var first = new ZLinkStoreKey(prefix + "page:0:0");
+        var last = new ZLinkStoreKey(prefix + "page:0:1");
+        var parentRow = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(parent)
+        );
+        Assert.Equal(
+            ZLinkAggregateAbortResult.Aborted,
+            await fixture.Repository.AbortAggregateAsync(fence)
+        );
+        Assert.Equal(
+            ZLinkAggregateAbortResult.AlreadyAborted,
+            await fixture.Repository.AbortAggregateAsync(fence)
+        );
+        var aborted = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(aggregate)
+        );
+        var corruptBytes = "{"u8.ToArray();
+        var written = Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await fixture.Provider.WriteAsync(new(
+                [
+                    new ZLinkStoreCondition.Missing(root),
+                    new ZLinkStoreCondition.Missing(parent),
+                    new ZLinkStoreCondition.Missing(first),
+                    new ZLinkStoreCondition.Missing(last),
+                ],
+                [
+                    new ZLinkStoreMutation.Put(parent, parentRow.Value.Bytes, null),
+                    new ZLinkStoreMutation.Put(last, corruptBytes, null),
+                ]
+            ))
+        );
+
+        var recovering = new ZLinkProviderLocationRepository(fixture.Provider);
+        if (recoverOnStartup)
+        {
+            var next = fixture.Request with
+            {
+                AggregateId = Guid.NewGuid(),
+                Participants = [],
+                Capacity = new ZLinkCapacityVector(0, 0, null),
+            };
+            Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
+                await recovering.PrepareAggregateAsync(next)
+            );
+        }
+        else
+        {
+            await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(async () =>
+                await recovering.AbortAggregateAsync(fence)
+            );
+        }
+
+        Assert.IsType<ZLinkStoreReadResult.Missing>(await fixture.Provider.ReadAsync(root));
+        Assert.IsType<ZLinkStoreReadResult.Missing>(await fixture.Provider.ReadAsync(first));
+        var retainedParent = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(parent)
+        );
+        Assert.Equal(written.PutVersions[parent], retainedParent.Value.Version);
+        Assert.Equal(parentRow.Value.Bytes.ToArray(), retainedParent.Value.Bytes.ToArray());
+        var retainedLeaf = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(last)
+        );
+        Assert.Equal(written.PutVersions[last], retainedLeaf.Value.Version);
+        Assert.Equal(corruptBytes, retainedLeaf.Value.Bytes.ToArray());
+        var retainedAggregate = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(aggregate)
+        );
+        Assert.Equal(aborted.Value.Version, retainedAggregate.Value.Version);
+        Assert.Equal(aborted.Value.Bytes.ToArray(), retainedAggregate.Value.Bytes.ToArray());
+    }
+
     [Fact]
     public async Task SharedOpaqueProvider_StartupRecoveryKeepsCorruptTerminalInventory()
     {
