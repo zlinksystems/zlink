@@ -11,6 +11,10 @@
 #include <zlink_udp_issuer.h>
 
 #include <boost/asio/ip/udp.hpp>
+#include <boost/asio/ip/tcp.hpp>
+#include <boost/asio/read.hpp>
+#include <boost/asio/ssl.hpp>
+#include <boost/asio/write.hpp>
 
 #include <array>
 #include <cctype>
@@ -95,6 +99,7 @@ class udp_relay_t
 class session_t final : public packet_stream_session_t
 {
   public:
+    std::atomic_bool rejected_compression{false};
     std::atomic_bool session_size_error{false};
     std::atomic_bool bound_session_size_error{false};
 
@@ -114,6 +119,22 @@ class session_t final : public packet_stream_session_t
             const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("node"), "player",
                                                          "token-actor", 1);
             co_await stream.actors ().bind (actor).async ();
+        }
+        if (context.packet_name == "UnreliableContract") {
+            try {
+                co_await stream.write_packet (message_t::from (std::string ("compressed")))
+                  .packet_name ("MustNotArrive")
+                  .compress ()
+                  .unreliable (2)
+                  .async ();
+            }
+            catch (const framework_exception_t &error) {
+                rejected_compression = error.kind () == framework_error_kind_t::invalid_operation;
+            }
+            co_await stream.write_packet (message_t::from (std::string ("push")))
+              .packet_name ("UnreliablePush")
+              .unreliable (7)
+              .async ();
         }
         const bool bound = context.packet_name == "BoundOversize";
         if (context.packet_name == "Oversize" || bound) {
@@ -177,9 +198,9 @@ void receive_udp (zlink_udp_client &client, Visit visit, const char *description
         while (zlink_udp_client_poll (&client, &event, 1)) {
             const std::unique_ptr<zlink_udp_event, decltype (&zlink_udp_event_release)> release (
               &event, &zlink_udp_event_release);
-            require (event.type != ZLINK_UDP_DISCONNECTED, "UDP transport disconnected");
             if (visit (event))
                 return;
+            require (event.type != ZLINK_UDP_DISCONNECTED, "UDP transport disconnected");
         }
         std::this_thread::sleep_for (1ms);
     }
@@ -314,7 +335,12 @@ try {
     const std::string_view scenario (argv[4]);
     const bool udp_first = scenario == "udp-replay" || scenario == "udp-after-close";
     const bool close_loser = scenario == "udp-after-close" || scenario == "reliable-after-close";
-    require (udp_first || close_loser || scenario == "reliable-replay", "unknown scenario");
+    const auto udp_kind = scenario == "udp-kind6" || scenario == "udp-kind6-prefix";
+    const auto udp_compress = scenario == "udp-compress";
+    const auto tls_contract = scenario == "tls-contract";
+    require (udp_first || close_loser || scenario == "reliable-replay" || udp_kind || udp_compress
+               || tls_contract,
+             "unknown scenario");
 
     const completion_owner_t completion_owner;
     metric_test::provider_t metrics;
@@ -337,6 +363,7 @@ try {
       .set_authentication_packet_name (auth_packet)
       .set_connect_token_verification (verification)
       .register_session ("game");
+    framework.configure_stream_compression ().use_default ();
     framework.apply ();
     bind_stream_serializers (builder, serializers);
     services.add_singleton<actor_gateway_runtime_t> ();
@@ -381,9 +408,90 @@ try {
       *udp, [] (const auto &event) { return event.type == ZLINK_UDP_CONNECTED; },
       "establish UDP transport");
 
-    connector::connector_options_t options;
-    options.endpoint =
+    const auto fallback_endpoint =
       zlink::framework::runtime::stream_host_service_test_access_t::fallback_endpoint (host);
+    if (udp_kind || udp_compress) {
+        require (udp_request (*udp, runtime, auth_packet, 1, json)
+                   == stream_message_kind_t::response,
+                 "authenticate UDP connection");
+        if (udp_compress) {
+            require (udp_request (*udp, runtime, "UnreliableContract", 2, "{}")
+                       == stream_message_kind_t::response,
+                     "receive UDP contract response");
+            std::cout << "UDP compression rejected: " << session.rejected_compression << '\n';
+            require (session.rejected_compression, "UDP unreliable submission rejects compression");
+        } else {
+            const std::array<std::uint8_t, 9> header{0xf2, 6, 0, 0, 7, 0, 0, 1, 'x'};
+            if (scenario == "udp-kind6-prefix") {
+                require (zlink_udp_client_send_unreliable (&*udp, 7, 0, header.size (),
+                                                           header.data (), header.size ())
+                           == ZLINK_UDP_SUBMIT_OK,
+                         "submit prefixed UDP kind 6");
+            } else {
+                std::vector<std::uint8_t> frame{0, header.size (), 0, 0, 0, 0};
+                frame.insert (frame.end (), header.begin (), header.end ());
+                require (zlink_udp_client_send (&*udp, frame.data (), frame.size ()) == 0,
+                         "submit UDP kind 6");
+            }
+            receive_udp (
+              *udp, [] (const auto &event) { return event.type == ZLINK_UDP_DISCONNECTED; },
+              "UDP kind 6 must close the connection");
+        }
+        udp.reset ();
+        host.stop ();
+        return 0;
+    }
+    if (tls_contract) {
+        using boost::asio::ip::tcp;
+        namespace ssl = boost::asio::ssl;
+        boost::asio::io_context io;
+        ssl::context tls (ssl::context::tls_client);
+        ssl::stream<tcp::socket> socket (io, tls);
+        socket.set_verify_mode (ssl::verify_none);
+        auto port = std::stoul (fallback_endpoint.substr (fallback_endpoint.rfind (':') + 1));
+        socket.next_layer ().connect (
+          {boost::asio::ip::address_v4::loopback (), static_cast<std::uint16_t> (port)});
+        socket.handshake (ssl::stream_base::client);
+        const auto request = [&] (const char *name, std::uint64_t seq, const std::string &body) {
+            const auto frame =
+              runtime
+                .encode_frame (stream_header_t (stream_message_kind_t::request,
+                                                stream_codec_t::json,
+                                                stream_header_flags_t::has_request_seq, seq, name),
+                               zlink::message_t::from (body))
+                .value ();
+            boost::asio::write (socket, boost::asio::buffer (frame));
+        };
+        const auto read_header = [&] {
+            std::array<std::uint8_t, 6> prefix{};
+            boost::asio::read (socket, boost::asio::buffer (prefix));
+            const auto header_size = (std::size_t (prefix[0]) << 8) | prefix[1];
+            const auto body_size = (std::size_t (prefix[2]) << 24) | (std::size_t (prefix[3]) << 16)
+                                   | (prefix[4] << 8) | prefix[5];
+            std::vector<std::uint8_t> bytes (header_size + body_size);
+            boost::asio::read (socket, boost::asio::buffer (bytes));
+            require (header_size >= 5, "complete TLS STREAM header");
+            bytes.resize (header_size);
+            return bytes;
+        };
+        request (auth_packet, 1, json);
+        while (read_header ()[1] == 5) {
+        }
+        request ("UnreliableContract", 2, "{}");
+        auto header = read_header ();
+        if (header[1] == 3)
+            header = read_header ();
+        std::cout << "UDP host TLS push kind: " << unsigned (header[1]) << '\n';
+        require (header.size () >= 8 && header[1] == 6 && header[4] == 7 && header[5] == 0
+                   && header[6] == 0,
+                 "TLS alternative uses kind 6");
+        udp.reset ();
+        host.stop ();
+        return 0;
+    }
+
+    connector::connector_options_t options;
+    options.endpoint = fallback_endpoint;
     options.reconnect.enabled = false;
     options.skip_server_certificate_validation = true;
     auto reliable = connector::connector_factory_t::create (options);

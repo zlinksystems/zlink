@@ -211,6 +211,7 @@ struct bound_session_send_t
 {
     actor_route_fence_t actor;
     std::uint64_t expected_binding_generation = 0;
+    std::optional<std::uint8_t> channel;
 
     friend bool operator== (const bound_session_send_t &, const bound_session_send_t &) = default;
 };
@@ -1054,8 +1055,8 @@ zlink::message_t encode_actor_message_header_message (
     std::nullopt);
 actor_message_header_t decode_actor_message_header (std::span<const std::uint8_t> bytes,
                                                     command expected_kind);
-std::vector<std::uint8_t> encode_bound_session_send (const bound_session_send_t &record);
-zlink::message_t encode_bound_session_send_message (const bound_session_send_t &record);
+std::vector<std::uint8_t> encode_bound_session_send (bound_session_send_t record);
+zlink::message_t encode_bound_session_send_message (bound_session_send_t record);
 bound_session_send_t decode_bound_session_send (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_bound_session_bind (const bound_session_bind_t &record);
 bound_session_bind_t decode_bound_session_bind (std::span<const std::uint8_t> bytes);

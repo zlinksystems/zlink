@@ -1348,7 +1348,8 @@ task_t<std::size_t> public_host_runtime_t::dispatch_user_spot_operations (
         actor_join_target = _actor_join_target;
         session_route_owner_resolver = _session_route_owner_resolver;
         message_follow_handler = _message_follow_handler;
-        bound_session_operations = _bound_session_operations;
+        if (_bound_session_operations)
+            bound_session_operations = *_bound_session_operations;
         late_session_route_update_reporter = _late_session_route_update_reporter;
     });
     std::size_t count = 0;

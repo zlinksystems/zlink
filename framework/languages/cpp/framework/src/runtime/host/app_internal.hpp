@@ -3,6 +3,7 @@
 #pragma once
 
 #include <zlink/framework/contracts/configuration/app.hpp>
+#include "runtime/diagnostics/dispatch_events.hpp"
 #include "runtime/diagnostics/host_state_metric.hpp"
 #include "runtime/timers/async_delay.hpp"
 #include <atomic>
@@ -28,6 +29,18 @@ class host_capacity_runtime_t;
 class hosted_service_lifecycle_t;
 class listener_status_registry_t;
 class mesh_node_host_service_t;
+namespace host
+{
+class public_host_runtime_t;
+}
+namespace protocol
+{
+struct bound_session_send_t;
+}
+namespace stateful
+{
+struct stream_binding_t;
+}
 
 } // namespace zlink::framework::runtime
 
@@ -39,6 +52,18 @@ class channel_runtime_t;
 class mesh_node_runtime_t;
 class stream_runtime_t;
 class app_state_t;
+
+void wire_bound_session_sender (
+  actor_gateway_runtime_t gateway,
+  stream_runtime_t streams,
+  std::function<std::shared_ptr<runtime::host::public_host_runtime_t> ()> native_owner);
+
+task_t<void> submit_bound_session_frame (const actor_gateway_runtime_t &gateway,
+                                         const stream_runtime_t &streams,
+                                         const runtime::protocol::bound_session_send_t &send,
+                                         const runtime::stateful::stream_binding_t &binding,
+                                         std::vector<zlink::message_t> parts,
+                                         std::optional<message_flow_reason_t> *drop_reason);
 
 struct app_state_access_t
 {

@@ -1965,19 +1965,9 @@ task_t<bool> raw_mesh_node_owner_t::request_user_spot_create (
       deadline, std::move (callback), target_generation);
 }
 
-task_t<bool> raw_mesh_node_owner_t::send_bound_session (
-  const std::vector<std::uint8_t> &session_owner_routing_id,
-  const protocol::bound_session_send_t &record,
-  protocol::application_payload_t application_payload)
-{
-    co_return co_await send_bound_session_result (session_owner_routing_id, record,
-                                                  std::move (application_payload))
-      == zlink::submit_result_t::ok;
-}
-
 task_t<zlink::submit_result_t> raw_mesh_node_owner_t::send_bound_session_result (
   const std::vector<std::uint8_t> &session_owner_routing_id,
-  const protocol::bound_session_send_t &record,
+  protocol::bound_session_send_t record,
   protocol::application_payload_t application_payload,
   detail::backend::raw_send_stage_trace_t trace)
 {
@@ -1987,7 +1977,7 @@ task_t<zlink::submit_result_t> raw_mesh_node_owner_t::send_bound_session_result 
         throw std::invalid_argument ("bound Session send Actor authority source is inconsistent");
     }
     co_return co_await send_with_header_result (
-      session_owner_routing_id, protocol::encode_bound_session_send_message (record),
+      session_owner_routing_id, protocol::encode_bound_session_send_message (std::move (record)),
       std::move (application_payload), std::move (trace));
 }
 

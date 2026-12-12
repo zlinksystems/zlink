@@ -161,12 +161,21 @@ class stream_session_registry_t
     bool remote_route_seal_ready (const stream_barrier_t &barrier) const;
     bool close_remote_route_seal (const stream_barrier_t &barrier);
     bool remote_route_sealed (const std::string &actor_id) const;
-    /* Session-Actor binding §5/§8.1: validation and capture use the current
-     * Session-owned binding. Relocation does not retain Actor pushes. */
-    stateful_error_t capture_outbound (const std::string &actor_id,
-                                       std::uint64_t object_generation,
-                                       std::uint64_t binding_generation,
-                                       std::function<bool ()> capture);
+    /* Session-Actor binding §5/§8.1: validate and start submission against the
+     * current Session-owned binding together. Await transport completion outside the lane. */
+    template <typename Submit>
+    task_t<result_t<void>> submit_outbound (const std::string &actor_id,
+                                            std::uint64_t object_generation,
+                                            std::uint64_t binding_generation,
+                                            const dispatch_options_t &dispatch,
+                                            const Submit &submit)
+    {
+        return submit_outbound (
+          actor_id, object_generation, binding_generation, dispatch, &submit,
+          [] (const void *context, const stream_binding_t &binding, auto *reason) {
+              return (*static_cast<const Submit *> (context)) (binding, reason);
+          });
+    }
     void drop_held_relays (message_flow_reason_t reason);
     /* Internal projection hook. commit_remote_route runs it after the
      * aggregate commits but before the state lane publishes that aggregate to
@@ -194,6 +203,15 @@ class stream_session_registry_t
     std::optional<stream_binding_t> current_binding (const std::string &actor_id) const;
 
   private:
+    using outbound_submit_t = task_t<void> (*) (const void *,
+                                                const stream_binding_t &,
+                                                std::optional<message_flow_reason_t> *);
+    task_t<result_t<void>> submit_outbound (const std::string &actor_id,
+                                            std::uint64_t object_generation,
+                                            std::uint64_t binding_generation,
+                                            const dispatch_options_t &dispatch,
+                                            const void *context,
+                                            outbound_submit_t submit);
     struct session_binding_aggregate_t
     {
         stream_binding_t binding;
@@ -210,6 +228,7 @@ class stream_session_registry_t
         std::map<std::string, session_binding_aggregate_t> bindings;
         std::function<void ()> close_connection;
         std::function<task_t<void> ()> physical_close;
+        std::shared_ptr<const std::string> diagnostic_id;
     };
 
     struct actor_binding_locator_t

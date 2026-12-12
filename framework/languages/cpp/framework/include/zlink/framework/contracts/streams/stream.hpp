@@ -195,6 +195,7 @@ class stream_header_t
     stream_header_flags_t flags () const noexcept;
     std::optional<std::uint64_t> request_seq () const noexcept;
     std::string_view packet_name () const noexcept;
+    std::string take_packet_name () && noexcept { return std::move (_packet_name); }
     std::optional<std::string_view> metadata (std::string_view key) const;
     const stream_metadata_t &metadata () const noexcept;
     std::optional<std::string_view> correlation_id () const;

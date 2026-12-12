@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include <string_view>
+
 namespace zlink::framework::test::m6b
 {
 void verify_message_follow_invalidation_subscriptions_are_lifetime_safe ();
@@ -26,6 +28,7 @@ void verify_bind_handler_rejects_missing_session_owner_descriptor (bool test_sea
 void verify_bound_session_push_uses_session_registry_when_gateway_projection_rejects ();
 void verify_bound_session_push_admission_uses_only_session_owned_fields ();
 void verify_bound_session_push_source_does_not_prejudge_current_binding ();
+void verify_bound_session_push_wire (std::string_view fixture_name);
 
 void verify_spot_id_contract ();
 void verify_spot_route_fence_admission_precedes_body_decode ();

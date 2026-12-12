@@ -19,7 +19,6 @@
 #include <boost/asio/steady_timer.hpp>
 #include <condition_variable>
 #include <cstdint>
-#include <deque>
 #include <utility>
 #include <variant>
 
@@ -132,9 +131,12 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
 
     template <typename Work> void schedule_admission (Work work)
     {
-        asio::post (_liveness_io, [self = shared_from_this (), work = std::move (work)] () mutable {
-            work (std::move (self));
-        });
+        asio::post (_liveness_io,
+                    [self = shared_from_this (), work = std::move (work),
+                     flow = flow_context_t::current ()] () mutable {
+                        const flow_context_t::scope_t flow_scope (std::move (flow));
+                        work (std::move (self));
+                    });
     }
 
     void
@@ -248,10 +250,27 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
   private:
     struct core_session_t;
 
+    enum class core_route_t
+    {
+        datagram,
+        byte_stream
+    };
+
+    struct core_transport_t
+    {
+        std::string_view scheme;
+        core_route_t route;
+    };
+
+    static const core_transport_t *core_transport (std::string_view endpoint) noexcept;
+
+    const core_transport_t *find_core_transport (const zlink::routing_id_t &rid);
+
     struct core_admission_t
     {
         std::shared_ptr<core_session_t> session;
         std::optional<std::uint64_t> rejection_retirement;
+        const core_transport_t *transport = nullptr;
     };
 
     struct core_close_intent_t
@@ -261,9 +280,15 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
         std::optional<stream_close_reason_t> notify_reason;
         std::string diagnostic;
     };
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+    using core_work_t =
+      std::variant<core_close_intent_t, std::weak_ptr<core_session_t>, zlink::monitor_event_t>;
+#else
     using core_work_t = std::variant<core_close_intent_t, std::weak_ptr<core_session_t>>;
+#endif
 
-    void schedule_core_liveness (const std::shared_ptr<core_session_t> &session);
+    void schedule_core_liveness (const std::shared_ptr<core_session_t> &session,
+                                 const session_liveness_t::reader_t &reader);
 
     void run_core_liveness (const std::weak_ptr<core_session_t> &session);
 
@@ -271,7 +296,8 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     send_core_frame (zlink::routing_id_t rid,
                      stream_header_t header,
                      zlink::message_t payload,
-                     std::shared_ptr<detail::stream_reply_submission_t> admission_reply = {});
+                     std::shared_ptr<detail::stream_reply_submission_t> admission_reply = {},
+                     std::optional<message_flow_reason_t> *drop_reason = nullptr);
 
     void send_core_error_frame (const zlink::routing_id_t &rid,
                                 const stream_t &stream,
@@ -327,9 +353,7 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     std::shared_ptr<core_session_t> get_or_create_core_session (
       const zlink::routing_id_t &rid,
       session_liveness_t::clock_t::time_point established = session_liveness_t::clock_t::now (),
-      const stream_header_t *first_packet = nullptr,
-      std::string local_address = {},
-      std::string remote_address = {});
+      const stream_header_t *first_packet = nullptr);
 
     void retire_core_rejection_locked (core_admission_t &admission);
 
@@ -368,11 +392,11 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
 
     void drain_pending_core_work () noexcept;
 
-    bool dispatch_core_packet (const zlink::routing_id_t &rid,
+    void dispatch_core_packet (const zlink::routing_id_t &rid,
+                               const std::shared_ptr<core_session_t> &current,
                                zlink::message_t payload,
                                stream_header_t header,
-                               application_job_queue_t::permit_t application_permit,
-                               session_liveness_t::clock_t::time_point received_at);
+                               application_job_queue_t::permit_t application_permit);
 
     bool process_core_packet (zlink::stream_packet_t &packet,
                               application_job_queue_t::permit_t permit,
