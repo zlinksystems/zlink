@@ -85,7 +85,7 @@ read_actor_creation_request (const std::shared_ptr<location_repository_t> &store
     if (!store)
         return std::nullopt;
     const auto read = infrastructure_result ([&] {
-                          return store->read_authority (actor_authority_key (request.actor_id));
+                          return store->read_actor_creation_authority (actor_authority_key (request.actor_id));
                       }).value ();
     const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
     if (!snapshot || snapshot->allocation.object_kind != placement_object_kind_t::actor

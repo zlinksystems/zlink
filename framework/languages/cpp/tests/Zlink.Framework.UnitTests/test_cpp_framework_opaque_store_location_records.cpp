@@ -10,6 +10,8 @@
 #include "runtime/execution/infrastructure_wait_guard.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
+#include "runtime/mesh/mesh_node_host_service_internal.hpp"
+#include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/host/hosted_service_lifecycle.hpp"
@@ -98,6 +100,33 @@ class authority_mutation_spy_t final : public location_store_t
     in_memory_location_store_t inner;
     unsigned writes = 0;
 };
+
+TEST (ProviderLocationRepositoryTest, ActorCreateReservationLookupReportsClosedAdmission)
+{
+    in_memory_location_store_t provider;
+    auto repository = std::make_shared<provider_location_repository_t> (provider);
+    protocol::actor_create_header_t request;
+    request.actor_id = "actor-a";
+    EXPECT_FALSE (mesh_node_host_service_detail::read_actor_creation_request (repository, request));
+
+    auto access = std::make_shared<location_repository_t::access_t> ();
+    access->admit = [] { return false; };
+    repository->configure_access (access);
+    try {
+        (void) mesh_node_host_service_detail::read_actor_creation_request (repository, request);
+        FAIL () << "Closed Location admission accepted an Actor Create reservation lookup";
+    }
+    catch (const framework_exception_t &error) {
+        EXPECT_EQ (error.kind (), framework_error_kind_t::shutting_down);
+        const auto reply = messaging::request_failure_mapper_t{}.target_failure_reply (error);
+        ASSERT_TRUE (reply);
+        EXPECT_EQ (reply->terminal_result, protocol::pb::REQUEST_TERMINAL_RESULT_TERMINATED);
+        EXPECT_EQ (reply->failure_code, protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED);
+    }
+    EXPECT_EQ (repository->read_authority (actor_authority_key (request.actor_id))
+                 .result ().error_kind (),
+               framework_error_kind_t::unavailable);
+}
 
 TEST (ProviderLocationRepositoryTest, CorruptActiveActorFailsLookupAndIsIsolatedInScan)
 {

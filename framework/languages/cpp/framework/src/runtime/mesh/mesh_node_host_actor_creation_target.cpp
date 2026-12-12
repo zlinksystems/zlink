@@ -5,6 +5,7 @@
 
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/execution/task_result.hpp"
+#include "runtime/messaging/request_failure_mapper.hpp"
 
 
 #include <chrono>
@@ -145,7 +146,19 @@ void mesh_node_host_service_detail::execute_actor_create_operation_target (
             return;
         }
         const auto timeout = std::chrono::duration_cast<std::chrono::milliseconds> (deadline - now);
-        const auto creation_bytes = read_actor_creation_request (store, request);
+        std::optional<std::vector<std::byte>> creation_bytes;
+        try {
+            creation_bytes = read_actor_creation_request (store, request);
+        }
+        catch (const framework_exception_t &error) {
+            auto result = failed ();
+            if (const auto wire_failure =
+                  messaging::request_failure_mapper_t{}.target_failure_reply (error))
+                result.reply.header = {request.correlation, wire_failure->terminal_result,
+                                       wire_failure->failure_code};
+            completion (std::move (result));
+            return;
+        }
         if (!creation_bytes) {
             finish_failed ();
             return;
