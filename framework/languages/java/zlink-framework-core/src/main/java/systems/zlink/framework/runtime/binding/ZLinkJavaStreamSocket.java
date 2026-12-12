@@ -1009,8 +1009,8 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
         CompletionStage<Void> submitFrame(
                 Message frame, boolean retire, BindingEgressTurn turn) {
             Consumer<BindingEgressTurn> operation =
-                    turn -> stateLane.runAsync(
-                            () -> start(turn, () -> submitOnSocket(key.sessionRid(), frame)));
+                    pending -> stateLane.runAsync(
+                            () -> start(pending, () -> submitOnSocket(key.sessionRid(), frame)));
             return retire
                     ? finishWith(operation, turn, BindingEgressEnd.RETIRED)
                     : submit(operation, turn);
