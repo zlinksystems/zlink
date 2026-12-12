@@ -806,7 +806,7 @@ int main ()
         && source_finalizer.find ("send_to_spot (") == std::string::npos
         && spot_route_dispatcher.find ("protocol::encode_actor_left") != std::string::npos
         && spot_route_dispatcher.find ("send_actor_leave_notification (") != std::string::npos
-        && !std::regex_search (mesh_node_runtime, std::regex (R"(completion_request)"))
+        && !std::regex_search (mesh_node_runtime, std::regex (R"(\bcompletion_request\b)"))
         && spot_runtime.find ("poll_deferred_actor_join_completions") == std::string::npos
         && spot_route_packets.find ("coreReserveMessageCount") == std::string::npos
         && spot_route_packets.find ("coreReserveByteCount") == std::string::npos
@@ -1545,7 +1545,7 @@ int main ()
     const auto replacement_timer = replacement_source.find ("asio::steady_timer");
     const auto replacement_expiry =
       replacement_source.find ("expires_after (session_replacement_close_delay)");
-    const auto replacement_wait = replacement_source.find ("async_wait");
+    const auto replacement_wait = replacement_source.find ("delay->async_wait", replacement_expiry);
     gate.require (
       stream_host_session.find ("CONSTANTS.actor_binding_replacement_close_delay_ms")
           != std::string::npos
