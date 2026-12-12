@@ -305,6 +305,11 @@
           "source": "framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion.ko.md:132-144"
         }
       ],
+      "callTypeFilter": {
+        "namePrefix": "ZLink",
+        "nameSuffix": "Call",
+        "description": "@zlink-systems/framework의 package exports가 공개하는 interface, class, type alias의 export 이름에 적용한다."
+      },
       "callTypes": [
         {
           "type": "ZLinkActorCreateCall",
