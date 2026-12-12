@@ -29,9 +29,14 @@ import systems.zlink.contracts.sockets.RequestResult;
 import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
+import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
+import systems.zlink.framework.runtime.configuration.ZLinkDispatchOptionsRegistration;
+import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter;
+import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
+import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
@@ -71,6 +76,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.logging.Handler;
+import java.util.logging.Level;
 import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 import java.util.logging.SimpleFormatter;
@@ -261,6 +267,24 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                     @Override
                     public void close() {}
                 };
+        var flowLogger = Logger.getLogger(ZLinkMessageFlowTracer.class.getName());
+        var previousFlowLevel = flowLogger.getLevel();
+        var sealErrors = new java.util.concurrent.CopyOnWriteArrayList<String>();
+        Handler trace = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                var message = record.getMessage();
+                if (message.contains("event_id=zlink.dispatch_error")
+                        && message.contains("source_rid=decode-source")) {
+                    sealErrors.add(message);
+                }
+            }
+
+            @Override public void flush() {}
+            @Override public void close() {}
+        };
+        flowLogger.setLevel(Level.ALL);
+        flowLogger.addHandler(trace);
         logger.addHandler(diagnostics);
         try (var metrics =
                         systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics
@@ -404,9 +428,33 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                     assertEquals(beforeUnknown + 1, protocolErrors.get());
                     assertEquals(dropsBeforeUnknown + 1, decodeDrops.get());
                 }
-                var invalidSeal = ServiceWireV1.ServiceRecord.newBuilder()
-                        .setSessionRelocationSeal(ServiceWireV1.SessionRelocationSeal.getDefaultInstance())
-                        .build().toByteArray();
+                byte[] malformedPrepare = HexFormat.of().parseHex("c20200");
+                AtomicInteger prepareCalls = new AtomicInteger();
+                node.setCanonicalRelocationControlHandler(
+                        ZLinkJavaRawMeshNodeTesting.prepareHandler((source, sequence, prepare) -> {
+                            prepareCalls.incrementAndGet();
+                            return CompletableFuture.failedFuture(
+                                    new AssertionError("malformed PREPARE reached the transition owner"));
+                        }));
+                var rejectedPrepare = peerPort.request(
+                                peer, localRid, List.of(malformedPrepare), Duration.ofMillis(20), null)
+                        .toCompletableFuture();
+                ZLinkTelemetryTestFence.awaitIdle();
+                int beforePrepare = protocolErrors.get();
+                int dropsBeforePrepare = decodeDrops.get();
+                node.dispatch(receiveDecodeRecord(port, router));
+                awaitDecodeCompletion(peerPort, peer, rejectedPrepare);
+                assertDecodeDeadline(rejectedPrepare);
+                ZLinkTelemetryTestFence.awaitIdle();
+                assertEquals(beforePrepare + 1, protocolErrors.get());
+                assertEquals(dropsBeforePrepare + 1, decodeDrops.get());
+                assertEquals(0, prepareCalls.get());
+
+                byte[] invalidSeal = HexFormat.of().parseHex("d20200");
+                var options = new ZLinkDispatchOptionsRegistration();
+                options.messageFlow(ZLinkMessageFlowLogMode.NORMAL);
+                node.setDispatchErrorReporter(new ZLinkDispatchErrorReporter(
+                        options, ZLinkHandlerActivator.reflection(), Runnable::run));
                 node.setSessionRelocationSealHandler((source, seal) -> {
                     throw new AssertionError("malformed seal must be dropped at ingress");
                 });
@@ -419,9 +467,17 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                 ZLinkTelemetryTestFence.awaitIdle();
                 assertEquals(beforeSeal + 1, protocolErrors.get());
                 assertEquals(dropsBeforeSeal + 1, decodeDrops.get());
+                assertEquals(1, sealErrors.size());
+                assertTrue(sealErrors.getFirst().contains("outcome=failed"));
+                assertTrue(sealErrors.getFirst().contains("reason=invalid_frame"));
+                assertTrue(sealErrors.getFirst().contains("action=drop"));
+
                 assertEquals(0, dispatched.get());
             }
         } finally {
+            ZLinkTelemetryTestFence.awaitIdle();
+            flowLogger.removeHandler(trace);
+            flowLogger.setLevel(previousFlowLevel);
             logger.removeHandler(diagnostics);
         }
     }
@@ -1850,6 +1906,52 @@ final class ZLinkJavaRawMeshNodeM6ATest {
 
             assertArrayEquals(cutover, received.get(2, TimeUnit.SECONDS));
             assertEquals(0, applicationDispatches.get());
+        }
+    }
+
+    @Test
+    void canonicalCutoverArrivesWithoutACoreRequestSequence() throws Exception {
+        RoutingId sourceRid = RoutingId.from("cutover-core-source");
+        RoutingId targetRid = RoutingId.from("cutover-core-target");
+        byte[] golden = canonicalRelocationCommand(ServiceRecord.RELOCATION_CUTOVER_FIELD_NUMBER);
+        try (var context = Zlink.createContext();
+                var sourcePort = new ZLinkJavaRawServicePort(context);
+                var targetPort = new ZLinkJavaRawServicePort(context)) {
+            var source = sourcePort.openRouter(sourceRid, true);
+            var target = targetPort.openRouter(targetRid);
+            targetPort.ensureReceivePollerRegistered(target);
+            target.options().probe(true);
+            var topology = new ZLinkServiceTopologyRegistry(descriptor(sourceRid), sourcePort.stateLane());
+            try (var node = ZLinkJavaRawMeshNodeTesting.create(
+                    "mesh", sourcePort, source, descriptor(sourceRid), topology,
+                    java.util.Map.of(), Runnable::run)) {
+                String endpoint = "inproc://cutover-core-" + System.nanoTime();
+                source.bind(endpoint);
+                target.connect(endpoint);
+                var codec = new ZLinkServiceM6AWireCodec();
+                for (int command : new int[] {ServiceRecord.HELLO_FIELD_NUMBER,
+                        ServiceRecord.ADMIT_FIELD_NUMBER}) {
+                    targetPort.send(target, sourceRid,
+                                    List.of(codec.encodeAdmission(command, descriptor(targetRid))))
+                            .toCompletableFuture().get(2, TimeUnit.SECONDS);
+                    node.dispatch(receiveDecodeRecord(sourcePort, source));
+                }
+                assertEquals(1, node.status().admittedPeerCount());
+                node.sendCanonicalRelocationControl(targetRid, new CanonicalRelocationPacket(
+                                ServiceRecord.parseFrom(golden), null))
+                        .toCompletableFuture().get(2, TimeUnit.SECONDS);
+                while (true) {
+                    try (var received = receiveDecodeRecord(targetPort, target)) {
+                        byte[] head = received.frames().getFirst();
+                        if (head.length == 0 || ZLinkJavaRawMeshNodeTesting.observedCommand(head)
+                                != ServiceRecord.RELOCATION_CUTOVER_FIELD_NUMBER) continue;
+                        assertEquals(sourceRid, received.source());
+                        assertArrayEquals(golden, head);
+                        assertNull(received.requestSequence());
+                        break;
+                    }
+                }
+            }
         }
     }
 

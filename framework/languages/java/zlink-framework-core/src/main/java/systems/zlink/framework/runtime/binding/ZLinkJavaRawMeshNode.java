@@ -77,7 +77,6 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepositor
 import systems.zlink.framework.runtime.internal.metrics.ZLinkMeshMessageMetrics;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
-import systems.zlink.framework.runtime.internal.service.ServiceWireValidator.CommandInfo;
 import systems.zlink.framework.runtime.internal.service.ServiceWireValidator.CommandTransfer;
 import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
@@ -159,9 +158,6 @@ import java.util.stream.Collectors;
  */
 final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     private static final Logger LOGGER = Logger.getLogger(ZLinkJavaRawMeshNode.class.getName());
-    private static final Map<CommandCase, CommandTransfer> COMMAND_TRANSFERS =
-            ServiceWireValidator.COMMANDS.stream().collect(Collectors.toUnmodifiableMap(
-                    command -> CommandCase.forNumber(command.id()), CommandInfo::transfer));
     final List<StateObserver> stateListeners = new CopyOnWriteArrayList<>();
     private static final int MAX_INGRESS_BATCH = 64;
     private static final long MAX_INGRESS_BATCH_BYTES = 4L * 1024 * 1024;
@@ -6148,7 +6144,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     }
 
     static CommandTransfer ingressTransfer(ServiceWireV1.ServiceRecord record) {
-        var transfer = COMMAND_TRANSFERS.get(record.getCommandCase());
+        var transfer = ZLinkServiceM6AWireCodec.commandTransfer(record.getCommandCase());
         if (transfer != CommandTransfer.OPERATION_KIND) {
             return transfer;
         }
@@ -6631,6 +6627,17 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             case INSTANCE_SPOT -> record.getInstanceSpot().getReplyRoute().getReplyRouteId();
             default -> 0;
         };
+        if (record.hasSessionRelocationSeal()) {
+            var reporter = dispatchErrorReporter;
+            if (reporter != null) {
+                reporter.report(
+                        ZLinkDispatchErrorSurface.STREAM_SESSION,
+                        ZLinkDispatchMessageKind.SEND,
+                        ZLinkDispatchErrorReason.INVALID_FRAME,
+                        ZLinkDispatchErrorAction.DROP,
+                        null, null, null, null, null, inbound.source(), null, null);
+            }
+        }
         observeProtocolError(inbound);
         if (inbound.requestSequence() != null && correlation > 0) {
             port.reply(requireStarted(), inbound.source(), inbound.requestSequence(),
@@ -8367,7 +8374,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     List.of(
                             ZLinkServiceM6AWireCodec.encodeGenericReply(
                                     binding.correlation(),
-                                    102,
+                                    RequestResult.NOT_FOUND.value(),
                                     FRAMEWORK_ERROR_CODE_ACTOR_ROUTE_NOT_FOUND_VALUE)));
             return;
         }
