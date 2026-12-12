@@ -166,13 +166,13 @@ TEST_P (CppFrameworkRequestAdmission, FirstRequestWaitsForAdmissionAndSendsOnce)
     const auto [delayed, instance] = GetParam ();
     const auto domain = instance ? mesh::service_mailbox_domain_t::infrastructure
                                  : mesh::service_mailbox_domain_t::application;
-    const auto completed = zlink::framework::runtime::foundation::completion_sink_t::with_reply (
+    auto completed = zlink::framework::runtime::foundation::completion_sink_t::with_reply (
       [completion] (terminal_t result, zlink::framework::runtime::foundation::completion_payload_t) {
           completion->complete (zlink::framework::result_t<terminal_t>::success (result));
       });
     auto submitted = [&] {
         if (!instance)
-            return source.request_to_node (descriptor.node_routing_id, payload, 3s, completed);
+            return source.request_to_node (descriptor.node_routing_id, payload, 3s, std::move (completed));
         const auto local = source.topology ().local_descriptor ();
         const auto expires = static_cast<std::uint64_t> (
           std::chrono::duration_cast<std::chrono::milliseconds> (
@@ -189,7 +189,8 @@ TEST_P (CppFrameworkRequestAdmission, FirstRequestWaitsForAdmissionAndSendsOnce)
           0,
           false};
         return source.request_instance_spot_activation (
-          descriptor.node_routing_id, std::move (activation), std::nullopt, payload, 3s, completed);
+          descriptor.node_routing_id, std::move (activation), std::nullopt, payload, 3s,
+          std::move (completed));
     }();
     // The original Node request returns false synchronously at this assertion.
     ASSERT_FALSE (submitted.await_ready ());
