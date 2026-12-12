@@ -26,7 +26,6 @@
 #include <limits>
 #include <memory>
 #include <runtime/locations/location_repository.hpp>
-#include <service_wire_constants.hpp>
 #include <stdexcept>
 #include <string_view>
 #include <type_traits>
@@ -324,7 +323,7 @@ task_t<bool> public_host_runtime_t::finish_relocation_target (
 }
 
 void public_host_runtime_t::reply_relocation_assembly_failure (
-  const pending_relocation_assembly_t &pending, protocol::framework_error_code code)
+  const pending_relocation_assembly_t &pending, protocol::pb::FrameworkErrorCode code)
 {
     pending.ready->complete (detail::result_access_t::failure<void> (detail::with_failure_code (
       framework_exception_t (
@@ -335,7 +334,7 @@ void public_host_runtime_t::reply_relocation_assembly_failure (
       pending.request, protocol::relocation_failed_t{
                          pending.prepare.relocation, pending.prepare.target_attempt_generation,
                          pending.prepare.coordinator, pending.prepare.target,
-                         pending.prepare.object, protocol::relocation_role_t::target,
+                         pending.prepare.object, protocol::pb::RELOCATION_ROLE_TARGET,
                          messaging::request_failure_mapper_t{}.target_failure_code (
                            messaging::request_failure_mapper_t{}.failure_code_kind (
                              static_cast<std::uint32_t> (code)),
@@ -391,7 +390,7 @@ public_host_runtime_t::submit_relocation_ready_reply (protocol::relocation_prepa
     auto submit = co_await _transport->prepare_relocation_ready_reply (
       request, protocol::relocation_ready_t{prepare.relocation, prepare.target_attempt_generation,
                                             prepare.coordinator, prepare.target, prepare.object,
-                                            protocol::relocation_role_t::target});
+                                            protocol::pb::RELOCATION_ROLE_TARGET});
     const relocation_attempt_key_t key{prepare.relocation.high, prepare.relocation.low,
                                        prepare.target_attempt_generation};
     const auto current_attempt = [&] () -> relocation_target_attempt_t & {

@@ -141,7 +141,7 @@ class reader_t
 
     std::optional<std::string> text ()
     {
-        const auto value = bytes (255);
+        const auto value = bytes (protocol::service_wire::BOUNDS.ridBytes);
         return value ? std::make_optional (std::string (value->begin (), value->end ()))
                      : std::nullopt;
     }
@@ -503,7 +503,7 @@ maintenance_runtime_t::build_boundary_records (
                     return std::nullopt;
                 auto record = protocol::freeze_saved_record (*turn.application_record);
                 records.push_back ({context.relocation, context.target_attempt_generation,
-                                    context.coordinator, protocol::relocation_role_t::source,
+                                    context.coordinator, protocol::pb::RELOCATION_ROLE_SOURCE,
                                     object, std::move (record)});
                 protocol::prepare_relocation_data (records.back ());
             }
@@ -531,7 +531,7 @@ protocol::reply_relay_t maintenance_runtime_t::terminal_identity (
             participant_id,
             operation.low != 0 ? operation.low : operation.high,
             0,
-            protocol::framework_error_code::none};
+            protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
 }
 
 task_t<stateful_error_t> maintenance_runtime_t::abort_relocation_before_cutover (
@@ -979,10 +979,10 @@ maintenance_runtime_t::relocate_prepare_ready (std::shared_ptr<relocation_termin
      * seal so a unit waiting on the budget keeps serving messages. Chunk
      * sends are awaited one at a time, so one reservation of the effective
      * chunk size bounds this unit's in-flight bytes. */
-    state->effective_chunk_limit =
-      std::min<std::uint64_t> (_limits.payload_chunk_limit_bytes ? _limits.payload_chunk_limit_bytes
-                                                                 : protocol::relocationChunkBytes,
-                               protocol::relocationChunkBytes);
+    state->effective_chunk_limit = std::min<std::uint64_t> (
+      _limits.payload_chunk_limit_bytes ? _limits.payload_chunk_limit_bytes
+                                        : protocol::service_wire::BOUNDS.relocationChunkBytes,
+      protocol::service_wire::BOUNDS.relocationChunkBytes);
     state->effective_chunk_limit = apply_advertised_receive_chunk_limit (
       state->effective_chunk_limit, state->advertised_receive_chunk_limit_bytes);
     state->budget_reserved = std::min (state->effective_chunk_limit, effective_in_flight_budget ());
@@ -1226,7 +1226,7 @@ maintenance_runtime_t::relocate_cutover (std::shared_ptr<relocation_terminal_sta
       state->source.object_generation, state->source.authority_owner_generation};
     auto cutover = protocol::relocation_cutover_t{
       state->context.relocation, state->context.target_attempt_generation,
-      state->context.coordinator, protocol::relocation_role_t::source, object};
+      state->context.coordinator, protocol::pb::RELOCATION_ROLE_SOURCE, object};
     cutover.boundary_record_count = state->records->size ();
     cutover.boundary_checksum_crc32c = compute_relocation_boundary_checksum (
       *state->records, &protocol::relocation_data_t::frozen_wire_bytes);
@@ -1367,10 +1367,10 @@ task_t<aggregate_relocation_result_t> maintenance_runtime_t::relocate_aggregate 
     state->cancellation = cancellation;
     state->metric.emplace (state->context, state->source.kind, state->source.key);
     state->advertised_receive_chunk_limit_bytes = advertised_receive_chunk_limit_bytes;
-    state->effective_chunk_limit =
-      std::min<std::uint64_t> (_limits.payload_chunk_limit_bytes ? _limits.payload_chunk_limit_bytes
-                                                                 : protocol::relocationChunkBytes,
-                               protocol::relocationChunkBytes);
+    state->effective_chunk_limit = std::min<std::uint64_t> (
+      _limits.payload_chunk_limit_bytes ? _limits.payload_chunk_limit_bytes
+                                        : protocol::service_wire::BOUNDS.relocationChunkBytes,
+      protocol::service_wire::BOUNDS.relocationChunkBytes);
     state->effective_chunk_limit = apply_advertised_receive_chunk_limit (
       state->effective_chunk_limit, state->advertised_receive_chunk_limit_bytes);
     if (!co_await relocate_capture (state, sources))
@@ -1463,7 +1463,7 @@ task_t<aggregate_relocation_result_t> maintenance_runtime_t::relocate_aggregate 
       state->context.relocation,
       state->context.target_attempt_generation,
       state->context.coordinator,
-      protocol::relocation_role_t::source,
+      protocol::pb::RELOCATION_ROLE_SOURCE,
       {to_wire_object_kind (root.owner.kind), root.stable_type, root.owner.key,
        root.owner.object_generation, root.owner.authority_owner_generation}};
     cutover.boundary_record_count = records->size ();

@@ -41,7 +41,7 @@ class zlink_builder_t;
 namespace zlink::framework::detail
 {
 framework_error_kind_t classify_remote_actor_join_target_failure (
-  const std::optional<runtime::protocol::framework_error_code> &failure_code) noexcept;
+  const std::optional<runtime::protocol::pb::FrameworkErrorCode> &failure_code) noexcept;
 
 class delay_owner_t;
 

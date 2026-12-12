@@ -301,8 +301,8 @@ static void verify_activation_failure_terminal (bool local,
             accept_activation ();
             ++dispatches;
             co_return host::instance_spot_activation_result_t{
-              static_cast<std::uint32_t> (rt::protocol::request_terminal_result::internalError),
-              static_cast<std::uint32_t> (rt::protocol::framework_error_code::requestFailed),
+              static_cast<std::uint32_t> (rt::protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+              static_cast<std::uint32_t> (rt::protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
               std::nullopt, [] {}};
         },
         {},

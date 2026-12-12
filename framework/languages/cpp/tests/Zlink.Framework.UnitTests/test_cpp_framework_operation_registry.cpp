@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/reply_failure_fixture.hpp"
 #include "runtime/dispatch/dispatch_limits.hpp"
 #include "allocation_counter.hpp"
 #include "runtime/dispatch/completion_turn.hpp"
@@ -25,6 +26,8 @@
 #include <filesystem>
 #include <stdexcept>
 #include <thread>
+
+namespace wire_pb = ::zlink::framework::service::v1;
 
 namespace foundation = zlink::framework::runtime::foundation;
 namespace runtime = zlink::framework::runtime;
@@ -468,8 +471,11 @@ void verify_frame_only_sink_rejects_typed_reply ()
         for (const auto &entry : fixture.at ("receive")) {
             if (entry.at ("code").get_ref<const std::string &> () == code)
                 return runtime::protocol::reply_header_t{
-                  1, entry.at ("terminalResult").get<std::uint32_t> (),
-                  entry.at ("failureCode").get<std::uint32_t> ()};
+                  1,
+                  zlink::framework::test::conformance_terminal_result (
+                    entry.at ("terminalResult").get<std::uint32_t> ()),
+                  zlink::framework::test::conformance_failure_code (
+                    entry.at ("failureCode").get<std::uint32_t> ())};
         }
         throw std::runtime_error ("Missing error mapping for " + std::string (code));
     };
@@ -490,7 +496,9 @@ void verify_frame_only_sink_rejects_typed_reply ()
           }
       };
     sink (terminal_t::completed, zlink::message_t::allocate (1));
-    sink (terminal_t::completed, runtime::protocol::reply_header_t{1, 0, 0});
+    sink (terminal_t::completed,
+          runtime::protocol::reply_header_t{1, wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                            wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED});
     sink (terminal_t::timed_out, error_reply ("workerTimedOut"));
     sink (terminal_t::transport_failed, error_reply ("routeNotConnected"));
     assert (calls == 4);

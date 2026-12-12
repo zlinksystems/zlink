@@ -152,7 +152,7 @@ std::uint64_t read_u64 (std::span<const std::uint8_t> bytes, std::size_t &offset
 template <typename Buffer>
 void append_text8 (Buffer &bytes, const std::string &value, const char *field)
 {
-    if (value.empty () || value.size () > std::numeric_limits<std::uint8_t>::max ()
+    if (value.empty () || value.size () > service_wire::BOUNDS.shortTextBytes
         || !zlink::framework::detail::is_valid_non_nul_utf8 (value)) {
         throw service_wire_error_t (std::string (field)
                                     + " must be nonempty bounded UTF-8 without NUL");
@@ -189,7 +189,7 @@ std::string read_text8 (std::span<const std::uint8_t> bytes, std::size_t &offset
 template <typename Buffer>
 void append_bytes8 (Buffer &bytes, const std::vector<std::uint8_t> &value, const char *field)
 {
-    if (value.empty () || value.size () > std::numeric_limits<std::uint8_t>::max ()) {
+    if (value.empty () || value.size () > service_wire::BOUNDS.ridBytes) {
         throw service_wire_error_t (std::string (field) + " must contain 1..255 bytes");
     }
     bytes.push_back (static_cast<std::uint8_t> (value.size ()));
@@ -304,11 +304,11 @@ void validate_session_relocation_sender (const session_relocation_route_t &recor
 {
     switch (record.route.action) {
         case session_relocation_route_action_t::commit:
-            if (record.sender_role == relocation_role_t::target)
+            if (record.sender_role == pb::RELOCATION_ROLE_TARGET)
                 return;
             break;
         case session_relocation_route_action_t::abort:
-            if (record.sender_role == relocation_role_t::source)
+            if (record.sender_role == pb::RELOCATION_ROLE_SOURCE)
                 return;
             break;
     }
@@ -936,7 +936,7 @@ Buffer encode_application_payload_into (const Payload &payload)
     const auto body_size = std::uint64_t{6} + payload.packet_name ().size ()
                            + payload.content_type ().size () + payload_size
                            + (payload.flow_id ? 2 + payload.flow_id->size () : 0);
-    if (body_size > std::numeric_limits<std::uint32_t>::max ()) {
+    if (body_size > service_wire::BOUNDS.uint32Max) {
         throw service_wire_error_t ("application payload envelope exceeds u32");
     }
     auto result = allocate_wire_buffer<Buffer> (5 + body_size);
@@ -1911,16 +1911,18 @@ namespace
 void write_reply_status (pb::Reply &wire, const reply_header_t &reply)
 {
     wire.set_correlation (reply.correlation);
-    wire.set_terminal_result (wire_enum::encode (static_cast<request_terminal_result> (reply.terminal_result), wire_enum::terminal_results));
-    if (reply.failure_code)
-        wire.set_failure_code (wire_enum::encode (static_cast<framework_error_code> (reply.failure_code), wire_enum::failure_codes));
+    wire.set_terminal_result (static_cast<pb::RequestTerminalResult> (reply.terminal_result));
+    if (reply.failure_code != pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)
+        wire.set_failure_code (static_cast<pb::FrameworkErrorCode> (reply.failure_code));
     (void) wire.mutable_tail ()->mutable_otherwise_case ();
 }
 
 reply_header_t read_reply_status (const pb::Reply &wire)
 {
-    return {wire.correlation (), static_cast<std::uint32_t> (wire_enum::decode (wire.terminal_result (), wire_enum::terminal_results)),
-            wire.has_failure_code () ? static_cast<std::uint32_t> (wire_enum::decode (wire.failure_code (), wire_enum::failure_codes)) : 0u};
+    return {wire.correlation (), static_cast<std::uint32_t> (wire.terminal_result ()),
+            static_cast<std::uint32_t> (wire.has_failure_code ()
+                                          ? wire.failure_code ()
+                                          : pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)};
 }
 
 void validate_application_reply (const pb::ServiceRecord &record, service_command_t request,
@@ -2023,9 +2025,9 @@ std::vector<std::vector<std::uint8_t>> encode_service_infrastructure_reply (
     pb::ServiceRecord record;
     auto &wire = *record.mutable_reply ();
     write_reply_status (wire, reply.header);
-    if (reply.header.terminal_result == 0) {
+    if (reply.header.terminal_result == pb::REQUEST_TERMINAL_RESULT_OK) {
         auto &tail = *wire.mutable_tail ()->mutable_case_5 ();
-        tail.set_create_result (wire_enum::encode (reply.result, wire_enum::spot_create_results));
+        tail.set_create_result (reply.result);
         tail.set_spot_id (reply.spot_id);
         tail.set_spot_object_generation (reply.object_generation);
     }
@@ -2038,7 +2040,7 @@ std::vector<std::vector<std::uint8_t>> encode_service_infrastructure_reply (
     pb::ServiceRecord record;
     auto &wire = *record.mutable_reply ();
     write_reply_status (wire, reply.header);
-    if (reply.header.terminal_result == 0) {
+    if (reply.header.terminal_result == pb::REQUEST_TERMINAL_RESULT_OK) {
         auto &creation = *wire.mutable_tail ()->mutable_case_7 ()->mutable_creation ();
         switch (reply.result) {
             case actor_create_result_t::existing:
@@ -2062,7 +2064,7 @@ std::vector<std::uint8_t> encode_service_infrastructure_reply (const user_spot_c
     pb::ServiceRecord record;
     auto &wire = *record.mutable_reply ();
     write_reply_status (wire, reply.header);
-    if (reply.header.terminal_result == 0)
+    if (reply.header.terminal_result == pb::REQUEST_TERMINAL_RESULT_OK)
         wire.mutable_tail ()->mutable_case_6 ()->set_closed (reply.closed);
     return std::move (write_infrastructure_reply_frames (record, service_command_t::kUserSpotClose, nullptr).front ());
 }
@@ -2074,7 +2076,7 @@ std::vector<std::uint8_t> encode_service_binding_reply (
     auto &wire = *record.mutable_reply ();
     write_reply_status (wire, reply);
     if (active && binding) {
-        if (reply.terminal_result == 0) {
+        if (reply.terminal_result == pb::REQUEST_TERMINAL_RESULT_OK) {
             auto &tail = *wire.mutable_tail ()->mutable_case_3 ();
             tail.set_binding_generation (binding->binding_generation);
             tail.set_authority_owner_generation (binding->authority_owner_generation);
@@ -2122,9 +2124,9 @@ operation_reply_t complete_service_infrastructure_reply (
             break;
         case service_command_t::kUserSpotCreate: {
             const auto &tail = wire.tail ().case_5 ();
-            const auto result = reply.terminal_result == 0
-              ? wire_enum::decode (tail.create_result (), wire_enum::spot_create_results)
-              : user_spot_create_result_t::rejected;
+            const auto result = reply.terminal_result == pb::REQUEST_TERMINAL_RESULT_OK
+                                  ? tail.create_result ()
+                                  : pb::USER_SPOT_CREATE_RESULT_REJECTED;
             projected = user_spot_create_reply_t{reply, result, tail.spot_id (),
                                                  tail.spot_object_generation ()};
             break;
@@ -2170,7 +2172,7 @@ zlink::message_t encode_actor_join_service_reply (
     pb::ServiceRecord record;
     auto &reply = *record.mutable_reply ();
     write_reply_status (reply, result.header);
-    if (result.header.terminal_result == 0) {
+    if (result.header.terminal_result == pb::REQUEST_TERMINAL_RESULT_OK) {
         auto &join = *reply.mutable_tail ()->mutable_case_2 ()->mutable_join ();
         if (result.join_result == actor_join_result_t::accepted && result.spot) {
             auto &accepted = *join.mutable_case_1 ();
@@ -2307,7 +2309,7 @@ void write_session_barrier (const Value &value, Wire &wire)
     wire.set_session_rid (value.session_routing_id.data (), value.session_routing_id.size ());
     wire.set_binding_generation (value.binding_generation);
     if constexpr (requires { value.sender_role; })
-        wire.set_sender_role (wire_enum::encode (value.sender_role, wire_enum::relocation_roles));
+        wire.set_sender_role (value.sender_role);
 }
 
 template <class Value, class Wire>
@@ -2323,7 +2325,7 @@ Value read_session_barrier (const Wire &wire)
     value.session_routing_id = bytes_from_record (wire.session_rid ());
     value.binding_generation = wire.binding_generation ();
     if constexpr (requires { wire.sender_role (); })
-        value.sender_role = wire_enum::decode (wire.sender_role (), wire_enum::relocation_roles);
+        value.sender_role = wire.sender_role ();
     return value;
 }
 
@@ -2345,7 +2347,7 @@ void write_relocation_identity (const Value &value, Record &record)
         target.set_target_owner_lease_generation (value.target.target_owner_lease_generation);
     }
     if constexpr (requires { value.sender_role; })
-        record.set_sender_role (wire_enum::encode (value.sender_role, wire_enum::relocation_roles));
+        record.set_sender_role (value.sender_role);
 }
 
 template <typename Value, typename Record>
@@ -2363,7 +2365,7 @@ Value read_relocation_identity (const Record &record)
                         target.target_owner_lease_generation ()};
     }
     if constexpr (requires { record.sender_role (); })
-        value.sender_role = wire_enum::decode (record.sender_role (), wire_enum::relocation_roles);
+        value.sender_role = record.sender_role ();
     return value;
 }
 } // namespace
@@ -2395,7 +2397,7 @@ std::vector<std::uint8_t> encode_session_relocation_sealed (const session_reloca
     auto &wire = *record.mutable_session_relocation_sealed ();
     write_session_barrier (value, wire);
     write_route_mesh_fence (*wire.mutable_actor (), value.actor);
-    wire.set_seal_result (wire_enum::encode (value.seal_result, wire_enum::seal_results));
+    wire.set_seal_result (value.seal_result);
     return serialize_service_record (record);
 }
 
@@ -2403,8 +2405,7 @@ session_relocation_sealed_t read_session_relocation_sealed (const pb::SessionRel
 {
     auto value = read_session_barrier<session_relocation_sealed_t> (wire);
     value.actor = read_route_mesh_fence<actor_route_fence_t> (wire.actor ());
-    value.seal_result =
-      wire_enum::decode (wire.seal_result (), wire_enum::seal_results);
+    value.seal_result = wire.seal_result ();
     return value;
 }
 
@@ -2475,9 +2476,9 @@ std::size_t write_reply_relay_record (const reply_relay_t &value,
     write_coordinator (value.coordinator, *context.mutable_coordinator ());
     context.set_participant_id (value.participant_id);
     context.set_sequence (value.sequence);
-    relay.set_terminal_result (wire_enum::encode (static_cast<request_terminal_result> (value.terminal_result), wire_enum::terminal_results));
-    if (value.failure_code != framework_error_code::none)
-        relay.set_failure_code (wire_enum::encode (value.failure_code, wire_enum::failure_codes));
+    relay.set_terminal_result (static_cast<pb::RequestTerminalResult> (value.terminal_result));
+    if (value.failure_code != pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)
+        relay.set_failure_code (value.failure_code);
     if (!payload)
         return 0;
     auto &descriptor = *relay.mutable_payload_descriptor ();
@@ -2520,14 +2521,16 @@ reply_relay_t read_reply_relay (const pb::ReplyRelay &record)
     if (!record.context ().has_case_2 ())
         throw service_wire_error_t ("expected maintenance relocation reply relay");
     const auto &context = record.context ().case_2 ();
-    return {{record.operation ().high (), record.operation ().low ()}, record.reply_route_id (),
+    return {{record.operation ().high (), record.operation ().low ()},
+            record.reply_route_id (),
             {context.relocation ().high (), context.relocation ().low ()},
-            context.target_attempt_generation (), read_coordinator (context.coordinator ()),
-            context.participant_id (), context.sequence (),
-            static_cast<std::uint32_t> (wire_enum::decode (record.terminal_result (), wire_enum::terminal_results)),
-            record.has_failure_code ()
-              ? wire_enum::decode (record.failure_code (), wire_enum::failure_codes)
-              : framework_error_code::none};
+            context.target_attempt_generation (),
+            read_coordinator (context.coordinator ()),
+            context.participant_id (),
+            context.sequence (),
+            static_cast<std::uint32_t> (record.terminal_result ()),
+            record.has_failure_code () ? record.failure_code ()
+                                       : pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
 }
 
 std::vector<std::uint8_t> encode_reply_relay_ack (const reply_relay_ack_t &value)
@@ -2570,7 +2573,7 @@ std::vector<std::uint8_t> encode_relocation_service_record (const relocation_con
           if constexpr (std::is_same_v<source_t, relocation_prepare_t>) {
               auto &target = *record.mutable_relocation_prepare ();
               write_relocation_identity (source, target);
-              target.set_initiator_role (wire_enum::encode (source.initiator_role, wire_enum::relocation_roles));
+              target.set_initiator_role (source.initiator_role);
               target.set_source_node_rid (source.source_node_routing_id.data (),
                                           source.source_node_routing_id.size ());
               target.set_source_node_generation (source.source_node_generation);
@@ -2584,7 +2587,7 @@ std::vector<std::uint8_t> encode_relocation_service_record (const relocation_con
           } else if constexpr (std::is_same_v<source_t, relocation_failed_t>) {
               auto &target = *record.mutable_relocation_failed ();
               write_relocation_identity (source, target);
-              target.set_failure_code (wire_enum::encode (static_cast<framework_error_code> (source.failure_code), wire_enum::failure_codes));
+              target.set_failure_code (static_cast<pb::FrameworkErrorCode> (source.failure_code));
           } else if constexpr (std::is_same_v<source_t, relocation_state_t>) {
               auto &target = *record.mutable_relocation_state ();
               write_relocation_identity (source, target);
@@ -2683,7 +2686,7 @@ relocation_control_t relocation_service_record (pb::ServiceRecord record,
         case pb::ServiceRecord::kRelocationPrepare: {
             const auto &source = record.relocation_prepare ();
             auto value = read_relocation_identity<relocation_prepare_t> (source);
-            value.initiator_role = wire_enum::decode (source.initiator_role (), wire_enum::relocation_roles);
+            value.initiator_role = source.initiator_role ();
             value.source_node_routing_id = bytes_from_record (source.source_node_rid ());
             value.source_node_generation = source.source_node_generation ();
             value.payload_total_length = source.payload_total_length ();
@@ -2698,7 +2701,7 @@ relocation_control_t relocation_service_record (pb::ServiceRecord record,
         case pb::ServiceRecord::kRelocationFailed: {
             const auto &source = record.relocation_failed ();
             auto value = read_relocation_identity<relocation_failed_t> (source);
-            value.failure_code = static_cast<std::uint32_t> (wire_enum::decode (source.failure_code (), wire_enum::failure_codes));
+            value.failure_code = static_cast<std::uint32_t> (source.failure_code ());
             return value;
         }
         case pb::ServiceRecord::kRelocationCutover: {

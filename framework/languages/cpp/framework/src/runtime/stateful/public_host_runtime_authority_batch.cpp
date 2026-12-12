@@ -31,7 +31,6 @@
 #include <limits>
 #include <ranges>
 #include <runtime/locations/location_repository.hpp>
-#include <service_wire_constants.hpp>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -322,19 +321,23 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 }
                 // One terminal per bind. Session-Actor binding §4: without the Session
                 // owner descriptor the bind is Unavailable.
-                using terminal_t = protocol::request_terminal_result;
-                using code_t = protocol::framework_error_code;
                 const auto [terminal, code] =
                   operation_result.terminal_result
-                    ? std::pair{static_cast<terminal_t> (*operation_result.terminal_result),
-                                static_cast<code_t> (operation_result.failure_code)}
+                    ? std::pair{static_cast<protocol::pb::RequestTerminalResult> (
+                                  *operation_result.terminal_result),
+                                static_cast<protocol::pb::FrameworkErrorCode> (
+                                  operation_result.failure_code)}
                   : operation_result.error == stateful::stateful_error_t::none
-                    ? std::pair{terminal_t::ok, code_t::none}
+                    ? std::pair{protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+                                protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED}
                   : admission == bound_session_bind_admission_t::stale_route
-                    ? std::pair{terminal_t::conflict, code_t::actorLocationStale}
+                    ? std::pair{protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT,
+                                protocol::pb::FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE}
                   : admission == bound_session_bind_admission_t::actor_not_ready
-                    ? std::pair{terminal_t::busy, code_t::none}
-                    : std::pair{terminal_t::internalError, code_t::routeNotConnected};
+                    ? std::pair{protocol::pb::REQUEST_TERMINAL_RESULT_BUSY,
+                                protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED}
+                    : std::pair{protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+                                protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED};
                 const auto replied =
                   terminal_replied
                   || _transport->reply_bound_session_bind (
@@ -371,9 +374,10 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 _transport->reply_bound_session_bind (
                   mailbox_record,
                   failure ? failure->terminal_result
-                          : static_cast<std::uint32_t> (protocol::request_terminal_result::ok),
-                  failure ? failure->failure_code
-                          : static_cast<std::uint32_t> (protocol::framework_error_code::none));
+                          : static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_OK),
+                  failure
+                    ? failure->failure_code
+                    : static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED));
                 continue;
             }
             if (wire.kind == protocol::service_command_t::kBoundSessionReplaced) {
@@ -397,7 +401,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 const auto local = status ();
                 const auto owner = session_route_owner_resolver ();
                 if (!prepare || !owner
-                    || prepare->initiator_role != protocol::relocation_role_t::source
+                    || prepare->initiator_role != protocol::pb::RELOCATION_ROLE_SOURCE
                     || prepare->target.target_node_routing_id != local.routing_id ().to_bytes ()
                     || prepare->target.target_node_generation != local.lifecycle_generation ()
                     || prepare->target.target_owner_id != owner->owner_id
@@ -483,7 +487,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                       protocol::relocation_failed_t{
                         prepare->relocation, prepare->target_attempt_generation,
                         prepare->coordinator, prepare->target, prepare->object,
-                        protocol::relocation_role_t::target,
+                        protocol::pb::RELOCATION_ROLE_TARGET,
                         messaging::request_failure_mapper_t{}.target_failure_code (failure)});
                 };
                 if (join_prepare && !*join_prepare) {
@@ -542,7 +546,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
             if (wire.kind == protocol::service_command_t::kRelocationState) {
                 const auto *state = std::get_if<protocol::relocation_state_t> (
                   mailbox_record.relocation_control.get ());
-                if (!state || state->sender_role != protocol::relocation_role_t::source
+                if (!state || state->sender_role != protocol::pb::RELOCATION_ROLE_SOURCE
                     || state->chunk_data.empty ())
                     continue;
                 const relocation_attempt_key_t key{state->relocation.high, state->relocation.low,
@@ -581,7 +585,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     continue;
                 if (failed)
                     reply_relocation_assembly_failure (
-                      *failed, protocol::framework_error_code::relocationDataLost);
+                      *failed, protocol::pb::FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST);
                 if (completed)
                     complete_relocation_assembly (key, std::move (completed));
                 continue;
@@ -589,7 +593,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
             if (wire.kind == protocol::service_command_t::kRelocationCutover) {
                 const auto *cutover = std::get_if<protocol::relocation_cutover_t> (
                   mailbox_record.relocation_control.get ());
-                if (!cutover || cutover->sender_role != protocol::relocation_role_t::source)
+                if (!cutover || cutover->sender_role != protocol::pb::RELOCATION_ROLE_SOURCE)
                     continue;
                 const relocation_attempt_key_t key{cutover->relocation.high,
                                                    cutover->relocation.low,
@@ -741,12 +745,12 @@ public_host_runtime_t::dispatch_user_spot_batch (
                   mailbox_record.service_control->record.session_relocation_route ());
                 const auto authenticated_sender =
                   route.route.action == protocol::session_relocation_route_action_t::commit
-                    ? route.sender_role == protocol::relocation_role_t::target
+                    ? route.sender_role == protocol::pb::RELOCATION_ROLE_TARGET
                         && mailbox_record.source_node_generation != 0
                         && mailbox_record.source_routing_id == route.route.target_node_routing_id
                         && mailbox_record.source_node_generation
                              == route.route.target_node_generation
-                    : route.sender_role == protocol::relocation_role_t::source
+                    : route.sender_role == protocol::pb::RELOCATION_ROLE_SOURCE
                         && mailbox_record.source_node_generation != 0
                         && mailbox_record.source_routing_id == route.coordinator.node_routing_id
                         && mailbox_record.source_node_generation
@@ -771,7 +775,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                       const auto sealed = _session_seal_terminals.find (relocation_key);
                       if (sealed == _session_seal_terminals.end () || sealed->second.consumed
                           || sealed->second.sealed.seal_result
-                               == protocol::session_relocation_seal_result_t::binding_absent) {
+                               == protocol::pb::SESSION_SEAL_RESULT_BINDING_ABSENT) {
                           late_session_route_update = true;
                           return true;
                       }
@@ -858,11 +862,14 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 if (!actor_create_target || request.deadline_unix_ms <= unix_milliseconds_now ()) {
                     actor_create_operation_result_t result;
                     result.reply.header.correlation = request.correlation;
-                    result.reply.header.terminal_result = actor_create_target ? 101u : 105u;
+                    result.reply.header.terminal_result =
+                      actor_create_target ? protocol::pb::REQUEST_TERMINAL_RESULT_TIMED_OUT
+                                          : protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR;
                     result.reply.header.failure_code =
-                      actor_create_target ? 0u
-                                          : static_cast<std::uint32_t> (
-                                              protocol::framework_error_code::actorCreateFailed);
+                      actor_create_target
+                        ? 0u
+                        : static_cast<std::uint32_t> (
+                            protocol::pb::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED);
                     (void) _transport->reply_actor_create (mailbox_record, result.reply,
                                                            std::move (result.application_reply));
                 } else {
@@ -890,9 +897,9 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     catch (...) {
                         actor_create_operation_result_t result;
                         result.reply.header = {
-                          request.correlation, 105u,
+                          request.correlation, protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
                           static_cast<std::uint32_t> (
-                            protocol::framework_error_code::actorCreateFailed)};
+                            protocol::pb::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED)};
                         reply (std::move (result));
                     }
                 }
@@ -983,8 +990,9 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 }
                 if (request.deadline_unix_ms <= unix_milliseconds_now ()) {
                     protocol::user_spot_create_reply_t reply{
-                      {request.correlation, 101, 0},
-                      protocol::user_spot_create_result_t::rejected,
+                      {request.correlation, protocol::pb::REQUEST_TERMINAL_RESULT_TIMED_OUT,
+                       protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+                      protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED,
                       {},
                       0};
                     (void) _transport->reply_user_spot_create (mailbox_record, reply, std::nullopt);
@@ -992,7 +1000,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 }
                 auto terminal =
                   [&] (std::uint32_t terminal_result, std::uint32_t failure_code,
-                       protocol::user_spot_create_result_t result, const std::string &spot,
+                       protocol::pb::UserSpotCreateResult result, const std::string &spot,
                        std::uint64_t generation,
                        std::optional<protocol::application_payload_t> application_reply =
                          std::nullopt,
@@ -1020,16 +1028,17 @@ public_host_runtime_t::dispatch_user_spot_batch (
                         std::move (application_reply));
                   };
                 if (!store || !materializer) {
-                    terminal (
-                      static_cast<std::uint32_t> (protocol::request_terminal_result::internalError),
-                      static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed),
-                      protocol::user_spot_create_result_t::rejected, {}, 0);
+                    terminal (static_cast<std::uint32_t> (
+                                protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+                              static_cast<std::uint32_t> (
+                                protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
+                              protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0);
                     continue;
                 }
                 if (request.deadline_unix_ms <= unix_milliseconds_now ()) {
                     terminal (
-                      static_cast<std::uint32_t> (protocol::request_terminal_result::timedOut), 0,
-                      protocol::user_spot_create_result_t::rejected, {}, 0);
+                      static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_TIMED_OUT),
+                      0, protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0);
                     continue;
                 }
                 const auto &global_id = request.spot_id;
@@ -1061,12 +1070,12 @@ public_host_runtime_t::dispatch_user_spot_batch (
                       && snapshot->allocation.object_kind == placement_object_kind_t::user_spot
                       && snapshot->allocation.stable_type != request.stable_type;
                     terminal (
-                      static_cast<std::uint32_t> (protocol::request_terminal_result::conflict),
+                      static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT),
                       static_cast<std::uint32_t> (
-                        stale           ? protocol::framework_error_code::spotGenerationStale
-                        : type_mismatch ? protocol::framework_error_code::spotTypeMismatch
-                                        : protocol::framework_error_code::spotMoving),
-                      protocol::user_spot_create_result_t::rejected, {}, 0);
+                        stale           ? protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE
+                        : type_mismatch ? protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_TYPE_MISMATCH
+                                        : protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING),
+                      protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0);
                     continue;
                 }
                 const auto fence = public_fence (reservation, snapshot->allocation.target.mesh_name,
@@ -1074,19 +1083,20 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 const auto &pending = snapshot->pending_creation;
                 if (!pending || pending->reservation_id != fence.reservation_id) {
                     terminal (
-                      static_cast<std::uint32_t> (protocol::request_terminal_result::conflict),
-                      static_cast<std::uint32_t> (protocol::framework_error_code::spotMoving),
-                      protocol::user_spot_create_result_t::rejected, {}, 0);
+                      static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT),
+                      static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING),
+                      protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0);
                     continue;
                 }
                 const auto creation_payload = runtime::decode_inline_creation_content (
                   pending->request_content_reference, pending->request_sha256,
                   pending->request_encoded_size);
                 if (!creation_payload) {
-                    terminal (
-                      static_cast<std::uint32_t> (protocol::request_terminal_result::internalError),
-                      static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed),
-                      protocol::user_spot_create_result_t::rejected, {}, 0);
+                    terminal (static_cast<std::uint32_t> (
+                                protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+                              static_cast<std::uint32_t> (
+                                protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
+                              protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0);
                     continue;
                 }
                 const stateful::object_ref_t exact_ref{
@@ -1101,14 +1111,14 @@ public_host_runtime_t::dispatch_user_spot_batch (
                       stateful::object_kind_t::user_spot, exact_ref.key);
                     if (!existing || *existing != exact_ref) {
                         terminal (static_cast<std::uint32_t> (
-                                    protocol::request_terminal_result::internalError),
+                                    protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
                                   static_cast<std::uint32_t> (
-                                    protocol::framework_error_code::requestFailed),
-                                  protocol::user_spot_create_result_t::rejected, {}, 0);
+                                    protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
+                                  protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0);
                         continue;
                     }
-                    terminal (static_cast<std::uint32_t> (protocol::request_terminal_result::ok), 0,
-                              protocol::user_spot_create_result_t::existing, request.spot_id,
+                    terminal (static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_OK),
+                              0, protocol::pb::USER_SPOT_CREATE_RESULT_EXISTING, request.spot_id,
                               exact_ref.object_generation);
                     continue;
                 }
@@ -1121,8 +1131,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                       return bytes;
                   }());
                 if (local.status == stateful::create_status_t::existing) {
-                    terminal (static_cast<std::uint32_t> (protocol::request_terminal_result::ok), 0,
-                              protocol::user_spot_create_result_t::existing, request.spot_id,
+                    terminal (static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_OK),
+                              0, protocol::pb::USER_SPOT_CREATE_RESULT_EXISTING, request.spot_id,
                               exact_ref.object_generation);
                     continue;
                 }
@@ -1130,7 +1140,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     const auto [classified_terminal, classified_code] =
                       stateful_failure_pair (local.error);
                     terminal (classified_terminal, classified_code,
-                              protocol::user_spot_create_result_t::rejected, {}, 0);
+                              protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0);
                     continue;
                 }
                 user_spot_materialize_result_t materialized;
@@ -1148,11 +1158,12 @@ public_host_runtime_t::dispatch_user_spot_batch (
                       {{placement_object_kind_t::user_spot, global_id},
                        public_fence (reservation, snapshot->allocation.target.mesh_name,
                                      request.stable_type)}));
-                    terminal (
-                      static_cast<std::uint32_t> (protocol::request_terminal_result::internalError),
-                      static_cast<std::uint32_t> (protocol::framework_error_code::spotCreateFailed),
-                      protocol::user_spot_create_result_t::rejected, {}, 0, std::nullopt,
-                      materialization);
+                    terminal (static_cast<std::uint32_t> (
+                                protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+                              static_cast<std::uint32_t> (
+                                protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED),
+                              protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0, std::nullopt,
+                              materialization);
                     continue;
                 }
                 preparation_terminal.preparation = std::move (materialized.preparation_terminal);
@@ -1163,8 +1174,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                       std::chrono::system_clock::time_point (
                         std::chrono::milliseconds (request.deadline_unix_ms)));
                     (void) _objects.abort_create (local.attempt);
-                    terminal (static_cast<std::uint32_t> (protocol::request_terminal_result::ok), 0,
-                              protocol::user_spot_create_result_t::rejected, request.spot_id,
+                    terminal (static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_OK),
+                              0, protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, request.spot_id,
                               exact_ref.object_generation,
                               std::move (materialized.application_reply));
                     continue;
@@ -1184,9 +1195,9 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     co_await preparation_terminal.finish (false);
                     (void) _objects.abort_create (local.attempt);
                     terminal (
-                      static_cast<std::uint32_t> (protocol::request_terminal_result::conflict),
-                      static_cast<std::uint32_t> (protocol::framework_error_code::spotMoving),
-                      protocol::user_spot_create_result_t::rejected, {}, 0);
+                      static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT),
+                      static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING),
+                      protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0);
                     continue;
                 }
                 if (confirm)
@@ -1209,15 +1220,16 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 }
                 if (local_commit != stateful::stateful_error_t::none) {
                     co_await preparation_terminal.finish (false);
-                    terminal (
-                      static_cast<std::uint32_t> (protocol::request_terminal_result::internalError),
-                      static_cast<std::uint32_t> (protocol::framework_error_code::spotCreateFailed),
-                      protocol::user_spot_create_result_t::rejected, {}, 0);
+                    terminal (static_cast<std::uint32_t> (
+                                protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+                              static_cast<std::uint32_t> (
+                                protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED),
+                              protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0);
                     continue;
                 }
                 co_await preparation_terminal.finish ();
-                terminal (static_cast<std::uint32_t> (protocol::request_terminal_result::ok), 0,
-                          protocol::user_spot_create_result_t::created, request.spot_id,
+                terminal (static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_OK), 0,
+                          protocol::pb::USER_SPOT_CREATE_RESULT_CREATED, request.spot_id,
                           exact_ref.object_generation, std::move (materialized.application_reply));
                 continue;
             }
@@ -1286,7 +1298,10 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 continue;
             }
             if (admission == admission_t::expired) {
-                protocol::user_spot_close_reply_t reply{{request.correlation, 101, 0}, false};
+                protocol::user_spot_close_reply_t reply{
+                  {request.correlation, protocol::pb::REQUEST_TERMINAL_RESULT_TIMED_OUT,
+                   protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+                  false};
                 (void) _transport->reply_user_spot_close (mailbox_record, reply);
                 continue;
             }
@@ -1314,7 +1329,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
             };
             if (!store) {
                 terminal (
-                  105, static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed),
+                  protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+                  static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
                   false);
                 continue;
             }
@@ -1346,8 +1362,9 @@ public_host_runtime_t::dispatch_user_spot_batch (
             }
         }
         catch (const protocol::service_wire_error_t &) {
-            dispatch_failure = {104, static_cast<std::uint32_t> (
-                                       protocol::framework_error_code::requestProtocolError)};
+            dispatch_failure = {protocol::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR,
+                                static_cast<std::uint32_t> (
+                                  protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR)};
         }
         catch (const std::exception &) {
             const auto failure = detail::current_exception_result<void> ();
@@ -1355,15 +1372,18 @@ public_host_runtime_t::dispatch_user_spot_batch (
             dispatch_failure =
               error && error->kind () == framework_error_kind_t::deadline_exceeded
                 ? std::pair{static_cast<std::uint32_t> (
-                              protocol::request_terminal_result::timedOut),
-                            static_cast<std::uint32_t> (protocol::framework_error_code::none)}
+                              protocol::pb::REQUEST_TERMINAL_RESULT_TIMED_OUT),
+                            static_cast<std::uint32_t> (
+                              protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)}
                 : std::pair{
-                    static_cast<std::uint32_t> (protocol::request_terminal_result::internalError),
-                    static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed)};
+                    static_cast<std::uint32_t> (
+                      protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+                    static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED)};
         }
         catch (...) {
             dispatch_failure = {
-              105, static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed)};
+              protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED)};
         }
         if (dispatch_failure) {
             const auto cleanup = co_await await_result (preparation_terminal.finish (false));

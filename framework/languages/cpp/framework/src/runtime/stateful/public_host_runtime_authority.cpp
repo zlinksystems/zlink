@@ -28,7 +28,6 @@
 #include <iomanip>
 #include <limits>
 #include <runtime/locations/location_repository.hpp>
-#include <service_wire_constants.hpp>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -624,15 +623,15 @@ public_host_runtime_t::create_actor_remote (zlink::routing_id_t target_node,
         catch (const std::exception &) {
             actor_create_operation_result_t result;
             result.reply.header = {
-              request.correlation, 105u,
-              static_cast<std::uint32_t> (protocol::framework_error_code::actorCreateFailed)};
+              request.correlation, protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED)};
             forward (std::move (result));
         }
         catch (...) {
             actor_create_operation_result_t result;
             result.reply.header = {
-              request.correlation, 105u,
-              static_cast<std::uint32_t> (protocol::framework_error_code::actorCreateFailed)};
+              request.correlation, protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED)};
             forward (std::move (result));
         }
         co_return true;
@@ -870,7 +869,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
     const auto deliver_terminal = [lifetime, transport = _transport, owned_command, activation,
                                    mailbox_record,
                                    done] (instance_spot_activation_result_t result) {
-        if (result.terminal_result != 0) {
+        if (result.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK) {
             const detail::dispatch_error_reporter_t reporter (lifetime->_options.mesh.dispatch);
             if (reporter.enabled ()) {
                 const auto error = messaging::request_failure_mapper_t{}.reply_header_exception (
@@ -934,7 +933,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
           lifetime->_instance_activation_metrics.enabled () && materializer
           && materializer->relocation_policy
           && materializer->relocation_policy (activation->target.stable_type).has_value ();
-        if (result.terminal_result != 0) {
+        if (result.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK) {
             const auto &dispatch = lifetime->_options.mesh.dispatch;
             const detail::message_flow_tracer_t tracer (dispatch);
             if (collect_metrics || tracer.enabled_for (message_flow_outcome_t::dropped)) {
@@ -1049,7 +1048,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
             co_await dispatch_instance_spot_activation_core (
               owned_command, mailbox_record,
               [record_activation, deliver_terminal] (instance_spot_activation_result_t result) {
-                  if (result.terminal_result != 0 && !result.accepted_turn_terminal)
+                  if (result.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK
+                      && !result.accepted_turn_terminal)
                       record_activation (result);
                   deliver_terminal (std::move (result));
               },
@@ -1117,7 +1117,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
     const auto reply_terminal = [admission,
                                  deliver_terminal] (instance_spot_activation_result_t result) {
         auto completed = admission->task ();
-        if (result.terminal_result != 0
+        if (result.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK
             && admission->complete (result_t<instance_activation_admission_t>::success (result)))
             return;
         const auto terminal = detail::task_result_access_t::read (completed);
@@ -1222,7 +1222,7 @@ task_t<std::size_t> public_host_runtime_t::dispatch_user_spot_operations ()
             });
             for (const auto &expired : expired_relocation_assemblies)
                 reply_relocation_assembly_failure (
-                  expired, protocol::framework_error_code::relocationDataLost);
+                  expired, protocol::pb::FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST);
             return continue_task<std::size_t> (
               poll_relocation_target_attempts (), [this, dispatch_claim] {
                   flush_pending_session_relocation_seals ();

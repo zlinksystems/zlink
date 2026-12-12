@@ -26,7 +26,6 @@
 #include <limits>
 #include <memory>
 #include <runtime/locations/location_repository.hpp>
-#include <service_wire_constants.hpp>
 #include <stdexcept>
 #include <string_view>
 #include <type_traits>
@@ -59,7 +58,7 @@ task_t<void> public_host_runtime_t::finish_relocation_assembly (
         discard_relocation_assembly_staging (*pending, *staging);
         co_await reply_relocation_assembly_failure (
           key, pending,
-          static_cast<protocol::framework_error_code> (
+          static_cast<protocol::pb::FrameworkErrorCode> (
             messaging::request_failure_mapper_t{}.target_failure_code (
               framework_error_kind_t::shutting_down)));
         co_return;
@@ -158,10 +157,10 @@ task_t<void> public_host_runtime_t::finish_relocation_assembly (
     if (owns_relocation_attempt)
         co_await rollback_actor_join_recoveries (consumed, pending->prepare);
     if (!restored) {
-        auto code = protocol::framework_error_code::requestFailed;
+        auto code = protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED;
         if (failure) {
             trace_mesh_host ("relocation-assembly-failed", failure->what ());
-            code = static_cast<protocol::framework_error_code> (
+            code = static_cast<protocol::pb::FrameworkErrorCode> (
               messaging::request_failure_mapper_t{}.target_failure_code (
                 failure->kind (), detail::failure_code (*failure)));
             if (!pending->ready->task ().await_ready ())

@@ -407,7 +407,7 @@ int session_bound_callback_policy ()
             return result && *result
                        && result->value ().terminal_result
                             == static_cast<std::uint32_t> (
-                              protocol::request_terminal_result::rejected)
+                              protocol::pb::REQUEST_TERMINAL_RESULT_REJECTED)
                        && observation->callback_calls == 0 && reports == 0 && route
                        && route->binding_generation == 19
                      ? 0
@@ -737,7 +737,8 @@ int duplicate_bind_callback_policy ()
                                        && current_route->binding_generation == 19;
         if (test_case == case_t::reject || test_case == case_t::factory_subtype) {
             return bind_result.terminal_result
-                         == static_cast<std::uint32_t> (protocol::request_terminal_result::rejected)
+                         == static_cast<std::uint32_t> (
+                           protocol::pb::REQUEST_TERMINAL_RESULT_REJECTED)
                        && bind_result.reply_tail && bind_result.reply_tail->rejection_message
                        && *bind_result.reply_tail->rejection_message == "already signed in"
                        && bind_result.error == runtime::stateful::stateful_error_t::conflict
@@ -780,7 +781,8 @@ int duplicate_bind_callback_policy ()
             const auto after_late_accept =
               gateway.bound_session_route_async (actor).result ().value ();
             return bind_result.terminal_result
-                         == static_cast<std::uint32_t> (protocol::request_terminal_result::timedOut)
+                         == static_cast<std::uint32_t> (
+                           protocol::pb::REQUEST_TERMINAL_RESULT_TIMED_OUT)
                        && bind_result.error == runtime::stateful::stateful_error_t::unavailable
                        && !terminal_submitted && route_is_previous && after_late_accept
                        && after_late_accept->session_rid
@@ -810,9 +812,10 @@ int duplicate_bind_callback_policy ()
         return bind_result.error == runtime::stateful::stateful_error_t::none && route_is_incoming
                    && terminal_submitted && terminal
                    && std::get<0> (*terminal)
-                        == static_cast<std::uint32_t> (protocol::request_terminal_result::ok)
+                        == static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_OK)
                    && std::get<1> (*terminal)
-                        == static_cast<std::uint32_t> (protocol::framework_error_code::none)
+                        == static_cast<std::uint32_t> (
+                          protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)
                    && std::get<2> (*terminal)
                    && std::get<2> (*terminal)->binding_generation == incoming_generation
                    && std::get<2> (*terminal)->authority_owner_generation == 13

@@ -26,7 +26,6 @@
 #include <limits>
 #include <memory>
 #include <runtime/locations/location_repository.hpp>
-#include <service_wire_constants.hpp>
 #include <stdexcept>
 #include <string_view>
 #include <type_traits>
@@ -98,7 +97,7 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
                   target,
                   protocol::relocation_data_t{
                     pending->prepare.relocation, pending->prepare.target_attempt_generation,
-                    pending->prepare.coordinator, protocol::relocation_role_t::source,
+                    pending->prepare.coordinator, protocol::pb::RELOCATION_ROLE_SOURCE,
                     staging->wire_objects[index], std::move (*turn.frozen_record)},
                   index + 1, turn.application_payload_bytes);
             }
@@ -162,7 +161,7 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
         failure = mapper.reply_header_exception (terminal, code, "Relocation restore");
     }
     reply_relocation_assembly_failure (
-      *pending, static_cast<protocol::framework_error_code> (
+      *pending, static_cast<protocol::pb::FrameworkErrorCode> (
                   mapper.target_failure_code (failure->kind (), detail::failure_code (*failure))));
     co_return false;
 }

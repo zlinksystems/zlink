@@ -28,7 +28,6 @@
 #include <iomanip>
 #include <limits>
 #include <runtime/locations/location_repository.hpp>
-#include <service_wire_constants.hpp>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -242,7 +241,7 @@ public_host_runtime_t::begin_instance_spot_close (const std::string &stable_type
                   completion,
                   close_step_failure (
                     framework_error_kind_t::unavailable, "Instance Spot owner is moving",
-                    static_cast<std::uint32_t> (protocol::framework_error_code::spotMoving)));
+                    static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING)));
                 return true;
             };
           if (finish_if_moved (snapshot))
@@ -378,7 +377,7 @@ public_host_runtime_t::begin_user_spot_close (protocol::user_spot_close_fence_t 
     const auto moving = [] {
         return close_step_failure (
           framework_error_kind_t::unavailable, "User Spot owner is moving",
-          static_cast<std::uint32_t> (protocol::framework_error_code::spotMoving));
+          static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING));
     };
     if (!read) {
         co_return spot_close_commit_t{close_store_failure (read), {}};
@@ -390,7 +389,7 @@ public_host_runtime_t::begin_user_spot_close (protocol::user_spot_close_fence_t 
     if (snapshot->object_generation != target.object_generation) {
         co_return close_step_failure (
           framework_error_kind_t::invalid_operation, "User Spot generation is stale",
-          static_cast<std::uint32_t> (protocol::framework_error_code::spotGenerationStale));
+          static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE));
     }
     // The one classification of a Close request (§7.1, §9): another
     // ObjectGeneration is InvalidOperation; any other owner fence field,
@@ -457,7 +456,7 @@ public_host_runtime_t::begin_user_spot_close (protocol::user_spot_close_fence_t 
     if (close_error == stateful::stateful_error_t::generation_stale) {
         co_return close_step_failure (
           framework_error_kind_t::invalid_operation, "User Spot generation is stale",
-          static_cast<std::uint32_t> (protocol::framework_error_code::spotGenerationStale));
+          static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE));
     }
     if (close_error != stateful::stateful_error_t::none) {
         co_return moving ();

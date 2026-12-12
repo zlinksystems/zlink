@@ -1666,6 +1666,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     ZLINK_COMPLETION_TERMINAL_CONFORMANCE_PATH="${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/conformance/completion-terminal-v1.json"
     ZLINK_ERROR_MAPPING_CONFORMANCE_PATH="${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/conformance/framework-error-mapping-v1.json")
   target_link_libraries(test_cpp_framework_operation_registry PRIVATE
+    zlink_framework_service_wire_proto
     zlink::framework_provider_abstractions
     zlink::cpp
     opentelemetry-cpp::metrics
@@ -1695,6 +1696,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
     ${ZLINK_FRAMEWORK_CPP_DIR}/tests/support)
   target_link_libraries(bench_cpp_framework_registry_requests PRIVATE
+    zlink_framework_service_wire_proto
     nlohmann_json::nlohmann_json
     zlink::framework_provider_abstractions zlink::cpp opentelemetry-cpp::metrics Threads::Threads)
 

@@ -11,6 +11,8 @@
 #include <memory>
 #include <optional>
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 namespace
 {
 using namespace std::chrono_literals;
@@ -81,9 +83,17 @@ void test_instance_spot_request_identity (test_context_t &test)
     auto reply_body = zlink::message_t::from (reply_bytes);
     const auto *reply_address = reply_body.data ();
     const auto replied = requester.complete_relocated_request (
-      wire::reply_relay_t{operation, 1, {1, 2}, 1, {}, 1, 1, 0, wire::framework_error_code::none},
-      wire::application_payload_t::from_service_frame (
-        "spot-reply", "application/octet-stream", std::move (reply_body)));
+      wire::reply_relay_t{operation,
+                          1,
+                          {1, 2},
+                          1,
+                          {},
+                          1,
+                          1,
+                          wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                          wire::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+      wire::application_payload_t::from_service_frame ("spot-reply", "application/octet-stream",
+                                                       std::move (reply_body)));
     bool has_infrastructure_reply = false;
     if (completed.wait_for (1s) == std::future_status::ready) {
         const auto [terminal, payload] = completed.get ();

@@ -259,14 +259,16 @@ mesh_node_host_service_t::complete_remote_actor_creation (
                   user_spot_terminal::map_user_spot_operation_failure (completed_remote.terminal,
                                                                        {}, true),
                   "Remote Actor creation transport did not complete");
-            } else if (completed_remote.reply.header.terminal_result != 0
+            } else if (completed_remote.reply.header.terminal_result
+                         != protocol::pb::REQUEST_TERMINAL_RESULT_OK
                        && completed_remote.reply.header.failure_code
                             == static_cast<std::uint32_t> (
-                              protocol::framework_error_code::routeNotConnected)) {
+                              protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED)) {
                 //  Actor model §6.3: the target has no Entry Spot accepting the type; it ended
                 //  the creation before the factory and cancelled the reservation.
                 co_return remote_result_t::success (std::nullopt);
-            } else if (completed_remote.reply.header.terminal_result != 0) {
+            } else if (completed_remote.reply.header.terminal_result
+                       != protocol::pb::REQUEST_TERMINAL_RESULT_OK) {
                 //  A carried wire terminal + fine failure code classifies via the
                 //  shared ownership-aware remote-reply mapper (spec 32:83-118,
                 //  99-108) — e.g. Busy+None -> Unavailable and workerTimedOut ->

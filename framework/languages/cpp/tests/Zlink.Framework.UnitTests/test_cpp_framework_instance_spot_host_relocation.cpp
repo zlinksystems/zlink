@@ -171,7 +171,7 @@ TEST_F (InstanceSpotHostRelocation, MovesAnInstanceOnlyHost)
     EXPECT_EQ (late_close.error_kind (), fw::framework_error_kind_t::unavailable);
     EXPECT_EQ (
       fw::detail::failure_code (*late_close.error ()),
-      static_cast<std::uint32_t> (fw::runtime::protocol::framework_error_code::spotMoving));
+      static_cast<std::uint32_t> (fw::runtime::protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING));
     const auto after_close = std::get<fw::authority_snapshot_t> (read_authority ());
     EXPECT_TRUE (after_close.same_incarnation (after));
 }
@@ -478,7 +478,7 @@ TEST_F (InstanceSpotHostRelocation, InstanceRequestFollowsStaleAuthorityWithOrig
         const std::lock_guard lock (observation->mutex);
         ASSERT_EQ (observation->failures.size (), 1u);
         EXPECT_EQ (observation->failures.front (),
-                   static_cast<std::uint32_t> (wire::framework_error_code::spotMoving));
+                   static_cast<std::uint32_t> (wire::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING));
         ASSERT_EQ (observation->sends.size (), 2u);
         EXPECT_EQ (observation->sends.front ().first, target_rid);
         EXPECT_EQ (observation->sends.back ().first, source_rid);

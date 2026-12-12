@@ -7,7 +7,6 @@
 #include "runtime/execution/serial_application_record.hpp"
 #include "runtime/dispatch/dispatch_limits.hpp"
 
-#include <service_wire_constants.hpp>
 
 #include <algorithm>
 #include <limits>

@@ -120,10 +120,11 @@ void verify_relocation_prepare_failed_reply_resolves_promptly_with_identity_fenc
     assert (decoded_prepare && *decoded_prepare == prepare);
 
     assert (target.reply_relocation_failed (
-      record, protocol::relocation_failed_t{
-                prepare.relocation, prepare.target_attempt_generation, prepare.coordinator,
-                prepare.target, prepare.object, protocol::relocation_role_t::target,
-                static_cast<std::uint32_t> (protocol::framework_error_code::relocationDataLost)}));
+      record,
+      protocol::relocation_failed_t{
+        prepare.relocation, prepare.target_attempt_generation, prepare.coordinator, prepare.target,
+        prepare.object, protocol::pb::RELOCATION_ROLE_TARGET,
+        static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST)}));
     assert (target.mailbox ().release (*claim));
 
     const auto settle_deadline = std::chrono::steady_clock::now () + 2s;
@@ -143,8 +144,9 @@ void verify_relocation_prepare_failed_reply_resolves_promptly_with_identity_fenc
     assert (response.failed->coordinator == prepare.coordinator);
     assert (response.failed->target == prepare.target);
     assert (response.failed->object == prepare.object);
-    assert (response.failed->failure_code
-            == static_cast<std::uint32_t> (protocol::framework_error_code::relocationDataLost));
+    assert (
+      response.failed->failure_code
+      == static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST));
     // Resolved by the explicit reply well inside the 5s request timeout —
     // proves this is its own prompt outcome, not the same "no result" a
     // timeout would also produce.
@@ -205,10 +207,11 @@ void verify_relocation_prepare_failed_reply_with_mismatched_identity_is_fenced (
     auto mismatched = prepare;
     ++mismatched.target_attempt_generation;
     assert (target.reply_relocation_failed (
-      record, protocol::relocation_failed_t{
-                mismatched.relocation, mismatched.target_attempt_generation, mismatched.coordinator,
-                mismatched.target, mismatched.object, protocol::relocation_role_t::target,
-                static_cast<std::uint32_t> (protocol::framework_error_code::relocationDataLost)}));
+      record,
+      protocol::relocation_failed_t{
+        mismatched.relocation, mismatched.target_attempt_generation, mismatched.coordinator,
+        mismatched.target, mismatched.object, protocol::pb::RELOCATION_ROLE_TARGET,
+        static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST)}));
     assert (target.mailbox ().release (*claim));
 
     const auto settle_deadline = std::chrono::steady_clock::now () + 2s;
@@ -278,8 +281,8 @@ void verify_prepare_does_not_replay_on_selected_route ()
       *first_record,
       protocol::relocation_failed_t{
         prepare.relocation, prepare.target_attempt_generation, prepare.coordinator, prepare.target,
-        prepare.object, protocol::relocation_role_t::target,
-        static_cast<std::uint32_t> (protocol::framework_error_code::relocationDataLost)});
+        prepare.object, protocol::pb::RELOCATION_ROLE_TARGET,
+        static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST)});
     for (int turn = 0; turn < 32; ++turn) {
         const auto now = std::chrono::steady_clock::now ();
         (void) await_task (source.pump_one (now));

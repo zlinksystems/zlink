@@ -28,7 +28,11 @@ int main ()
     int failures = 0;
     for (const auto &row : fixture.at ("receive")) {
         if (mapper
-              .reply_header_exception (row.at ("terminalResult"), row.at ("failureCode"), "test")
+              .reply_header_exception (zlink::framework::test::conformance_terminal_result (
+                                         row.at ("terminalResult").get<std::uint32_t> ()),
+                                       zlink::framework::test::conformance_failure_code (
+                                         row.at ("failureCode").get<std::uint32_t> ()),
+                                       "test")
               .kind ()
             != kinds.at (row.at ("kind"))) {
             std::cerr << "receive mismatch: " << row.at ("code") << '\n';
@@ -37,13 +41,16 @@ int main ()
     }
     for (const auto &row : fixture.at ("receive")) {
         const auto kind = kinds.at (row.at ("kind"));
-        const auto code = row.at ("failureCode").get<std::uint32_t> ();
+        const auto code = zlink::framework::test::conformance_failure_code (
+          row.at ("failureCode").get<std::uint32_t> ());
         if (mapper.failure_code_kind (code) != kind) {
             std::cerr << "code-only receive mismatch: " << row.at ("code") << '\n';
             ++failures;
         }
         const auto received =
-          mapper.reply_header_exception (row.at ("terminalResult"), code, "roundtrip");
+          mapper.reply_header_exception (zlink::framework::test::conformance_terminal_result (
+                                           row.at ("terminalResult").get<std::uint32_t> ()),
+                                         code, "roundtrip");
         zlink::framework::runtime::messaging::envelope_header_t header;
         header.metadata.emplace (
           std::string (zlink::framework::runtime::messaging::failure_origin_metadata_key),
@@ -53,7 +60,9 @@ int main ()
           zlink::framework::runtime::messaging::restore_failure_origin (header, received);
         const auto roundtrip = mapper.target_failure_reply (restored);
         if (!roundtrip || roundtrip->failure_code != code
-            || roundtrip->terminal_result != row.at ("terminalResult")) {
+            || roundtrip->terminal_result
+                 != zlink::framework::test::conformance_terminal_result (
+                   row.at ("terminalResult").get<std::uint32_t> ())) {
             std::cerr << "exception roundtrip mismatch: " << row.at ("code") << '\n';
             ++failures;
         }
@@ -74,7 +83,8 @@ int main ()
             }
             if (!sent || sent->failure_code != expected
                 || sent->terminal_result
-                     != (kind == target_kind ? row.at ("terminalResult").get<std::uint32_t> ()
+                     != (kind == target_kind ? zlink::framework::test::conformance_terminal_result (
+                                                 row.at ("terminalResult").get<std::uint32_t> ())
                                              : representative->terminal_result)) {
                 std::cerr << "cause preservation mismatch: " << name << " / " << row.at ("code")
                           << '\n';
@@ -89,8 +99,13 @@ int main ()
     }
     for (const auto &row : fixture.at ("send")) {
         const auto result = mapper.target_failure_reply (kinds.at (row.at ("kind")));
-        if (!result || result->terminal_result != row.at ("terminalResult")
-            || result->failure_code != row.at ("failureCode")) {
+        if (!result
+            || result->terminal_result
+                 != zlink::framework::test::conformance_terminal_result (
+                   row.at ("terminalResult").get<std::uint32_t> ())
+            || result->failure_code
+                 != zlink::framework::test::conformance_failure_code (
+                   row.at ("failureCode").get<std::uint32_t> ())) {
             std::cerr << "send mismatch: " << row.at ("kind") << '\n';
             ++failures;
         }
@@ -98,7 +113,8 @@ int main ()
     for (const auto &row : fixture.at ("send")) {
         const auto code = mapper.target_failure_code (kinds.at (row.at ("kind")));
         if (code
-            != row.value ("codeOnlyFailureCode", row.at ("failureCode").get<std::uint32_t> ())) {
+            != zlink::framework::test::conformance_failure_code (
+              row.value ("codeOnlyFailureCode", row.at ("failureCode").get<std::uint32_t> ()))) {
             std::cerr << "code-only send mismatch: " << row.at ("kind") << '\n';
             ++failures;
         }

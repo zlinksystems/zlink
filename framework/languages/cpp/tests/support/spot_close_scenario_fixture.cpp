@@ -39,6 +39,8 @@
 #include "spot_close_scenario_fixture.hpp"
 #include "spot_close_preparation_fixture.hpp"
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 #ifndef ZLINK_SPOT_CLOSE_CONFORMANCE_PATH
 #error "Spot Close conformance fixture path is required"
 #endif
@@ -688,7 +690,9 @@ class scenario_client_t final : public zf::hosted_service_t
                               completed.complete (zf::result_t<bool>::success (
                                 outcome == zf::runtime::foundation::operation_terminal_t::completed
                                 && reply.header.correlation != 0
-                                && reply.header.terminal_result == 0 && reply.closed));
+                                && reply.header.terminal_result
+                                     == wire_pb::REQUEST_TERMINAL_RESULT_OK
+                                && reply.closed));
                           })
                         .result ();
                     if (!submitted || !submitted.value ())

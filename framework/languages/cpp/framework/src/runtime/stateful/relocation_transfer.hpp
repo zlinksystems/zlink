@@ -97,7 +97,7 @@ make_relocation_state_chunk (const protocol::relocation_id_t &relocation,
     chunk.relocation = relocation;
     chunk.target_attempt_generation = target_attempt_generation;
     chunk.coordinator = coordinator;
-    chunk.sender_role = protocol::relocation_role_t::source;
+    chunk.sender_role = protocol::pb::RELOCATION_ROLE_SOURCE;
     chunk.object = object;
     chunk.chunk_ordinal = chunk_ordinal;
     const auto offset = static_cast<std::uint64_t> (chunk_ordinal) * chunk_limit;

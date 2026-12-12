@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/reply_failure_fixture.hpp"
+#include <service_wire_constants.hpp>
 #include "../support/execution_cases.hpp"
 #include "../support/execution_actor_join_fixture.hpp"
 #include "../support/runtime_failure_fixture.hpp"
@@ -28,6 +30,8 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+namespace wire_pb = ::zlink::framework::service::v1;
 
 using namespace std::chrono_literals;
 
@@ -466,10 +470,10 @@ bool verify_wire_actor_join_admission_is_approval_only_and_later_attempt_wins ()
         .result ()
         .value ();
     const bool reply_requires_serializers =
-      reply_without_serializers.terminal_result == 104
+      reply_without_serializers.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR
       && reply_without_serializers.failure_code
            == static_cast<std::uint32_t> (
-             runtime::protocol::framework_error_code::requestProtocolError);
+             runtime::protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR);
 
     // Later-attempt-wins: a NEWER attempt (fresh correlation → distinct
     // derived transfer identity) evicts the parked older attempt.
@@ -480,7 +484,7 @@ bool verify_wire_actor_join_admission_is_approval_only_and_later_attempt_wins ()
         .value ();
     const bool later_attempt_wins =
       newer.join_result == runtime::protocol::actor_join_result_t::accepted
-      && newer.terminal_result == 0 && !newer.application_reply
+      && newer.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK && !newer.application_reply
       && !node->actor_transfer_coordinator->admission (transfer_id_for (4211)).has_value ()
       && node->actor_transfer_coordinator->admission (transfer_id_for (4213)).has_value ()
       && node->actor_transfer_coordinator->is_current ("player:actor-1", transfer_id_for (4213))
@@ -497,10 +501,10 @@ bool verify_wire_actor_join_admission_is_approval_only_and_later_attempt_wins ()
         .result ()
         .value ();
     const bool unknown_not_found =
-      unknown.terminal_result == 102
+      unknown.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_NOT_FOUND
       && unknown.failure_code
            == static_cast<std::uint32_t> (
-             runtime::protocol::framework_error_code::requestTargetNotFound)
+             runtime::protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_TARGET_NOT_FOUND)
       && !unknown.spot;
     store->snapshot = actor_snapshot;
 
@@ -511,10 +515,10 @@ bool verify_wire_actor_join_admission_is_approval_only_and_later_attempt_wins ()
         .result ()
         .value ();
     const bool stale_protocol_error =
-      stale.terminal_result == 104
+      stale.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR
       && stale.failure_code
            == static_cast<std::uint32_t> (
-             runtime::protocol::framework_error_code::requestProtocolError)
+             runtime::protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR)
       && !stale.spot;
 
     // Command-28 admission must continue to reject a route fence that does
@@ -527,10 +531,10 @@ bool verify_wire_actor_join_admission_is_approval_only_and_later_attempt_wins ()
         .result ()
         .value ();
     const bool stale_target_store_fence_protocol_error =
-      stale_target_store_fence.terminal_result == 104
+      stale_target_store_fence.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR
       && stale_target_store_fence.failure_code
            == static_cast<std::uint32_t> (
-             runtime::protocol::framework_error_code::requestProtocolError)
+             runtime::protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR)
       && !stale_target_store_fence.spot;
 
     const auto malformed_terminal = [&] (std::string actor_id, std::string spot_id) {
@@ -541,10 +545,10 @@ bool verify_wire_actor_join_admission_is_approval_only_and_later_attempt_wins ()
           admit_wire_actor_join (node, local_rid, malformed, std::nullopt, &serializers)
             .result ()
             .value ();
-        return result.terminal_result == 104
+        return result.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR
                && result.failure_code
                     == static_cast<std::uint32_t> (
-                      runtime::protocol::framework_error_code::requestProtocolError);
+                      runtime::protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR);
     };
     const bool malformed_typed =
       malformed_terminal (" \t", "target-spot")
@@ -591,13 +595,15 @@ bool verify_wire_actor_join_admission_is_approval_only_and_later_attempt_wins ()
         .result ()
         .value ();
     const bool unavailable_kind_preserved =
-      unavailable.terminal_result == 105
+      unavailable.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR
       && unavailable.failure_code
            == static_cast<std::uint32_t> (
-             runtime::protocol::framework_error_code::routeNotConnected)
+             runtime::protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED)
       && runtime::protocol::valid_terminal_failure (
-        unavailable.terminal_result,
-        static_cast<runtime::protocol::framework_error_code> (unavailable.failure_code))
+        105, static_cast<runtime::protocol::framework_error_code> (13))
+      && zlink::framework::test::valid_service_reply_failure (
+        static_cast<runtime::protocol::pb::RequestTerminalResult> (unavailable.terminal_result),
+        static_cast<runtime::protocol::pb::FrameworkErrorCode> (unavailable.failure_code))
       && runtime::host::classify_relocation_failure_code (unavailable.failure_code)
            == framework_error_kind_t::unavailable;
     target->serial_queue->close ();

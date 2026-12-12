@@ -40,6 +40,8 @@
 #include <typeinfo>
 #include <vector>
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 
 namespace
 {
@@ -370,11 +372,11 @@ static void verify_same_target_activation_order (
         EXPECT_FALSE (blob_store->read_entered.load ());
     }
     const auto header = result.get ();
-    EXPECT_EQ (retransmission_mismatch
-                 ? static_cast<std::uint32_t> (rt::protocol::request_terminal_result::protocolError)
-                 : 0u,
+    EXPECT_EQ (retransmission_mismatch ? static_cast<std::uint32_t> (
+                                           rt::protocol::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR)
+                                       : 0u,
                header.terminal_result)
-      << (header.terminal_result == 0
+      << (header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK
             ? std::string{}
             : rt::messaging::request_failure_mapper_t{}
                 .reply_header_exception (header.terminal_result, header.failure_code,
@@ -438,8 +440,10 @@ static void verify_same_target_activation_order (
         EXPECT_EQ (2u, batch.get ());
         ASSERT_EQ (std::future_status::ready, first_result.wait_for (2s));
         ASSERT_EQ (std::future_status::ready, next_result.wait_for (2s));
-        EXPECT_EQ (0u, first_result.get ().terminal_result);
-        EXPECT_EQ (0u, next_result.get ().terminal_result);
+        EXPECT_EQ (::zlink::framework::service::v1::REQUEST_TERMINAL_RESULT_OK,
+                   first_result.get ().terminal_result);
+        EXPECT_EQ (::zlink::framework::service::v1::REQUEST_TERMINAL_RESULT_OK,
+                   next_result.get ().terminal_result);
     }
 }
 

@@ -392,8 +392,8 @@ class raw_mesh_node_owner_t
                                               infrastructure_submit_t submit = {});
     bool reply_bound_session_bind (
       const service_mailbox_record_t &request,
-      std::uint32_t terminal_result = 0,
-      std::uint32_t failure_code = 0,
+      std::uint32_t terminal_result = protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+      std::uint32_t failure_code = protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
       std::optional<protocol::stream_bind_reply_tail_t> binding = std::nullopt);
     task_t<bool> request_user_spot_create (const std::vector<std::uint8_t> &target_routing_id,
                                            protocol::user_spot_create_header_t request,
@@ -505,8 +505,8 @@ class raw_mesh_node_owner_t
       const std::optional<protocol::actor_join_reply_spot_ref_t> &spot,
       std::uint64_t membership_epoch,
       std::uint32_t receive_chunk_limit_bytes,
-      std::uint32_t terminal_result = 0,
-      std::uint32_t failure_code = 0,
+      std::uint32_t terminal_result = protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+      std::uint32_t failure_code = protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
       std::optional<protocol::application_payload_t> application_reply = std::nullopt);
     task_t<raw_mesh_pump_result_t> pump_one (service_liveness_registry_t::clock_t::time_point now,
                                              bool accept_application_receive = true);

@@ -663,7 +663,7 @@ task_t<zlink::message_t> spot_node_runtime_t::dispatch_instance_activation (
           detail::make_framework_origin_exception (
             framework_error_kind_t::unavailable,
             "Instance Spot activation target no longer holds its owner fence"),
-          static_cast<std::uint32_t> (runtime::protocol::framework_error_code::spotMoving));
+          static_cast<std::uint32_t> (runtime::protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING));
         return task_t<zlink::message_t> (
           detail::result_access_t::failure<zlink::message_t> (error));
     }

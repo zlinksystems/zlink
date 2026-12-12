@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/reply_failure_fixture.hpp"
 #include "../support/authority_aggregate_relocation_case.hpp"
 #include "service_wire_validator.generated.hpp"
 #include "runtime/locations/aggregate_inventory.hpp"
@@ -265,7 +266,9 @@ void check_framework_error_codes (const json &test)
         if (!wire::pb::FrameworkErrorCode_Parse (value.at ("protoName").get<std::string> (), &code)
             || static_cast<int> (code) != value.at ("number").get<int> ()
             || value.at ("legacyWireValue") != value.at ("publicValue")
-            || static_cast<int> (code) != value.at ("legacyWireValue").get<int> () + 1
+            || static_cast<std::uint32_t> (code)
+                 != zlink::framework::test::conformance_failure_code (
+                   value.at ("legacyWireValue").get<std::uint32_t> ())
             || !codes.insert (static_cast<int> (code)).second)
             throw std::runtime_error ("unexpected FrameworkErrorCode "
                                       + value.at ("name").get<std::string> ());

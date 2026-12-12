@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "service_wire_validator.generated.hpp"
 #include "../support/frozen_record_fixture.hpp"
 #include "mailbox_claim_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
@@ -583,7 +584,8 @@ TEST (FrameworkRelocationSealContract, accepted_follow_preserves_actor_and_spot_
                    protocol::summarize_frozen_application_record (record).message_follow_hop_count);
         EXPECT_EQ (decoded.operation, record.operation);
         auto oversized = record;
-        oversized.metadata.push_back ({"oversized", std::string (protocol::metadataBytes, 'x')});
+        oversized.metadata.push_back (
+          {"oversized", std::string (protocol::service_wire::BOUNDS.metadataBytes, 'x')});
         EXPECT_THROW (::zlink::framework::tests::make_saved_application_fixture (oversized),
                       protocol::service_wire_error_t);
         auto invalid = record;

@@ -8,7 +8,6 @@
 #include "runtime/protocol/application_payload.hpp"
 #include "runtime/protocol/operation_reply.hpp"
 
-#include <service_wire_constants.hpp>
 
 #include <zlink/framework/contracts/dispatch/execution.hpp>
 
@@ -123,8 +122,8 @@ std::vector<std::uint8_t> encode_actor_destroy (const actor_destroy_command_t &c
 
 enum class bound_session_binding_state_t : std::uint8_t
 {
-    active = 1,
-    tombstone = 2
+    active = pb::BoundSessionBindingTransition::kCase1,
+    tombstone = pb::BoundSessionBindingTransition::kCase2
 };
 
 struct bound_session_binding_transition_t
@@ -281,13 +280,6 @@ struct request_source_fence_t
                             const request_source_fence_t &) = default;
 };
 
-enum class relocation_role_t : std::uint8_t
-{
-    source = 1,
-    target = 2,
-    coordinator = 3
-};
-
 enum class relocation_object_kind_t : std::uint8_t
 {
     actor = 1,
@@ -346,7 +338,7 @@ struct relocation_prepare_t
     std::uint64_t target_attempt_generation = 0;
     relocation_coordinator_fence_t coordinator;
     relocation_target_fence_t target;
-    relocation_role_t initiator_role = relocation_role_t::source;
+    pb::RelocationRole initiator_role = pb::RELOCATION_ROLE_SOURCE;
     relocation_object_t object;
     std::vector<std::uint8_t> source_node_routing_id;
     std::uint64_t source_node_generation = 0;
@@ -365,7 +357,7 @@ struct relocation_ready_t
     relocation_coordinator_fence_t coordinator;
     relocation_target_fence_t target;
     relocation_object_t object;
-    relocation_role_t sender_role = relocation_role_t::target;
+    pb::RelocationRole sender_role = pb::RELOCATION_ROLE_TARGET;
     friend bool operator== (const relocation_ready_t &, const relocation_ready_t &) = default;
 };
 
@@ -377,8 +369,8 @@ struct relocation_failed_t
     relocation_coordinator_fence_t coordinator;
     relocation_target_fence_t target;
     relocation_object_t object;
-    relocation_role_t sender_role = relocation_role_t::target;
-    std::uint32_t failure_code = 0;
+    pb::RelocationRole sender_role = pb::RELOCATION_ROLE_TARGET;
+    std::uint32_t failure_code = pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED;
     friend bool operator== (const relocation_failed_t &, const relocation_failed_t &) = default;
 };
 
@@ -387,7 +379,7 @@ struct relocation_cutover_t
     relocation_id_t relocation;
     std::uint64_t target_attempt_generation = 0;
     relocation_coordinator_fence_t coordinator;
-    relocation_role_t sender_role = relocation_role_t::source;
+    pb::RelocationRole sender_role = pb::RELOCATION_ROLE_SOURCE;
     relocation_object_t object;
     std::uint64_t boundary_record_count = 0;
     std::uint32_t boundary_checksum_crc32c = 0;
@@ -415,10 +407,10 @@ enum class frozen_record_kind_t : std::uint8_t
 
 enum class frozen_source_kind_t : std::uint8_t
 {
-    node = 1,
-    spot = 2,
-    actor = 3,
-    bound_session = 4
+    node = pb::FrozenSourceIdentity::kCase1,
+    spot = pb::FrozenSourceIdentity::kCase2,
+    actor = pb::FrozenSourceIdentity::kCase3,
+    bound_session = pb::FrozenSourceIdentity::kCase4
 };
 
 struct frozen_target_identity_t
@@ -508,8 +500,8 @@ struct frozen_record_t
     std::vector<frozen_metadata_entry_t> instance_metadata;
     std::string channel_name;
     std::string topic;
-    std::uint32_t terminal_result = 0;
-    std::uint32_t failure_code = 0;
+    std::uint32_t terminal_result = pb::REQUEST_TERMINAL_RESULT_OK;
+    std::uint32_t failure_code = pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED;
     // Infrastructure bodies replay as the same validated protobuf oneof.
     frozen_control_body_t control_body;
     std::optional<application_payload_t> application;
@@ -599,7 +591,7 @@ struct relocation_data_t
     relocation_id_t relocation;
     std::uint64_t target_attempt_generation = 0;
     relocation_coordinator_fence_t coordinator;
-    relocation_role_t sender_role = relocation_role_t::source;
+    pb::RelocationRole sender_role = pb::RELOCATION_ROLE_SOURCE;
     relocation_object_t object;
     stored_frozen_record_t record;
     std::vector<std::uint8_t> frozen_wire_bytes;
@@ -612,7 +604,7 @@ struct relocation_state_t
     relocation_id_t relocation;
     std::uint64_t target_attempt_generation = 0;
     relocation_coordinator_fence_t coordinator;
-    relocation_role_t sender_role = relocation_role_t::source;
+    pb::RelocationRole sender_role = pb::RELOCATION_ROLE_SOURCE;
     relocation_object_t object;
     std::uint32_t chunk_ordinal = 0;
     std::vector<std::uint8_t> chunk_data;
@@ -635,8 +627,8 @@ struct reply_relay_t
     relocation_coordinator_fence_t coordinator;
     std::uint64_t participant_id = 0;
     std::uint64_t sequence = 0;
-    std::uint32_t terminal_result = 0;
-    framework_error_code failure_code = framework_error_code::none;
+    std::uint32_t terminal_result = pb::REQUEST_TERMINAL_RESULT_OK;
+    pb::FrameworkErrorCode failure_code = pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED;
 
     friend bool operator== (const reply_relay_t &, const reply_relay_t &) = default;
 };
@@ -665,8 +657,8 @@ struct actor_identity_t
 
 enum class session_relocation_route_action_t : std::uint8_t
 {
-    commit = 1,
-    abort = 2
+    commit = pb::SessionRelocationRouteUpdate::kCase1,
+    abort = pb::SessionRelocationRouteUpdate::kCase2
 };
 
 struct session_relocation_route_update_t
@@ -687,7 +679,7 @@ struct session_relocation_seal_t
 {
     relocation_id_t relocation;
     relocation_coordinator_fence_t coordinator;
-    relocation_role_t sender_role = relocation_role_t::source;
+    pb::RelocationRole sender_role = pb::RELOCATION_ROLE_SOURCE;
     actor_route_fence_t actor;
     std::vector<std::uint8_t> session_owner_node_routing_id;
     std::uint64_t session_owner_node_generation = 0;
@@ -702,12 +694,6 @@ struct session_relocation_seal_t
                             const session_relocation_seal_t &) = default;
 };
 
-enum class session_relocation_seal_result_t : std::uint8_t
-{
-    sealed = 1,
-    binding_absent = 2
-};
-
 struct session_relocation_sealed_t
 {
     relocation_id_t relocation;
@@ -720,7 +706,7 @@ struct session_relocation_sealed_t
     std::vector<std::uint8_t> session_routing_id;
     std::uint64_t binding_generation = 0;
 
-    session_relocation_seal_result_t seal_result = session_relocation_seal_result_t::sealed;
+    pb::SessionSealResult seal_result = pb::SESSION_SEAL_RESULT_SEALED;
 
     friend bool operator== (const session_relocation_sealed_t &,
                             const session_relocation_sealed_t &) = default;
@@ -730,7 +716,7 @@ struct session_relocation_route_t
 {
     relocation_id_t relocation;
     relocation_coordinator_fence_t coordinator;
-    relocation_role_t sender_role = relocation_role_t::target;
+    pb::RelocationRole sender_role = pb::RELOCATION_ROLE_TARGET;
     actor_identity_t actor;
     std::vector<std::uint8_t> session_owner_node_routing_id;
     std::uint64_t session_owner_node_generation = 0;

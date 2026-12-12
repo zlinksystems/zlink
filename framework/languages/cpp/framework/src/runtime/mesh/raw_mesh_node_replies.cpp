@@ -82,7 +82,9 @@ bool raw_mesh_node_owner_t::reply_user_spot_create (
     if (!request.correlation
         || (outcome && outcome.value ().header.correlation != *request.correlation))
         throw std::invalid_argument ("User Spot create reply correlation does not match");
-    if (application_reply && (!outcome || outcome.value ().header.terminal_result != 0))
+    if (application_reply
+        && (!outcome
+            || outcome.value ().header.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK))
         throw std::invalid_argument ("failed User Spot create reply cannot carry a payload");
     const auto local = _topology.local_descriptor ();
     const bool local_source = request.source_routing_id == local.node_routing_id;
@@ -105,7 +107,10 @@ bool raw_mesh_node_owner_t::reply_user_spot_create (
         parts = protocol::encode_service_infrastructure_reply (
           protocol::user_spot_create_reply_t{
             {*request.correlation, failure->terminal_result, failure->failure_code},
-            protocol::user_spot_create_result_t::rejected, {}, 0}, nullptr);
+            protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED,
+            {},
+            0},
+          nullptr);
     }
     std::shared_ptr<detail::backend::raw_route_port_t> port;
     {
@@ -124,7 +129,8 @@ bool raw_mesh_node_owner_t::reply_actor_create (
 {
     if (!request.correlation || reply.header.correlation != *request.correlation)
         throw std::invalid_argument ("Actor create reply correlation does not match");
-    if (reply.header.terminal_result != 0 && application_reply)
+    if (reply.header.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK
+        && application_reply)
         throw std::invalid_argument ("failed Actor create reply cannot carry a payload");
     const auto local = _topology.local_descriptor ();
     if (request.source_routing_id == local.node_routing_id) {
@@ -156,7 +162,7 @@ bool raw_mesh_node_owner_t::reply_actor_join (
 {
     if (!request.correlation || request.source_routing_id.empty () || !request.reply_token ())
         return false;
-    if (terminal_result != 0 && application_reply) {
+    if (terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK && application_reply) {
         throw std::invalid_argument ("failed Actor join reply cannot carry a payload");
     }
     std::shared_ptr<detail::backend::raw_route_port_t> port;
@@ -189,7 +195,7 @@ bool raw_mesh_node_owner_t::reply_instance_spot_activation (
     if (!request.correlation) {
         return true;
     }
-    if (terminal_result != 0 && application_reply) {
+    if (terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK && application_reply) {
         throw std::invalid_argument (
           "failed Instance Spot activation reply cannot carry a payload");
     }

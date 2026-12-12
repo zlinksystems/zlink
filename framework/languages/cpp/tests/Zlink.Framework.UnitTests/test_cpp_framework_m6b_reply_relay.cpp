@@ -46,6 +46,8 @@
 #include <utility>
 #include <vector>
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 namespace foundation = zlink::framework::runtime::foundation;
 namespace runtime = zlink::framework::runtime;
 namespace relocation_completion = zlink::framework::runtime::relocation_completion;
@@ -251,8 +253,8 @@ void verify_relocated_source_reply_failure_keeps_terminal_record ()
                                         {"coordinator", 4, bytes ("coordinator-rid"), 5, "store"},
                                         1,
                                         1,
-                                        0,
-                                        protocol::framework_error_code::none};
+                                        wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                        protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
     const protocol::application_payload_t reply{"ActorReply", "application/json", bytes ("reply")};
     target.close ();
     assert (!dispatch.complete_relocated_source_async (actor, 1, relay, reply).result ().value ());
@@ -297,8 +299,15 @@ void verify_raw_terminal_reply_relay ()
     const protocol::relocation_coordinator_fence_t coordinator{
       "coordinator", 7, target_descriptor.node_routing_id, target_descriptor.lifecycle_generation,
       "store-3"};
-    const protocol::reply_relay_t relay{
-      {1, 2}, 3, {4, 5}, 6, coordinator, 8, 9, 0, protocol::framework_error_code::none};
+    const protocol::reply_relay_t relay{{1, 2},
+                                        3,
+                                        {4, 5},
+                                        6,
+                                        coordinator,
+                                        8,
+                                        9,
+                                        wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                        protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
     const protocol::application_payload_t payload{"ReplyPacket", "application/json",
                                                   bytes ("relay")};
     assert (target.send_reply_relay (source_descriptor.node_routing_id, relay, payload)
@@ -420,8 +429,15 @@ void verify_durable_reply_relay_single_winner ()
     const protocol::request_source_fence_t request_source{
       source_lease->owner_id, static_cast<std::uint64_t> (source_lease->lease_generation),
       source_descriptor.node_routing_id, source_descriptor.lifecycle_generation};
-    const protocol::reply_relay_t relay{
-      operation, 501, relocation, 6, coordinator, 7, 8, 0, protocol::framework_error_code::none};
+    const protocol::reply_relay_t relay{operation,
+                                        501,
+                                        relocation,
+                                        6,
+                                        coordinator,
+                                        7,
+                                        8,
+                                        wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                        protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
     const protocol::application_payload_t reply{"TerminalReply", "application/json",
                                                 bytes ("completed")};
 
@@ -588,8 +604,8 @@ void verify_durable_reply_relay_single_winner ()
       {relay, request_source, reply, [] (protocol::reply_relay_ack_status_t) { return true; },
        [] { return true; }}));
     auto non_ok = relay;
-    non_ok.terminal_result = 101;
-    non_ok.failure_code = protocol::framework_error_code::requestFailed;
+    non_ok.terminal_result = wire_pb::REQUEST_TERMINAL_RESULT_TIMED_OUT;
+    non_ok.failure_code = protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED;
     assert (!target_coordinator.register_terminal_target (
       {non_ok, request_source, reply, [] (protocol::reply_relay_ack_status_t) { return true; },
        [] { return true; }}));
@@ -712,8 +728,8 @@ void verify_aggregate_saved_request_terminal_identity ()
                                                reply_peer,
                                                index + 1,
                                                sequence,
-                                               0,
-                                               protocol::framework_error_code::none};
+                                               wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                               protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
         const bool same_terminal = target->relocation_wire ().register_terminal_target (
           {expected, source, reply, [] (protocol::reply_relay_ack_status_t) { return true; },
            [] { return true; }});
@@ -832,8 +848,8 @@ void verify_restored_request_completes_local_native_alias ()
                                       reply_peer,
                                       1,
                                       original.low,
-                                      0,
-                                      protocol::framework_error_code::none};
+                                      wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                      protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
     assert (
       await_task (target->transport ().send_reply_relay (local.node_routing_id, incorrect, reply)));
     (void) target->dispatch_ready (dispatch);
@@ -906,8 +922,15 @@ void verify_public_host_dispatches_durable_reply_relay ()
     const protocol::request_source_fence_t request_source{
       source_lease->owner_id, static_cast<std::uint64_t> (source_lease->lease_generation),
       source_status.routing_id ().to_bytes (), source_status.lifecycle_generation ()};
-    const protocol::reply_relay_t relay{
-      operation, 605, relocation, 13, coordinator, 14, 15, 0, protocol::framework_error_code::none};
+    const protocol::reply_relay_t relay{operation,
+                                        605,
+                                        relocation,
+                                        13,
+                                        coordinator,
+                                        14,
+                                        15,
+                                        wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                        protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
     std::atomic_int completions{0};
     std::atomic_int acknowledgements{0};
     const protocol::application_payload_t reply{"Reply", "application/json", bytes ("result")};
@@ -1012,9 +1035,15 @@ void verify_reply_relay_rechecks_source_lease_on_retry ()
       target_owner.owner_id, static_cast<std::uint64_t> (target_owner.lease_generation),
       target_status.routing_id ().to_bytes (), target_status.lifecycle_generation (),
       "source-lease-retry-store"};
-    protocol::reply_relay_t relay{{701, 702}, 703,         {704, 705},
-                                  1,          coordinator, 706,
-                                  707,        0,           protocol::framework_error_code::none};
+    protocol::reply_relay_t relay{{701, 702},
+                                  703,
+                                  {704, 705},
+                                  1,
+                                  coordinator,
+                                  706,
+                                  707,
+                                  wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                  protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
     relocation_completion::row_t identity{
       "00000000-0000-02c0-0000-0000000002c1",
       runtime::actor_authority_key ("source-lease-retry-actor").value,

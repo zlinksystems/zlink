@@ -490,7 +490,7 @@ TEST (RequestCallAllocations, ReadyNodeReplyRegistersWithoutAConversionResultSta
     ASSERT_TRUE (pending.admitted ().await_ready ());
     EXPECT_TRUE (pending.admitted ().result ());
     fw::runtime::host::operation_completion_t reply;
-    reply.record.terminal_result = static_cast<int> (zlink::request_result_t::ok);
+    reply.record.terminal_result = protocol::pb::REQUEST_TERMINAL_RESULT_OK;
     reply.parts.push_back (zlink::message_t::from (std::string ("reply")));
     operation.completion->complete (
       fw::result_t<fw::runtime::host::operation_completion_t>::success (std::move (reply)));

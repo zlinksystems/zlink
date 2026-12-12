@@ -161,7 +161,7 @@ void test_relocation_target_shutdown (test_context_t &test, int mode)
           coordinator,
           {target_descriptor.node_routing_id, target_descriptor.lifecycle_generation,
            "target-owner", 9},
-          protocol::relocation_role_t::source,
+          protocol::pb::RELOCATION_ROLE_SOURCE,
           object,
           source_descriptor.node_routing_id,
           source_descriptor.lifecycle_generation,
@@ -199,9 +199,12 @@ void test_relocation_target_shutdown (test_context_t &test, int mode)
               return parts;
           }())};
         return protocol::relocation_data_t{
-          relocation,  target_descriptor.lifecycle_generation,
-          coordinator, protocol::relocation_role_t::source,
-          object,      protocol::freeze_saved_record (protocol::summarize_frozen_application_record (accepted))};
+          relocation,
+          target_descriptor.lifecycle_generation,
+          coordinator,
+          protocol::pb::RELOCATION_ROLE_SOURCE,
+          object,
+          protocol::freeze_saved_record (protocol::summarize_frozen_application_record (accepted))};
     };
     const auto cutover = [&] (const protocol::relocation_object_t &object,
                               protocol::relocation_id_t relocation,
@@ -213,7 +216,7 @@ void test_relocation_target_shutdown (test_context_t &test, int mode)
               protocol::message_bytes (frames.front ()));
         }
         protocol::relocation_cutover_t value{relocation, target_descriptor.lifecycle_generation,
-                                             coordinator, protocol::relocation_role_t::source,
+                                             coordinator, protocol::pb::RELOCATION_ROLE_SOURCE,
                                              object};
         value.boundary_record_count = batch.size ();
         value.boundary_checksum_crc32c =

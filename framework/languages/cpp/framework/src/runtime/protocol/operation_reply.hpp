@@ -2,6 +2,7 @@
 #pragma once
 
 #include "runtime/protocol/application_payload.hpp"
+#include "service-wire-v1.pb.h"
 
 #include <cstdint>
 #include <memory>
@@ -10,18 +11,15 @@
 #include <variant>
 #include <vector>
 
-namespace zlink::framework::service::v1
-{
-class SessionRelocationSealed;
-}
-
 namespace zlink::framework::runtime::protocol
 {
+namespace pb = ::zlink::framework::service::v1;
+
 struct reply_header_t
 {
     std::uint64_t correlation;
-    std::uint32_t terminal_result;
-    std::uint32_t failure_code;
+    std::uint32_t terminal_result = pb::REQUEST_TERMINAL_RESULT_OK;
+    std::uint32_t failure_code = pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED;
 };
 
 struct stream_bind_reply_tail_t
@@ -38,17 +36,10 @@ struct stream_bind_reply_t
     std::optional<stream_bind_reply_tail_t> binding;
 };
 
-enum class user_spot_create_result_t : std::uint8_t
-{
-    existing = 1,
-    created = 2,
-    rejected = 3
-};
-
 struct user_spot_create_reply_t
 {
     reply_header_t header;
-    user_spot_create_result_t result = user_spot_create_result_t::rejected;
+    pb::UserSpotCreateResult result = pb::USER_SPOT_CREATE_RESULT_REJECTED;
     std::string spot_id;
     std::uint64_t object_generation = 0;
 };

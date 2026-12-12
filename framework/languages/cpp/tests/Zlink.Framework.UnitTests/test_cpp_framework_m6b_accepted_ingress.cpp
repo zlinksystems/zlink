@@ -727,8 +727,9 @@ void verify_relocation_data_duplicates_are_distinct_arrivals ()
        target_descriptor.lifecycle_generation, wire_object.expected_authority_owner_generation, 29},
       {"ActorPacket", "application/json", bytes ("duplicate")}};
     const auto frozen = protocol::summarize_frozen_application_record (accepted);
-    const protocol::relocation_data_t data{
-      relocation, 31, coordinator, protocol::relocation_role_t::source, wire_object, protocol::freeze_saved_record (frozen)};
+    const protocol::relocation_data_t data{relocation,  31,
+                                           coordinator, protocol::pb::RELOCATION_ROLE_SOURCE,
+                                           wire_object, protocol::freeze_saved_record (frozen)};
     auto wire_record = mesh::service_mailbox_record_t::from_parts (
       "duplicate-data-target", mesh::service_mailbox_domain_t::infrastructure,
       protocol::encode_relocation_data_parts (data),

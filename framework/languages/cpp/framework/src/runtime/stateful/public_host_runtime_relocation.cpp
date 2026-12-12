@@ -28,7 +28,6 @@
 #include <limits>
 #include <memory>
 #include <runtime/locations/location_repository.hpp>
-#include <service_wire_constants.hpp>
 #include <stdexcept>
 #include <string_view>
 #include <type_traits>
@@ -249,9 +248,8 @@ public_host_runtime_t::admit_session_relocation_seal (
                                                     seal.session_routing_id,
                                                     seal.binding_generation,
                                                     admission.seal_result};
-    const auto ready =
-      admission.seal_result == protocol::session_relocation_seal_result_t::binding_absent
-      || _sessions.remote_route_seal_ready (admission.barrier);
+    const auto ready = admission.seal_result == protocol::pb::SESSION_SEAL_RESULT_BINDING_ABSENT
+                       || _sessions.remote_route_seal_ready (admission.barrier);
     bool inserted = false;
     std::optional<protocol::session_relocation_sealed_t> immediate;
     _relocation_session_terminal_lane.run_sync ([&] {
@@ -375,8 +373,7 @@ task_t<bool> public_host_runtime_t::seal_session_remote (
                     completion (foundation::operation_terminal_t::transport_failed, std::nullopt);
                     return;
                 }
-                if (sealed.seal_result
-                    == protocol::session_relocation_seal_result_t::binding_absent) {
+                if (sealed.seal_result == protocol::pb::SESSION_SEAL_RESULT_BINDING_ABSENT) {
                     completion (terminal, session_relocation_seal_result_t{sealed, {}});
                     return;
                 }
@@ -487,7 +484,7 @@ public_host_runtime_t::prepare_relocation_remote (const zlink::routing_id_t &tar
                            + " kind=" + std::to_string (static_cast<int> (kind)));
         co_return stateful::relocation_prepare_result_t{
           classify_relocation_failure_reason (response.failed->failure_code),
-          static_cast<protocol::framework_error_code> (response.failed->failure_code)};
+          static_cast<protocol::pb::FrameworkErrorCode> (response.failed->failure_code)};
     }
     if (!response.ready)
         co_return stateful::relocation_prepare_result_t{
@@ -497,7 +494,7 @@ public_host_runtime_t::prepare_relocation_remote (const zlink::routing_id_t &tar
         || ready.target_attempt_generation != prepare.target_attempt_generation
         || ready.coordinator != prepare.coordinator || ready.target != prepare.target
         || ready.object != prepare.object
-        || ready.sender_role != protocol::relocation_role_t::target)
+        || ready.sender_role != protocol::pb::RELOCATION_ROLE_TARGET)
         co_return stateful::relocation_prepare_result_t{
           stateful::relocation_reason_t::restore_failed};
     co_return stateful::relocation_prepare_result_t{stateful::relocation_reason_t::none};
@@ -722,7 +719,7 @@ void public_host_runtime_t::cancel_actor_join_relocation (std::string handoff_id
             cancellation->request_stop ();
         for (const auto &assembly : assemblies)
             host->reply_relocation_assembly_failure (
-              assembly, static_cast<protocol::framework_error_code> (
+              assembly, static_cast<protocol::pb::FrameworkErrorCode> (
                           messaging::request_failure_mapper_t{}.target_failure_code (
                             framework_error_kind_t::unavailable)));
     };
@@ -758,7 +755,7 @@ task_t<void> public_host_runtime_t::seal_relocation_targets ()
         cancellation->request_stop ();
     for (const auto &assembly : assemblies)
         reply_relocation_assembly_failure (
-          assembly, static_cast<protocol::framework_error_code> (
+          assembly, static_cast<protocol::pb::FrameworkErrorCode> (
                       messaging::request_failure_mapper_t{}.target_failure_code (
                         framework_error_kind_t::shutting_down)));
     auto activations = co_await _lifecycle_configuration_lane.run_task (
@@ -844,7 +841,7 @@ task_t<void> public_host_runtime_t::discard_relocation_target_attempts (
             const auto &cause = failure ? *failure : stopped;
             trace_mesh_host ("relocation-assembly-failed", cause.what ());
             reply_relocation_assembly_failure (
-              *attempt.pending, static_cast<protocol::framework_error_code> (
+              *attempt.pending, static_cast<protocol::pb::FrameworkErrorCode> (
                                   messaging::request_failure_mapper_t{}.target_failure_code (
                                     cause.kind (), detail::failure_code (cause))));
         }
@@ -969,7 +966,7 @@ void public_host_runtime_t::flush_pending_session_relocation_seals ()
         std::map<session_relocation_key_t, protocol::session_relocation_seal_t> records;
         for (const auto &[key, record] : _session_seal_terminals)
             if (record.consumed
-                && record.sealed.seal_result == protocol::session_relocation_seal_result_t::sealed)
+                && record.sealed.seal_result == protocol::pb::SESSION_SEAL_RESULT_SEALED)
                 records.emplace (key, record.seal);
         return records;
     });
@@ -984,8 +981,7 @@ void public_host_runtime_t::flush_pending_session_relocation_seals ()
     _relocation_session_terminal_lane.run_sync ([&] {
         for (auto it = _session_seal_terminals.begin (); it != _session_seal_terminals.end ();) {
             const auto &[key, record] = *it;
-            if (record.sealed.seal_result
-                == protocol::session_relocation_seal_result_t::binding_absent) {
+            if (record.sealed.seal_result == protocol::pb::SESSION_SEAL_RESULT_BINDING_ABSENT) {
                 if (record.expires_at <= now) {
                     it = _session_seal_terminals.erase (it);
                     continue;
@@ -1183,7 +1179,7 @@ void public_host_runtime_t::observe_relocation_ready (
                 *request,
                 protocol::relocation_failed_t{
                   prepare.relocation, prepare.target_attempt_generation, prepare.coordinator,
-                  prepare.target, prepare.object, protocol::relocation_role_t::target,
+                  prepare.target, prepare.object, protocol::pb::RELOCATION_ROLE_TARGET,
                   messaging::request_failure_mapper_t{}.target_failure_code (
                     error.kind (), detail::failure_code (error))});
           };
@@ -1360,7 +1356,7 @@ task_t<bool> public_host_runtime_t::activate_relocation_assembly (
 task_t<void> public_host_runtime_t::reply_relocation_assembly_failure (
   relocation_attempt_key_t key,
   std::shared_ptr<const pending_relocation_assembly_t> pending,
-  protocol::framework_error_code code)
+  protocol::pb::FrameworkErrorCode code)
 {
     const auto terminal = co_await _relocation_session_terminal_lane.run_task ([&] {
         const auto found = _relocation_target_attempts.find (key);
@@ -1584,8 +1580,8 @@ task_t<void> public_host_runtime_t::ingest_cut_original (stateful::object_ref_t 
     }
     catch (const protocol::service_wire_error_t &) {
         failure = messaging::request_wire_failure_t{
-          static_cast<std::uint32_t> (protocol::request_terminal_result::protocolError),
-          static_cast<std::uint32_t> (protocol::framework_error_code::requestProtocolError)};
+          static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR),
+          static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR)};
     }
     catch (const framework_exception_t &error) {
         if (error.kind () == framework_error_kind_t::internal_failure)

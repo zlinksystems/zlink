@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service_wire_validator.generated.hpp"
 #include "runtime/mesh/mesh_record_dispatcher.hpp"
 #include "runtime/spots/instance_spot_application.hpp"
 #include "runtime/stateful/public_host_runtime_internal.hpp"
@@ -25,7 +26,6 @@
 #include <functional>
 #include <iostream>
 #include <runtime/locations/location_repository.hpp>
-#include <service_wire_constants.hpp>
 #include <span>
 #include <stdexcept>
 #include <string_view>
@@ -42,44 +42,51 @@ std::pair<std::uint32_t, std::uint32_t> stateful_failure_pair (stateful::statefu
 {
     switch (failure) {
         case stateful::stateful_error_t::not_found:
-            return {static_cast<std::uint32_t> (protocol::request_terminal_result::notFound),
-                    static_cast<std::uint32_t> (protocol::framework_error_code::none)};
+            return {static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_NOT_FOUND),
+                    static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)};
         case stateful::stateful_error_t::type_mismatch:
-            return {static_cast<std::uint32_t> (protocol::request_terminal_result::conflict),
-                    static_cast<std::uint32_t> (protocol::framework_error_code::actorTypeMismatch)};
+            return {
+              static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT),
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_ACTOR_TYPE_MISMATCH)};
         case stateful::stateful_error_t::already_exists:
             return {
-              static_cast<std::uint32_t> (protocol::request_terminal_result::conflict),
-              static_cast<std::uint32_t> (protocol::framework_error_code::actorAlreadyExists)};
+              static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT),
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS)};
         case stateful::stateful_error_t::generation_stale:
-            return {
-              static_cast<std::uint32_t> (protocol::request_terminal_result::conflict),
-              static_cast<std::uint32_t> (protocol::framework_error_code::spotGenerationStale)};
+            return {static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT),
+                    static_cast<std::uint32_t> (
+                      protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE)};
         case stateful::stateful_error_t::moving:
-            return {static_cast<std::uint32_t> (protocol::request_terminal_result::conflict),
-                    static_cast<std::uint32_t> (protocol::framework_error_code::spotMoving)};
+            return {static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT),
+                    static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING)};
         case stateful::stateful_error_t::none:
-            return {static_cast<std::uint32_t> (protocol::request_terminal_result::internalError),
-                    static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed)};
+            return {
+              static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED)};
         case stateful::stateful_error_t::unavailable:
             // Unavailable's representative code (error model §5); schema pins it to internalError.
-            return {static_cast<std::uint32_t> (protocol::request_terminal_result::internalError),
-                    static_cast<std::uint32_t> (protocol::framework_error_code::routeNotConnected)};
+            return {
+              static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED)};
         case stateful::stateful_error_t::conflict:
             // Source-local conflicts are InvalidOperation (error model §2, §5).
             // A remote owner's unavailable result is classified at its boundary.
-            return {static_cast<std::uint32_t> (protocol::request_terminal_result::invalidState),
-                    static_cast<std::uint32_t> (protocol::framework_error_code::none)};
+            return {
+              static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_INVALID_STATE),
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)};
         case stateful::stateful_error_t::backpressured:
-            return {static_cast<std::uint32_t> (protocol::request_terminal_result::backpressured),
-                    static_cast<std::uint32_t> (protocol::framework_error_code::none)};
+            return {
+              static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_BACKPRESSURED),
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)};
         case stateful::stateful_error_t::invalid:
         case stateful::stateful_error_t::instance_manager_create_forbidden:
-            return {static_cast<std::uint32_t> (protocol::request_terminal_result::invalidState),
-                    static_cast<std::uint32_t> (protocol::framework_error_code::none)};
+            return {
+              static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_INVALID_STATE),
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)};
         default:
-            return {static_cast<std::uint32_t> (protocol::request_terminal_result::internalError),
-                    static_cast<std::uint32_t> (protocol::framework_error_code::none)};
+            return {
+              static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)};
     }
 }
 
@@ -751,7 +758,7 @@ std::size_t public_host_runtime_t::pending_operation_count () const noexcept
 void public_host_runtime_t::set_channel_weight (const std::string &channel_name,
                                                 std::uint32_t weight)
 {
-    if (weight > 10000) {
+    if (weight > static_cast<int> (protocol::service_wire::BOUNDS.weightMax)) {
         throw std::invalid_argument ("channel weight exceeds 10000");
     }
     auto descriptor = _transport->topology ().local_descriptor ();
@@ -1449,8 +1456,10 @@ task_t<bool> public_host_runtime_t::dispatch_native_spot (
                 if (token.request)
                     return host->_transport->reply_failure (
                       *token.request,
-                      static_cast<std::uint32_t> (protocol::request_terminal_result::internalError),
-                      static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed));
+                      static_cast<std::uint32_t> (
+                        protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+                      static_cast<std::uint32_t> (
+                        protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED));
                 return host->_transport->fail_local_operation (
                   {host->_options.mesh.descriptor.lifecycle_generation, correlation},
                   foundation::operation_terminal_t::transport_failed);
@@ -1594,8 +1603,10 @@ task_t<stateful::stateful_error_t> public_host_runtime_t::dispatch_ready_instanc
                                    : messaging::request_failure_mapper_t{}.target_failure_reply (
                                        framework_error_kind_t::internal_failure);
         return transport->reply_instance_spot_activation (
-          *reply_target, failure ? failure->terminal_result : 0,
-          failure ? failure->failure_code : 0, failure ? std::nullopt : reply);
+          *reply_target,
+          failure ? failure->terminal_result : protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+          failure ? failure->failure_code : protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
+          failure ? std::nullopt : reply);
     };
     bool published = false;
     const auto publish = [&] {
@@ -2031,8 +2042,8 @@ void public_host_runtime_t::fail_application_claim (
     }
     catch (const protocol::service_wire_error_t &) {
         rejection = messaging::request_wire_failure_t{
-          static_cast<std::uint32_t> (protocol::request_terminal_result::protocolError),
-          static_cast<std::uint32_t> (protocol::framework_error_code::requestProtocolError)};
+          static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR),
+          static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR)};
     }
     catch (const framework_exception_t &error) {
         if (!entry.original)
@@ -2340,8 +2351,8 @@ task_t<std::optional<stateful::object_ref_t>> public_host_runtime_t::accept_loca
             request.correlation = correlation;
             return host->_transport->reply_failure (
               request,
-              static_cast<std::uint32_t> (protocol::request_terminal_result::internalError),
-              static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed));
+              static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED));
         };
     }
     if (original) {

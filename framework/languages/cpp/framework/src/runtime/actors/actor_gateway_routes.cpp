@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service_wire_validator.generated.hpp"
 #include "actor_gateway_routes_internal.hpp"
 #include "actor_ref_access.hpp"
 
@@ -1085,12 +1086,14 @@ bool actor_gateway_runtime_t::prepare_session_relocation_target_route (
   std::uint64_t target_owner_lease_generation)
 {
     if (route.route.action != runtime::protocol::session_relocation_route_action_t::commit
-        || route.sender_role != runtime::protocol::relocation_role_t::target
+        || route.sender_role != runtime::protocol::pb::RELOCATION_ROLE_TARGET
         || !is_valid_actor_id (route.actor.actor_id) || route.actor.object_generation == 0
         || route.session_owner_node_routing_id.empty () || route.session_routing_id.empty ()
-        || route.session_owner_node_routing_id.size () > runtime::protocol::ridBytes
-        || route.session_routing_id.size () > runtime::protocol::ridBytes
-        || route.route.target_node_routing_id.size () > runtime::protocol::ridBytes
+        || route.session_owner_node_routing_id.size ()
+             > runtime::protocol::service_wire::BOUNDS.ridBytes
+        || route.session_routing_id.size () > runtime::protocol::service_wire::BOUNDS.ridBytes
+        || route.route.target_node_routing_id.size ()
+             > runtime::protocol::service_wire::BOUNDS.ridBytes
         || route.session_owner_node_generation == 0 || route.binding_generation == 0
         || route.route.previous_authority_owner_generation == 0
         || route.route.target_authority_owner_generation

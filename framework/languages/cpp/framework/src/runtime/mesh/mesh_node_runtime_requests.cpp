@@ -13,6 +13,8 @@
 #include <string_view>
 #include <utility>
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 namespace zlink::framework::detail
 {
 using mesh_node_runtime_internal::configuration_error;
@@ -89,7 +91,7 @@ std::exception_ptr request_completion_failure (std::uint32_t terminal,
                                                std::uint32_t failure_code,
                                                std::string_view operation_name)
 {
-    if (terminal == static_cast<std::uint32_t> (zlink::request_result_t::ok))
+    if (terminal == wire_pb::REQUEST_TERMINAL_RESULT_OK)
         return {};
     return std::make_exception_ptr (
       runtime::messaging::request_failure_mapper_t{}.reply_header_exception (
@@ -435,8 +437,8 @@ void mesh_node_runtime_t::submit_node_request_reply (const zlink::routing_id_t &
                 catch (const runtime::protocol::service_wire_error_t &) {
                     auto failure = result_access_t::failure<runtime::messaging::message_parts_t> (
                       runtime::messaging::request_failure_mapper_t{}.reply_header_exception (
-                        static_cast<std::uint32_t> (zlink::request_result_t::protocol_error), 0,
-                        "MeshNode request"));
+                        wire_pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR,
+                        wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED, "MeshNode request"));
                     admitted->complete (result_access_t::failure<void> (failure.exception ()));
                     complete (result_t<node_reply_t>::success (std::move (failure)));
                 }

@@ -1,11 +1,14 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service_wire_validator.generated.hpp"
 #include "../support/service_wire_codec_test_support.hpp"
 
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "runtime/channels/channel_reply_writer.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/spots/instance_spot_application.hpp"
+
+namespace wire_pb = ::zlink::framework::service::v1;
 
 namespace service_wire_codec_tests
 {
@@ -414,7 +417,7 @@ void test_native_service_wire_length_boundaries_and_goldens ()
         assert_rejected (
           [&] { return protocol::encode_route_mesh_actor (actor, route_payload, 2); });
     }
-    const auto session_rid_limit = std::min<std::size_t> (255, protocol::ridBytes);
+    const auto session_rid_limit = protocol::service_wire::BOUNDS.ridBytes;
     auto bound_actor = protocol::actor_message_header_t{
       operation,
       0,
@@ -626,7 +629,9 @@ void test_retained_multipart_wire_bytes ()
                 return a == static_cast<std::uint8_t> (b);
             }));
             const auto reply = protocol::encode_route_mesh_reply (
-              protocol::service_command_t::kBoundSessionClose, {0x0102030405060708, 0, 0});
+              protocol::service_command_t::kBoundSessionClose,
+              {0x0102030405060708, wire_pb::REQUEST_TERMINAL_RESULT_OK,
+               wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED});
             assert (reply == from_hex ("a2011008888e98a8c0e0808101100122024200"));
             assert (zlink::framework::detail::backend::materialize_binding_part (reply).to_bytes ()
                     == reply);
@@ -634,8 +639,8 @@ void test_retained_multipart_wire_bytes ()
               project_reply (protocol::service_command_t::kBoundSessionClose, 0x0102030405060708, reply)
                 .value);
             assert (projected.correlation == 0x0102030405060708);
-            assert (projected.terminal_result == 0);
-            assert (projected.failure_code == 0);
+            assert (projected.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK);
+            assert (projected.failure_code == wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED);
             assert (protocol::encode_route_mesh_reply (protocol::service_command_t::kBoundSessionClose,
                                                        projected) == reply);
             const auto native_payload = protocol::encode_application_payload_message (retained);

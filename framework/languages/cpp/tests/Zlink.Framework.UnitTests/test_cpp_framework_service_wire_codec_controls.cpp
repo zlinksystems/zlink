@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/reply_failure_fixture.hpp"
 #include "../support/frozen_record_fixture.hpp"
 #include "../support/service_control_fixture.hpp"
 
@@ -8,6 +9,8 @@
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/protocol/actor_join_recovery_record.hpp"
 #include "service_wire_validator.generated.hpp"
+
+namespace wire_pb = ::zlink::framework::service::v1;
 
 
 namespace service_wire_codec_tests
@@ -254,13 +257,17 @@ void verify_actor_create_reply_canonical_union ()
     const auto decoded = std::get<protocol::actor_create_reply_t> (
       project_reply (protocol::service_command_t::kActorCreate, 1, golden, expected_node_routing_id).value);
     assert (decoded.header.correlation == 1);
-    assert (decoded.header.terminal_result == 0);
-    assert (decoded.header.failure_code == 0);
+    assert (decoded.header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK);
+    assert (decoded.header.failure_code == wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED);
     assert (decoded.result == protocol::actor_create_result_t::created);
     assert (decoded.actor_id == "actor-a");
     assert (decoded.object_generation == 5);
     const protocol::actor_create_reply_t expected{
-      {1, 0, 0}, protocol::actor_create_result_t::created, {'o', 't', 'h', 'e', 'r'}, "actor-a", 5};
+      {1, wire_pb::REQUEST_TERMINAL_RESULT_OK, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+      protocol::actor_create_result_t::created,
+      {'o', 't', 'h', 'e', 'r'},
+      "actor-a",
+      5};
     const auto encoded = protocol::encode_service_infrastructure_reply (expected, nullptr);
     assert (encoded.size () == 1 && encoded.front () == golden);
     assert (protocol::encode_service_infrastructure_reply (decoded, nullptr) == encoded);
@@ -331,8 +338,10 @@ void verify_session_owner_identity_contract ()
     // carries the Unavailable representative on the wire.
     const auto &unavailable = fixture.at ("descriptorUnavailable");
     assert (text (unavailable.at ("errorKind")) == "Unavailable");
-    const auto terminal = static_cast<std::uint32_t> (number (unavailable.at ("terminalResult")));
-    const auto code = static_cast<std::uint32_t> (number (unavailable.at ("failureCode")));
+    const auto terminal = zlink::framework::test::conformance_terminal_result (
+      static_cast<std::uint32_t> (number (unavailable.at ("terminalResult"))));
+    const auto code = zlink::framework::test::conformance_failure_code (
+      static_cast<std::uint32_t> (number (unavailable.at ("failureCode"))));
     const messaging::request_failure_mapper_t mapper;
     const auto wire =
       mapper.target_failure_reply (zlink::framework::framework_error_kind_t::unavailable);

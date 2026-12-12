@@ -1061,7 +1061,7 @@ int main ()
                   "local application enqueue does not signal the MeshNode activity poll");
 
     /* CPP-DISP-003 — pre-admission does not reject because a queue is full. */
-    gate.require (raw_mesh_node_owner.find ("protocol::framework_error_code::workerQueueFull")
+    gate.require (raw_mesh_node_owner.find ("protocol::pb::FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL")
                       == std::string::npos
                     && raw_mesh_node_owner.find ("reply-worker-queue-full") == std::string::npos,
                   "CPP-DISP-003", "pre-admission still sends a terminal queue-capacity reply");

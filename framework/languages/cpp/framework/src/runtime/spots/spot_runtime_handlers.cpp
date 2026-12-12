@@ -734,7 +734,7 @@ task_t<zlink::message_t> spot_handler_registry_t::invoke_erased (
                       framework_error_kind_t::unavailable,
                       "The Instance Spot incarnation released its authority."),
                     static_cast<std::uint32_t> (
-                      runtime::protocol::framework_error_code::spotMoving))));
+                      runtime::protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING))));
             /* Dispatch rejection is framework-generated (zlink.origin
              * marker on the resulting error reply). */
             return task_t<zlink::message_t> (detail::result_access_t::failure<zlink::message_t> (

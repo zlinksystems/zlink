@@ -439,21 +439,27 @@ int main (int argc, char **argv)
     const auto command = protocol::service_command_t::kBoundSessionClose;
     const auto reply = std::get<protocol::reply_header_t> (
       project_reply (command, correlation,
-                     protocol::encode_route_mesh_reply (command, {correlation, 0, 0}))
+                     protocol::encode_route_mesh_reply (
+                       command, {correlation, protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+                                 protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED}))
         .value);
     assert (reply.correlation == correlation);
-    assert (reply.terminal_result == 0);
-    assert (reply.failure_code == 0);
+    assert (reply.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK);
+    assert (reply.failure_code == protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED);
 
     {
         const auto request = protocol::service_command_t::kNodeRequest;
         const auto reply_head =
-          protocol::encode_route_mesh_reply (request, {correlation, 0, 0}, &application, 3);
+          protocol::encode_route_mesh_reply (request,
+                                             {correlation, protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+                                              protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+                                             &application, 3);
         std::pair<std::string, std::string> descriptor;
         const auto decoded =
           protocol::decode_route_mesh_reply (request, correlation, reply_head, 2, 3, &descriptor);
         assert (decoded.correlation == correlation);
-        assert (decoded.terminal_result == 0 && decoded.failure_code == 0);
+        assert (decoded.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK
+                && decoded.failure_code == protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED);
         assert (descriptor.first == application.packet_name ());
         assert (descriptor.second == application.content_type ());
         expect_wire_rejection (
@@ -465,7 +471,10 @@ int main (int argc, char **argv)
     }
 
     const auto golden_empty_tail_reply = from_hex ("a201080807100122024200");
-    assert (protocol::encode_route_mesh_reply (command, {7, 0, 0}) == golden_empty_tail_reply);
+    assert (
+      protocol::encode_route_mesh_reply (command, {7, protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+                                                   protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED})
+      == golden_empty_tail_reply);
     assert (golden_empty_tail_reply.size () == 11);
     // zlink-wire golden/protobuf-operation-boundaries-v2.json, boundary-runtime-predicate-accept.
     const auto golden_reply_without_payload = from_hex ("a201080801100122024200");
@@ -474,29 +483,34 @@ int main (int argc, char **argv)
         const auto decoded = protocol::decode_route_mesh_reply (
           request, 1, golden_reply_without_payload, 1, std::nullopt, &descriptor);
         assert (decoded.correlation == 1);
-        assert (decoded.terminal_result == 0 && decoded.failure_code == 0);
+        assert (decoded.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK
+                && decoded.failure_code == protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED);
         assert (descriptor.first.empty () && descriptor.second.empty ());
     }
     const auto golden_failure_reply = from_hex ("a2010a08081067180f22024200");
-    assert (protocol::encode_route_mesh_reply (command, {8, 102, 14}) == golden_failure_reply);
+    assert (protocol::encode_route_mesh_reply (
+              command, {8, protocol::pb::REQUEST_TERMINAL_RESULT_NOT_FOUND,
+                        protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_TARGET_NOT_FOUND})
+            == golden_failure_reply);
 
     // Every ClientServer framework error mapping must be a canonical reply
     // header pair accepted by every language's service-wire decoder.
-    const std::vector<std::pair<protocol::request_terminal_result, protocol::framework_error_code>>
-      client_server_failure_pairs{{protocol::request_terminal_result::notFound,
-                                   protocol::framework_error_code::handlerNotFound},
-                                  {protocol::request_terminal_result::protocolError,
-                                   protocol::framework_error_code::payloadDecodeFailed},
-                                  {protocol::request_terminal_result::internalError,
-                                   protocol::framework_error_code::routeNotConnected},
-                                  {protocol::request_terminal_result::notFound,
-                                   protocol::framework_error_code::requestTargetNotFound},
-                                  {protocol::request_terminal_result::rejected,
-                                   protocol::framework_error_code::requestRejected},
-                                  {protocol::request_terminal_result::protocolError,
-                                   protocol::framework_error_code::requestProtocolError},
-                                  {protocol::request_terminal_result::internalError,
-                                   protocol::framework_error_code::requestFailed}};
+    const std::vector<
+      std::pair<protocol::pb::RequestTerminalResult, protocol::pb::FrameworkErrorCode>>
+      client_server_failure_pairs{{protocol::pb::REQUEST_TERMINAL_RESULT_NOT_FOUND,
+                                   protocol::pb::FRAMEWORK_ERROR_CODE_HANDLER_NOT_FOUND},
+                                  {protocol::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR,
+                                   protocol::pb::FRAMEWORK_ERROR_CODE_PAYLOAD_DECODE_FAILED},
+                                  {protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+                                   protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED},
+                                  {protocol::pb::REQUEST_TERMINAL_RESULT_NOT_FOUND,
+                                   protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_TARGET_NOT_FOUND},
+                                  {protocol::pb::REQUEST_TERMINAL_RESULT_REJECTED,
+                                   protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED},
+                                  {protocol::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR,
+                                   protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR},
+                                  {protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+                                   protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED}};
     for (const auto &[terminal_result, failure_code] : client_server_failure_pairs) {
         const auto mapped = std::get<protocol::reply_header_t> (
           project_reply (command, correlation,
@@ -508,11 +522,12 @@ int main (int argc, char **argv)
         assert (mapped.failure_code == static_cast<std::uint32_t> (failure_code));
     }
 
-    const std::vector<std::pair<protocol::request_terminal_result, protocol::framework_error_code>>
-      mismatched_reply_pairs{{protocol::request_terminal_result::notFound,
-                              protocol::framework_error_code::requestRejected},
-                             {protocol::request_terminal_result::rejected,
-                              protocol::framework_error_code::handlerNotFound}};
+    const std::vector<
+      std::pair<protocol::pb::RequestTerminalResult, protocol::pb::FrameworkErrorCode>>
+      mismatched_reply_pairs{{protocol::pb::REQUEST_TERMINAL_RESULT_NOT_FOUND,
+                              protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED},
+                             {protocol::pb::REQUEST_TERMINAL_RESULT_REJECTED,
+                              protocol::pb::FRAMEWORK_ERROR_CODE_HANDLER_NOT_FOUND}};
     for (const auto &[terminal_result, failure_code] : mismatched_reply_pairs) {
         bool encode_rejected = false;
         try {
@@ -530,11 +545,8 @@ int main (int argc, char **argv)
         zlink::framework::service::v1::ServiceRecord record;
         auto &malformed = *record.mutable_reply ();
         malformed.set_correlation (correlation);
-        malformed.set_terminal_result (
-          static_cast<zlink::framework::service::v1::RequestTerminalResult> (
-            static_cast<std::uint32_t> (terminal_result) + 1));
-        malformed.set_failure_code (static_cast<zlink::framework::service::v1::FrameworkErrorCode> (
-          static_cast<std::uint32_t> (failure_code) + 1));
+        malformed.set_terminal_result (terminal_result);
+        malformed.set_failure_code (failure_code);
         (void) malformed.mutable_tail ()->mutable_otherwise_case ();
         const auto frame = record.SerializeAsString ();
         bool decode_rejected = false;
@@ -803,31 +815,43 @@ int main (int argc, char **argv)
                          protocol::encode_service_infrastructure_reply (value))
             .value);
     };
-    const auto create_reply =
-      create ({{correlation, 0, 0}, protocol::user_spot_create_result_t::created, "spot", 9});
+    const auto create_reply = create ({{correlation, protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+                                        protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+                                       protocol::pb::USER_SPOT_CREATE_RESULT_CREATED,
+                                       "spot",
+                                       9});
     assert (create_reply.header.correlation == correlation);
-    assert (create_reply.result == protocol::user_spot_create_result_t::created);
+    assert (create_reply.result == protocol::pb::USER_SPOT_CREATE_RESULT_CREATED);
     assert (create_reply.object_generation == 9);
-    const auto close_reply = close ({{correlation, 0, 0}, true});
+    const auto close_reply = close ({{correlation, protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+                                      protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+                                     true});
     assert (close_reply.closed);
-    const auto stale_create_reply =
-      create ({{correlation, 107,
-                static_cast<std::uint32_t> (protocol::framework_error_code::spotGenerationStale)}});
-    assert (stale_create_reply.header.failure_code == 33);
-    const auto type_mismatch_create_reply =
-      create ({{correlation, 107,
-                static_cast<std::uint32_t> (protocol::framework_error_code::spotTypeMismatch)}});
+    const auto stale_create_reply = create (
+      {{correlation, protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT,
+        static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE)}});
+    assert (stale_create_reply.header.failure_code
+            == protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE);
+    const auto type_mismatch_create_reply = create (
+      {{correlation, protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT,
+        static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_TYPE_MISMATCH)}});
     assert (type_mismatch_create_reply.header.failure_code
-            == static_cast<std::uint32_t> (protocol::framework_error_code::spotTypeMismatch));
-    const auto moving_close_reply = close (
-      {{correlation, 107, static_cast<std::uint32_t> (protocol::framework_error_code::spotMoving)},
-       false});
+            == static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_TYPE_MISMATCH));
+    const auto moving_close_reply =
+      close ({{correlation, protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT,
+               static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING)},
+              false});
     assert (moving_close_reply.header.failure_code
-            == static_cast<std::uint32_t> (protocol::framework_error_code::spotMoving));
-    const auto deadline_create_reply = create ({{correlation, 101, 0}});
-    assert (deadline_create_reply.header.terminal_result == 101);
-    const auto busy_create_reply = create ({{correlation, 108, 0}});
-    assert (busy_create_reply.header.terminal_result == 108);
+            == static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING));
+    const auto deadline_create_reply =
+      create ({{correlation, protocol::pb::REQUEST_TERMINAL_RESULT_TIMED_OUT,
+                protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED}});
+    assert (deadline_create_reply.header.terminal_result
+            == protocol::pb::REQUEST_TERMINAL_RESULT_TIMED_OUT);
+    const auto busy_create_reply =
+      create ({{correlation, protocol::pb::REQUEST_TERMINAL_RESULT_BUSY,
+                protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED}});
+    assert (busy_create_reply.header.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_BUSY);
     auto trailing_user_spot_create = protocol::encode_user_spot_create_header (user_spot_create);
     trailing_user_spot_create.push_back (0);
     bool rejected_user_spot_create = false;
@@ -871,7 +895,7 @@ int main (int argc, char **argv)
 
     const protocol::session_relocation_seal_t session_seal{{1, 2},
                                                            {"coord", 3, {0xc1}, 4, "v5"},
-                                                           protocol::relocation_role_t::source,
+                                                           protocol::pb::RELOCATION_ROLE_SOURCE,
                                                            {"actor", 6, {0xe1}, 14, 10, 15},
                                                            {0xa1},
                                                            7,
@@ -890,8 +914,8 @@ int main (int argc, char **argv)
       {"coordinator", 7, {'n', 'o', 'd', 'e', '-', 'a'}, 11, "store-3"},
       8,
       9,
-      101,
-      protocol::framework_error_code::none};
+      protocol::pb::REQUEST_TERMINAL_RESULT_TIMED_OUT,
+      protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
     const auto relay_frames = protocol::encode_reply_relay_service_record (reply_relay, nullptr);
     assert (relay_frames.size () == 1);
     const auto &encoded_reply_relay = relay_frames.front ();
@@ -903,7 +927,7 @@ int main (int argc, char **argv)
     assert (protocol::reply_relay_wire_size (reply_relay, nullptr) == encoded_reply_relay.size ());
     {
         auto success = reply_relay;
-        success.terminal_result = 0;
+        success.terminal_result = protocol::pb::REQUEST_TERMINAL_RESULT_OK;
         const auto raw = from_hex ("007fff");
         const std::optional<protocol::application_payload_t> reply_application{
           std::in_place, "Saved", "application/octet-stream", raw};
@@ -972,7 +996,7 @@ int main (int argc, char **argv)
     reject_trailing_byte (encoded_reply_relay_ack, ::zlink::framework::test::decode_reply_relay_ack);
     {
         auto invalid = reply_relay;
-        invalid.terminal_result = 102;
+        invalid.terminal_result = protocol::pb::REQUEST_TERMINAL_RESULT_NOT_FOUND;
         bool rejected = false;
         try {
             static_cast<void> (protocol::encode_reply_relay_service_record (invalid, nullptr));
@@ -1029,7 +1053,7 @@ int main (int argc, char **argv)
             == session_sealed);
 
     auto unknown_seal_result = session_sealed;
-    unknown_seal_result.seal_result = static_cast<protocol::session_relocation_seal_result_t> (3);
+    unknown_seal_result.seal_result = static_cast<protocol::pb::SessionSealResult> (4);
     expect_wire_rejection ([&] {
         return protocol::encode_session_relocation_sealed (unknown_seal_result);
     });
@@ -1037,7 +1061,7 @@ int main (int argc, char **argv)
     const protocol::session_relocation_route_t session_route{
       {1, 2},
       {"coord", 3, {0xc1}, 4, "v5"},
-      protocol::relocation_role_t::target,
+      protocol::pb::RELOCATION_ROLE_TARGET,
       {"actor", 6},
       {0xa1},
       7,
@@ -1055,7 +1079,7 @@ int main (int argc, char **argv)
     const protocol::session_relocation_seal_t golden_seal{
       {7, 9},
       {"coordinator", 3, rid ("source"), 2, "store-v17"},
-      protocol::relocation_role_t::source,
+      protocol::pb::RELOCATION_ROLE_SOURCE,
       {"actor-1", 5, rid ("source"), 2, 11, 13},
       rid ("source"),
       2,
@@ -1072,9 +1096,9 @@ int main (int argc, char **argv)
             == golden_seal);
     assert (protocol::encode_session_relocation_seal (golden_seal) == seal_head);
     for (const auto &[name, result] :
-         {std::pair{"sessionRelocationSealed", protocol::session_relocation_seal_result_t::sealed},
+         {std::pair{"sessionRelocationSealed", protocol::pb::SESSION_SEAL_RESULT_SEALED},
           std::pair{"sessionRelocationBindingAbsent",
-                    protocol::session_relocation_seal_result_t::binding_absent}}) {
+                    protocol::pb::SESSION_SEAL_RESULT_BINDING_ABSENT}}) {
         const protocol::session_relocation_sealed_t golden_sealed{
           golden_seal.relocation,
           golden_seal.coordinator,
@@ -1095,7 +1119,7 @@ int main (int argc, char **argv)
     auto golden_route = protocol::session_relocation_route_t{
       golden_seal.relocation,
       golden_seal.coordinator,
-      protocol::relocation_role_t::target,
+      protocol::pb::RELOCATION_ROLE_TARGET,
       {"actor-1", 5},
       rid ("source"),
       2,
@@ -1108,14 +1132,14 @@ int main (int argc, char **argv)
       canonical_head ("session-relocation-barrier-v2.json", "sessionRelocationRouteCommit");
     assert (protocol::decode_session_relocation_route (commit_head) == golden_route);
     assert (protocol::encode_session_relocation_route (golden_route) == commit_head);
-    golden_route.sender_role = protocol::relocation_role_t::source;
+    golden_route.sender_role = protocol::pb::RELOCATION_ROLE_SOURCE;
     golden_route.route = {protocol::session_relocation_route_action_t::abort, 0, 0, {}, 0, 11};
     const auto abort_head =
       canonical_head ("session-relocation-barrier-v2.json", "sessionRelocationRouteAbort");
     assert (protocol::decode_session_relocation_route (abort_head) == golden_route);
     assert (protocol::encode_session_relocation_route (golden_route) == abort_head);
     auto abort_session_route = session_route;
-    abort_session_route.sender_role = protocol::relocation_role_t::source;
+    abort_session_route.sender_role = protocol::pb::RELOCATION_ROLE_SOURCE;
     abort_session_route.route = {
       protocol::session_relocation_route_action_t::abort, 0, 0, {}, 0, 10};
     assert (protocol::decode_session_relocation_route (
@@ -1220,7 +1244,7 @@ int main (int argc, char **argv)
     const auto &prepare = std::get<protocol::relocation_prepare_t> (decoded_controls[3]);
     const auto &state_chunk = std::get<protocol::relocation_state_t> (decoded_controls[4]);
     const auto &state_final_chunk = std::get<protocol::relocation_state_t> (decoded_controls[5]);
-    assert (ready.sender_role == protocol::relocation_role_t::target);
+    assert (ready.sender_role == protocol::pb::RELOCATION_ROLE_TARGET);
     {
         const protocol::relocation_failed_t failure{
           ready.relocation,
@@ -1228,8 +1252,8 @@ int main (int argc, char **argv)
           ready.coordinator,
           ready.target,
           ready.object,
-          protocol::relocation_role_t::target,
-          static_cast<std::uint32_t> (protocol::framework_error_code::relocationDataLost)};
+          protocol::pb::RELOCATION_ROLE_TARGET,
+          static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST)};
         const auto encoded = zlink::framework::tests::relocation_frame_bytes (failure);
         frozen_pb::ServiceRecord wire;
         assert (protocol::parse_service_record_head (encoded.front (), wire));
@@ -1237,10 +1261,10 @@ int main (int argc, char **argv)
         const auto decoded = decode_control (encoded);
         assert (std::get<protocol::relocation_failed_t> (decoded) == failure);
     }
-    assert (data.sender_role == protocol::relocation_role_t::source);
+    assert (data.sender_role == protocol::pb::RELOCATION_ROLE_SOURCE);
     assert (data.record.record.body ().selected_case_case () == frozen_pb::FrozenRecordBody::kCase6);
-    assert (cutover.sender_role == protocol::relocation_role_t::source);
-    assert (prepare.initiator_role == protocol::relocation_role_t::source);
+    assert (cutover.sender_role == protocol::pb::RELOCATION_ROLE_SOURCE);
+    assert (prepare.initiator_role == protocol::pb::RELOCATION_ROLE_SOURCE);
     assert (prepare.deadline_unix_ms != 0);
     {
         for (const auto deadline : {std::uint64_t{0}, std::numeric_limits<std::uint64_t>::max ()}) {
@@ -1270,7 +1294,7 @@ int main (int argc, char **argv)
     assert (prepare.payload_total_length == 24);
     assert (prepare.payload_chunk_count == 2);
     assert (prepare.payload_checksum_crc32c == 0x29bc8795u);
-    assert (state_chunk.sender_role == protocol::relocation_role_t::source);
+    assert (state_chunk.sender_role == protocol::pb::RELOCATION_ROLE_SOURCE);
     assert (state_chunk.chunk_ordinal == 0);
     assert (state_chunk.chunk_data.size () == 16);
     assert (state_final_chunk.chunk_ordinal == 1);
@@ -1410,10 +1434,18 @@ int main (int argc, char **argv)
     instance_body.set_operation_kind (frozen_pb::INSTANCE_OPERATION_KIND_REQUEST);
     *instance_body.mutable_payload_descriptor () = frozen_descriptor ();
     add (saved_instance_request);
+    constexpr std::array expected_kinds{
+      frozen_pb::FrozenRecordBody::kCase1,  frozen_pb::FrozenRecordBody::kCase2,
+      frozen_pb::FrozenRecordBody::kCase3,  frozen_pb::FrozenRecordBody::kCase4,
+      frozen_pb::FrozenRecordBody::kCase5,  frozen_pb::FrozenRecordBody::kCase6,
+      frozen_pb::FrozenRecordBody::kCase7,  frozen_pb::FrozenRecordBody::kCase8,
+      frozen_pb::FrozenRecordBody::kCase9,  frozen_pb::FrozenRecordBody::kCase10,
+      frozen_pb::FrozenRecordBody::kCase11, frozen_pb::FrozenRecordBody::kCase12,
+      frozen_pb::FrozenRecordBody::kCase13, frozen_pb::FrozenRecordBody::kCase14};
     assert (frozen_records.size () == 14);
     for (std::size_t index = 0; index < frozen_records.size (); ++index) {
         const auto decoded = protocol::decode_frozen_record (frozen_records[index]);
-        assert (static_cast<std::uint8_t> (decoded.kind) == index + 1);
+        assert (static_cast<int> (decoded.kind) == expected_kinds[index]);
         assert (::zlink::framework::tests::encode_saved_turn_fixture (decoded) == frozen_records[index]);
         auto truncated = frozen_records[index];
         truncated.pop_back ();
@@ -1736,7 +1768,12 @@ int main (int argc, char **argv)
         auto application = protocol::application_payload_t::from_service_frame (
           "Probe", "application/octet-stream", std::move (body));
         const protocol::actor_create_reply_t creation{
-          {11, 0, 0}, protocol::actor_create_result_t::created, {1}, "actor", 2};
+          {11, protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+           protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+          protocol::actor_create_result_t::created,
+          {1},
+          "actor",
+          2};
         const auto encoded = protocol::encode_service_infrastructure_reply (creation, &application);
         auto reply = protocol::complete_service_infrastructure_reply (
           protocol::service_command_t::kActorCreate, 11,
@@ -1829,21 +1866,27 @@ int main (int argc, char **argv)
     {
         const auto close = protocol::service_command_t::kBoundSessionClose;
         const auto bind = protocol::service_command_t::kBoundSessionBind;
-        const auto no_tail = protocol::encode_route_mesh_reply (close, {correlation, 0, 0});
+        const auto no_tail = protocol::encode_route_mesh_reply (
+          close, {correlation, protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+                  protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED});
         const auto decoded_no_tail =
           std::get<protocol::reply_header_t> (project_reply (close, correlation, no_tail).value);
         assert (decoded_no_tail.correlation == correlation);
-        assert (decoded_no_tail.terminal_result == 0);
-        assert (decoded_no_tail.failure_code == 0);
+        assert (decoded_no_tail.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK);
+        assert (decoded_no_tail.failure_code == protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED);
 
         const protocol::stream_bind_reply_tail_t binding{19, 11};
-        const auto with_tail =
-          protocol::encode_service_binding_reply ({correlation, 0, 0}, binding, true);
+        const auto with_tail = protocol::encode_service_binding_reply (
+          {correlation, protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+           protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+          binding, true);
         const auto decoded_with_tail = std::get<protocol::stream_bind_reply_t> (
           project_reply (bind, correlation, with_tail).value);
         assert (decoded_with_tail.header.correlation == correlation);
-        assert (decoded_with_tail.header.terminal_result == 0);
-        assert (decoded_with_tail.header.failure_code == 0);
+        assert (decoded_with_tail.header.terminal_result
+                == protocol::pb::REQUEST_TERMINAL_RESULT_OK);
+        assert (decoded_with_tail.header.failure_code
+                == protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED);
         assert (decoded_with_tail.binding == binding);
 
         const auto expect_rejected = [correlation] (auto request, const auto &bytes) {
@@ -1871,12 +1914,16 @@ int main (int argc, char **argv)
         const std::vector<std::uint8_t> bad_binding_reply (bad_head.begin (), bad_head.end ());
         expect_wire_rejection ([&] { return project_reply (bind, correlation, bad_binding_reply); },
                                "request-specific-tail");
-        const auto plain_failure =
-          protocol::encode_service_binding_reply ({correlation, 102, 14}, std::nullopt, true);
+        const auto plain_failure = protocol::encode_service_binding_reply (
+          {correlation, protocol::pb::REQUEST_TERMINAL_RESULT_NOT_FOUND,
+           protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_TARGET_NOT_FOUND},
+          std::nullopt, true);
         const auto decoded_failure = std::get<protocol::stream_bind_reply_t> (
           project_reply (bind, correlation, plain_failure).value);
-        assert (decoded_failure.header.terminal_result == 102);
-        assert (decoded_failure.header.failure_code == 14);
+        assert (decoded_failure.header.terminal_result
+                == protocol::pb::REQUEST_TERMINAL_RESULT_NOT_FOUND);
+        assert (decoded_failure.header.failure_code
+                == protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_TARGET_NOT_FOUND);
         assert (!decoded_failure.binding);
     }
 
@@ -1912,19 +1959,32 @@ int main (int argc, char **argv)
                 const std::array expected_replies{
                   std::pair{"actorJoinAcceptedTypical",
                             protocol::actor_join_reply_tail_t{
-                              {42, 0, 0}, result_t::accepted, spot_t{"spot-1", 3}, 5, 32768}},
+                              {42, protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+                               protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+                              result_t::accepted,
+                              spot_t{"spot-1", 3},
+                              5,
+                              32768}},
                   std::pair{"actorJoinAcceptedAtRelocationChunkLimitBound",
-                            protocol::actor_join_reply_tail_t{{INT64_MAX, 0, 0},
-                                                              result_t::accepted,
-                                                              spot_t{"spot-max", INT64_MAX},
-                                                              INT64_MAX,
-                                                              67108864}},
+                            protocol::actor_join_reply_tail_t{
+                              {INT64_MAX, protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+                               protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+                              result_t::accepted,
+                              spot_t{"spot-max", INT64_MAX},
+                              INT64_MAX,
+                              67108864}},
                   std::pair{"actorJoinRejectedWithSpot",
                             protocol::actor_join_reply_tail_t{
-                              {8, 0, 0}, result_t::rejected, spot_t{"spot-2", 7}}},
+                              {8, protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+                               protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+                              result_t::rejected,
+                              spot_t{"spot-2", 7}}},
                   std::pair{"actorJoinRejectedWithoutSpot",
                             protocol::actor_join_reply_tail_t{
-                              {9, 0, 0}, result_t::rejected, std::nullopt}}};
+                              {9, protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+                               protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+                              result_t::rejected,
+                              std::nullopt}}};
                 const auto match = std::ranges::find_if (
                   expected_replies, [&] (const auto &entry) { return entry.first == name; });
                 assert (match != expected_replies.end ());

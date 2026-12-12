@@ -380,7 +380,7 @@ task_t<void> spot_route_internal_dispatcher_t::dispatch_actor_commit_request_asy
               runtime::protocol::decode_session_relocation_route (request.session_relocation_route);
             const auto &route = *session_relocation_route;
             if (request.source_spot_id.empty ()
-                || route.sender_role != runtime::protocol::relocation_role_t::target
+                || route.sender_role != runtime::protocol::pb::RELOCATION_ROLE_TARGET
                 || route.route.action
                      != runtime::protocol::session_relocation_route_action_t::commit
                 || route.actor.actor_id != request.actor_id
