@@ -173,7 +173,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         _actorBoundSessionCoordinator = new ZLinkActorBoundSessionCoordinator(
             _actorSessionManager.GetOrCreateState,
             () => GetActorSpotNode() ?? GetRouterSpotNodeOrNull(),
-            meshName => GetMeshNodeRuntime(meshName).Node,
+            meshName => MonitoringMeshNodeRuntime(meshName)?.Node,
             registration,
             () => ShutdownToken,
             loggerFactory: loggerFactory,
@@ -1389,6 +1389,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             limits
         );
 
+    internal CancellationToken BoundSessionShutdownToken =>
+        _state?.BoundSessionStopTokenSource.Token ?? new CancellationToken(canceled: true);
+
     internal CancellationToken ShutdownToken =>
         _state?.StopTokenSource.Token ?? new CancellationToken(canceled: true);
 
@@ -1472,6 +1475,9 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 // Each start owns a new record store, published before any listener binds.
                 var listenerRecords = new ZLinkListenerRecords();
                 Volatile.Write(ref _listenerRecords, listenerRecords);
+                await _actorBoundSessionCoordinator
+                    .SetSessionEgressAdmissionAsync(open: true)
+                    .ConfigureAwait(false);
                 _state = await _stateFactory.CreateAsync(listenerRecords).ConfigureAwait(false);
                 // A published relocation is not replayed during process startup.
                 // Recovery remains an explicit same-process operation; a new
@@ -1486,6 +1492,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             {
                 Volatile.Write(ref _lifecyclePhase, (int)ZLinkRuntimeLifecyclePhase.Stopping);
                 using var lease = deferTelemetryRetirement ? null : TelemetrySubmission.Current;
+                await CloseBoundSessionEgressAsync(_state).ConfigureAwait(false);
                 var operationsDrained = await StopAcceptingOperationsAsync().ConfigureAwait(false);
                 await operationsDrained.ConfigureAwait(false);
                 var failures = await CleanupRuntimeGenerationAsync(
@@ -1543,6 +1550,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             try
             {
                 SealApplicationAdmissionsForDrain(cancellationToken);
+                await CloseBoundSessionEgressAsync(stateToDispose).ConfigureAwait(false);
                 var operationsDrained = await StopAcceptingOperationsAsync().ConfigureAwait(false);
                 stateToDispose?.CancelActiveSpotOperations();
                 await operationsDrained.ConfigureAwait(false);
@@ -1595,6 +1603,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             try
             {
                 SealApplicationAdmissionsForDrain(cancellationToken);
+                await CloseBoundSessionEgressAsync(stateToDispose).ConfigureAwait(false);
                 stateToDispose?.FenceOperations();
                 stateToDispose?.CancelActiveSpotOperations();
                 if (stateToDispose is not null)
@@ -1635,6 +1644,14 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         {
             _gate.Release();
         }
+    }
+
+    private ValueTask CloseBoundSessionEgressAsync(ZLinkFrameworkComponentState? state)
+    {
+        // Release source transport waits before joining active public operations.
+        // The binding table completes items still in its Session egress FIFO.
+        state?.BoundSessionStopTokenSource.Cancel();
+        return _actorBoundSessionCoordinator.SetSessionEgressAdmissionAsync(open: false);
     }
 
     private void ThrowIfStopRequestedFromOwnedWork()

@@ -3166,8 +3166,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                 sessionOwner.OwnerId,
                 sessionOwner.LeaseGeneration,
                 ValidateAuthority,
-                () => reply(RequestResult.Ok, 0, null),
-                isSpotBinding: true
+                () => reply(RequestResult.Ok, 0, null)
             );
 
         var actorForCallbackCheck =
@@ -4094,6 +4093,11 @@ internal sealed partial class ZLinkFrameworkRuntime
     internal bool UnsealCommittedSessionActorRoute(ZLinkSessionRouteCommit request) =>
         _actorBoundSessionCoordinator.UnsealCommittedSessionRoute(request);
 
+    internal void StopSessionEgress(
+        ZLinkSessionContext context,
+        ZLinkMessageFlowReason reason
+    ) => _actorBoundSessionCoordinator.StopSessionEgress(context, reason);
+
     internal ValueTask UnbindSessionActorAsync(
         string actorId,
         ZLinkSessionContext context,
@@ -4879,8 +4883,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         ulong sessionOwnerNodeGeneration = 1,
         ulong acceptedHighWater = 0,
         string sessionOwnerId = "",
-        ulong sessionOwnerLeaseGeneration = 0,
-        bool isSpotBinding = false
+        ulong sessionOwnerLeaseGeneration = 0
     )
     {
         return _actorBoundSessionCoordinator.BindActorSession(
@@ -4897,8 +4900,7 @@ internal sealed partial class ZLinkFrameworkRuntime
             sessionOwnerNodeGeneration,
             acceptedHighWater,
             sessionOwnerId,
-            sessionOwnerLeaseGeneration,
-            isSpotBinding
+            sessionOwnerLeaseGeneration
         );
     }
 

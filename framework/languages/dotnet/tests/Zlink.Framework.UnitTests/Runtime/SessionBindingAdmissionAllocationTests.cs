@@ -9,10 +9,11 @@ namespace Zlink.Framework.UnitTests;
 /// </summary>
 public sealed class SessionBindingAdmissionAllocationTests
 {
-    // Measured with both entries on the shared core: 952 bytes per call (the lane work
-    // item, its state and the awaited result). The earlier core, which built a Func
-    // per call and added an async layer, allocated 976 on the local entry.
-    private const long MaxBytesPerCall = 960;
+    // The shared lane work item, state and awaited result measured 952 bytes
+    // on x64. Allow one pointer of layout headroom; the old wrapper allocated
+    // 24 additional bytes per local admission.
+    private const long SharedAdmissionBaselineBytes = 952;
+    private static long MaxBytesPerCall => SharedAdmissionBaselineBytes + IntPtr.Size;
 
     [Fact]
     public void Local_admission_allocates_no_delegate_of_its_own()

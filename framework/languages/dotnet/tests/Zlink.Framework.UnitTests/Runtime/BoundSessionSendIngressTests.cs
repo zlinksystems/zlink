@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using System.Text.Json;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Service;
@@ -82,6 +83,45 @@ public sealed partial class BoundSessionSendIngressTests
         await fixture.WaitProtocolErrorsAsync(before + 1);
 
         Assert.Equal(before + 1, fixture.ProtocolErrors);
+    }
+
+    [Fact]
+    public async Task Bound_session_record_without_a_handler_counts_one_drop()
+    {
+        var observed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var drops = 0L;
+        using var metrics = new MeterListener();
+        metrics.InstrumentPublished = (instrument, listener) =>
+        {
+            if (instrument.Name == "zlink.mesh_node.messages.dropped")
+                listener.EnableMeasurementEvents(instrument);
+        };
+        metrics.SetMeasurementEventCallback<long>(
+            (_, value, tags, _) =>
+            {
+                var mesh = false;
+                var reason = false;
+                foreach (var tag in tags)
+                {
+                    mesh |= tag is { Key: "mesh_name", Value: "bound-send" };
+                    reason |= tag is { Key: "reason", Value: "stale_target" };
+                }
+                if (mesh && reason)
+                {
+                    Interlocked.Add(ref drops, value);
+                    observed.TrySetResult();
+                }
+            }
+        );
+        metrics.Start();
+
+        await using (var fixture = await RawIngressFixture.StartAsync())
+        {
+            await fixture.SendAsync(GoldenHead("canonical", "reliable"));
+            await observed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        Assert.Equal(1L, Volatile.Read(ref drops));
     }
 
     private static System.Text.Json.JsonElement GoldenDecoded(string name)

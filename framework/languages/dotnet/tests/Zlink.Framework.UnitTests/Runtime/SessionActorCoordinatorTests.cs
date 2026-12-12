@@ -3256,7 +3256,7 @@ public sealed partial class SessionActorCoordinatorTests
         );
 
     [Fact]
-    public async Task Conditional_Bound_Session_Send_Reports_SkippedNotBound_For_A_Stale_Token()
+    public async Task Conditional_Bound_Session_Send_Reports_Unavailable_For_A_Stale_Token()
     {
         var runtime = CreateRuntime();
         var stream = new TestStream(RoutingId.From("session-node"));
@@ -3278,10 +3278,8 @@ public sealed partial class SessionActorCoordinatorTests
             CancellationToken.None
         );
 
-        //  The designed stale-binding drop must not masquerade as a
-        //  delivery signal: nothing was submitted and nothing was written.
         Assert.Equal(
-            Zlink.Framework.Runtime.Messaging.ZLinkOneWaySubmitStatus.SkippedNotBound,
+            Zlink.Framework.Runtime.Messaging.ZLinkOneWaySubmitStatus.RouteNotConnected,
             result.Status
         );
         Assert.Empty(stream.Writes);

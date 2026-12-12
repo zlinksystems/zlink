@@ -1038,7 +1038,7 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Fact]
-    public async Task NativeBoundSession_UnreliableSendWithoutLocalSession_IsRejected()
+    public async Task SelectedNativeBoundSession_UnreliableSendWithoutLocalSession_IsUnavailable()
     {
         var node = new CapturingSpotNode();
         node.SetRoutingId(RoutingId.From("native-bound-send-node"));
@@ -1065,20 +1065,15 @@ public sealed partial class EntrySpotActorDispatchTests
         );
         using var frame = Message.From("unreliable-payload");
 
-        var failure = await Assert.ThrowsAsync<InvalidOperationException>(async () =>
-            await coordinator.SendIfBoundToAsync(
-                state.ActorId,
-                bindingToken,
-                [frame],
-                CancellationToken.None,
-                unreliableChannel: 3
-            )
+        var result = await coordinator.SendIfBoundToAsync(
+            state.ActorId,
+            bindingToken,
+            [frame],
+            CancellationToken.None,
+            unreliableChannel: 3
         );
 
-        Assert.Equal(
-            "A native Actor bound-session send does not support unreliable delivery.",
-            failure.Message
-        );
+        Assert.Equal(ZLinkOneWaySubmitStatus.RouteNotConnected, result.Status);
         Assert.Equal(0, node.BoundSessionSendAttempts);
     }
 
@@ -9603,7 +9598,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 await boundSession.Send(new ProbeRouteMessage("push")).Async()
             );
 
-            Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, exception.Kind);
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, exception.Kind);
             Assert.Empty(node.BoundSessionReplies);
         }
         finally
@@ -16499,6 +16494,8 @@ public sealed partial class EntrySpotActorDispatchTests
 
         public int BoundSessionSendAttempts { get; private set; }
 
+        public ZlinkSubmitException.ErrorCode? BoundSessionSubmitFailure { get; set; }
+
         public ulong LastBoundSessionBindingGeneration { get; private set; }
 
         private TaskCompletionSource? BoundSessionAdmission { get; set; }
@@ -17375,6 +17372,8 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             BoundSessionSendAttempts++;
             LastBoundSessionBindingGeneration = expectedBindingGeneration;
+            if (BoundSessionSubmitFailure is { } failure)
+                throw new ZlinkSubmitException(failure);
             if (!BoundSessionSendAccepted)
             {
                 var admission = new TaskCompletionSource(

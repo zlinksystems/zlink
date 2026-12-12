@@ -1,5 +1,9 @@
+using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Contracts;
+using Zlink.Framework.Runtime.Actors;
+using Zlink.Framework.Runtime.Backend.Contracts;
+using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Streams;
 
@@ -7,50 +11,37 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed partial class EntrySpotActorDispatchTests
 {
-    [Fact]
-    public async Task Spot_bound_actor_rejects_unreliable_push_without_submission_or_drop()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Actor_without_a_session_route_completes_push_unavailable_without_submission_or_drop(
+        bool unreliable
+    )
     {
         var node = new CapturingSpotNode();
         using var observer = new CapturingMessageFlowObserver();
-        var (runtime, actor) = await CreateStartedRuntimeAsync(node, observer);
+        var (runtime, actor) = await CreateStartedRuntimeAsync(
+            node,
+            observer,
+            ZLinkDiagnosticsLevel.Errors
+        );
         try
         {
-            var sessionOwner = RoutingId.From("remote-session-node");
             runtime.GetOrCreateActorState(actor.ActorId).BindNativeActorRef(actor);
-            runtime.BindActorSession(
-                actor.ActorId,
-                sessionOwner,
-                RoutingId.From("session-rid"),
-                ZLinkActorBoundSessionBindingToken.Canonical(
-                    sessionOwner,
-                    1,
-                    "session-owner",
-                    1,
-                    RoutingId.From("session-rid"),
-                    5
-                ),
-                bindingGeneration: 5,
-                objectGeneration: actor.Generation,
-                authorityOwnerGeneration: 3,
-                meshName: "entry",
-                targetNodeGeneration: 2,
-                ownerLeaseGeneration: 4,
-                sessionOwnerNodeGeneration: 1,
-                isSpotBinding: true
-            );
-
             var call = new ZLinkBoundSessionService(runtime)
                 .Create(actor.ActorId)
-                .Send(new ProbeRouteMessage("remote-unreliable-push"))
-                .Unreliable(7);
+                .Send(new ProbeRouteMessage("push-before-route"));
+            if (unreliable)
+                call = call.Unreliable(7);
 
-            Assert.Throws<InvalidOperationException>(() =>
-            {
-                _ = call.Async();
-            });
+            var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await call.Async()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
 
             Assert.Empty(node.BoundSessionPushes);
-            Assert.DoesNotContain(observer.Events, flow => flow.Outcome == "dropped");
+            MessageFlowDeliveryTests.WaitForDelivery();
+            Assert.DoesNotContain(observer.Events, flow => flow.Action == "drop");
         }
         finally
         {
@@ -58,12 +49,20 @@ public sealed partial class EntrySpotActorDispatchTests
         }
     }
 
-    [Fact]
-    public async Task Unreliable_bound_push_completes_unavailable_when_its_selected_binding_is_removed()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Bound_push_completes_unavailable_when_its_selected_binding_is_removed(
+        bool unreliable
+    )
     {
         var node = new CapturingSpotNode();
         using var observer = new CapturingMessageFlowObserver();
-        var (runtime, actor) = await CreateStartedRuntimeAsync(node, observer);
+        var (runtime, actor) = await CreateStartedRuntimeAsync(
+            node,
+            observer,
+            ZLinkDiagnosticsLevel.Errors
+        );
         try
         {
             var owner = RoutingId.From("remote-session-node");
@@ -93,10 +92,9 @@ public sealed partial class EntrySpotActorDispatchTests
                 runtime.RemoveActorSessionBinding(actor.ActorId, token);
                 removed = true;
             });
-            var call = new ZLinkBoundSessionService(runtime)
-                .Create(actor.ActorId)
-                .Send(message)
-                .Unreliable(7);
+            var call = new ZLinkBoundSessionService(runtime).Create(actor.ActorId).Send(message);
+            if (unreliable)
+                call = call.Unreliable(7);
 
             var completion = call.Async();
             var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
@@ -106,12 +104,353 @@ public sealed partial class EntrySpotActorDispatchTests
             Assert.True(removed);
             Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
             Assert.Empty(node.BoundSessionPushes);
-            Assert.DoesNotContain(observer.Events, flow => flow.Outcome == "dropped");
+            MessageFlowDeliveryTests.WaitForDelivery();
+            Assert.DoesNotContain(observer.Events, flow => flow.Action == "drop");
         }
         finally
         {
             await runtime.StopAsync(CancellationToken.None);
         }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Bound_push_completes_unavailable_when_the_session_lane_loses_its_binding(
+        bool nativeToken
+    )
+    {
+        var node = new CapturingSpotNode();
+        var (runtime, actor) = await CreateStartedRuntimeAsync(node);
+        try
+        {
+            var session = RoutingId.From("local-session-rid");
+            var token = nativeToken
+                ? ZLinkActorBoundSessionBindingToken.Native(session)
+                : ZLinkActorBoundSessionBindingToken.Canonical(
+                    node.RoutingId,
+                    1,
+                    "session-owner",
+                    1,
+                    session,
+                    5
+                );
+            runtime.GetOrCreateActorState(actor.ActorId).BindNativeActorRef(actor);
+            runtime.BindActorSession(
+                actor.ActorId,
+                node.RoutingId,
+                session,
+                token,
+                bindingGeneration: 5,
+                objectGeneration: actor.Generation,
+                authorityOwnerGeneration: 3,
+                meshName: "entry",
+                targetNodeGeneration: 2,
+                ownerLeaseGeneration: 4
+            );
+            var stream = new RetainedOutboundCapturingStream(session);
+            var context = new ZLinkSessionContext(
+                runtime,
+                stream,
+                new RelaySessionHandlerRegistry(),
+                static () => ValueTask.CompletedTask,
+                static _ => ValueTask.CompletedTask
+            );
+            var bound = new ZLinkSessionActor(context, actor.ActorId, session, token);
+            runtime.BindSessionActor(
+                actor.ActorId,
+                context,
+                token,
+                bound,
+                bindingGeneration: 5,
+                route: ZLinkSessionBindingRoute.Create(
+                    new ActorRef(actor.ActorId, actor.Generation, "entry", node.RoutingId),
+                    "entry",
+                    targetNodeGeneration: 2,
+                    authorityOwnerGeneration: 3,
+                    ownerLeaseGeneration: 4
+                ),
+                sessionOwnerNodeGeneration: 1,
+                sessionOwnerNodeRid: node.RoutingId,
+                sessionOwnerId: "session-owner",
+                sessionOwnerLeaseGeneration: 1
+            );
+
+            var removed = false;
+            var message = new RouteLossDuringEncoding(() =>
+            {
+                if (removed)
+                    return;
+                Assert.True(runtime.TryGetSessionActorBinding(actor.ActorId, token, out _));
+                runtime.UnbindSessionActor(actor.ActorId, context, token);
+                Assert.False(runtime.TryGetSessionActorBinding(actor.ActorId, token, out _));
+                Assert.True(runtime.TryGetActorBoundSessionForOutbound(actor.ActorId, out _));
+                removed = true;
+            });
+            var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await new ZLinkBoundSessionService(runtime)
+                    .Create(actor.ActorId)
+                    .Send(message)
+                    .Unreliable(7)
+                    .Async()
+            );
+
+            Assert.True(removed);
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
+            Assert.Empty(node.BoundSessionPushes);
+            Assert.Equal(0, node.BoundSessionSendAttempts);
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Theory]
+    [InlineData("unbind", ZLinkFrameworkErrorKind.Unavailable)]
+    [InlineData("replace", ZLinkFrameworkErrorKind.Unavailable)]
+    [InlineData("peer retire", ZLinkFrameworkErrorKind.Unavailable)]
+    [InlineData("runtime stop", ZLinkFrameworkErrorKind.ShuttingDown)]
+    [InlineData("STREAM close", ZLinkFrameworkErrorKind.ShuttingDown)]
+    public async Task Queued_unreliable_bound_push_completes_when_binding_ends(
+        string teardown,
+        ZLinkFrameworkErrorKind expected
+    )
+    {
+        var node = new CapturingSpotNode();
+        var (runtime, actor) = await CreateStartedRuntimeAsync(node);
+        var capture = new PhysicalCloseSessionContext();
+        await using var services = new ServiceCollection()
+            .AddSingleton(runtime)
+            .AddSingleton(capture)
+            .BuildServiceProvider();
+        ZLinkStreamSessionRuntime? sessionRuntime = null;
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task blocker = Task.CompletedTask;
+        Task stop = Task.CompletedTask;
+        Task? push = null;
+        try
+        {
+            var session = RoutingId.From("queued-session-rid");
+            var socket = new CountingStreamSocket();
+            sessionRuntime = await ZLinkStreamSessionRuntime.CreateAsync(
+                services,
+                socket,
+                session,
+                typeof(PhysicalCloseSession),
+                static _ => { },
+                "tcp",
+                TimeProvider.System
+            );
+            sessionRuntime.Stream.UpdateAddresses("tcp://127.0.0.1:5555", null);
+            var (context, entry) = BindLocalPushFixture(
+                runtime,
+                node,
+                actor,
+                session,
+                sessionRuntime.Stream,
+                capture.Context
+            );
+            var token = entry.BindingToken;
+            var entered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            blocker = entry
+                .EgressLane.RunAsync(() =>
+                {
+                    entered.SetResult();
+                    return new ValueTask(release.Task);
+                })
+                .AsTask();
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            push = new ZLinkBoundSessionService(runtime)
+                .Create(actor.ActorId)
+                .Send(new ProbeRouteMessage("queued-unreliable-push"))
+                .Unreliable(7)
+                .Async()
+                .AsTask();
+            // The preceding work still owns the lane when the push joins the FIFO.
+            using var enqueued = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            while (entry.EgressLane.QueuedWorkCount == 0 && !push.IsCompleted)
+                await Task.Delay(10, enqueued.Token);
+            Assert.Equal(1, entry.EgressLane.QueuedWorkCount);
+            switch (teardown)
+            {
+                case "unbind":
+                    runtime.UnbindSessionActor(actor.ActorId, context, token);
+                    break;
+                case "replace":
+                    var replacement = RoutingId.From("replacement-session-rid");
+                    BindLocalPushFixture(
+                        runtime,
+                        node,
+                        actor,
+                        replacement,
+                        new ZLinkManagedStream(socket, replacement, runtime.Registration.Codecs)
+                    );
+                    break;
+                case "peer retire":
+                    sessionRuntime.EnqueueDisconnected(
+                        new ZLinkStreamError(ZLinkStreamSessionError.TransportError, "peer retired")
+                    );
+                    break;
+                case "runtime stop":
+                    stop = runtime.StopAsync(CancellationToken.None).AsTask();
+                    break;
+                case "STREAM close":
+                    await sessionRuntime.CloseAsync();
+                    break;
+            }
+
+            var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                push.WaitAsync(TimeSpan.FromSeconds(3))
+            );
+            Assert.Equal(expected, failure.Kind);
+            Assert.Equal(0, entry.EgressLane.QueuedWorkCount);
+            Assert.Empty(node.BoundSessionPushes);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await blocker;
+            if (push is not null)
+                await Task.WhenAny(push, Task.Delay(TimeSpan.FromSeconds(5)));
+            await stop;
+            if (sessionRuntime is not null)
+                await sessionRuntime.DisposeAsync();
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task Ready_binding_without_an_unreliable_route_rejects_only_unreliable_push()
+    {
+        var node = new CapturingSpotNode();
+        using var observer = new CapturingMessageFlowObserver();
+        var (runtime, actor) = await CreateStartedRuntimeAsync(
+            node,
+            observer,
+            ZLinkDiagnosticsLevel.Errors
+        );
+        try
+        {
+            var session = RoutingId.From("reliable-only-session-rid");
+            var stream = new RetainedOutboundCapturingStream(session);
+            BindLocalPushFixture(runtime, node, actor, session, stream);
+            var writes = stream.Writes.Count;
+            var bound = new ZLinkBoundSessionService(runtime).Create(actor.ActorId);
+            var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                bound.Send(new ProbeRouteMessage("unsupported")).Unreliable(7).Async().AsTask()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, failure.Kind);
+            Assert.Equal(writes, stream.Writes.Count);
+            Assert.Empty(node.BoundSessionPushes);
+            MessageFlowDeliveryTests.WaitForDelivery();
+            Assert.DoesNotContain(observer.Events, flow => flow.Action == "drop");
+
+            await bound.Send(new ProbeRouteMessage("reliable")).Async();
+            Assert.Equal(writes + 1, stream.Writes.Count);
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    private static (
+        ZLinkSessionContext Context,
+        ZLinkSessionBindingEntry Entry
+    ) BindLocalPushFixture(
+        ZLinkFrameworkRuntime runtime,
+        CapturingSpotNode node,
+        ZLinkBackendActorRef actor,
+        RoutingId session,
+        IZLinkStream stream,
+        ZLinkSessionContext? context = null
+    )
+    {
+        var token = ZLinkActorBoundSessionBindingToken.Native(session);
+        runtime.BindActorSession(
+            actor.ActorId,
+            node.RoutingId,
+            session,
+            token,
+            bindingGeneration: 5,
+            objectGeneration: actor.Generation,
+            authorityOwnerGeneration: 3,
+            meshName: "entry",
+            targetNodeGeneration: 2,
+            ownerLeaseGeneration: 4
+        );
+        context ??= new ZLinkSessionContext(
+            runtime,
+            stream,
+            new RelaySessionHandlerRegistry(),
+            static () => ValueTask.CompletedTask,
+            static _ => ValueTask.CompletedTask
+        );
+        runtime.BindSessionActor(
+            actor.ActorId,
+            context,
+            token,
+            new ZLinkSessionActor(context, actor.ActorId, session, token),
+            bindingGeneration: 5,
+            route: ZLinkSessionBindingRoute.Create(
+                new ActorRef(actor.ActorId, actor.Generation, "entry", node.RoutingId),
+                "entry",
+                targetNodeGeneration: 2,
+                authorityOwnerGeneration: 3,
+                ownerLeaseGeneration: 4
+            ),
+            sessionOwnerNodeGeneration: 1,
+            sessionOwnerNodeRid: node.RoutingId,
+            sessionOwnerId: "session-owner",
+            sessionOwnerLeaseGeneration: 1
+        );
+        Assert.True(runtime.TryGetSessionActorBinding(actor.ActorId, token, out var entry));
+        return (context, entry);
+    }
+
+    [Fact]
+    public async Task Bound_push_completes_unavailable_when_core_cannot_find_its_target()
+    {
+        var node = new CapturingSpotNode
+        {
+            BoundSessionSubmitFailure = ZlinkSubmitException.ErrorCode.NotFound,
+        };
+        var (runtime, actor) = await CreateStartedRuntimeAsync(node);
+        try
+        {
+            var bound = CreateNativeBoundSession(runtime, actor);
+            var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                bound.Send(new ProbeRouteMessage("target-lost")).Async().AsTask()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
+            Assert.Equal(1, node.BoundSessionSendAttempts);
+            Assert.Empty(node.BoundSessionReplies);
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task Shut_down_runtime_rejects_bound_push_before_resolving_the_binding()
+    {
+        var (runtime, actor) = await CreateStartedRuntimeAsync(new CapturingSpotNode());
+        await runtime.StopAsync(CancellationToken.None);
+
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await new ZLinkBoundSessionService(runtime)
+                .Create(actor.ActorId)
+                .Send(new ProbeRouteMessage("unreliable-push"))
+                .Unreliable(7)
+                .Async()
+        );
+
+        Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
     }
 
     private sealed class RouteLossDuringEncoding(Action removeBinding)
@@ -147,25 +486,19 @@ public sealed partial class EntrySpotActorDispatchTests
     [InlineData((byte)200)]
     public async Task Remote_session_push_is_one_bound_session_send_record(byte? channel)
     {
-        var node = new CapturingSpotNode();
-        var (runtime, actor) = await CreateStartedRuntimeAsync(node);
+        var (runtime, node, actor, _, _, sessionOwner) = await CreateDuplicateBindFixtureAsync();
         try
         {
-            var sessionOwner = RoutingId.From("remote-session-node");
-            runtime.GetOrCreateActorState(actor.ActorId).BindNativeActorRef(actor);
-            runtime.BindActorSession(
-                actor.ActorId,
+            var replies = new List<(RequestResult Result, uint Code, string? Message)>();
+            await BindDuplicateSessionAsync(
+                runtime,
+                actor,
                 sessionOwner,
-                RoutingId.From("session-rid"),
-                ZLinkActorBoundSessionBindingToken.Native(RoutingId.From("session-rid")),
-                bindingGeneration: 5,
-                objectGeneration: actor.Generation,
-                authorityOwnerGeneration: 3,
-                meshName: "entry",
-                targetNodeGeneration: 2,
-                ownerLeaseGeneration: 4,
-                sessionOwnerNodeGeneration: 1
+                "session-rid",
+                5,
+                replies
             );
+            Assert.Equal(RequestResult.Ok, Assert.Single(replies).Result);
 
             var call = new ZLinkBoundSessionService(runtime)
                 .Create(actor.ActorId)
@@ -182,9 +515,9 @@ public sealed partial class EntrySpotActorDispatchTests
                         actor.ActorId,
                         actor.Generation,
                         node.RoutingId,
-                        2,
-                        3,
-                        4,
+                        1,
+                        41,
+                        51,
                         5,
                         channel
                     ),

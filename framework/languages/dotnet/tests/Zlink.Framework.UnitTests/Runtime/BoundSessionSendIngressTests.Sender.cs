@@ -48,8 +48,92 @@ public sealed partial class BoundSessionSendIngressTests
         ZLinkMessageParts.DisposeAll(parts);
     }
 
+    [Fact]
+    public async Task Direct_async_push_does_not_overtake_an_earlier_sync_push_for_the_same_actor()
+    {
+        await using var fixture = await RawIngressFixture.StartAsync();
+        await fixture.AssertMixedSendOrderAsync();
+    }
+
     private sealed partial class RawIngressFixture
     {
+        internal async Task AssertMixedSendOrderAsync()
+        {
+            var entered = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            using var release = new ManualResetEventSlim();
+            var blocker = Task.Factory.StartNew(
+                () =>
+                {
+                    entered.SetResult();
+                    Assert.True(release.Wait(TimeSpan.FromSeconds(10)));
+                },
+                CancellationToken.None,
+                TaskCreationOptions.None,
+                _node._routedSubmitScheduler.ExclusiveScheduler
+            );
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await entered.Task.WaitAsync(deadline.Token);
+
+            var reliable = BoundSessionSendFixture.Record(
+                "actor-a",
+                1,
+                _node.RoutingId,
+                2,
+                3,
+                4,
+                5,
+                null
+            );
+            var unreliable = BoundSessionSendFixture.Record(
+                "actor-a",
+                1,
+                _node.RoutingId,
+                2,
+                3,
+                4,
+                5,
+                9
+            );
+            Task send = Task.CompletedTask;
+            Task<byte[][]> first = Task.FromResult(Array.Empty<byte[]>());
+            try
+            {
+                Assert.Equal(
+                    SubmitResult.Ok,
+                    _node.SendBoundSession(_rawRid, reliable, SampleStreamFrame)
+                );
+                send = SendToRawAsync(unreliable, SampleStreamFrame);
+                first = ReceiveFromNodeAsync();
+                // Give a submission that bypasses the routed scheduler time to arrive.
+                // An ordered implementation can first submit when the blocker leaves.
+                await Task.WhenAny(first, Task.Delay(TimeSpan.FromSeconds(1)));
+            }
+            finally
+            {
+                release.Set();
+                await blocker;
+            }
+            await send.WaitAsync(deadline.Token);
+            var firstWire = await first;
+            Assert.Equal(
+                ServiceWireCodec.EncodeBoundSessionSend36Header(
+                    reliable,
+                    ServiceWireCodec.DecodeContext.Empty
+                ),
+                firstWire[0]
+            );
+            var secondWire = await ReceiveFromNodeAsync();
+            Assert.Equal(
+                ServiceWireCodec.EncodeBoundSessionSend36Header(
+                    unreliable,
+                    ServiceWireCodec.DecodeContext.Empty
+                ),
+                secondWire[0]
+            );
+        }
+
         internal Task SendToRawAsync(ServiceWireCodec.BoundSessionSend36 record, byte[] frame) =>
             _node
                 .SendBoundSessionDirectAsync(_rawRid, record, frame, CancellationToken.None)

@@ -1147,6 +1147,14 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
 
     internal bool IsTransportTerminating => Volatile.Read(ref _terminalClose) is not null;
 
+    internal ZLinkMessageFlowReason? EgressStopReason =>
+        Volatile.Read(ref _terminalClose) is { } close ? GetEgressStopReason(close.Reason) : null;
+
+    private static ZLinkMessageFlowReason GetEgressStopReason(ZlinkStreamCloseReason reason) =>
+        reason is ZlinkStreamCloseReason.ClientClose or ZlinkStreamCloseReason.ServerDrain
+            ? ZLinkMessageFlowReason.Shutdown
+            : ZLinkMessageFlowReason.StaleTarget;
+
     private bool IsClosing =>
         IsTransportTerminating || Volatile.Read(ref _actorBindingReplacementClosing) != 0;
 
@@ -1272,7 +1280,8 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
 
     private void SetTerminalClose(ZlinkStreamCloseReason reason, bool disposeOwnsClose)
     {
-        _terminalClose = new TerminalClose(reason, disposeOwnsClose);
+        Volatile.Write(ref _terminalClose, new TerminalClose(reason, disposeOwnsClose));
+        _runtime.StopSessionEgress(_context, GetEgressStopReason(reason));
         _livenessTimer?.Dispose();
         _livenessTimer = null;
     }
@@ -1296,7 +1305,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
             {
                 if (_terminalClose is { } terminalClose)
                     return terminalClose.DisposeOwnsClose;
-                SetTerminalClose(ZlinkStreamCloseReason.TransportError, disposeOwnsClose: true);
+                SetTerminalClose(ZlinkStreamCloseReason.ServerDrain, disposeOwnsClose: true);
                 return true;
             })
         );

@@ -596,8 +596,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         ulong sessionOwnerNodeGeneration = 1,
         ulong acceptedHighWater = 0,
         string sessionOwnerId = "",
-        ulong sessionOwnerLeaseGeneration = 0,
-        bool isSpotBinding = false
+        ulong sessionOwnerLeaseGeneration = 0
     )
     {
         //  Recorded at bind time and read again when a relocation seals the
@@ -619,8 +618,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
                 sessionOwnerNodeGeneration,
                 acceptedHighWater,
                 sessionOwnerId,
-                sessionOwnerLeaseGeneration,
-                isSpotBinding
+                sessionOwnerLeaseGeneration
             );
         _boundSessions.Register(actorId, sessionRid, bindingToken);
         return previous;
@@ -642,8 +640,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         string sessionOwnerId = "",
         ulong sessionOwnerLeaseGeneration = 0,
         Action<ZLinkActorRuntimeState>? acceptAuthority = null,
-        Action? beforePublish = null,
-        bool isSpotBinding = false
+        Action? beforePublish = null
     )
     {
         var transition = _getState(actorId)
@@ -662,8 +659,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
                 sessionOwnerId,
                 sessionOwnerLeaseGeneration,
                 acceptAuthority,
-                beforePublish,
-                isSpotBinding
+                beforePublish
             );
         _boundSessions.Register(
             actorId,
@@ -731,6 +727,14 @@ internal sealed class ZLinkActorBoundSessionCoordinator
 
     public bool TryGetActorBoundSession(string actorId, out ZLinkActorBoundSession session) =>
         _getState(actorId).TryGetBoundSession(out session);
+
+    internal void StopSessionEgress(
+        ZLinkSessionContext context,
+        ZLinkMessageFlowReason reason
+    ) => _sessionBindings.StopSessionEgress(context, reason);
+
+    internal ValueTask SetSessionEgressAdmissionAsync(bool open) =>
+        _sessionBindings.SetEgressAdmissionAsync(open);
 
     public void ResetGeneration()
     {
@@ -875,7 +879,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
             .SendActorBoundSession(actorRef, parts);
     }
 
-    public ValueTask<ZLinkOneWaySubmitResult> SendIfBoundToAsync(
+    public async ValueTask<ZLinkOneWaySubmitResult> SendIfBoundToAsync(
         string actorId,
         string expectedBindingToken,
         IReadOnlyList<Message> parts,
@@ -883,117 +887,97 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         byte? unreliableChannel = null
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var state = _getState(actorId);
         if (
-            !state.TryGetBoundSessionForOutbound(out var session)
-            || !string.Equals(session.BindingToken, expectedBindingToken, StringComparison.Ordinal)
+            state.TryGetBoundSessionForOutbound(out var session)
+            && string.Equals(session.BindingToken, expectedBindingToken, StringComparison.Ordinal)
         )
         {
-            // The caller selected this binding before submitting the frame.
-            return ValueTask.FromResult(
-                new ZLinkOneWaySubmitResult(
-                    unreliableChannel is null
-                        ? ZLinkOneWaySubmitStatus.SkippedNotBound
-                        : ZLinkOneWaySubmitStatus.RouteNotConnected
-                )
+            Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
+                $"bound_session_send_async actor={actorId} session_node={session.SessionNodeRid} session_rid={session.SessionRid} binding={session.BindingToken} binding_gen={session.BindingGeneration} parts={parts.Count}"
             );
-        }
-        return SendCurrentAsync(
-            state,
-            actorId,
-            session,
-            parts,
-            cancellationToken,
-            unreliableChannel
-        );
-    }
+            // The remote source enqueues on the mesh's ordered send path. A local
+            // binding lookup would introduce an unrelated await before that enqueue.
+            if (
+                RemoteBoundSessionPushAsync is { } relay
+                && GetRemoteBoundSessionSource(session) is not null
+            )
+                return await relay(
+                        actorId,
+                        session,
+                        ConcatParts(parts),
+                        unreliableChannel,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
 
-    private async ValueTask<ZLinkOneWaySubmitResult> SendCurrentAsync(
-        ZLinkActorRuntimeState state,
-        string actorId,
-        ZLinkActorBoundSession session,
-        IReadOnlyList<Message> parts,
-        CancellationToken cancellationToken,
-        byte? unreliableChannel
-    )
-    {
-        Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
-            $"bound_session_send_async actor={actorId} session_node={session.SessionNodeRid} session_rid={session.SessionRid} binding={session.BindingToken} binding_gen={session.BindingGeneration} parts={parts.Count}"
-        );
-        byte[]? localFrame = null;
-        if (parts.Count == 1)
-        {
-            localFrame = ConcatParts(parts);
-            var admission = await _sessionBindings
-                .AdmitOutboundAsync(OutboundTenure(actorId, session), localFrame, unreliableChannel)
-                .ConfigureAwait(false);
-            if (admission.Kind == ZLinkSessionOutboundAdmissionKind.Immediate)
+            byte[]? localFrame = null;
+            var localAdmission = ZLinkSessionOutboundAdmissionKind.NoBinding;
+            if (parts.Count == 1)
             {
-                var status = admission.Delivery switch
+                localFrame = ConcatParts(parts);
+                var admission = await _sessionBindings
+                    .AdmitOutboundAsync(
+                        OutboundTenure(actorId, session),
+                        localFrame,
+                        unreliableChannel
+                    )
+                    .ConfigureAwait(false);
+                localAdmission = admission.Kind;
+                if (localAdmission == ZLinkSessionOutboundAdmissionKind.Immediate)
                 {
-                    ZLinkSessionOutboundDelivery.Delivered => ZLinkOneWaySubmitStatus.Submitted,
-                    ZLinkSessionOutboundDelivery.Backpressured =>
-                        ZLinkOneWaySubmitStatus.Backpressured,
-                    _ => ZLinkOneWaySubmitStatus.TargetNotFound,
-                };
-                return new ZLinkOneWaySubmitResult(status);
+                    var status = admission.Delivery switch
+                    {
+                        ZLinkSessionOutboundDelivery.Delivered => ZLinkOneWaySubmitStatus.Submitted,
+                        ZLinkSessionOutboundDelivery.Backpressured =>
+                            ZLinkOneWaySubmitStatus.Backpressured,
+                        _ => ZLinkOneWaySubmitStatus.TargetNotFound,
+                    };
+                    return new ZLinkOneWaySubmitResult(status);
+                }
+            }
+            else if (
+                await _sessionBindings
+                    .GetContextAsync(OutboundTenure(actorId, session))
+                    .ConfigureAwait(false)
+                is not null
+            )
+                throw new InvalidOperationException(
+                    "A local actor bound-session send requires one encoded stream frame."
+                );
+
+            // A reliable legacy Native send can still use its Core binding when
+            // the Framework binding table has no entry. Core checks its generation.
+            if (
+                unreliableChannel is null
+                && localAdmission == ZLinkSessionOutboundAdmissionKind.NoBinding
+                && ZLinkActorBoundSessionBindingToken.IsNative(session.BindingToken)
+                && _getNodeForMesh(session.MeshName.Value) is { } node
+            )
+            {
+                var nativeActorRef =
+                    state.NativeActorRef
+                    ?? throw Error(
+                        ZLinkFrameworkErrorKind.NotFound,
+                        $"Actor '{actorId}' does not have a native Actor ref.",
+                        ZLinkRetryAdvice.DoNotRetry
+                    );
+                return await SendNativeBoundSessionAsync(
+                        node,
+                        nativeActorRef,
+                        session.BindingGeneration,
+                        parts,
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
             }
         }
-        else if (
-            await _sessionBindings
-                .GetContextAsync(OutboundTenure(actorId, session))
-                .ConfigureAwait(false)
-            is not null
-        )
-            throw new InvalidOperationException(
-                "A local actor bound-session send requires one encoded stream frame."
-            );
 
-        if (
-            RemoteBoundSessionPushAsync is { } relay
-            && session.SessionNodeRid is { } sessionNodeRid
-            && !sessionNodeRid.IsEmpty
-            && _getNodeForMesh(session.MeshName.Value) is { } localNode
-            && !sessionNodeRid.Equals(localNode.RoutingId)
-        )
-            return await relay(
-                    actorId,
-                    session,
-                    localFrame ?? ConcatParts(parts),
-                    unreliableChannel,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-
-        if (!ZLinkActorBoundSessionBindingToken.IsNative(session.BindingToken))
-            throw Error(
-                ZLinkFrameworkErrorKind.InvalidOperation,
-                $"Actor '{actorId}' no longer has the selected local session binding.",
-                ZLinkRetryAdvice.RetryAfterBackoff
-            );
-        if (unreliableChannel is not null)
-            throw new InvalidOperationException(
-                "A native Actor bound-session send does not support unreliable delivery."
-            );
-        var nativeActorRef =
-            state.NativeActorRef
-            ?? throw Error(
-                ZLinkFrameworkErrorKind.NotFound,
-                $"Actor '{actorId}' does not have a native Actor ref.",
-                ZLinkRetryAdvice.DoNotRetry
-            );
-        var node = RequireNodeForMesh(
-            session.MeshName.Value,
-            "Actor bound session send requires its stored Mesh route."
-        );
-        return await SendNativeBoundSessionAsync(
-                node,
-                nativeActorRef,
-                session.BindingGeneration,
-                parts,
-                cancellationToken
-            )
-            .ConfigureAwait(false);
+        // The selected route was lost before admission, either on the Actor
+        // side or at its Session owner. Shutdown still takes precedence.
+        cancellationToken.ThrowIfCancellationRequested();
+        return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.RouteNotConnected);
     }
 
     private static async ValueTask<ZLinkOneWaySubmitResult> SendNativeBoundSessionAsync(
@@ -1199,26 +1183,24 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         ).ForwardActorBoundSessionPart(actorRef, sourceNodeRid, sourceSessionRid, message, hasMore);
     }
 
+    private IZLinkBackendSpotNode? GetRemoteBoundSessionSource(ZLinkActorBoundSession session) =>
+        session.SessionNodeRid is { IsEmpty: false } sessionNodeRid
+        && _getNodeForMesh(session.MeshName.Value) is { } localNode
+        && sessionNodeRid != localNode.RoutingId
+            ? localNode
+            : null;
+
     private bool TryRelayRemotePush(string actorId, ZLinkActorBoundSession session, byte[] frame)
     {
         if (
             RemoteBoundSessionPush is not { } relay
-            || session.SessionNodeRid is not { } sessionNodeRid
-            || sessionNodeRid.IsEmpty
+            || GetRemoteBoundSessionSource(session) is not { } localNode
         )
-        {
             return false;
-        }
-        if (
-            _getNodeForMesh(session.MeshName.Value) is not { } localNode
-            || sessionNodeRid.Equals(localNode.RoutingId)
-        )
-        {
-            return false;
-        }
+
         var submitted = relay(actorId, session, frame, null);
         Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
-            $"session_push_relay actor={actorId} source_node={localNode.RoutingId} target_node={sessionNodeRid} submitted={submitted} bytes={frame.Length}"
+            $"session_push_relay actor={actorId} source_node={localNode.RoutingId} target_node={session.SessionNodeRid} submitted={submitted} bytes={frame.Length}"
         );
         return submitted;
     }
