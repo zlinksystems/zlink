@@ -282,7 +282,7 @@ mesh_node_host_service_t::complete_remote_actor_creation (
                 std::optional<message_t> rejected_reply;
                 if (completed_remote.application_reply)
                     rejected_reply = message_t::from_raw (
-                      zlink::message_t::from (completed_remote.application_reply->payload_bytes ()),
+                      protocol::encode_service_payload_frame (*completed_remote.application_reply),
                       _serializers);
                 co_return remote_result_t::success (
                   actor_create_rejected_t{std::move (rejected_reply)});
@@ -315,7 +315,7 @@ mesh_node_host_service_t::complete_remote_actor_creation (
                 std::optional<message_t> reply;
                 if (completed_remote.application_reply)
                     reply = message_t::from_raw (
-                      zlink::message_t::from (completed_remote.application_reply->payload_bytes ()),
+                      protocol::encode_service_payload_frame (*completed_remote.application_reply),
                       _serializers);
                 co_return remote_result_t::success (
                   actor_create_created_t{created, std::move (reply)});

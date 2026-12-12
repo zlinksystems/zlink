@@ -628,16 +628,13 @@ client_server_pump_result_t raw_client_server_server_t::process_control_received
         //  connection (application records ride the channel envelope).
         return client_server_pump_result_t::protocol_error;
     }
-    catch (const protocol::service_wire_validation_error_t &error) {
-        if (error.rule == "wire-major" && control.has_hello () && received.reply_token ()) {
+    catch (const protocol::service_wire_error_t &) {
+        if (protocol::unsupported_service_hello_version (control) && received.reply_token ()) {
             const detail::backend::raw_message_t reject{
               protocol::encode_service_reject (
                 service::v1::REJECT_REASON_PROTOCOL_VERSION_UNSUPPORTED)};
             (void) _port->reply (received, reject);
         }
-        return client_server_pump_result_t::protocol_error;
-    }
-    catch (const protocol::service_wire_error_t &) {
         return client_server_pump_result_t::protocol_error;
     }
 }
