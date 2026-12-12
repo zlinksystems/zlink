@@ -765,7 +765,12 @@
               "source": "framework/languages/node/packages/stream-connector/src/Contracts/Calls/ZlinkStreamCalls.ts:39",
               "terminators": ["submit"]
             }
-          ]
+          ],
+          "callTypeFilter": {
+            "packages": ["stream-connector"],
+            "namePrefix": "ZlinkStream",
+            "nameSuffix": "Call"
+          }
         },
         "C++": {
           "callTypes": [
@@ -898,9 +903,15 @@
               "type": "ZLinkHttpRequestBuilder",
               "source": "framework/languages/node/packages/http-client/src/request-builder.ts:36",
               "terminators": ["submit"],
+              "callbackTerminators": ["submit"],
               "otherMethods": ["submitRaw", "fetch", "download"]
             }
-          ]
+          ],
+          "callTypeFilter": {
+            "packages": ["http-client"],
+            "namePrefix": "ZLink",
+            "nameSuffix": "RequestBuilder"
+          }
         },
         "C++": {
           "callTypes": [
@@ -917,6 +928,38 @@
               "otherMethods": ["async_raw", "submit_raw", "yield_raw", "fetch", "download"]
             }
           ]
+        }
+      }
+    },
+    "nestjs": {
+      "languages": {
+        "Node.js": {
+          "callTypeFilter": {
+            "packages": ["nestjs"],
+            "namePrefix": "ZLink",
+            "nameSuffix": "RequestBuilder"
+          },
+          "callTypes": [
+            {
+              "type": "ZLinkServerHttpRequestBuilder",
+              "source": "framework/languages/node/packages/nestjs/src/http-client-module.ts:32",
+              "terminators": ["submit", "yield"],
+              "callbackTerminators": ["submit"],
+              "otherMethods": ["submitRaw", "fetch", "download"]
+            }
+          ]
+        }
+      }
+    },
+    "extensions": {
+      "languages": {
+        "Node.js": {
+          "callTypeFilter": {
+            "packages": ["framework-codec-msgpack", "framework-codec-protobuf", "framework-locations-etcd", "framework-locations-redis"],
+            "namePrefix": "ZLink",
+            "nameSuffix": "Call"
+          },
+          "callTypes": []
         }
       }
     }
