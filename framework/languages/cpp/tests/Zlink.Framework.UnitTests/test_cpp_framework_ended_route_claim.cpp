@@ -74,7 +74,7 @@ class EndedRouteClaim : public testing::Test
         source.connect (node.endpoint ());
     }
 
-    void send_admission (zlink::dealer_socket_t &source, wire::command kind)
+    void send_admission (zlink::dealer_socket_t &source, wire::service_command_t kind)
     {
         source.send ()
           .message (zlink::message_t::from (wire::encode_route_mesh_admission (kind, remote)))
