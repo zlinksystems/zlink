@@ -8,6 +8,7 @@
 #include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
+#include "runtime/protocol/actor_join_recovery_record.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
 
 #include <algorithm>
