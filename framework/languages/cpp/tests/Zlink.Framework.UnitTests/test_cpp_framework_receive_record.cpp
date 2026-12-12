@@ -357,6 +357,7 @@ TEST_F (ReceiveRecord, CallerWrapperDestructionKeepsQueuedNativeStorage)
         ASSERT_TRUE (ingress.reply);
         ASSERT_EQ (ingress.reply->first, wire::service_command_t::kNodeRequest);
         record.correlation = ingress.reply->second;
+        record.classify ({ingress.record.command_case (), 0});
         ASSERT_TRUE (target.mailbox ().try_enqueue (std::move (record)));
     }
     auto claim = take ();
@@ -623,11 +624,9 @@ TEST (ReceiveRecordClassification, WholePartsReplacementReclassifiesAndBodyEdits
     EXPECT_EQ (record.application_kind (),
                zlink::framework::runtime::host::record_kind_t::node_request);
     EXPECT_EQ (probe.classifications, 2u);
-    record.replace_parts ({zlink::message_t::from (wire::encode_route_mesh_reply (
-      wire::service_command_t::kNodeRequest,
-      {17, static_cast<std::uint32_t> (wire::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR),
-       static_cast<std::uint32_t> (wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR)}))});
-    EXPECT_EQ (record.service_header ().kind, wire::service_command_t::kReply);
+    record.replace_parts ({zlink::message_t::from (
+      wire::encode_liveness (wire::service_command_t::kLivenessProbe, 17))});
+    EXPECT_EQ (record.service_header ().kind, wire::service_command_t::kLivenessProbe);
     EXPECT_FALSE (record.application_kind ());
     EXPECT_EQ (probe.classifications, 3u);
     record.replace_parts ({zlink::message_t::from ("malformed prefix")});
