@@ -885,12 +885,7 @@ zlink::message_t encode_bound_session_send_message (bound_session_send_t record)
 {
     // The generated encoder writes to a vector. Reuse its storage and let the
     // binding allocate the native message directly.
-    thread_local auto writer = [] {
-        constexpr auto max_field = std::numeric_limits<std::uint8_t>::max ();
-        generated::detail::writer_t scratch;
-        scratch.data.reserve (prefix_size + 1 + max_field + 8 + 1 + max_field + 24 + 8 + 1);
-        return scratch;
-    }();
+    thread_local generated::detail::writer_t writer;
     encode_bound_session_send_head (writer, std::move (record));
     auto message = zlink::message_t::from (std::span<const std::uint8_t> (writer.data));
     if (!message.valid ())
