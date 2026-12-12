@@ -371,6 +371,10 @@ int main (int argc, char **argv)
         reconnect != 0) {
         return 240 + reconnect;
     }
+    if (const auto slotless = slotless_terminal_reply_is_submitted_without_slot_lookup ();
+        slotless != 0) {
+        return 230 + slotless;
+    }
     if (const auto detached = bound_session_push_detaches_before_direct_sink_entry ();
         detached != 0) {
         return 220 + detached;

@@ -96,8 +96,8 @@ TEST (FrameworkRelocationSealContract, public_actor_push_submits_while_session_r
         return task_t<bind_result_t> (result_t<bind_result_t>::success (bind_result_t{}));
     };
     operations.send = [deliveries, delivered] (const protocol::bound_session_send_t &, const auto &,
-                                               std::vector<zlink::message_t> parts, auto *) {
-        if (parts.size () != 1)
+                                               auto frame, auto *) {
+        if (frame.first.kind () != stream_message_kind_t::send)
             return task_t<void> (result_t<void>::failure (framework_error_kind_t::protocol_error,
                                                           "expected one STREAM frame"));
         deliveries->fetch_add (1, std::memory_order_release);
@@ -147,7 +147,7 @@ TEST (FrameworkRelocationSealContract, public_actor_push_submits_while_session_r
               {protocol::encode_bound_session_send (send),
                protocol::encode_application_payload (application)}),
             actor_node.to_bytes (), std::nullopt, actor_owner_generation);
-          if (!record.decode_bound_session_push (record.source_node_generation)
+          if (!record.decode_bound_session_push (record.source_node_generation, false)
               || !session_owner->transport ().mailbox ().try_enqueue (std::move (record))) {
               co_return result_t<void>::failure (framework_error_kind_t::unavailable,
                                                  "Session owner mailbox rejected the bound push");
