@@ -2174,10 +2174,10 @@ internal sealed partial class ZLinkProviderLocationRepository
         CancellationToken cancellationToken
     )
     {
+        var root = ZLinkAggregateInventory.RootKey(Prefix, fence);
         if (
-            await _provider
-                .ReadAsync(ZLinkAggregateInventory.RootKey(Prefix, fence), cancellationToken)
-                .ConfigureAwait(false) is ZLinkStoreReadResult.Missing
+            await _provider.ReadAsync(root, cancellationToken).ConfigureAwait(false)
+            is not ZLinkStoreReadResult.Found rootRow
         )
             return null;
         try
@@ -2187,11 +2187,31 @@ internal sealed partial class ZLinkProviderLocationRepository
         }
         catch (ZLinkRelocationDataLostException error) when (error.IsMissingInventoryRecord)
         {
-            // Cleanup can stop after deleting a page. Clearing markers requires a complete
-            // inventory, so verify the authority rows before resuming child deletion.
-            if (await HasAggregateMarkersAsync(fence, cancellationToken).ConfigureAwait(false))
+            // An incomplete tree leaves surviving children unauthenticated. Finalize
+            // only a root left on its own after all authority markers are gone.
+            var prefix = ZLinkAggregateInventory.KeyPrefix(Prefix, fence);
+            var scan = await _provider.ScanAsync(new(prefix, null, 2), cancellationToken)
+                .ConfigureAwait(false);
+            if (
+                scan is not ZLinkStoreScanResult.Page { Value.NextCursor: null } page
+                || page.Value.Items.Any(item => item.Key != root)
+                || await HasAggregateMarkersAsync(fence, cancellationToken).ConfigureAwait(false)
+            )
                 throw;
-            await CleanupAggregateChildrenAsync(fence, cancellationToken).ConfigureAwait(false);
+
+            var key = AggregateKey(Prefix, fence);
+            var terminal = await ReadAggregateAsync(key, cancellationToken).ConfigureAwait(false);
+            if (terminal?.Record.State is "aborted" or "committed")
+                await _provider.WriteAsync(
+                    new(
+                        [
+                            new ZLinkStoreCondition.Version(key, terminal.Version),
+                            new ZLinkStoreCondition.Version(root, rootRow.Value.Version),
+                        ],
+                        [new ZLinkStoreMutation.Delete(root)]
+                    ),
+                    cancellationToken
+                ).ConfigureAwait(false);
             return null;
         }
     }
