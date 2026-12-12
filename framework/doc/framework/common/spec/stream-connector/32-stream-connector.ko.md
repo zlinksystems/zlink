@@ -696,6 +696,13 @@ handler 하나가 종료를 막지 못한다.**
 **handler 안에서 끝내야 하는 일이 있으면 그 일을 handler 밖에서 기다린다.** connector가 대신
 기다려 주지 않는다.
 
+**reply를 받을 때까지 호출 스레드를 막는 동기 request 종결자는 connector가 그 reply를 완료할 수 없는 자리에서 부르면 기다리지 않고
+거부한다.** 이 규칙은 동기 request 종결자를 두는 언어에만 적용한다(어느 언어가 두는지는 언어 문서가 정하며, 두지 않는 언어는 비동기
+종결자만 제공한다). reply는 receive 경로가 완료한다. 그래서 `Immediate`의 receive 경로가 실행 중인 callback(push·error·끊김·연결 상태·
+request callback, Actor lifecycle callback)과 request sending hook(§5.7) 안에서 동기 request 종결자를 부르면 frame을 만들기 전에
+`ValidationFailed`(§9)로 실패한다 — 그 스레드를 막으면 reply가 완료되지 않아 request timeout까지 멈추기 때문이다. Application
+스레드와 `Manual` pump를 부르는 스레드(그 pump가 실행하는 callback 포함)에서는 reply를 기다린다.
+
 ## 8. 압축
 
 - 지원 알고리즘은 **없음(None)과 Lz4**이며, **기본값은 Lz4**다.
@@ -716,7 +723,7 @@ handler 하나가 종료를 막지 못한다.**
 |---|---|
 | `Disconnected` | 연결이 없거나 끊김 |
 | `ConfigurationError` | 구성이 잘못됨(scheme 불일치, **환경이 지원하지 않는 transport** 등) |
-| `ValidationFailed` | 검증 실패 — 전송 전 검증(metadata 한도 초과, UDP transport 크기 한도 초과 §4.7), option 값이 허용 범위를 벗어난 구성 검증(§6.3), 대기 표면의 관측 조건 위반(§10.1)을 함께 덮는다 |
+| `ValidationFailed` | 검증 실패 — 전송 전 검증(metadata 한도 초과, UDP transport 크기 한도 초과 §4.7), option 값이 허용 범위를 벗어난 구성 검증(§6.3), 대기 표면의 관측 조건 위반(§10.1), 동기 request 종결자의 호출 자리 위반(§7)을 함께 덮는다 |
 | `RequestTimeout` | request timeout 안에 reply를 받지 못함 |
 | `ConnectTimeout` | 연결 시간 초과 |
 | `FrameDecodeFailed` | frame·header decode 실패(§4.5), 또는 구조가 올바른 Error frame의 JSON payload가 §5.3을 충족하지 않음 |

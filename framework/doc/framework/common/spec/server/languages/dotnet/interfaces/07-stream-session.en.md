@@ -89,12 +89,14 @@ public interface IZLinkSessionSendCall
  IZLinkSessionSendCall Unreliable(byte channel);
  IZLinkSessionSendCall Compress();
  ValueTask Async();
+ void Submit();
 }
 
 public interface IZLinkSessionReplyCall
 {
  IZLinkSessionReplyCall Compress();
  ValueTask Async();
+ void Submit();
 }
 
 public interface IZLinkSessionActors

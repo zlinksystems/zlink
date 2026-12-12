@@ -66,7 +66,7 @@ test('codec registry normalization consumes the shared conformance fixture', () 
   });
   const registration = framework.createFrameworkRegistration(registrationOptions);
   capturedCodecs.addSerializer('application/x-late', fixtureSerializer('late'));
-  assert.deepEqual([...registration.messageSerializers.keys()], ['application/x-startup']);
+  assert.deepEqual([...registration.messageSerializers.keys()], ['application/x-protobuf', 'application/x-startup']);
 });
 
 test('codec selection consumes declared-type, priority, fallback, and cache fixture rules', () => {
@@ -316,7 +316,7 @@ test('typed framework payload decode returns the requested DTO type after schema
 
   const message = Message.from(Buffer.from('{"required":7}'));
   try {
-    const decoded = payloadCodec.decodeFrameworkTypedPayloadMessage(
+    const decoded = payloadCodec.decodeFrameworkPayloadMessage(
       message,
       undefined,
       ContractDto,
@@ -353,7 +353,7 @@ test('typed framework-json-v1 schema consumes every shared golden vector', () =>
   for (const vector of fixture.valid) {
     const message = Message.from(Buffer.from(vector.jsonUtf8));
     try {
-      const decoded = payloadCodec.decodeFrameworkTypedPayloadMessage(
+      const decoded = payloadCodec.decodeFrameworkPayloadMessage(
         message,
         undefined,
         GoldenPayload
@@ -371,7 +371,7 @@ test('typed framework-json-v1 schema consumes every shared golden vector', () =>
     const message = Message.from(Buffer.from(vector.jsonUtf8));
     try {
       assert.throws(
-        () => payloadCodec.decodeFrameworkTypedPayloadMessage(message, undefined, GoldenPayload),
+        () => payloadCodec.decodeFrameworkPayloadMessage(message, undefined, GoldenPayload),
         /PayloadDecodeFailed/,
         vector.name
       );
@@ -396,7 +396,7 @@ test('typed server payload decode requires enum names and rejects ordinal repres
   const valid = Message.from(Buffer.from('{"reasonId":"profile"}'));
   try {
     assert.equal(
-      payloadCodec.decodeFrameworkTypedPayloadMessage(valid, undefined, ProfileReportReq).reasonId,
+      payloadCodec.decodeFrameworkPayloadMessage(valid, undefined, ProfileReportReq).reasonId,
       'profile'
     );
   } finally {
@@ -407,7 +407,7 @@ test('typed server payload decode requires enum names and rejects ordinal repres
     const message = Message.from(Buffer.from(JSON.stringify({ reasonId })));
     try {
       assert.throws(
-        () => payloadCodec.decodeFrameworkTypedPayloadMessage(message, undefined, ProfileReportReq),
+        () => payloadCodec.decodeFrameworkPayloadMessage(message, undefined, ProfileReportReq),
         /PayloadDecodeFailed/
       );
     } finally {
@@ -525,7 +525,7 @@ test('packet JSON contracts are validated and frozen when the packet class is de
   const message = Message.from(Buffer.from('"Closed"'));
   try {
     assert.throws(
-      () => payloadCodec.decodeFrameworkTypedPayloadMessage(message, undefined, FrozenPacket),
+      () => payloadCodec.decodeFrameworkPayloadMessage(message, undefined, FrozenPacket),
       /PayloadDecodeFailed/
     );
   } finally {
@@ -697,6 +697,7 @@ test('wire content type selects the exact serializer without parsing payload byt
 });
 
 test('creation payload preserves the selected serializer across the durable envelope', () => {
+  let deserializations = 0;
   const serializer = {
     canSerialize(value) {
       return value?.kind === 'application';
@@ -705,6 +706,7 @@ test('creation payload preserves the selected serializer across the durable enve
       return framework.ZLinkEncodedPayload.from(Buffer.from(`wire:${value.kind}`));
     },
     deserialize(payload) {
+      deserializations++;
       assert.equal(payload.getString('utf8'), 'wire:application');
       return { kind: 'application', decoded: true };
     }
@@ -715,12 +717,12 @@ test('creation payload preserves the selected serializer across the durable enve
     registry
   );
 
-  assert.deepEqual(
-    creationPayloadCodec.decodeFrameworkCreationPayload(encoded, registry),
-    { kind: 'application', decoded: true }
-  );
+  const request = creationPayloadCodec.readFrameworkCreationPayload(encoded, registry);
+  assert.equal(deserializations, 0);
+  assert.deepEqual(request.decode(), { kind: 'application', decoded: true });
+  assert.equal(deserializations, 1);
   assert.throws(
-    () => creationPayloadCodec.decodeFrameworkCreationPayload(Buffer.from('invalid'), registry),
+    () => creationPayloadCodec.readFrameworkCreationPayload(Buffer.from('invalid'), registry),
     (error) => error.kind === framework.ZLinkFrameworkErrorKind.ProtocolError
   );
 });
@@ -728,7 +730,7 @@ test('creation payload preserves the selected serializer across the durable enve
 test('creation payload represents an omitted request as JSON null', () => {
   const encoded = creationPayloadCodec.encodeFrameworkCreationPayload(undefined);
 
-  assert.equal(creationPayloadCodec.decodeFrameworkCreationPayload(encoded), null);
+  assert.equal(creationPayloadCodec.readFrameworkCreationPayload(encoded).decode(), null);
 });
 
 test('channel correlation follows the request versus one-way contract', () => {
@@ -1083,6 +1085,27 @@ test('IMP-ND-03 unknown channel content type fails before handler payload delive
     (error) => error instanceof framework.ZLinkFrameworkException
       && error.kind === framework.ZLinkFrameworkErrorKind.ProtocolError
       && /unsupported channel content type/.test(error.message)
+  );
+});
+
+test('malformed JSON Channel reply is a ProtocolError', () => {
+  const parts = readable([
+    encodeChannelHeader({
+      kind: 2,
+      channelName: 'api',
+      messageName: 'Lookup',
+      contentType: 'application/json',
+      correlationId: 'malformed-json-reply',
+      deadline: null,
+      topic: null,
+      metadata: {}
+    }),
+    Buffer.from('{')
+  ]);
+  assert.throws(
+    () => envelope.decodeChannelReply(parts),
+    (error) => error instanceof framework.ZLinkFrameworkException
+      && error.kind === framework.ZLinkFrameworkErrorKind.ProtocolError
   );
 });
 

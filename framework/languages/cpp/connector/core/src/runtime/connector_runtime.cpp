@@ -444,23 +444,45 @@ void enqueue_received_message (connector_state_t &state, dispatch_envelope_t env
 
 namespace
 {
-thread_local const connector_state_t *running_callbacks_of = nullptr;
+thread_local const callback_scope_t *running_callback_scope = nullptr;
 }
 
-callback_scope_t::callback_scope_t (const connector_state_t &state) noexcept :
-    _previous (running_callbacks_of)
+callback_scope_t::callback_scope_t (const connector_state_t &state, kind_t kind) noexcept :
+    _state (state), _kind (kind), _previous (running_callback_scope)
 {
-    running_callbacks_of = &state;
+    running_callback_scope = this;
 }
 
 callback_scope_t::~callback_scope_t ()
 {
-    running_callbacks_of = _previous;
+    running_callback_scope = _previous;
 }
 
 bool callback_scope_t::running_callback_of (const connector_state_t &state) noexcept
 {
-    return running_callbacks_of == &state;
+    for (auto *scope = running_callback_scope; scope; scope = scope->_previous) {
+        if (scope->_kind == kind_t::callback) {
+            return &scope->_state == &state;
+        }
+    }
+    return false;
+}
+
+result_t<void> callback_scope_t::validate_blocking_request ()
+{
+    // Stream connector §7: an Immediate receive callback holds a read path that a reply may need.
+    // Any connector counts: every connector runs its reads on the one shared
+    // runtime io_context (connector_state_t constructor, acquire_shared_runtime), so another
+    // connector's reply can wait behind this callback too.
+    for (auto *scope = running_callback_scope; scope; scope = scope->_previous) {
+        if (scope->_kind == kind_t::request_sending
+            || (scope->_kind == kind_t::receive
+                && scope->_state.options.dispatch_mode == dispatch_mode_t::immediate)) {
+            return result_t<void>::failure (error_code_t::validation_failed,
+                                            "cannot submit a synchronous stream request in this callback");
+        }
+    }
+    return result_t<void>::success ();
 }
 
 void schedule_delivery (std::shared_ptr<connector_state_t> state,
@@ -694,8 +716,10 @@ void run_request_sending (const std::shared_ptr<void> &state_handle,
         handlers = state->request_sending_handlers;
     }
     for (const auto &entry : handlers) {
-        invoke_user_callback (*state, "request sending hook failed",
-                              [&] { entry.handler (context); });
+        invoke_user_callback (*state, "request sending hook failed", [&] {
+            callback_scope_t scope (*state, callback_scope_t::kind_t::request_sending);
+            entry.handler (context);
+        });
     }
 }
 

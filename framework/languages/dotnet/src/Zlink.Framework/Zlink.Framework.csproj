@@ -11,6 +11,7 @@
         <!-- Use value-type async state machines in both Debug and Release so
              synchronous completions do not allocate a state-machine object. -->
         <Optimize>true</Optimize>
+        <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     </PropertyGroup>
 
     <ItemGroup>

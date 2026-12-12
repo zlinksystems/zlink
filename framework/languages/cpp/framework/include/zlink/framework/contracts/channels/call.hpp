@@ -497,6 +497,12 @@ class publish_call_t
           _timeout);
     }
 
+    void submit ()
+    {
+        detail::ensure_blocking_submit_allowed ();
+        async ().result ().value ();
+    }
+
   private:
     friend class spot_context_t;
     friend class spot_publisher_client_t;
@@ -548,6 +554,7 @@ class fanout_publish_call_t
     explicit fanout_publish_call_t (send_call_t call) : _call (std::move (call)) {}
 
     task_t<void> async () { return _call.async (); }
+    void submit () { _call.submit (); }
 
   private:
     send_call_t _call;

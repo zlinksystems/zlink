@@ -2,11 +2,6 @@ syntax = "proto3";
 
 package zlink.samples.bingo;
 
-message BingoPayloadEnvelope {
-  string type = 1;
-  bytes payload = 2;
-}
-
 message AuthenticateReq {
   string access_token = 1;
 }

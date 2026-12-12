@@ -14,6 +14,8 @@ export class GetBingoObservationHandler implements ZLinkSpotRequestHandler<
   GetBingoObservationReq,
   GetBingoObservationRes
 > {
+  static readonly messageType = () => GetBingoObservationReq;
+
   async handle(
     spot: BingoRoomSpot,
     _request: GetBingoObservationReq,

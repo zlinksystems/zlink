@@ -416,7 +416,7 @@ test('creation payload decode borrows the encoded body without intermediate byte
     return from.call(Buffer, input, ...args);
   });
   for (let index = 0; index < 1000; index++) {
-    assert.deepEqual(codec.decodeFrameworkCreationPayload(frame), value);
+    assert.deepEqual(codec.readFrameworkCreationPayload(frame).decode(), value);
   }
   assert.equal(
     copiedBytes,

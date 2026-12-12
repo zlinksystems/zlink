@@ -472,6 +472,7 @@ public interface IZLinkSpotSendCall : IZLinkMetadataCall<IZLinkSpotSendCall>
  IZLinkSpotSendCall InstanceSpot(string instanceSpotType);
  IZLinkSpotSendCall InMesh(string meshName);
  ValueTask Async();
+ void Submit();
 }
 
 public interface IZLinkSpotRequestCall : IZLinkMetadataCall<IZLinkSpotRequestCall>
@@ -482,6 +483,7 @@ public interface IZLinkSpotRequestCall : IZLinkMetadataCall<IZLinkSpotRequestCal
  IZLinkSpotRequestCall Timeout(TimeSpan timeout);
  ZLinkRequest<TReply> Async<TReply>(
  CancellationToken cancellationToken = default);
+ TReply Submit<TReply>();
  ValueTask<TReply> Yield<TReply>(
  CancellationToken cancellationToken = default);
 }
@@ -519,6 +521,7 @@ public interface IZLinkSpotCreateCall
  IZLinkSpotCreateCall Request<TRequest>(TRequest request);
  IZLinkSpotCreateCall Timeout(TimeSpan timeout);
  ValueTask<ZLinkSpotCreateResult> Async(CancellationToken cancellationToken = default);
+ ZLinkSpotCreateResult Submit(CancellationToken cancellationToken = default);
  ValueTask<ZLinkSpotCreateResult> Yield(CancellationToken cancellationToken = default);
 }
 
@@ -529,6 +532,7 @@ public interface IZLinkSpotGetOrCreateCall
  IZLinkSpotGetOrCreateCall Request<TRequest>(TRequest request);
  IZLinkSpotGetOrCreateCall Timeout(TimeSpan timeout);
  ValueTask<ZLinkSpotCreateResult> Async(CancellationToken cancellationToken = default);
+ ZLinkSpotCreateResult Submit(CancellationToken cancellationToken = default);
  ValueTask<ZLinkSpotCreateResult> Yield(CancellationToken cancellationToken = default);
 }
 

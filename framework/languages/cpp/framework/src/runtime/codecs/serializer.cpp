@@ -97,6 +97,17 @@ std::string normalize_content_type (std::string_view input)
 serializer_registry_t::serializer_registry_t () :
     _state (std::make_shared<detail::serializer_registry_state_t> ())
 {
+    add_erased (std::type_index (typeid (detail::protobuf_registration_key_t)),
+                [] (const void *) -> encoded_payload_t {
+                    throw framework_exception_t (framework_error_kind_t::invalid_operation,
+                                                 "Protobuf registration marker cannot serialize payloads");
+                },
+                [] (const encoded_payload_t &, void *) {
+                    throw framework_exception_t (framework_error_kind_t::invalid_operation,
+                                                 "Protobuf registration marker cannot deserialize payloads");
+                },
+                "application/x-protobuf",
+                begin_registration ());
 }
 
 serializer_registry_t::~serializer_registry_t () = default;
@@ -134,12 +145,9 @@ serializer_registry_t &serializer_registry_t::add_erased (std::type_index type,
         existing != _state->types_by_content_type.end ()) {
         const auto first = _state->serializers.find (*existing->second.begin ());
         if (first != _state->serializers.end () && first->second.registration != registration_id) {
-            const auto replaced_types = existing->second;
-            _state->types_by_content_type.erase (existing);
-            for (const auto &replaced_type : replaced_types) {
+            for (const auto &replaced_type : existing->second)
                 _state->serializers.erase (replaced_type);
-                invalidate_cached_serializer (replaced_type);
-            }
+            _state->types_by_content_type.erase (existing);
         }
     }
 
@@ -147,7 +155,8 @@ serializer_registry_t &serializer_registry_t::add_erased (std::type_index type,
       type, detail::serializer_descriptor_t{std::move (serialize), std::move (deserialize),
                                             normalized, registration_id});
     _state->types_by_content_type[normalized].insert (type);
-    invalidate_cached_serializer (type);
+    // A replaced codec can match payload types beyond its registration key.
+    clear_cached_serializers ();
     return *this;
 }
 
@@ -198,21 +207,17 @@ serializer_registry_t::cache_serializer (std::type_index type,
       .get ();
 }
 
-void serializer_registry_t::invalidate_cached_serializer (std::type_index type) noexcept
+void serializer_registry_t::clear_cached_serializers () noexcept
 {
     _state->resolved_serializers_lane
-      .run ([&] {
+      .run ([this] {
           const auto current =
             std::atomic_load_explicit (&_state->resolved_serializers, std::memory_order_acquire);
-          if (current->find (type) == current->end ())
+          if (current->empty ())
               return;
-          auto next =
-            std::make_shared<detail::serializer_registry_state_t::resolved_serializer_cache_t> (
-              *current);
-          next->erase (type);
-          std::shared_ptr<const detail::serializer_registry_state_t::resolved_serializer_cache_t>
-            published = std::move (next);
-          std::atomic_store_explicit (&_state->resolved_serializers, published,
+          auto empty =
+            std::make_shared<const detail::serializer_registry_state_t::resolved_serializer_cache_t> ();
+          std::atomic_store_explicit (&_state->resolved_serializers, std::move (empty),
                                       std::memory_order_release);
       })
       .get ();

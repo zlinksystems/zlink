@@ -105,8 +105,8 @@ int main (int argc, char **argv)
                         return result;
         for (const auto cause :
              {"disconnect_stale_target", "disconnect_no_handler", "application_not_found",
-              "request_no_handler", "follow", "park", "replay_stale_target", "replay_no_handler",
-              "replay_invalid_context", "replay_invalid_header"})
+              "request_no_handler", "private_queue_stop", "follow", "park", "replay_stale_target",
+              "replay_no_handler", "replay_invalid_context", "replay_invalid_header"})
             if (const auto result =
                   actor_native_terminal_cause (cause, message_flow_log_mode_t::normal, true);
                 result != 0)

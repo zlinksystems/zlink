@@ -353,10 +353,9 @@ public final class systems.zlink.framework.codecs.msgpack.ZLinkMessagePackCodec 
  public <T> T decode(systems.zlink.stream.connector.ZLinkStreamEncodedPayload, java.lang.Class<T>);
  public void register(systems.zlink.framework.configuration.ZLinkCodecRegistrar);
 }
-public final class systems.zlink.framework.codecs.protobuf.ZLinkProtobufCodec implements systems.zlink.framework.configuration.ZLinkCodecExtension,systems.zlink.stream.connector.ZLinkStreamTypedCodec {
+public final class systems.zlink.framework.codecs.protobuf.ZLinkProtobufCodec implements systems.zlink.stream.connector.ZLinkStreamTypedCodec {
  public static systems.zlink.framework.codecs.protobuf.ZLinkProtobufCodec defaultCodec();
  public <T> systems.zlink.stream.connector.ZLinkStreamEncodedPayload encode(java.lang.String, T);
  public <T> T decode(systems.zlink.stream.connector.ZLinkStreamEncodedPayload, java.lang.Class<T>);
- public void register(systems.zlink.framework.configuration.ZLinkCodecRegistrar);
 }
 ```
