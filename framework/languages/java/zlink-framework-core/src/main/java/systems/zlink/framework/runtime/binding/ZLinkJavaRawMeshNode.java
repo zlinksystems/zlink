@@ -4198,7 +4198,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             RoutingId targetNodeRid, CanonicalRelocationPacket packet) {
         Objects.requireNonNull(targetNodeRid, "targetNodeRid");
         var record = packet.record();
-        if (!isCanonicalRelocationControl(record.getCommandCase()) || record.hasRelocationPrepare()) {
+        if (!isOneWayCanonicalRelocationControl(record.getCommandCase())) {
             return CompletableFuture.failedFuture(
                     new IllegalArgumentException("expected a one-way canonical relocation control"));
         }
@@ -6064,6 +6064,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     if (request == requiresRouteMeshRequest(wireRecord)
                             && !wireRecord.hasReply() && command != CommandCase.COMMAND_NOT_SET
                             && command != CommandCase.ACTOR_JOINED
+                            && command != CommandCase.RELOCATION_READY
+                            && command != CommandCase.RELOCATION_FAILED
                             && (violation == null || wireRecord.hasHello()
                                     || wireRecord.hasAdmit() || wireRecord.hasUpdate())) {
                         acceptedCommand = command;
@@ -6113,7 +6115,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         var claimed =
                                 handler.claimPrepare(
                                         sourceRid,
-                                        inbound.requestSequence() == null ? null : 1L,
+                                        1L,
                                         wireRecord.getRelocationPrepare(),
                                         arrivedAt);
                         afterCommit = () -> replyToCanonicalPrepare(inbound, claimed);
@@ -6247,7 +6249,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         record.wireRecord.getActorLeft());
                 return;
             }
-            if (isCanonicalRelocationControl(command)) {
+            if (command == CommandCase.RELOCATION_PREPARE
+                    || isOneWayCanonicalRelocationControl(command)) {
                 if (record.afterCommit != null) {
                     record.afterCommit.run();
                 } else if (canonicalRelocationControlHandler != null
@@ -9137,10 +9140,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         return reply;
     }
 
-    private static boolean isCanonicalRelocationControl(CommandCase command) {
+    private static boolean isOneWayCanonicalRelocationControl(CommandCase command) {
         return switch (command) {
-            case RELOCATION_READY, RELOCATION_FAILED, RELOCATION_DATA, RELOCATION_PREPARE,
-                    RELOCATION_CUTOVER, RELOCATION_STATE -> true;
+            case RELOCATION_DATA, RELOCATION_CUTOVER, RELOCATION_STATE -> true;
             default -> false;
         };
     }

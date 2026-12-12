@@ -1816,7 +1816,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
         String endpoint = "inproc://jvm-m6c-canonical-relocation-" + System.nanoTime();
         RoutingId sourceRid = RoutingId.from("jvm-m6c-canonical-source");
         RoutingId targetRid = RoutingId.from("jvm-m6c-canonical-target");
-        byte[] command30 = canonicalRelocationCommand(30);
+        byte[] cutover = canonicalRelocationCommand(ServiceRecord.RELOCATION_CUTOVER_FIELD_NUMBER);
         try (var context = Zlink.createContext();
                 var source = meshNode(context);
                 var target = meshNode(context)) {
@@ -1844,11 +1844,11 @@ final class ZLinkJavaRawMeshNodeM6ATest {
             awaitAdmitted(source);
 
             source.sendCanonicalRelocationControl(targetRid,
-                    new CanonicalRelocationPacket(ZLinkJavaRawMeshNodeTesting.record(command30), null))
+                    new CanonicalRelocationPacket(ZLinkJavaRawMeshNodeTesting.record(cutover), null))
                     .toCompletableFuture()
                     .get(2, TimeUnit.SECONDS);
 
-            assertArrayEquals(command30, received.get(2, TimeUnit.SECONDS));
+            assertArrayEquals(cutover, received.get(2, TimeUnit.SECONDS));
             assertEquals(0, applicationDispatches.get());
         }
     }
@@ -1898,7 +1898,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
         String endpoint = "inproc://jvm-infrastructure-control-" + System.nanoTime();
         RoutingId sourceRid = RoutingId.from("jvm-infrastructure-source");
         RoutingId targetRid = RoutingId.from("jvm-infrastructure-target");
-        byte[] command30 = canonicalRelocationCommand(30);
+        byte[] cutover = canonicalRelocationCommand(ServiceRecord.RELOCATION_CUTOVER_FIELD_NUMBER);
         CountDownLatch applicationEntered = new CountDownLatch(1);
         CountDownLatch releaseApplication = new CountDownLatch(1);
         try (var context = Zlink.createContext();
@@ -1942,10 +1942,10 @@ final class ZLinkJavaRawMeshNodeM6ATest {
             assertTrue(applicationEntered.await(2, TimeUnit.SECONDS));
 
             source.sendCanonicalRelocationControl(targetRid,
-                    new CanonicalRelocationPacket(ZLinkJavaRawMeshNodeTesting.record(command30), null))
+                    new CanonicalRelocationPacket(ZLinkJavaRawMeshNodeTesting.record(cutover), null))
                     .toCompletableFuture()
                     .get(2, TimeUnit.SECONDS);
-            assertArrayEquals(command30, controlReceived.get(2, TimeUnit.SECONDS));
+            assertArrayEquals(cutover, controlReceived.get(2, TimeUnit.SECONDS));
         } finally {
             releaseApplication.countDown();
         }

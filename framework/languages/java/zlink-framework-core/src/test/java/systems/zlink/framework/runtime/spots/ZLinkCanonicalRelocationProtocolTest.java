@@ -230,9 +230,6 @@ final class ZLinkCanonicalRelocationProtocolTest {
     static CompletionStage<Void> applyControl(ZLinkCanonicalRelocationStateMachine receiver,
             RoutingId source, int expected, byte[] bytes) {
         assertEquals(expected, command(bytes));
-        if (expected == ServiceWireV1.ServiceRecord.CommandCase.RELOCATION_PREPARE.getNumber()) {
-            return applyControl(receiver, source, null, expected, bytes).thenApply(ignored -> null);
-        }
         return deliverControl(receiver, source, List.of(bytes));
     }
 

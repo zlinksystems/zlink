@@ -1055,12 +1055,16 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                 FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE, failed.failureCode());
         assertEquals(1, fixture.endpoint.staged.get());
 
-        ZLinkCanonicalRelocationProtocolTest.applyControl(fixture.target, fixture.sourceRid, null,
-                        ServiceRecord.RELOCATION_PREPARE_FIELD_NUMBER,
-                        encoded)
-                .toCompletableFuture()
-                .join();
-        assertTrue(fixture.targetCommands.contains(ServiceRecord.RELOCATION_FAILED_FIELD_NUMBER));
+        byte[] repeatedReply =
+                ZLinkCanonicalRelocationProtocolTest.applyControl(fixture.target, fixture.sourceRid, 3L,
+                                ServiceRecord.RELOCATION_PREPARE_FIELD_NUMBER,
+                                encoded)
+                        .toCompletableFuture()
+                        .join();
+        assertEquals(ServiceRecord.RELOCATION_FAILED_FIELD_NUMBER,
+                ZLinkCanonicalRelocationProtocolTest.command(repeatedReply));
+        assertEquals(failed, ZLinkCanonicalRelocationProtocolTest.decodeFailed(repeatedReply));
+        assertFalse(fixture.targetCommands.contains(ServiceRecord.RELOCATION_FAILED_FIELD_NUMBER));
 
         Fixture rejectedSource = fixture();
         rejectedSource.targetState.set(MeshNodeState.DRAINING);
@@ -1363,22 +1367,24 @@ final class ZLinkCanonicalRelocationStateMachineTest {
     }
 
     @Test
-    void completedReadyPrefixReentryArmsOneReadyPublicationForTheFence() throws Exception {
+    void readyReplyReentrySharesThePreparedTargetForTheFence() throws Exception {
         Fixture fixture = fixture();
         var request = fixture.request(new byte[] {1});
-        AtomicBoolean reentered = new AtomicBoolean();
-        AtomicReference<Object> reentrantPublication = new AtomicReference<>();
-        CountDownLatch reenteredReady = new CountDownLatch(1);
+        var reentrantReply = new CompletableFuture<byte[]>();
+        var reentrantAttempt = new AtomicReference<ZLinkCanonicalRelocationStateMachine.TargetAttempt>();
         canonicalControlHook.set(
                 command -> {
-                    if (command == ServiceRecord.RELOCATION_READY_FIELD_NUMBER
-                            && reentered.compareAndSet(false, true)) {
-                        reentrantPublication.set(
-                                fixture.target.publishReady(
-                                        targetFence(fixture.target),
-                                        targetAttempt(fixture.target, request.fence()),
-                                        request.sourceNodeRid()));
-                        reenteredReady.countDown();
+                    if (command == ServiceRecord.RELOCATION_READY_FIELD_NUMBER) {
+                        var attempt = targetAttempt(fixture.target, request.fence());
+                        reentrantAttempt.set(attempt);
+                        ZLinkCanonicalRelocationProtocolTest.applyControl(
+                                        fixture.target, fixture.sourceRid, 2L,
+                                        ServiceRecord.RELOCATION_PREPARE_FIELD_NUMBER,
+                                        ZLinkCanonicalRelocationProtocolTest.encodePrepare(attempt.prepare()))
+                                .whenComplete((reply, failure) -> {
+                                    if (failure == null) reentrantReply.complete(reply);
+                                    else reentrantReply.completeExceptionally(failure);
+                                });
                     }
                 });
         try {
@@ -1386,15 +1392,15 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                     .stage(fixture.targetRid, request, Duration.ofSeconds(2), STAGE_DEADLINE)
                     .toCompletableFuture()
                     .join();
-            assertTrue(reenteredReady.await(2, java.util.concurrent.TimeUnit.SECONDS));
+            var ready = ZLinkCanonicalRelocationProtocolTest.decodeReady(
+                    reentrantReply.get(2, java.util.concurrent.TimeUnit.SECONDS));
+            assertEquals(request.fence().aggregateId(), ready.id());
+            assertSame(targetAttempt(fixture.target, request.fence()), reentrantAttempt.get());
+            assertEquals(1, fixture.endpoint.staged.get());
+            assertEquals(List.of(ServiceRecord.RELOCATION_READY_FIELD_NUMBER), fixture.targetCommands);
         } finally {
             canonicalControlHook.set(null);
         }
-
-        assertSame(
-                targetAttempt(fixture.target, request.fence()).readyPublication,
-                reentrantPublication.get(),
-                "the completed ready prefix must share the exact READY publication");
     }
 
     @Test
@@ -2716,11 +2722,6 @@ final class ZLinkCanonicalRelocationStateMachineTest {
         var targets = machine.targets;
         var attempt = targets.get(ZLinkCanonicalRelocationStateMachine.Fence.from(fence));
         return attempt != null ? attempt : targets.values().stream().findFirst().orElse(null);
-    }
-
-    private static ZLinkCanonicalRelocationStateMachine.Fence targetFence(
-            ZLinkCanonicalRelocationStateMachine machine) {
-        return machine.targets.keySet().stream().findFirst().orElse(null);
     }
 
     static ZLinkMeshNodeDescriptor descriptor(

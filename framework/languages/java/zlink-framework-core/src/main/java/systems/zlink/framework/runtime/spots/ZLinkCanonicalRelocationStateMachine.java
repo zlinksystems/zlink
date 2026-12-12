@@ -1077,7 +1077,7 @@ final class ZLinkCanonicalRelocationStateMachine
             ServiceWireV1.RelocationPrepare record, Instant arrivedAt) {
         var prepare = ZLinkCanonicalRelocationProtocol.projectPrepare(record);
         if (arrivedAt == null) {
-            return onPrepare(transportSource, prepare, requestSequence != null);
+            return onPrepare(transportSource, prepare);
         }
         validatePrepareSource(transportSource, prepare);
         var fence = new Fence(prepare.id(), prepare.targetAttemptGeneration());
@@ -1085,18 +1085,17 @@ final class ZLinkCanonicalRelocationStateMachine
         return selection.thenComposeAsync(
                 selected ->
                         continuePrepare(
-                                transportSource, prepare, requestSequence != null, fence, selected),
+                                transportSource, prepare, fence, selected),
                 ZLinkExecutionSubmission.infrastructureExecutor());
     }
 
     private CompletionStage<ServiceWireV1.ServiceRecord> onPrepare(
             RoutingId transportSource,
-            ZLinkCanonicalRelocationProtocol.Prepare prepare,
-            boolean request) {
+            ZLinkCanonicalRelocationProtocol.Prepare prepare) {
         validatePrepareSource(transportSource, prepare);
         Fence fence = new Fence(prepare.id(), prepare.targetAttemptGeneration());
         var selection = inStateLane(() -> selectPrepare(fence, prepare, null));
-        return continuePrepare(transportSource, prepare, request, fence, selection);
+        return continuePrepare(transportSource, prepare, fence, selection);
     }
 
     private void validatePrepareSource(
@@ -1152,7 +1151,6 @@ final class ZLinkCanonicalRelocationStateMachine
     private CompletionStage<ServiceWireV1.ServiceRecord> continuePrepare(
             RoutingId transportSource,
             ZLinkCanonicalRelocationProtocol.Prepare prepare,
-            boolean request,
             Fence fence,
             PrepareSelection selection) {
         Object current = selection.current();
@@ -1166,9 +1164,7 @@ final class ZLinkCanonicalRelocationStateMachine
                         Level.WARNING,
                         () -> "Late or duplicate canonical PREPARE is a no-op: " + fence.id(),
                         null);
-                return request
-                        ? CompletableFuture.completedFuture(encodeReady(prepare))
-                        : CompletableFuture.completedFuture(null);
+                return CompletableFuture.completedFuture(encodeReady(prepare));
             }
             return CompletableFuture.completedFuture(
                     prepareMismatchReply(
@@ -1183,10 +1179,7 @@ final class ZLinkCanonicalRelocationStateMachine
             created.ready().completeExceptionally(rejected);
             created.request().completeExceptionally(rejected);
             created.prepared().completeExceptionally(rejected);
-            return request
-                    ? replyReady(fence, created)
-                    : publishFailure(fence, created, transportSource, rejected, true)
-                            .thenApply(ignored -> null);
+            return replyReady(fence, created);
         }
         TargetAttempt attempt = current == null ? created : (TargetAttempt) current;
         if (!attempt.prepare().equals(prepare)) {
@@ -1194,41 +1187,9 @@ final class ZLinkCanonicalRelocationStateMachine
                     prepareMismatchReply(attempt.prepare(), prepare));
         }
         if (current != null) {
-            if (request) {
-                return replyReady(fence, attempt);
-            }
-            submitReady(fence, attempt, transportSource);
-            return CompletableFuture.completedFuture(null);
+            return replyReady(fence, attempt);
         }
 
-        if (!request) {
-            attempt.ready()
-                    .whenComplete(
-                            (ignored, failure) -> {
-                                if (failure != null) {
-                                    publishFailure(
-                                                    fence,
-                                                    attempt,
-                                                    transportSource,
-                                                    unwrap(failure),
-                                                    true)
-                                            .exceptionally(
-                                                    publicationFailure -> {
-                                                        ZLinkTelemetryOwner.log(
-                                                                telemetryHost,
-                                                                LOGGER,
-                                                                Level.WARNING,
-                                                                () ->
-                                                                        "Canonical relocation failure reply"
-                                                                                + " could not be sent: "
-                                                                                + unwrap(
-                                                                                        publicationFailure),
-                                                                null);
-                                                        return null;
-                                                    });
-                                }
-                            });
-        }
         withTargetPreparationStage(
                         selection.begun() == null
                                 ? beginTarget(fence, attempt, null)
@@ -1254,43 +1215,13 @@ final class ZLinkCanonicalRelocationStateMachine
                                         cause);
                                 attempt.request().completeExceptionally(cause);
                                 attempt.prepared().completeExceptionally(cause);
-                                if (request) {
-                                    publishFailure(fence, attempt, transportSource, cause, false)
-                                            .whenComplete(
-                                                    (cleanup, cleanupFailure) -> {
-                                                        attempt.ready()
-                                                                .completeExceptionally(cause);
-                                                    });
-                                } else {
-                                    discardTarget(fence, attempt, cause);
-                                }
+                                discardFailedPrepare(fence, attempt, cause)
+                                        .whenComplete(
+                                                (cleanup, cleanupFailure) ->
+                                                        attempt.ready().completeExceptionally(cause));
                             }
                         });
-        // PREPARE is only the ordered registration point.  It must return
-        // before relay-ready so command 52 chunks can follow on this same
-        // connection; READY or FAILED is published asynchronously after the
-        // target finishes assembly and restore.
-        if (request) {
-            return replyReady(fence, attempt);
-        }
-        submitReady(fence, attempt, transportSource);
-        return CompletableFuture.completedFuture(null);
-    }
-
-    private void submitReady(Fence fence, TargetAttempt attempt, RoutingId source) {
-        publishReady(fence, attempt, source)
-                .exceptionally(
-                        failure -> {
-                            ZLinkTelemetryOwner.log(
-                                    telemetryHost,
-                                    LOGGER,
-                                    Level.WARNING,
-                                    () ->
-                                            "Canonical relocation READY publication failed: "
-                                                    + unwrap(failure),
-                                    null);
-                            return null;
-                        });
+        return replyReady(fence, attempt);
     }
 
     private void reportTargetPreparationFailure(
@@ -1489,39 +1420,6 @@ final class ZLinkCanonicalRelocationStateMachine
         return securedRoutes;
     }
 
-    CompletionStage<Void> publishReady(Fence fence, TargetAttempt attempt, RoutingId source) {
-        CompletableFuture<Void> created = new CompletableFuture<>();
-        PublicationClaim claim = attempt.claimReadyPublication(created);
-        if (!claim.owner()) {
-            return claim.publication();
-        }
-        CompletableFuture<Void> publication = created;
-        publication.whenComplete(
-                (ignored, failure) -> {
-                    if (failure != null && !attempt.relayReadyAccepted()) {
-                        // READY is a one-way submission. Its transport or source-side
-                        // conflict failure leaves the prepared target intact so an
-                        // exact PREPARE can submit READY again with the same fence.
-                        attempt.clearReadyPublication(publication);
-                    }
-                });
-        //  The placeholder is visible before an already-completed ready
-        //  stage may run this chain's synchronous prefix and reenter here.
-        attempt.ready()
-                .thenCompose(ignored -> sendReady(source, attempt.prepare()))
-                .thenRun(() -> acceptRelayReady(fence, attempt))
-                .exceptionallyCompose(failure -> failed(unwrap(failure)))
-                .whenComplete(
-                        (ignored, failure) -> {
-                            if (failure == null) {
-                                publication.complete(null);
-                            } else {
-                                publication.completeExceptionally(failure);
-                            }
-                        });
-        return publication;
-    }
-
     private static <T> T completedValue(CompletableFuture<T> future) {
         return future.isDone() && !future.isCompletedExceptionally() && !future.isCancelled()
                 ? future.getNow(null)
@@ -1537,11 +1435,6 @@ final class ZLinkCanonicalRelocationStateMachine
         ZLinkExecutionSubmission.delayedExecutor(
                         TimeUnit.NANOSECONDS.convert(delay), TimeUnit.NANOSECONDS)
                 .execute(work);
-    }
-
-    private CompletionStage<Void> sendReady(
-            RoutingId source, ZLinkCanonicalRelocationProtocol.Prepare prepare) {
-        return send(source, encodeReady(prepare));
     }
 
     private static ServiceWireV1.ServiceRecord encodeReady(ZLinkCanonicalRelocationProtocol.Prepare prepare) {
@@ -1562,7 +1455,7 @@ final class ZLinkCanonicalRelocationStateMachine
                             if (failure != null) {
                                 return encodeFailed(attempt.prepare(), failure);
                             }
-                            acceptRelayReady(fence, attempt);
+                            scheduleCutoverWarning(fence, attempt);
                             return encodeReady(attempt.prepare());
                         });
     }
@@ -1597,51 +1490,25 @@ final class ZLinkCanonicalRelocationStateMachine
                         wireFailureCode(unwrap(failure))));
     }
 
-    private void acceptRelayReady(Fence fence, TargetAttempt attempt) {
-        attempt.relayReadyAccepted(true);
-        scheduleCutoverWarning(fence, attempt);
-    }
-
-    private CompletionStage<Void> publishFailure(
-            Fence fence,
-            TargetAttempt attempt,
-            RoutingId source,
-            Throwable failure,
-            boolean sendFailure) {
+    private CompletionStage<Void> discardFailedPrepare(
+            Fence fence, TargetAttempt attempt, Throwable failure) {
         discardTarget(fence, attempt, failure);
-        return attempt.terminal()
-                .handle(
-                        (ignored, cleanupFailure) -> {
-                            if (cleanupFailure != null) {
-                                Throwable cause = unwrap(cleanupFailure);
-                                failure.addSuppressed(cause);
-                                ZLinkTelemetryOwner.log(
-                                        telemetryHost,
-                                        LOGGER,
-                                        Level.WARNING,
-                                        () ->
-                                                "Canonical relocation failed-stage cleanup "
-                                                        + "could not complete; sending FAILED reply: "
-                                                        + cause,
-                                        null);
-                                return cause;
-                            }
-                            return null;
-                        })
-                .thenCompose(
-                        discardFailure ->
-                                (sendFailure
-                                                ? send(
-                                                        source,
-                                                        encodeFailed(attempt.prepare(), failure))
-                                                : CompletableFuture.<Void>completedFuture(null))
-                                        .thenCompose(
-                                                ignored ->
-                                                        discardFailure == null
-                                                                ? CompletableFuture.completedFuture(
-                                                                        null)
-                                                                : CompletableFuture.failedFuture(
-                                                                        discardFailure)));
+        return attempt.terminal().whenComplete(
+                (ignored, cleanupFailure) -> {
+                    if (cleanupFailure != null) {
+                        Throwable cause = unwrap(cleanupFailure);
+                        failure.addSuppressed(cause);
+                        ZLinkTelemetryOwner.log(
+                                telemetryHost,
+                                LOGGER,
+                                Level.WARNING,
+                                () ->
+                                        "Canonical relocation failed-stage cleanup "
+                                                + "could not complete before the FAILED reply: "
+                                                + cause,
+                                null);
+                    }
+                });
     }
 
     /** Uses the same failure-code mapping as other Framework replies. */
@@ -3282,8 +3149,6 @@ final class ZLinkCanonicalRelocationStateMachine
         private final CompletableFuture<Void> ready = new CompletableFuture<>();
         private final CompletableFuture<Void> terminal = new CompletableFuture<>();
         private CompletionStage<Void> publication;
-        CompletionStage<Void> readyPublication;
-        private boolean relayReadyAccepted;
         private ZLinkAggregateRelocationCoordinator.Published committed;
         private ZLinkTargetRelocationReplies completions;
         private volatile long committedNanos;
@@ -3357,31 +3222,6 @@ final class ZLinkCanonicalRelocationStateMachine
             return inStateLane(() -> publication);
         }
 
-        CompletionStage<Void> readyPublication() {
-            return inStateLane(() -> readyPublication);
-        }
-
-        PublicationClaim claimReadyPublication(CompletableFuture<Void> created) {
-            return inStateLane(
-                    () -> {
-                        if (readyPublication != null) {
-                            return new PublicationClaim(readyPublication, false);
-                        }
-                        readyPublication = created;
-                        return new PublicationClaim(created, true);
-                    });
-        }
-
-        void clearReadyPublication(CompletableFuture<Void> publication) {
-            inStateLane(
-                    () -> {
-                        if (readyPublication == publication) {
-                            readyPublication = null;
-                        }
-                        return null;
-                    });
-        }
-
         PublicationClaim claimPublication(
                 CompletableFuture<Void> created, ZLinkCanonicalRelocationProtocol.Cutover cutover) {
             return inStateLane(
@@ -3414,18 +3254,6 @@ final class ZLinkCanonicalRelocationStateMachine
                         // Verification and staging termination share this attempt owner turn.
                         publication = created;
                         return new PublicationClaim(created, true, verifiedBatch);
-                    });
-        }
-
-        boolean relayReadyAccepted() {
-            return inStateLane(() -> relayReadyAccepted);
-        }
-
-        void relayReadyAccepted(boolean value) {
-            inStateLane(
-                    () -> {
-                        relayReadyAccepted = value;
-                        return null;
                     });
         }
 
