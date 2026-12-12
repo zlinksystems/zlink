@@ -560,23 +560,10 @@ internal sealed partial class ZLinkProviderLocationRepository
             var page = ((ZLinkStoreScanResult.Page)result).Value;
             foreach (var item in page.Items)
             {
-                var key = DecodeAuthorityKey(item.Key);
-                try
-                {
-                    var stored = await ReadAuthorityRecordAsync(
-                            key,
-                            item.Value,
-                            projectCommittedAggregate: true,
-                            cancellationToken
-                        )
-                        .ConfigureAwait(false);
-                    if (stored is not null)
-                        entries.Add(new ZLinkAuthorityEntry(key, stored.Snapshot));
-                }
-                catch (ZLinkFrameworkException error) when (error.Kind == ZLinkFrameworkErrorKind.DataLost)
-                {
-                    continue;
-                }
+                var stored = await ReadScannedAuthorityAsync(item.Key, item.Value, cancellationToken)
+                    .ConfigureAwait(false);
+                if (stored is not null)
+                    entries.Add(new ZLinkAuthorityEntry(stored.Key, stored.Snapshot));
             }
             next = page.NextCursor;
         } while (entries.Count < limit && next is not null);
@@ -1087,12 +1074,7 @@ internal sealed partial class ZLinkProviderLocationRepository
             var page = ((ZLinkStoreScanResult.Page)scan).Value;
             foreach (var item in page.Items)
             {
-                var stored = await ReadAuthorityRecordAsync(
-                        DecodeAuthorityKey(item.Key),
-                        item.Value,
-                        projectCommittedAggregate: true,
-                        cancellationToken
-                    )
+                var stored = await ReadScannedAuthorityAsync(item.Key, item.Value, cancellationToken)
                     .ConfigureAwait(false);
                 if (
                     stored is null
@@ -2608,11 +2590,18 @@ internal sealed partial class ZLinkProviderLocationRepository
             var page = ((ZLinkStoreScanResult.Page)scan).Value;
             foreach (var row in page.Items)
             {
-                var aggregate = ZLinkAggregateInventory.DecodeAggregate(
-                    Prefix,
-                    row.Key,
-                    row.Value.Bytes
-                );
+                Aggregate aggregate;
+                try
+                {
+                    aggregate = ZLinkAggregateInventory.DecodeAggregate(
+                        Prefix, row.Key, row.Value.Bytes
+                    );
+                }
+                catch (ZLinkRelocationDataLostException error)
+                {
+                    ZLinkLocationStoreFailure.ObserveDataLost(row.Key.Value, error);
+                    continue;
+                }
                 var terminal = aggregate.State is "committed" or "aborted";
                 if (
                     !terminal
@@ -3316,6 +3305,32 @@ internal sealed partial class ZLinkProviderLocationRepository
                     readyPayload
                 )
             );
+        }
+    }
+
+    private async ValueTask<StoredAuthority?> ReadScannedAuthorityAsync(
+        ZLinkStoreKey storeKey,
+        ZLinkStoreValue value,
+        CancellationToken cancellationToken
+    )
+    {
+        var key = DecodeAuthorityKey(storeKey);
+        try
+        {
+            return await ReadAuthorityRecordAsync(
+                    key, value, projectCommittedAggregate: true, cancellationToken
+                )
+                .ConfigureAwait(false);
+        }
+        catch (ZLinkFrameworkException error) when (error.Kind == ZLinkFrameworkErrorKind.DataLost)
+        {
+            // ReadAuthorityMeta already observed the unreadable row.
+            return null;
+        }
+        catch (ZLinkRelocationDataLostException error)
+        {
+            ZLinkLocationStoreFailure.ObserveDataLost(key, error, storeKey.Value);
+            return null;
         }
     }
 
