@@ -6,7 +6,7 @@
 #include "runtime/diagnostics/session_binding_diagnostics.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/streams/stream_host_ingress.hpp"
-#include "runtime/protocol/service_runtime_rule.hpp"
+#include <service_wire_validator.generated.hpp>
 #include "runtime/timers/async_delay.hpp"
 #include <boost/asio/post.hpp>
 #include <algorithm>
@@ -22,8 +22,7 @@ namespace
 {
 
 constexpr auto session_replacement_close_delay = std::chrono::milliseconds (
-  protocol::service_wire::runtime_rule_value<std::int64_t> (
-    "callback-terminal-then-fixed-100ms-delay-then-framework-close", 2));
+  protocol::service_wire::CONSTANTS.actor_binding_replacement_close_delay_ms);
 
 constexpr auto session_binding_retirement_timeout = std::chrono::seconds (5);
 
