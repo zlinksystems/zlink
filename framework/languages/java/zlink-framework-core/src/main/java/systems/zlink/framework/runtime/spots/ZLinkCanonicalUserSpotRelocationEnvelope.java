@@ -91,8 +91,8 @@ final class ZLinkCanonicalUserSpotRelocationEnvelope {
             boolean instance = request.spotKind() == ZLinkPlacementObjectKind.INSTANCE_SPOT;
             var object = new ZLinkCanonicalRelocationProtocol.ObjectFence(
                     instance
-                            ? ZLinkPlacementObjectKind.INSTANCE_SPOT.value()
-                            : ZLinkPlacementObjectKind.USER_SPOT.value(),
+                            ? ZLinkPlacementObjectKind.INSTANCE_SPOT
+                            : ZLinkPlacementObjectKind.USER_SPOT,
                     request.spotId(), instance ? request.spotStableType() : "",
                     request.objectGeneration(), instance ? 0 : expectedAuthorityOwnerGeneration);
             var writer = new ZLinkServiceRelocationEnvelopeCodec.Writer(
@@ -141,10 +141,10 @@ final class ZLinkCanonicalUserSpotRelocationEnvelope {
         }
         List<ZLinkSpotRetireControl.ParticipantFence> inventory = stage.participants();
         var kind =
-                root.object().kind() == ZLinkPlacementObjectKind.INSTANCE_SPOT.value()
+                root.object().objectKind() == ZLinkPlacementObjectKind.INSTANCE_SPOT
                         ? ZLinkPlacementObjectKind.INSTANCE_SPOT
                         : ZLinkPlacementObjectKind.USER_SPOT;
-        if (root.object().kind() != kind.value()
+        if (root.object().objectKind() != kind
                 || (kind == ZLinkPlacementObjectKind.INSTANCE_SPOT
                         && (inventory.size() != 1
                                 || !stage.stableType().equals(root.object().stableType())))) {

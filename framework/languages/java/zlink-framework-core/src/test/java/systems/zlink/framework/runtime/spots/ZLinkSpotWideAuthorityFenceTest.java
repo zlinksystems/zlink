@@ -204,7 +204,7 @@ final class ZLinkSpotWideAuthorityFenceTest {
                             }
                         });
         var object = new ZLinkCanonicalRelocationProtocol.ObjectFence(
-                ZLinkPlacementObjectKind.USER_SPOT.value(), "room", "", OBJECT_GENERATION, OWNER_GENERATION);
+                ZLinkPlacementObjectKind.USER_SPOT, "room", "", OBJECT_GENERATION, OWNER_GENERATION);
         var writer = new ZLinkServiceRelocationEnvelopeCodec.Writer(
                 ZLinkCanonicalRelocationProtocol.generatedId(id),
                 ZLinkCanonicalRelocationProtocol.generatedObject(object), 1);

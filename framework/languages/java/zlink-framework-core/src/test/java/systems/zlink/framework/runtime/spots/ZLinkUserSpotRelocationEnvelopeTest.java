@@ -207,7 +207,7 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
                                 RoutingId.from("node-b"), 12, "target-owner", 8),
                         ZLinkCanonicalRelocationProtocol.SOURCE,
                         new ZLinkCanonicalRelocationProtocol.ObjectFence(
-                                primary.objectKind(),
+                                primary.placementKind(),
                                 primary.objectId(),
                                 envelope.object().stableType(),
                                 primary.objectGeneration(),
