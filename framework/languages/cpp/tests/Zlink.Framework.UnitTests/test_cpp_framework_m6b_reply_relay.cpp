@@ -681,7 +681,7 @@ void verify_aggregate_saved_request_terminal_identity ()
         request.body = protocol::frozen_actor_application_body_t{
           {owner.key, 1, {'s'}, 1, 1, 1}, {"Request", "application/json", {0x41}}};
         requests.push_back (protocol::summarize_frozen_application_record (request));
-        frozen.push_back ({owner, "actor", {}, {{index + 1, {}, 0, {}, requests.back ()}}, {}});
+        frozen.push_back ({owner, "actor", {}, {{index + 1, {}, 0, {}, protocol::freeze_saved_record (requests.back ())}}, {}});
     }
     const stateful::object_ref_t spot{
       stateful::object_kind_t::user_spot, "aggregate-spot", 1, 1, "mesh", "source"};
@@ -846,7 +846,7 @@ void verify_restored_request_completes_local_native_alias ()
     assert (completions == 0);
     assert (target->transport ().operation_pending ({local.lifecycle_generation, reply_route}));
     assert (host::public_host_runtime_test_access_t::restore_saved (
-      *target, prepare, {{owner, "actor", {}, {{1, {}, 0, {}, request}}, {}}}, {restored}, identity,
+      *target, prepare, {{owner, "actor", {}, {{1, {}, 0, {}, protocol::freeze_saved_record (request)}}, {}}}, {restored}, identity,
       stores.provider));
     assert (target->objects ().commit_relocation_restore (restored, identity)
             == stateful::stateful_error_t::none);
