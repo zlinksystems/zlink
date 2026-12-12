@@ -221,9 +221,15 @@ final class CompletionOwner implements AutoCloseable {
                                         Duration timeout) {
         MemorySegment handle = core.submitHandle();
         try {
+            CompletionStrand active = CompletionStrand.ACTIVE.get();
+            boolean crossStrand = active != null && active != strand;
             Pending<List<Message>> state = submitRequestWithFlags(handle, target, parts,
-                timeout, SendFlags.NONE.value());
-            drainInline(state);
+                timeout, SendFlags.NONE.value(), crossStrand);
+            if (crossStrand) {
+                drainCrossStrand(state);
+            } else {
+                drainInline(state);
+            }
             return state.future.join();
         } catch (java.util.concurrent.CompletionException failure) {
             if (failure.getCause() instanceof RuntimeException runtime) {
@@ -235,10 +241,11 @@ final class CompletionOwner implements AutoCloseable {
 
     private Pending<List<Message>> submitRequestWithFlags(
             MemorySegment handle, RoutingId target, List<Message> parts,
-            Duration timeout, int flags) {
+            Duration timeout, int flags, boolean privateReply) {
         Pending<List<Message>> state = null;
         try {
             state = register(PendingKind.REQUEST, null, List.of(), 0);
+            state.privateReply = privateReply;
             SubmitAttempt attempt;
             attempt = submitPartsAttempt(handle, target, parts,
                 flags, timeoutMillis(timeout), state.context(), true,
@@ -538,6 +545,27 @@ final class CompletionOwner implements AutoCloseable {
             inlineDrainLock.unlock();
             if (acquired)
                 strand.completeQueued(true);
+        }
+    }
+
+    private void drainCrossStrand(Pending<List<Message>> target) {
+        // Holding a user continuation on one strand must not wait for another
+        // strand's user continuation. Only this call can observe its own reply.
+        while (!target.future.isDone()) {
+            drainLock.lock();
+            try {
+                if (hasPublicOwner())
+                    return;
+                if (!target.future.isDone()) {
+                    receiveOneBlocking();
+                    drainLocked(true);
+                }
+            } catch (RuntimeException | Error failure) {
+                target.reject(failure, true);
+                throw failure;
+            } finally {
+                finishDrain();
+            }
         }
     }
 
@@ -950,6 +978,7 @@ final class CompletionOwner implements AutoCloseable {
 
     private static final class CompletionStrand implements Runnable {
         private static final Object SCHEDULED = new Object();
+        private static final ThreadLocal<CompletionStrand> ACTIVE = new ThreadLocal<>();
 
         private PublicSettlement head;
         private PublicSettlement tail;
@@ -1022,6 +1051,20 @@ final class CompletionOwner implements AutoCloseable {
         }
 
         void completeQueued(boolean releaseWhenEmpty) {
+            CompletionStrand previous = ACTIVE.get();
+            ACTIVE.set(this);
+            try {
+                runQueue(releaseWhenEmpty);
+            } finally {
+                if (previous == null) {
+                    ACTIVE.remove();
+                } else {
+                    ACTIVE.set(previous);
+                }
+            }
+        }
+
+        private void runQueue(boolean releaseWhenEmpty) {
             while (true) {
                 PublicSettlement next;
                 synchronized (this) {
@@ -1095,6 +1138,9 @@ final class CompletionOwner implements AutoCloseable {
         private boolean dispatched;
         private long completionId;
         private boolean requestAdmitted;
+        // Set before native submission for a cross-strand blocking caller.
+        // This request's stages are private to submitRequestBlocking.
+        private boolean privateReply;
         private Object terminalValue;
         private Throwable terminalFailure;
         private boolean retryActive;
@@ -1330,7 +1376,7 @@ final class CompletionOwner implements AutoCloseable {
             if (!prepareSettlement(value, failure)) {
                 return;
             }
-            if (inline) {
+            if (inline && !privateReply) {
                 enqueuePublicSettlement(this);
             } else {
                 complete();
