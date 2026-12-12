@@ -234,6 +234,55 @@ public sealed partial class StatefulServiceRuntimeTests
     }
 
     [Fact]
+    public async Task RouteMeshLivenessAcknowledgesOnlyRawProbes()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var owner = NewNode(context, "liveness-form-owner");
+        owner.SetBind("tcp://127.0.0.1:0");
+        owner.Start();
+        using var peer = context.CreateDealerSocket();
+        using var completions = new TestCompletionPollerDriver(peer);
+        peer.SetRoutingId(RoutingId.From("liveness-form-peer"));
+        peer.Connect(Assert.IsType<string>(owner.Status().LocalEndpoint));
+        const string endpoint = "inproc://liveness-form-peer";
+        using (var hello = Message.From(ZLinkServiceWireCodec.EncodeRouteAdmission(
+            WireCommand.Hello, "mesh", endpoint, 7, 1, new Dictionary<string, uint>(),
+            objectRole: (byte)ZLinkMeshNodeObjectRole.Server
+        )))
+            await peer.Send().Message(hello).Async().EnsureAcceptedAsync();
+        using var admission = await RawMeshPeerAdmission.CompleteAsync(peer, "mesh", endpoint, 7);
+        await WaitUntilAsync(() => owner.Status().AdmittedPeerCount == 1);
+
+        using var monitor = owner.OpenMonitor();
+        // Protobuf vectors for the same liveness probe and ACK, with probe ID 77.
+        using var probe = Message.From(Convert.FromHexString("2A02084D"));
+        var request = peer.Request().Message(probe).Timeout(TimeSpan.FromSeconds(5)).Async();
+        await request.Admitted;
+        await WaitUntilAsync(() => request.Reply.IsCompleted || monitor.Status().ProtocolErrors != 0);
+        Assert.False(request.Reply.IsCompletedSuccessfully);
+        Assert.Equal(1UL, monitor.Status().ProtocolErrors);
+
+        using var rawProbe = Message.From(Convert.FromHexString("2A02084D"));
+        await peer.Send().Message(rawProbe).Async().EnsureAcceptedAsync();
+        byte[]? acknowledgement = null;
+        await WaitUntilAsync(() =>
+        {
+            using var response = Received.Create();
+            if (!peer.Recv(response, RecvFlags.DontWait))
+                return false;
+            Assert.Equal(ReceivedMessageType.Raw, response.MessageType);
+            var frame = Assert.Single(response.Parts).AsReadOnlySpan();
+            var parsed = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.Parser.ParseFrom(frame);
+            if (parsed.CommandCase == WireCommand.LivenessProbe)
+                return false;
+            Assert.Equal(WireCommand.LivenessAck, parsed.CommandCase);
+            acknowledgement = frame.ToArray();
+            return true;
+        });
+        Assert.Equal(Convert.FromHexString("3202084D"), acknowledgement);
+    }
+
+    [Fact]
     public async Task LivenessDisconnect_NonNotFoundBindingFailureIsExposed()
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
