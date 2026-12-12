@@ -314,8 +314,9 @@ class surface_t final : public ASTConsumer
                   const auto *function = dyn_cast<CXXMethodDecl> (target);
                   if (function && function->isDeleted ())
                       return;
-                  if (function || (checked && name.getAsIdentifierInfo ()->getName () != "defer"
-                                   && isa<FieldDecl, IndirectFieldDecl, VarDecl> (target))) {
+                  if (function
+                      || (checked && name.getAsIdentifierInfo ()->getName () != "defer"
+                          && isa<FieldDecl, IndirectFieldDecl, VarDecl> (target))) {
                       if (checked && dependent)
                           fail (visible, "dependent base needs substitution for "
                                            + name.getAsString () + " at " + source (member));
@@ -354,9 +355,8 @@ class surface_t final : public ASTConsumer
             // lowering, not by applications, so they are not part of the call surface.
             const auto *method = dyn_cast<CXXMethodDecl> (function);
             static const std::set<std::string> promise_hooks{
-              "await_transform", "initial_suspend", "final_suspend", "yield_value",
-              "return_value",    "return_void",     "get_return_object",
-              "unhandled_exception"};
+              "await_transform", "initial_suspend", "final_suspend",     "yield_value",
+              "return_value",    "return_void",     "get_return_object", "unhandled_exception"};
             if (method && method->getParent ()->getName () == "promise_type"
                 && promise_hooks.contains (function->getNameAsString ())) {
                 llvm::errs () << "NOTE " << name << ": coroutine hook with undeduced "

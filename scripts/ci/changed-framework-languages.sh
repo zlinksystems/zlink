@@ -28,8 +28,7 @@ while IFS= read -r -d '' path; do
     framework/languages/cpp/*) cpp=true ;;
     framework/languages/dotnet/*) dotnet=true ;;
     framework/doc/contract-inventory/terminators.json)
-      # The shared §16 inventory is consumed by the C++, .NET and JVM gates.
-      cpp=true
+      # The shared §16 inventory is consumed by both JVM and .NET gates.
       dotnet=true
       java=true
       ;;
