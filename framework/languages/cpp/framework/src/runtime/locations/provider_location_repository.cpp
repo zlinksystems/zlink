@@ -73,13 +73,20 @@ Generation decode_authority_generation (const nlohmann::json &record, const char
     return generation;
 }
 
-void require_spot_authority_payload (const authority_snapshot_t &snapshot,
-                                     const authority_key_codec_detail::decoded_authority_key_t &key)
+void require_authority_payload (const authority_snapshot_t &snapshot,
+                                const authority_key_codec_detail::decoded_authority_key_t &key)
 {
+    const auto &allocation = snapshot.allocation;
+    if (key.kind == authority_key_codec_detail::actor_kind
+        && allocation.state == placement_allocation_state_t::active) {
+        const auto actor = decode_direct_actor_authority_payload (snapshot.payload);
+        if (!actor || actor->actor_id != key.object_id)
+            throw std::invalid_argument ("Active Actor payload is unreadable or disagrees with the row");
+        return;
+    }
     if (key.kind != authority_key_codec_detail::spot_kind)
         return;
 
-    const auto &allocation = snapshot.allocation;
     const bool reserved = allocation.state == placement_allocation_state_t::reserved;
     const auto matches = [&] (const auto &spot) {
         return spot.spot_id == key.object_id && spot.stable_type == allocation.stable_type
@@ -578,12 +585,6 @@ provider_location_repository_t::compare_exchange_authority_core (
         const auto old_member = snapshot.allocation.object_kind == placement_object_kind_t::actor
                                   ? decode_direct_actor_authority_payload (snapshot.payload)
                                   : std::nullopt;
-        if (snapshot.allocation.object_kind == placement_object_kind_t::actor
-            && snapshot.allocation.state == placement_allocation_state_t::active) {
-            const auto identity = authority_key_codec_detail::decode_authority_key (key.value);
-            if (!old_member || !identity || old_member->actor_id != identity->object_id)
-                throw authority_data_loss (row_key, "Invalid active Actor payload");
-        }
         const auto *retarget = std::get_if<authority_retarget_t> (&mutation);
         const auto qualification_owner = retarget                   ? retarget->target.owner
                                          : put && put->preservation ? put->preservation->second
@@ -1058,7 +1059,7 @@ provider_location_repository_t::reserve_once (const object_reserve_request_t &re
           authority_key_codec_detail::decode_authority_key (object_key (request.key));
         try {
             if (identity)
-                require_spot_authority_payload (creating, *identity);
+                require_authority_payload (creating, *identity);
         }
         catch (const std::invalid_argument &error) {
             throw authority_data_loss (authority_key, error.what ());
@@ -1988,7 +1989,7 @@ provider_location_repository_t::project_authority_async (const store_key_t &auth
         if (const auto authority = authority_from_store_key (authority_key)) {
             if (const auto identity = authority_key_codec_detail::decode_authority_key (authority->value)) {
                 try {
-                    require_spot_authority_payload (snapshot, *identity);
+                    require_authority_payload (snapshot, *identity);
                 }
                 catch (const std::invalid_argument &error) {
                     throw authority_data_loss (authority_key, error.what ());
@@ -3056,7 +3057,7 @@ provider_location_repository_t::decode_authority_row (const store_key_t &key,
         auto record = parse_canonical_record (row.value.bytes, location_record_fields::authority);
         auto snapshot = decode_authority (record, row.value.version.value, row.value.store_now);
         if (identity)
-            require_spot_authority_payload (snapshot, *identity);
+            require_authority_payload (snapshot, *identity);
         return {std::move (record), std::move (snapshot)};
     }
     catch (const framework_exception_t &error) {

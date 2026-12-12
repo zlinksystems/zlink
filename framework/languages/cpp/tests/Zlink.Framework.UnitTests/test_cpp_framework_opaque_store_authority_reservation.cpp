@@ -964,7 +964,9 @@ TEST (CppFrameworkOpaqueLocationStore, ReservationLivesOnlyInReservedAuthorityRo
     EXPECT_TRUE (reservation_page->items.empty ());
 
     const auto committed =
-      repository.commit ({request.key, reservation->fence, bytes ("ready")}).result ().value ();
+      repository.commit ({request.key, reservation->fence,
+                          ready_actor_record (request.key.global_id, request.intent.stable_type,
+                                              "entry", request.target)}).result ().value ();
     const auto *ready = std::get_if<object_committed_t> (&committed);
     ASSERT_NE (ready, nullptr);
     EXPECT_EQ (ready->ready.allocation.state, placement_allocation_state_t::active);

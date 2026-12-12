@@ -197,12 +197,18 @@ class CreationTerminalTest : public ::testing::TestWithParam<completion_kind_t>
                                          + 2s;
     }
 
+    std::vector<std::byte> ready_payload () const
+    {
+        return ready_actor_record (reserve_request.key.global_id, reserve_request.intent.stable_type,
+                                   "entry", reserve_request.target);
+    }
+
     object_complete_creation_request_t request () const
     {
         object_creation_completion_t completion;
         switch (GetParam ()) {
             case completion_kind_t::created:
-                completion = object_creation_completed_t{bytes ("ready"), publication};
+                completion = object_creation_completed_t{ready_payload (), publication};
                 break;
             case completion_kind_t::rejected:
                 completion = object_creation_rejected_t{publication};
@@ -278,7 +284,7 @@ class CreationTerminalTest : public ::testing::TestWithParam<completion_kind_t>
             const auto *ready = std::get_if<authority_snapshot_t> (&authority_result);
             ASSERT_NE (ready, nullptr);
             EXPECT_EQ (ready->allocation.state, placement_allocation_state_t::active);
-            EXPECT_EQ (ready->payload, bytes ("ready"));
+            EXPECT_EQ (ready->payload, ready_payload ());
             EXPECT_FALSE (ready->pending_creation);
             EXPECT_EQ (counts.at ("active").at ("actors"), 1);
         } else {
@@ -369,7 +375,7 @@ void CreationTerminalTest::verify_creation_conditions (bool user_spot)
                 .commit ({reserve_request.key, fence,
                           user_spot ? zlink::framework::test::spot_authority_fixture (
                                         reserve_request, false)
-                                    : bytes ("ready")},
+                                    : ready_payload ()},
                          {}, publication.operation_deadline)
                 .result ()
                 .value ()));
@@ -441,7 +447,7 @@ void CreationTerminalTest::verify_creation_descriptor_conflict (bool user_spot)
                 .commit ({reserve_request.key, fence,
                           user_spot ? zlink::framework::test::spot_authority_fixture (
                                         reserve_request, false)
-                                    : bytes ("ready")}, {},
+                                    : ready_payload ()}, {},
                          publication.operation_deadline)
                 .result ()
                 .value ()));
@@ -589,7 +595,7 @@ TEST_P (CreationTerminalTest, LateCommitWinsAgainstReleaseStoreBatch)
     provider.before_next_write = [&] () -> task_t<void> {
         co_await repository.update_mesh_node (descriptor, location_write_intent_t::new_claim);
         const auto committed =
-          co_await repository.commit ({reserve_request.key, fence, bytes ("ready")});
+          co_await repository.commit ({reserve_request.key, fence, ready_payload ()});
         EXPECT_TRUE (std::holds_alternative<object_committed_t> (committed));
     };
     EXPECT_FALSE (repository
@@ -715,7 +721,7 @@ TEST_P (CreationTerminalTest, PreviousLifecycleCommitIsRejected)
     };
     const auto result =
       repository
-        .commit ({reserve_request.key, fence, bytes ("ready")}, {}, publication.operation_deadline)
+        .commit ({reserve_request.key, fence, ready_payload ()}, {}, publication.operation_deadline)
         .result ()
         .value ();
     EXPECT_TRUE (std::holds_alternative<object_commit_conflict_t> (result));
@@ -785,7 +791,7 @@ TEST_P (CreationTerminalTest, DefaultDeadlineRequalifiesUnchangedReservation)
     provider.fault = creation_terminal_failure_store_t::fault_t::capacity_conflict_once;
     if (GetParam () == completion_kind_t::created) {
         const auto result =
-          repository.commit ({reserve_request.key, fence, bytes ("ready")}).result ().value ();
+          repository.commit ({reserve_request.key, fence, ready_payload ()}).result ().value ();
         EXPECT_TRUE (std::holds_alternative<object_committed_t> (result));
     } else {
         const auto result = repository.abort ({reserve_request.key, fence}).result ().value ();
@@ -827,7 +833,9 @@ TEST_P (CreationTerminalTest, LoweredCapacityLimitKeepsExistingReservations)
     EXPECT_EQ (capacity_count (provider, capacity_key (descriptor)),
                GetParam () == completion_kind_t::created ? 1u : 0u);
     EXPECT_TRUE (std::holds_alternative<object_committed_t> (
-      repository.commit ({second.key, pending->fence, bytes ("ready")}).result ().value ()));
+      repository.commit ({second.key, pending->fence,
+                          ready_actor_record (second.key.global_id, second.intent.stable_type,
+                                              "entry", second.target)}).result ().value ()));
     EXPECT_EQ (capacity_count (provider, capacity_key (descriptor, "actors", "pending")), 0u);
     EXPECT_EQ (capacity_count (provider, capacity_key (descriptor)),
                GetParam () == completion_kind_t::created ? 2u : 1u);
