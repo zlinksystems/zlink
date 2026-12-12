@@ -53,6 +53,8 @@ void test_envelope_round_trip (test_context_t &test)
     admitted.operation = {0, 42};
     admitted.operation_kind = ::zlink::framework::service::v1::MESH_OPERATION_KIND_SPOT_REQUEST;
     admitted.reply_route_id = 99;
+    admitted.metadata = {{"correlation", "restore-42"}};
+    admitted.message_follow_hop_count = 1;
     admitted.body = protocol::frozen_spot_application_body_t{
       {"spot-a", 3, {'m'}, 2, 9, 0},
       1,
@@ -109,6 +111,29 @@ void test_envelope_round_trip (test_context_t &test)
     test.require (materialized.has_value () && materialized->size () == 1
                     && materialized->front () == frozen,
                   "queue and timer state must round-trip through the schema stream");
+
+    protocol::frozen_record_t expected_execution;
+    expected_execution.kind = protocol::frozen_record_kind_t::spot_request;
+    expected_execution.source = {"request-source", 6, {'n'}, 1};
+    expected_execution.operation = {0, 42};
+    expected_execution.operation_kind =
+      ::zlink::framework::service::v1::MESH_OPERATION_KIND_SPOT_REQUEST;
+    expected_execution.reply_route_id = 99;
+    expected_execution.target = protocol::frozen_target_identity_t{
+      protocol::relocation_object_kind_t::user_spot, "spot-a", 3, {'m'}, 2, 9, 1};
+    expected_execution.has_metadata = true;
+    expected_execution.instance_metadata = {{"correlation", "restore-42"}};
+    expected_execution.message_follow_hop_count = 1;
+    expected_execution.application.emplace (
+      "ChatRequest", "application/json",
+      std::vector<std::uint8_t>{'{', '"', 'i', 'd', '"', ':', '1', '}'});
+    test.require (materialized && materialized->size () == 1
+                    && materialized->front ().pending_application.size () == 1
+                    && materialized->front ().pending_application.front ().frozen_record
+                    && protocol::project_saved_record (
+                         *materialized->front ().pending_application.front ().frozen_record)
+                         == expected_execution,
+                  "materialized saved work must project source, reply route, target, metadata and payload");
 
     auto unordered = frozen;
     unordered.pending_application.push_back (unordered.pending_application.front ());
