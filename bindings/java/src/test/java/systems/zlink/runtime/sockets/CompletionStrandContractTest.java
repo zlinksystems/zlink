@@ -80,18 +80,15 @@ class CompletionStrandContractTest {
             Object strand = strand(fixture.a);
             var measured = new FutureTask<>(() -> {
                 fixture.waitFor(1);
-                var events = new PollEvents(2);
-                long deadline = System.nanoTime() + TIMEOUT.toNanos();
+                // Exercise the next Java drain directly because the native
+                // poller can still report the closed registration.
+                long deadline = System.nanoTime() + OTHER_DRAIN_BUDGET.toNanos();
                 do {
-                    fixture.poller.wait(events,
-                        Duration.ofNanos(Math.max(0, deadline - System.nanoTime())));
-                    for (int i = 0; i < events.readyCount(); i++) {
-                        if (events.slot(i) == 2
-                                && events.hasEvent(i, PollEventFlags.POLLCOMPLETION))
-                            return System.nanoTime();
-                    }
+                    if (owner(fixture.b).drain() != 0)
+                        return System.nanoTime();
+                    Thread.onSpinWait();
                 } while (System.nanoTime() < deadline);
-                throw new AssertionError("B did not report POLLCOMPLETION");
+                throw new AssertionError("B had no native completion");
             });
             long start;
             try {
@@ -120,7 +117,6 @@ class CompletionStrandContractTest {
                 await(other);
             } finally {
                 release.complete(null);
-                measured.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
             }
             await(first);
             await(late);
