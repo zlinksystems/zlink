@@ -9992,10 +9992,17 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         try
         {
             var terminal = await invocation.Task.ConfigureAwait(false);
-            var replyParts = terminal.ReplyParts ?? Array.Empty<ReadOnlyMemory<byte>>();
-            var payload = replyParts.Count == 0
-                ? null
-                : ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(replyParts);
+            byte[]? payload = null;
+            if (terminal.Reply is { } reply)
+            {
+                using var header = ZLinkEnvelopeCodec.EncodeHeader(new ZLinkEnvelopeHeader(
+                    ZLinkMessageKind.Response, reply.Descriptor.PacketName, string.Empty,
+                    reply.Descriptor.ContentType, "0", null, null, null, null
+                ));
+                payload = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
+                    [header.AsReadOnlyMemory(), reply.Bytes.Memory]
+                );
+            }
             var head = ZLinkServiceWireCodec.EncodeActorCreateReply(
                 correlation, terminal.Result, terminal.FailureCode,
                 terminal.Completion, payload?.Length

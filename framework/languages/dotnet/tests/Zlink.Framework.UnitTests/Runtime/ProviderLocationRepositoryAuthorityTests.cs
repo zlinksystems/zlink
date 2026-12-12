@@ -7283,17 +7283,15 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         );
         Assert.Equal(nodeEnvelope, read.Record.TerminalEnvelope.ToArray());
 
-        var codecs = new ZLinkCodecRegistryBuilder();
         Assert.True(
             ZLinkActorCreationTerminalCodec.TryDecode(
                 read.Record.TerminalEnvelope,
-                codecs,
                 out var decoded
             )
         );
-        Assert.Equal(ActorCreateResult.Created, decoded.Completion?.Result);
-        Assert.Equal("actor-a", decoded.Completion?.ActorId);
-        Assert.Equal(1UL, decoded.Completion?.ObjectGeneration);
+        Assert.Equal(ActorCreateResult.Created, ZLinkActorCreationTerminalCodec.ProjectCompletion(decoded.Creation)?.Result);
+        Assert.Equal("actor-a", ZLinkActorCreationTerminalCodec.ProjectCompletion(decoded.Creation)?.ActorId);
+        Assert.Equal(1UL, ZLinkActorCreationTerminalCodec.ProjectCompletion(decoded.Creation)?.ObjectGeneration);
 
         var dotnetEnvelope = ZLinkActorCreationTerminalCodec.Encode(
             new ActorCreateOperationTerminal(
@@ -7311,14 +7309,14 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         Assert.True(
             ZLinkActorCreationTerminalCodec.TryDecode(
                 boundaryFailure,
-                codecs,
                 out var decodedBoundary
             )
         );
-        Assert.Equal(RequestResult.TimedOut, decodedBoundary.Result);
-        Assert.Equal(ServiceWireConstants.FrameworkErrorCode.None, decodedBoundary.FailureCode);
-        Assert.Null(decodedBoundary.Completion);
-        Assert.Null(decodedBoundary.ReplyParts);
+        Assert.Equal(RequestResult.TimedOut, ZLinkActorCreationTerminalCodec.Result(decodedBoundary));
+        Assert.Equal(ServiceWireConstants.FrameworkErrorCode.None, ZLinkActorCreationTerminalCodec.FailureCode(decodedBoundary));
+        Assert.Null(decodedBoundary.Creation);
+        Assert.Null(decodedBoundary.PayloadDescriptor);
+        Assert.False(decodedBoundary.HasPayload);
         Assert.Equal(
             boundaryFailure,
             ZLinkActorCreationTerminalCodec.Encode(
@@ -7332,14 +7330,12 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         Assert.False(
             ZLinkActorCreationTerminalCodec.TryDecode(
                 Convert.FromHexString("010000000affffffff000000020000"),
-                codecs,
                 out _
             )
         );
         Assert.False(
             ZLinkActorCreationTerminalCodec.TryDecode(
                 Convert.FromHexString("086a1005"),
-                codecs,
                 out _
             )
         );

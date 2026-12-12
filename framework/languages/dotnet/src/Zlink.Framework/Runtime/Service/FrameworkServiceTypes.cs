@@ -318,7 +318,7 @@ internal sealed record ActorCreateOperationTerminal(
     RequestResult Result,
     ServiceWireConstants.FrameworkErrorCode FailureCode,
     ActorCreateCompletion? Completion = null,
-    IReadOnlyList<ReadOnlyMemory<byte>>? ReplyParts = null
+    (Pb.PayloadDescriptor Descriptor, Google.Protobuf.ByteString Bytes)? Reply = null
 );
 
 internal interface IActorCreateOperationTarget

@@ -540,7 +540,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
 
     internal async ValueTask<(
         ActorCreateCompletion Completion,
-        IReadOnlyList<Message> Reply
+        ZLinkMessage? Reply
     )> CreateActorLocalAsync(
         string actorId,
         string stableType,
@@ -602,9 +602,9 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                     + $"'{terminal.FailureCode}'."
             );
 
-        var reply = terminal.ReplyParts is null
-            ? Array.Empty<Message>()
-            : ZLinkRawRouterServicePort.CreateMessages(terminal.ReplyParts);
+        var reply = terminal.Reply is { } retained
+            ? ZLinkMessage.FromEncoded(retained.Descriptor.ContentType, retained.Bytes.Memory, _runtime.Registration.Codecs)
+            : null;
         return (terminal.Completion, reply);
     }
 

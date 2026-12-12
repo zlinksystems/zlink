@@ -100,48 +100,27 @@ public sealed partial class StatefulServiceRuntimeTests
         );
         Assert.Equal(authority, decodedAuthority);
 
-        var codecs = new ZLinkCodecRegistryBuilder();
-        var applicationReply = ZLinkEnvelopeCodec.EncodeParts(
-            new ZLinkEnvelopeHeader(
-                ZLinkMessageKind.Response,
-                "actor.create.reply",
-                string.Empty,
-                ZLinkEnvelopeCodec.DefaultContentType,
-                "31",
-                null,
-                null,
-                null,
-                null
-            ),
-            ZLinkMessage.From(new byte[] { 7, 8, 9 }),
-            typeof(ZLinkMessage),
-            codecs
-        );
         var terminal = new ActorCreateOperationTerminal(
             RequestResult.Ok,
             ServiceWireConstants.FrameworkErrorCode.None,
             new ActorCreateCompletion(ActorCreateResult.Rejected, default),
-            applicationReply
-                .Select(static part => (ReadOnlyMemory<byte>)part.AsReadOnlyMemory().ToArray())
-                .ToArray()
+            (
+                new()
+                {
+                    PacketName = ZLinkApplicationPayloadEnvelopeCodec.CreationPacketName,
+                    ContentType = ZLinkServiceRuntimeRules.FrameworkJsonContentType,
+                },
+                ByteString.CopyFrom("\"BwgJ\""u8)
+            )
         );
-        try
-        {
-            var encodedTerminal = ZLinkActorCreationTerminalCodec.Encode(terminal);
-            Assert.True(
-                ZLinkActorCreationTerminalCodec.TryDecode(
-                    encodedTerminal,
-                    codecs,
-                    out var decodedTerminal
-                )
-            );
-            Assert.Equal(ActorCreateResult.Rejected, decodedTerminal.Completion!.Result);
-            Assert.Equal(2, decodedTerminal.ReplyParts!.Count);
-        }
-        finally
-        {
-            ZLinkMessageParts.DisposeAll(applicationReply);
-        }
+
+        var encodedTerminal = ZLinkActorCreationTerminalCodec.Encode(terminal);
+        Assert.True(ZLinkActorCreationTerminalCodec.TryDecode(encodedTerminal, out var decodedTerminal));
+        Assert.Equal(ActorCreateResult.Rejected,
+            ZLinkActorCreationTerminalCodec.ProjectCompletion(decodedTerminal.Creation)!.Result);
+        Assert.Equal("ZLinkFrameworkCreationRequest", decodedTerminal.PayloadDescriptor.PacketName);
+        Assert.Equal("application/json", decodedTerminal.PayloadDescriptor.ContentType);
+        Assert.Equal("\"BwgJ\""u8.ToArray(), decodedTerminal.Payload.ToByteArray());
     }
 
     [Fact]
