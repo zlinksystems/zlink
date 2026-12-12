@@ -1,0 +1,57 @@
+# Temporary probe (not for merge, PR #110): the byte-credit wake fix (1a57f59f17)
+# with OS default socket buffers in the 100-DEALER wake test (c17dbabce5).
+# Eight fresh macos-15-intel runners each build Core tests once and run
+# test_wake_invariants once, like probe 12 (run 48914912538, 2/8 failed).
+name: wake fix probe (macOS Intel)
+on:
+  push:
+    branches: [probe/wake-fix-macos-intel]
+permissions:
+  contents: read
+jobs:
+  first-run:
+    name: kqueue / fresh runner ${{ matrix.sample }}
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        sample: [1, 2, 3, 4, 5, 6, 7, 8]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build Core tests
+        run: |
+          set -euo pipefail
+          brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
+          ssl="$(brew --prefix openssl@3)"
+          mkdir -p probe-logs
+          {
+            uname -m
+            sw_vers
+            sysctl machdep.cpu.brand_string hw.ncpu kern.boottime
+            sysctl net.inet.tcp.sendspace net.inet.tcp.recvspace || true
+            printf 'sha=%s run_attempt=%s image=%s sample=%s\n' \
+              "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT" "${ImageVersion:-unknown}" "${{ matrix.sample }}"
+          } > probe-logs/runner.log
+          cmake -S core -B build -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_SHARED=ON -DBUILD_STATIC=ON -DBUILD_TESTS=ON \
+            -DZLINK_CXX_STANDARD=17 -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_MACOSX_RPATH=ON \
+            -DOPENSSL_ROOT_DIR="$ssl"
+          cmake --build build --target test_wake_invariants unittest_router_pipe_contract --parallel "$(sysctl -n hw.ncpu)"
+      - name: Run the first process once
+        run: |
+          set -uo pipefail
+          rc=0
+          ctest --test-dir build -R '^test_wake_invariants$' -V > probe-logs/run-1-first-process.log 2>&1 || rc=$?
+          prc=0
+          ctest --test-dir build -R '^unittest_router_pipe_contract$' -V > probe-logs/pipe-contract.log 2>&1 || prc=$?
+          printf 'sample=%s wake_rc=%s pipe_contract_rc=%s\n' "${{ matrix.sample }}" "$rc" "$prc" | tee probe-logs/result.txt
+          grep -E ':(PASS|FAIL)' probe-logs/run-1-first-process.log | cut -c1-300 || true
+          grep -E 'tests passed|tests failed' probe-logs/pipe-contract.log || true
+          [ "$rc" -eq 0 ] && [ "$prc" -eq 0 ]
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: wake-fix-${{ matrix.sample }}-attempt-${{ github.run_attempt }}
+          path: probe-logs/
+          retention-days: 7
