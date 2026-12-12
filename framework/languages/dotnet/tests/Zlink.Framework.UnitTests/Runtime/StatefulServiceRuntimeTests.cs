@@ -3802,47 +3802,7 @@ public sealed partial class StatefulServiceRuntimeTests
         await using var source = NewNode(context, "raw-reply-source");
         await using var target = context.CreateRouterSocket();
         await using var monitor = source.OpenMonitor();
-        var suffix = Guid.NewGuid().ToString("N");
-        var sourceEndpoint = $"inproc://raw-reply-source-{suffix}";
-        var targetEndpoint = $"inproc://raw-reply-target-{suffix}";
-        var targetRid = RoutingId.From($"raw-reply-target-{suffix}");
-        target.SetRoutingId(targetRid);
-        target.Bind(targetEndpoint);
-        source.SetBind(sourceEndpoint);
-        source.ConnectPeer(targetEndpoint, targetRid);
-        source.Start();
-
-        using (var sourceHello = await ReceiveRouterEnvelopeAsync(target))
-        {
-            Assert.True(
-                ZLinkServiceWireCodec.TryDecodeRouteAdmission(
-                    sourceHello.FirstPart().AsReadOnlyMemory().Span,
-                    out var command,
-                    out _,
-                    out _
-                )
-            );
-            Assert.Equal(WireCommand.Hello, command);
-        }
-        using (
-            var targetHello = Message.From(
-                ZLinkServiceWireCodec.EncodeRouteAdmission(
-                    WireCommand.Admit,
-                    "mesh",
-                    targetEndpoint,
-                    lifecycleGeneration: 1,
-                    descriptorRevision: 1,
-                    new Dictionary<string, uint>(StringComparer.Ordinal),
-                    objectRole: (byte)ZLinkMeshNodeObjectRole.Server
-                )
-            )
-        )
-            await target
-                .Send(source.RoutingId)
-                .Message(targetHello)
-                .Async(CancellationToken.None)
-                .Admitted;
-        await WaitUntilAsync(() => source.Status().AdmittedPeerCount == 1);
+        var targetRid = await ConnectRawReplyTargetAsync(source, target);
 
         var reservation = new ObjectReservationFence(
             "raw-reply-reservation",
@@ -3991,6 +3951,57 @@ public sealed partial class StatefulServiceRuntimeTests
         );
         Assert.Equal(MeshOperationKind.InstanceSpotRequest, cold.OperationKind);
         Assert.Equal((int)RequestResult.Ok, cold.TerminalResult);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BoundSessionCloseReply_RejectsApplicationPayload(bool hasPayload)
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var source = NewNode(context, "close-reply-source");
+        await using var target = context.CreateRouterSocket();
+        var targetRid = await ConnectRawReplyTargetAsync(source, target);
+        var request = new Pb.BoundSessionClose
+        {
+            Correlation = 41,
+            ActorId = "close-reply-actor",
+            ActorObjectGeneration = 1,
+            Session = ZLinkServiceWireCodec.ToWireRetiredSessionFence(
+                targetRid, 1, "close-reply-owner", 1, RoutingId.From("close-reply-session"), 1
+            ),
+        };
+        var completion = source
+            .CloseBoundSessionAsync(request, TimeSpan.FromSeconds(5), CancellationToken.None)
+            .AsTask();
+
+        using var received = await ReceiveRouterRequestAsync(target);
+        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(
+            Assert.Single(received.Parts).AsReadOnlySpan(), 1, out var wire, out _
+        ));
+        Assert.Equal(request, wire.BoundSessionClose);
+        using var terminal = Message.From(ZLinkServiceWireCodec.EncodeBoundSessionTerminal(
+            request.Correlation,
+            RequestResult.Ok,
+            0,
+            new() { OtherwiseCase = new() },
+            Pb.MeshOperationKind.StreamClose
+        ));
+
+        if (hasPayload)
+        {
+            using var payload = Message.From(ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
+                new ReadOnlyMemory<byte>[] { new byte[] { 9 } }
+            ));
+            received.Reply().Messages([terminal, payload]).Submit();
+            var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() => completion);
+            Assert.Equal(ZLinkFrameworkErrorKind.ProtocolError, error.Kind);
+        }
+        else
+        {
+            received.Reply().Message(terminal).Submit();
+            await completion;
+        }
     }
 
     [Fact]
@@ -5185,6 +5196,53 @@ public sealed partial class StatefulServiceRuntimeTests
         var completion = DrainCompletion(source, operationId);
         ZLinkMessageParts.DisposeAll(completion.Parts);
         return completion.Record;
+    }
+
+    private static async Task<RoutingId> ConnectRawReplyTargetAsync(
+        ZLinkManagedMeshNode source,
+        IRouterSocket target
+    )
+    {
+        var suffix = Guid.NewGuid().ToString("N");
+        var sourceEndpoint = $"inproc://raw-reply-source-{suffix}";
+        var targetEndpoint = $"inproc://raw-reply-target-{suffix}";
+        var targetRid = RoutingId.From($"raw-reply-target-{suffix}");
+        target.SetRoutingId(targetRid);
+        target.Bind(targetEndpoint);
+        source.SetBind(sourceEndpoint);
+        source.ConnectPeer(targetEndpoint, targetRid);
+        source.Start();
+
+        using (var sourceHello = await ReceiveRouterEnvelopeAsync(target))
+        {
+            Assert.True(
+                ZLinkServiceWireCodec.TryDecodeRouteAdmission(
+                    sourceHello.FirstPart().AsReadOnlyMemory().Span,
+                    out var command,
+                    out _,
+                    out _
+                )
+            );
+            Assert.Equal(WireCommand.Hello, command);
+        }
+        using var targetHello = Message.From(
+            ZLinkServiceWireCodec.EncodeRouteAdmission(
+                WireCommand.Admit,
+                "mesh",
+                targetEndpoint,
+                lifecycleGeneration: 1,
+                descriptorRevision: 1,
+                new Dictionary<string, uint>(StringComparer.Ordinal),
+                objectRole: (byte)ZLinkMeshNodeObjectRole.Server
+            )
+        );
+        await target
+            .Send(source.RoutingId)
+            .Message(targetHello)
+            .Async(CancellationToken.None)
+            .Admitted;
+        await WaitUntilAsync(() => source.Status().AdmittedPeerCount == 1);
+        return targetRid;
     }
 
     private static async Task<Received> ReceiveRouterEnvelopeAsync(IRouterSocket target)
