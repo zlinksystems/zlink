@@ -77,13 +77,21 @@ class CompletionStrandContractTest {
             fixture.waitFor(1);
             await(entered);
 
-            var strandField = CompletionOwner.class.getDeclaredField("strand");
-            strandField.setAccessible(true);
-            Object strand = strandField.get(owner(fixture.a));
+            Object strand = strand(fixture.a);
             var measured = new FutureTask<>(() -> {
                 fixture.waitFor(1);
-                fixture.waitFor(2);
-                return System.nanoTime();
+                var events = new PollEvents(2);
+                long deadline = System.nanoTime() + TIMEOUT.toNanos();
+                do {
+                    fixture.poller.wait(events,
+                        Duration.ofNanos(Math.max(0, deadline - System.nanoTime())));
+                    for (int i = 0; i < events.readyCount(); i++) {
+                        if (events.slot(i) == 2
+                                && events.hasEvent(i, PollEventFlags.POLLCOMPLETION))
+                            return System.nanoTime();
+                    }
+                } while (System.nanoTime() < deadline);
+                throw new AssertionError("B did not report POLLCOMPLETION");
             });
             long start;
             try {
@@ -295,6 +303,7 @@ class CompletionStrandContractTest {
                 fixture.echo("first");
                 var poll = new FutureTask<>(() -> fixture.waitFor(1));
                 Thread.ofPlatform().daemon().start(poll);
+                CompletableFuture<Long> completedAt;
                 try {
                     await(entered);
                     for (String id : List.of("one", "two", "three")) {
@@ -307,6 +316,10 @@ class CompletionStrandContractTest {
                     }
                     assertFalse(queued.stream().anyMatch(CompletableFuture::isDone),
                         "later replies must queue behind the first continuation");
+                    List<CompletableFuture<Void>> all = new ArrayList<>(queued);
+                    all.add(first);
+                    completedAt = CompletableFuture.allOf(all.toArray(CompletableFuture[]::new))
+                        .thenApply(ignored -> System.nanoTime());
                     owner(fixture.a).wrapQueuedSettlements(settlement -> {
                         var invocations = new AtomicInteger();
                         calls.add(invocations);
@@ -330,10 +343,11 @@ class CompletionStrandContractTest {
                     release.complete(null);
                 }
                 long deadline = await(closeReturned) + TIMEOUT.toNanos();
-                CompletableFuture.allOf(queued.toArray(CompletableFuture[]::new))
-                    .get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
-                await(first);
+                long finished = completedAt.get(Math.max(0, deadline - System.nanoTime()),
+                    TimeUnit.NANOSECONDS);
+                assertTrue(finished <= deadline, "settlements exceeded the budget after close");
                 poll.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+                awaitIdle(strand(fixture.a));
                 assertEquals(1 + queued.size(), count.get());
                 assertEquals(queued.size(), calls.size());
                 for (var invocations : calls)
@@ -413,6 +427,26 @@ class CompletionStrandContractTest {
         fixture.echo("warm-up");
         fixture.waitFor(1);
         await(reply);
+    }
+
+    private static Object strand(DealerSocket socket) throws ReflectiveOperationException {
+        var field = CompletionOwner.class.getDeclaredField("strand");
+        field.setAccessible(true);
+        return field.get(owner(socket));
+    }
+
+    private static void awaitIdle(Object strand) throws ReflectiveOperationException {
+        var runner = strand.getClass().getDeclaredField("runner");
+        runner.setAccessible(true);
+        TestSupport.awaitCondition(() -> {
+            synchronized (strand) {
+                try {
+                    return runner.get(strand) == null;
+                } catch (IllegalAccessException failure) {
+                    throw new AssertionError(failure);
+                }
+            }
+        });
     }
 
     private static CompletionOwner owner(DealerSocket socket) {
