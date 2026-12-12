@@ -6331,7 +6331,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 return;
             }
             if (command == CommandCase.BOUND_SESSION_SEND) {
-                dispatchBoundSessionSend(inbound, wireRecord.getBoundSessionSend(), sourceLifecycle);
+                handedOff =
+                        dispatchBoundSessionSend(
+                                inbound, wireRecord.getBoundSessionSend(), sourceLifecycle);
                 return;
             }
             if (kind == null) return;
@@ -8459,22 +8461,30 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         }
     }
 
-    private void dispatchBoundSessionSend(
+    private boolean dispatchBoundSessionSend(
             ZLinkJavaRawServicePort.Inbound inbound, ServiceWireV1.BoundSessionSend body,
             long sourceLifecycle) {
+        CompletionStage<Boolean> settled;
         try {
             var send = ZLinkRouteMeshApplicationWire.boundSession(body);
             var payload = ZLinkRouteMeshApplicationWire.application(body.getPayloadDescriptor(), inbound.payloadBuffer());
             var handler = boundSessionSendHandler;
             if (handler == null) {
-                return;
+                return false;
             }
-            Objects.requireNonNull(
-                    handler.handle(inbound.source(), sourceLifecycle, send, payload),
-                    "bound Session send handler result");
+            settled =
+                    Objects.requireNonNull(
+                            handler.handle(inbound.source(), sourceLifecycle, send, payload),
+                            "bound Session send handler result");
         } catch (RuntimeException invalid) {
             // A malformed or stale one-way record has no terminal route.
+            return false;
         }
+        // The STREAM lane may read the borrowed view after this callback returns, so the frame
+        // is closed when the handler stage settles instead of when the receive turn ends
+        // (Payload ownership §4); this avoids copying every push.
+        settled.whenComplete((ignored, failure) -> inbound.close());
+        return true;
     }
 
     private void replyActorFailure(
