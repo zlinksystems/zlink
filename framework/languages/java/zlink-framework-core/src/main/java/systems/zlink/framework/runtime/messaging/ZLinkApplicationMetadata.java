@@ -1,7 +1,6 @@
 package systems.zlink.framework.runtime.messaging;
 
 import com.google.protobuf.ByteString;
-import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
 import zlink.framework.service.v1.ServiceWireV1;
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
@@ -16,7 +15,7 @@ public final class ZLinkApplicationMetadata {
     private static final ZLinkApplicationMetadata EMPTY = new ZLinkApplicationMetadata(Map.of());
 
     private final Map<String, String> values;
-    private volatile ValidatedFrame validatedFrame;
+    private volatile MetadataFrame projectedFrame;
 
     private ZLinkApplicationMetadata(Map<String, String> values) {
         this.values = values;
@@ -60,27 +59,15 @@ public final class ZLinkApplicationMetadata {
         return values;
     }
 
+    /** Constructs metadata for validation by the enclosing wire record. */
     public MetadataFrame frame() {
-        var result = validatedFrame;
+        var result = projectedFrame;
         if (result == null) {
-            synchronized (this) {
-                result = validatedFrame;
-                if (result == null) {
-                    var frame = frameOf(values);
-                    var error = values.isEmpty() ? null : ServiceWireValidator.validate(frame);
-                    result = new ValidatedFrame(frame, error);
-                    validatedFrame = result;
-                }
-            }
+            result = frameOf(values);
+            projectedFrame = result;
         }
-        var error = result.error();
-        if (error != null) {
-            throw invalid(error.rule() + " at " + error.field());
-        }
-        return result.frame();
+        return result;
     }
-
-    private record ValidatedFrame(MetadataFrame frame, ServiceWireValidator.ValidationError error) {}
 
     /** Projects metadata when its enclosing record owns validation. */
     public static MetadataFrame frameOf(Map<String, String> values) {

@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.spots;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 import systems.zlink.contracts.sockets.SendFlags;
 import systems.zlink.framework.channels.ZLinkPublishCall;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
@@ -114,7 +115,7 @@ final class ZLinkSpotDirectOutbound {
                             spotId,
                             spotGeneration,
                             targetNodeGeneration,
-                            metadata.frame(),
+                            MetadataFrame.getDefaultInstance(),
                             parts);
         } catch (RuntimeException | Error failure) {
             ZLinkFrameworkMultipartView.closeAll(parts);
@@ -193,7 +194,7 @@ final class ZLinkSpotDirectOutbound {
                             spotId,
                             spotGeneration,
                             targetNodeGeneration,
-                            metadata.frame(),
+                            MetadataFrame.getDefaultInstance(),
                             requestParts,
                             operations,
                             operation,
