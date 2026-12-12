@@ -393,21 +393,21 @@ struct relocation_cutover_t
 
 enum class frozen_record_kind_t : std::uint8_t
 {
-    node_send,
-    node_request,
-    channel_send,
-    channel_request,
-    spot_send,
-    spot_request,
-    spot_multicast,
-    spot_control,
-    actor_send,
-    actor_request,
-    completion,
-    send_ready,
-    relocation_control,
-    instance_spot_activation,
-    join_relocation_saved_work
+    node_send = service::v1::FrozenRecordBody::kCase1,
+    node_request = service::v1::FrozenRecordBody::kCase2,
+    channel_send = service::v1::FrozenRecordBody::kCase3,
+    channel_request = service::v1::FrozenRecordBody::kCase4,
+    spot_send = service::v1::FrozenRecordBody::kCase5,
+    spot_request = service::v1::FrozenRecordBody::kCase6,
+    spot_multicast = service::v1::FrozenRecordBody::kCase7,
+    spot_control = service::v1::FrozenRecordBody::kCase8,
+    actor_send = service::v1::FrozenRecordBody::kCase9,
+    actor_request = service::v1::FrozenRecordBody::kCase10,
+    completion = service::v1::FrozenRecordBody::kCase11,
+    send_ready = service::v1::FrozenRecordBody::kCase12,
+    relocation_control = service::v1::FrozenRecordBody::kCase13,
+    instance_spot_activation = service::v1::FrozenRecordBody::kCase14,
+    join_relocation_saved_work = service::v1::FrozenRecordBody::kJoinRelocationSavedWork
 };
 
 enum class frozen_source_kind_t : std::uint8_t

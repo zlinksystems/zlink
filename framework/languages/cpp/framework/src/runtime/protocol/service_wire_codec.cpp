@@ -419,9 +419,10 @@ project_instance_target (const instance_spot_activation_target_t &target)
 
 frozen_record_t summarize_frozen_application_record (frozen_application_record_t record)
 {
-    const auto kind = static_cast<std::uint8_t> (record.kind);
-    const auto spot = kind == 5 || kind == 6;
-    const auto actor = kind == 9 || kind == 10;
+    const auto spot = record.kind == frozen_record_kind_t::spot_send
+                      || record.kind == frozen_record_kind_t::spot_request;
+    const auto actor = record.kind == frozen_record_kind_t::actor_send
+                       || record.kind == frozen_record_kind_t::actor_request;
     const auto instance = record.kind == frozen_record_kind_t::instance_spot_activation;
     const auto *activation = std::get_if<frozen_instance_spot_application_body_t> (&record.body);
     if (!(spot && std::holds_alternative<frozen_spot_application_body_t> (record.body))
