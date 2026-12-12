@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/service_control_fixture.hpp"
+
 #include "m6a_runtime_tests.hpp"
 #include "metric_test_reader.hpp"
 #include "../support/m6a_mesh_fixture.hpp"
@@ -479,7 +481,7 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
       second.mailbox ().try_claim (mesh::service_mailbox_domain_t::infrastructure, 1, 4096);
     assert (actor_create_claim && actor_create_claim->records.size () == 1);
     const auto &actor_create_record = (*actor_create_claim->records.front ());
-    const auto decoded_actor_create = protocol::decode_actor_create_header (
+    const auto decoded_actor_create = ::zlink::framework::test::decode_actor_create_header (
       protocol::message_bytes (actor_create_record.parts ().front ()));
     assert (decoded_actor_create.operation == actor_create.operation);
     assert (decoded_actor_create.actor_id == "actor-remote");
@@ -539,7 +541,7 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
         assert (claim && !claim->records.empty ());
         for (const auto &slot : claim->records) {
             const auto &record = *slot;
-            const auto decoded = protocol::decode_actor_create_header (
+            const auto decoded = ::zlink::framework::test::decode_actor_create_header (
               protocol::message_bytes (record.parts ().front ()));
             protocol::actor_create_reply_t burst_reply{{*record.correlation, 0, 0},
                                                        protocol::actor_create_result_t::created,
