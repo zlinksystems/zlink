@@ -1546,8 +1546,12 @@ bool raw_mesh_node_owner_t::reply_failure (service_mailbox_reply_view_t request,
     }
     const auto local = _topology.local_descriptor ();
     if (request.source_routing_id == local.node_routing_id) {
+        auto error = messaging::request_failure_mapper_t{}.reply_header_exception (
+          terminal_result, failure_code, "Local request");
         return _operations->fail (operation_id (local.lifecycle_generation, *request.correlation),
-                                  foundation::operation_terminal_t::transport_failed);
+                                  foundation::operation_terminal_t::transport_failed,
+                                  detail::result_access_t::failure<zlink::message_t> (
+                                    std::move (error)));
     }
     if (!request.reply_token ())
         return false;

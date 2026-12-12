@@ -314,8 +314,11 @@ accepted_record_authority_resolver_t make_store_authority_resolver (location_rep
             catch (const framework_exception_t &error) {
                 if (error.kind () == framework_error_kind_t::data_lost)
                     throw;
-                co_return std::nullopt;
             }
+            catch (...) {
+                // Other Store failures leave the authority unresolved.
+            }
+            co_return std::nullopt;
         }
     };
     return [reader] (const accepted_record_authority_query_t &query)
