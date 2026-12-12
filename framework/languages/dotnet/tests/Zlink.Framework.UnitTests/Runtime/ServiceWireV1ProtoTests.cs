@@ -313,6 +313,30 @@ public sealed class ServiceWireV1ProtoTests
             MetadataFrame.Parser.ParseFrom(metadata.AsSpan(0, metadata.Length - 1)));
     }
 
+    [Theory]
+    [InlineData("0a070a016110011802", RelocationObjectIdentity.SelectedCaseOneofCase.Case1)]
+    [InlineData("12070a017310011802", RelocationObjectIdentity.SelectedCaseOneofCase.Case2)]
+    [InlineData("1a080a01741201731801", RelocationObjectIdentity.SelectedCaseOneofCase.Case3)]
+    public void V2_relocation_identity_round_trips_each_discriminator(
+        string hex, RelocationObjectIdentity.SelectedCaseOneofCase selectedCase)
+    {
+        var expected = Convert.FromHexString(hex);
+        var identity = RelocationObjectIdentity.Parser.ParseFrom(expected);
+        Assert.Equal(selectedCase, identity.SelectedCaseCase);
+        Assert.Null(ServiceWireValidator.Validate(identity));
+        Assert.Equal(expected, identity.ToByteArray());
+    }
+
+    [Theory]
+    [InlineData("2200", "relocation-object-identity")]
+    [InlineData("0a050a01611001", "nonzero-u64")]
+    [InlineData("1a050a01741801", "text8")]
+    public void V2_relocation_identity_rejects_unknown_or_incomplete_case(string hex, string rule)
+    {
+        var identity = RelocationObjectIdentity.Parser.ParseFrom(Convert.FromHexString(hex));
+        Assert.Equal(rule, ServiceWireValidator.Validate(identity)?.Rule);
+    }
+
     [Fact]
     public void V2_stream_bind_rejection_round_trips_its_required_message()
     {
