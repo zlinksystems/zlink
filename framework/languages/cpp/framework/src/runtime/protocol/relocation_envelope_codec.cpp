@@ -711,8 +711,8 @@ frozen_record_t project_saved_record (const stored_frozen_record_t &saved)
 
 namespace
 {
-template <typename Consumer>
-auto read_saved_record (std::span<const std::uint8_t> bytes, Consumer &&consume)
+std::span<const std::uint8_t>
+parse_saved_record_header (std::span<const std::uint8_t> bytes, pb::RelocationRecordHeader &header)
 {
     if (bytes.size () > service_wire::BOUNDS.relocationEnvelopeBytes)
         throw service_wire_error_t ("Saved turn exceeds the relocation wire bound");
@@ -724,11 +724,17 @@ auto read_saved_record (std::span<const std::uint8_t> bytes, Consumer &&consume)
         || static_cast<std::uint64_t> (size) > service_wire::BOUNDS.relocationRecordHeaderBytes)
         throw service_wire_error_t ("invalid saved turn header length");
     bytes = bytes.subspan (input.CurrentPosition ());
-    pb::RelocationRecordHeader header;
     if (static_cast<std::size_t> (size) > bytes.size ()
         || !header.ParseFromArray (bytes.data (), size) || !header.has_saved_work ())
         throw service_wire_error_t ("expected saved turn header");
-    const auto payload = bytes.subspan (size);
+    return bytes.subspan (size);
+}
+
+template <typename Consumer>
+auto read_saved_record (std::span<const std::uint8_t> bytes, Consumer &&consume)
+{
+    pb::RelocationRecordHeader header;
+    const auto payload = parse_saved_record_header (bytes, header);
     service_wire::RelocationAttachment attachment;
     require_valid (service_wire::validate_relocation_record_payload (
       header, std::as_bytes (payload), attachment));
@@ -785,13 +791,21 @@ std::vector<std::uint8_t> encode_relocation_envelope (const relocation_envelope_
     }
     for (const auto &work : envelope.saved_work) {
         header.Clear ();
+        const auto *record = std::get_if<stored_frozen_record_t> (&work.record);
+        const auto payload = record
+                               ? message_bytes (record->payload)
+                               : parse_saved_record_header (
+                                   std::get<std::vector<std::uint8_t>> (work.record), header);
+        if (!record && header.payload_length () != payload.size ())
+            throw service_wire_error_t ("saved turn payload length does not match its frame");
         auto &value = *header.mutable_saved_work ();
         value.set_participant_id (work.participant_id);
         value.set_order (work.order);
-        value.mutable_record ()->CopyFrom (work.record.record);
-        accumulate (append_record (stream, header, message_bytes (work.record.payload),
-                                   work.record.join_attachment ? &*work.record.join_attachment
-                                                               : nullptr));
+        if (record)
+            value.mutable_record ()->CopyFrom (record->record);
+        accumulate (append_record (
+          stream, header, payload, record && record->join_attachment ? &*record->join_attachment
+                                                                     : nullptr));
     }
     for (const auto &timer : envelope.timer_registrations) {
         header.Clear ();

@@ -7,6 +7,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace zlink::framework::runtime::protocol
@@ -26,7 +27,7 @@ struct relocation_envelope_saved_work_t
 {
     std::uint64_t participant_id = 0;
     std::uint64_t order = 0;
-    stored_frozen_record_t record;
+    std::variant<stored_frozen_record_t, std::vector<std::uint8_t>> record;
 
     friend bool operator== (const relocation_envelope_saved_work_t &,
                             const relocation_envelope_saved_work_t &) = default;
