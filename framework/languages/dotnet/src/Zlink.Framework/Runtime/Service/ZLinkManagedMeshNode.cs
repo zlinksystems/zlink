@@ -1954,10 +1954,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 SourceRid: prepare.SourceNodeRid.ToHex(),
                 TargetRid: prepare.Target.NodeRid.ToHex(),
                 ServerRid: _routingId.ToHex(),
-                SpotId: prepare.Object.Kind == (byte)ServiceWireCodec.StatefulObjectKind.Actor
+                SpotId: prepare.Object.Kind == (byte)ZLinkPlacementObjectKind.Actor
                     ? null
                     : prepare.Object.ObjectId,
-                ActorId: prepare.Object.Kind == (byte)ServiceWireCodec.StatefulObjectKind.Actor
+                ActorId: prepare.Object.Kind == (byte)ZLinkPlacementObjectKind.Actor
                     ? prepare.Object.ObjectId
                     : null,
                 Result: result

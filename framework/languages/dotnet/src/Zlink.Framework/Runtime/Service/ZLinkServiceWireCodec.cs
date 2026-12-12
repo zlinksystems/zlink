@@ -2,6 +2,7 @@ using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord
 using Google.Protobuf;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Configuration;
+using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
@@ -519,12 +520,12 @@ internal static partial class ZLinkServiceWireCodec
             Channels = new(),
             Extension = new()
             {
-                RuntimeState = (Pb.RuntimeState)(runtimeState + 1),
+                RuntimeState = AdmissionStates.ToWire(runtimeState),
                 ApplicationVersion = 0,
                 SpotTypes = new(),
                 StatefulCapabilities = new(),
                 ProtocolCapabilities = new() { Items = { ServiceWireValidator.CONSTANTS.requiredCapability } },
-                ObjectRole = (Pb.ObjectRole)(objectRole + 1),
+                ObjectRole = AdmissionRoles.ToWire((ZLinkMeshNodeObjectRole)objectRole),
                 PlacementWeight = ZLinkSpotNodeRegistration.DefaultPlacementWeight,
                 ActiveCapacityLimit = (uint)ServiceWireValidator.CONSTANTS.nodeActiveCapacityDefault,
                 PendingCapacityLimit = (uint)ServiceWireValidator.CONSTANTS.nodePendingCapacityDefault,
@@ -599,9 +600,9 @@ internal static partial class ZLinkServiceWireCodec
                 static channel => channel.Weight,
                 StringComparer.Ordinal
             ),
-            checked((byte)(extension.RuntimeState - Pb.RuntimeState.Preparing)),
+            AdmissionStates.FromWire(extension.RuntimeState),
             extension.ApplicationVersion,
-            checked((byte)(extension.ObjectRole - Pb.ObjectRole.None)),
+            (byte)AdmissionRoles.FromWire(extension.ObjectRole),
             extension.PlacementWeight,
             extension.ActiveCapacityLimit,
             extension.PendingCapacityLimit,
