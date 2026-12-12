@@ -3,6 +3,7 @@
 #include "actor_maintenance_join_host_access.hpp"
 #include "stateful_object_lane_test_access.hpp"
 #include "runtime/execution/task_result.hpp"
+#include "runtime/stateful/accepted_actor_record.hpp"
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 #include <gtest/gtest.h>
 #include <utility>
@@ -294,18 +295,22 @@ task_t<bool> public_host_runtime_test_access_t::restore_accepted_spot (
     auto target = owner;
     target.node_id = "target-node";
     target.authority_owner_generation = 2;
-    protocol::frozen_record_t record;
-    record.kind = protocol::frozen_record_kind_t::spot_send;
-    record.source = source;
-    record.operation = {1, 1};
-    record.application = protocol::application_payload_t{"Probe", "application/json", {'{', '}'}};
+    const protocol::spot_message_header_t header{
+      .operation = {1, 1},
+      .source_spot_id = "requester-spot",
+      .target = {owner.key, owner.object_generation,
+                 zlink::routing_id_t::from (owner.node_id).to_bytes (), 1,
+                 owner.authority_owner_generation, 1}};
     stateful::turn_record_t turn;
     turn.sequence = 1;
-    turn.frozen_record = protocol::freeze_saved_record (record);
+    turn.frozen_record = protocol::freeze_saved_record (stateful::accepted_spot_record (
+      header, source, {"Probe", "application/json", {'{', '}'}}, false));
     staging->frozen.push_back ({owner, "room", {}, {std::move (turn)}, {}});
     staging->sources.push_back (owner);
     staging->targets.push_back (target);
-    staging->wire_objects.push_back ({});
+    staging->wire_objects.push_back ({protocol::relocation_object_kind_t::user_spot, "room",
+                                     owner.key, owner.object_generation,
+                                     owner.authority_owner_generation});
     staging->restore_identity.reference = "accepted-source-boundary";
     return host.restore_relocation_assembly (pending, staging, std::nullopt);
 }
