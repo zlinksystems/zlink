@@ -9,7 +9,6 @@ import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean
 import org.springframework.core.env.StandardEnvironment
-import systems.zlink.framework.codecs.protobuf.ZLinkProtobufCodec
 import systems.zlink.framework.kotlin.*
 import systems.zlink.framework.kotlin.configureDispatch
 import systems.zlink.framework.kotlin.useCoroutineHandlers
@@ -38,11 +37,6 @@ class ApiServerApplication {
         options.addHandlersFromPackageOf<ApiServerApplication>()
         options.useCoroutineHandlers(Dispatchers.Default)
         options.configureDispatch { messageFlow(topology.diagnosticsLevel) }
-        // --8<-- [start:doc-codec-register]
-        // Every payload this process sends is encoded with Protobuf instead of the default
-        // codec.
-        options.codecs().use(ZLinkProtobufCodec.defaultCodec())
-        // --8<-- [end:doc-codec-register]
         options.configureLocations()
         val api =
             options

@@ -28,6 +28,7 @@ import systems.zlink.framework.handlers.ZLinkPacket;
 import systems.zlink.framework.handlers.ZLinkPublish;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
+import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkLegacyTopology;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
@@ -317,21 +318,34 @@ final class DefaultZLinkFrameworkOptionsTest {
     }
 
     @Test
+    void builtInProtobufProvidesStreamCodecWithoutExtensionRegistration() {
+        DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
+        var serializer =
+                options.registration()
+                        .codecs()
+                        .serializerWithFallback(new ZLinkJsonMessageSerializer());
+        assertEquals(
+                ZLinkStreamCodec.PROTOBUF,
+                ZLinkCodecRegistration.streamCodecForDeclaredType(
+                        serializer,
+                        com.google.protobuf.StringValue.class,
+                        ZLinkStreamCodec.JSON));
+    }
+
+    @Test
     void singleRegisteredSerializerProvidesDefaultStreamCodec() {
         DefaultZLinkFrameworkOptions options = new DefaultZLinkFrameworkOptions();
-
         options.codecs()
                 .use(
                         codecs -> {
                             codecs.addSerializer(
-                                    "application/x-test",
-                                    new ZLinkJsonMessageSerializer(),
-                                    ignored -> true);
-                            codecs.addStreamCodec("application/x-test", ZLinkStreamCodec.PROTOBUF);
+                                    "application/x-test", new ZLinkJsonMessageSerializer());
+                            codecs.addStreamCodec(
+                                    "application/x-test", ZLinkStreamCodec.MESSAGE_PACK);
                         });
 
         assertEquals(
-                ZLinkStreamCodec.PROTOBUF,
+                ZLinkStreamCodec.MESSAGE_PACK,
                 options.registration().codecs().streamCodecForCustomSerializer().orElseThrow());
     }
 

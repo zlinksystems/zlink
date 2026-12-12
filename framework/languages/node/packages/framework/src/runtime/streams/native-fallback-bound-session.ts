@@ -23,6 +23,7 @@ import { encodeRemoteBoundSessionSendPayload } from '../actors/bound-session-wir
 import type { ZLinkNativeFallbackBoundSessionPort } from './stream-binding-runtime-ports';
 import type { ZLinkBackendActorSessionNode } from '../backend';
 import { resolveFrameworkPacketName } from '../messaging/packet-name';
+import { ZLinkStreamMessageKind, messageToBytes } from './protocol';
 import { routingIdsEqual } from '../routing-id';
 import { currentOrCreateFlow, runWithOutboundFlow } from '../diagnostics/flow-context';
 
@@ -154,23 +155,34 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
       const ownershipGeneration = (
         actorRef as (ActorRef & { ownershipGeneration?: bigint }) | undefined
       )?.ownershipGeneration;
-      const payload = encodeRemoteBoundSessionSendPayload({
-        actorId: this.options.actorId,
-        actorMeshName: actorRef?.meshName,
-        actorNodeRid: actorRef === undefined ? undefined : String(actorRef.nodeRid),
-        actorNodeRidHex: (actorRef?.nodeRid as { toHex?: () => string } | undefined)?.toHex?.(),
-        actorGeneration: actorRef?.objectGeneration.toString(),
-        actorOwnershipGeneration: ownershipGeneration?.toString(),
-        message: this.message,
-        boundPacketName: packetName,
-        metadata: this.selectedMetadata,
-        actorPacketTarget: encodeRemoteActorPacketTarget(
-          this.options.remoteActorPacketTargetProvider()
-        ),
-        ...((this.options.flowCreationEnabled?.() ?? true)
-          ? currentOrCreateFlow('Application')
-          : undefined)
-      });
+      const frame = this.options.runtime.createJsonFrameMessage(
+        ZLinkStreamMessageKind.Send,
+        packetName,
+        this.selectedMetadata,
+        false,
+        undefined,
+        this.message
+      );
+      let payload: Record<string, unknown>;
+      try {
+        payload = encodeRemoteBoundSessionSendPayload({
+          actorId: this.options.actorId,
+          actorMeshName: actorRef?.meshName,
+          actorNodeRid: actorRef === undefined ? undefined : String(actorRef.nodeRid),
+          actorNodeRidHex: (actorRef?.nodeRid as { toHex?: () => string } | undefined)?.toHex?.(),
+          actorGeneration: actorRef?.objectGeneration.toString(),
+          actorOwnershipGeneration: ownershipGeneration?.toString(),
+          frame: messageToBytes(frame),
+          actorPacketTarget: encodeRemoteActorPacketTarget(
+            this.options.remoteActorPacketTargetProvider()
+          ),
+          ...((this.options.flowCreationEnabled?.() ?? true)
+            ? currentOrCreateFlow('Application')
+            : undefined)
+        });
+      } finally {
+        frame.close();
+      }
       const submit =
         this.options.routedTransport.submitInfrastructure ?? this.options.routedTransport.submit;
       const result =

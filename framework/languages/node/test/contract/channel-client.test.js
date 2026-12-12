@@ -53,7 +53,6 @@ function dispatchOptions() {
     options.configureDispatch().messageFlow('errors');
   }).dispatch;
 }
-const frameworkProtobuf = require('../../packages/framework-codec-protobuf/dist/server/framework.cjs');
 const nestjs = require('../../packages/nestjs/dist');
 const { waitForClientServerTargets } = require('./helpers/client-server-readiness');
 const { resolveModuleProviders } = require('./helpers/nestjs-test-utils');
@@ -4229,35 +4228,33 @@ test('CDC-001 ZLinkFrameworkRuntimeHost JSON codec round-trips nested arrays and
   }
 });
 
-test('ZLinkFrameworkRuntimeHost uses protobuf codec extension for channels', async () => {
+test('ZLinkFrameworkRuntimeHost sends generated protobuf messages for channels without codec registration', async () => {
+  const { root } = require('protobufjs').parse(`
+    syntax = "proto3";
+    package zlink.channel.test;
+    message CreateGame { string gameName = 1; repeated string players = 2; }
+  `);
+  root.resolveAll();
+  const CreateGame = root.lookupType('zlink.channel.test.CreateGame').ctor;
+  // The packet name comes from the constructor name; reflection-built constructors are anonymous.
+  Object.defineProperty(CreateGame, 'name', { value: 'CreateGame' });
   let endpoint = 'tcp://127.0.0.1:0';
-  const contentType = 'application/x-protobuf';
   const calls = [];
-  const codecs = new framework.DefaultZLinkCodecRegistryBuilder().use(
-    frameworkProtobuf.zlinkProtobufCodec()
-  );
-  const registrationOptions = {
-    codecs: {
-      codecs: codecs.registeredCodecs,
-      serializers: [...codecs.registeredSerializers].map(([registeredContentType, serializer]) => ({
-        contentType: registeredContentType,
-        serializer
-      }))
-    }
-  };
   const serverRegistration = framework.createFrameworkRegistration({
-    ...registrationOptions,
     channels: {
       play: {
         server: { bind: endpoint },
         requestHandlers: [
           {
             packetName: 'CreateGame',
+            messageType: { type: CreateGame },
             handler: {
               handle(payload, context) {
-                assert.equal(context.contentType, contentType);
-                calls.push(payload);
-                return { created: payload.gameName, players: payload.players };
+                assert.equal(context.contentType, 'application/x-protobuf');
+                assert.ok(payload instanceof CreateGame);
+                calls.push([payload.gameName, [...payload.players]]);
+                // The request channel client has no declared reply type, so the reply is JSON.
+                return { created: payload.gameName, players: [...payload.players] };
               }
             }
           }
@@ -4271,7 +4268,6 @@ test('ZLinkFrameworkRuntimeHost uses protobuf codec extension for channels', asy
   await serverRuntime.start();
   endpoint = serverRuntime.getListenerStatus('clientServer', 'play').endpoint;
   const clientRegistration = framework.createFrameworkRegistration({
-    ...registrationOptions,
     channels: {
       play: { client: { manualConnections: [endpoint] } }
     }
@@ -4288,15 +4284,12 @@ test('ZLinkFrameworkRuntimeHost uses protobuf codec extension for channels', asy
     );
     await waitForClientServerTargets(clientRuntime.clientServerRuntime, 'play', 1);
     const reply = await client
-      .requestToChannel(
-        'play',
-        typedPacket('CreateGame', { gameName: 'sample', players: ['p1', 'p2'] })
-      )
+      .requestToChannel('play', CreateGame.create({ gameName: 'sample', players: ['p1', 'p2'] }))
       .timeout(1000)
       .submit();
 
+    assert.deepEqual(calls, [['sample', ['p1', 'p2']]]);
     assert.deepEqual(reply, { created: 'sample', players: ['p1', 'p2'] });
-    assert.deepEqual(calls, [{ gameName: 'sample', players: ['p1', 'p2'] }]);
   } finally {
     await clientRuntime.stop();
     await serverRuntime.stop();
@@ -7215,4 +7208,88 @@ test('RouteMesh Channel send packs the envelope only for a mesh node that declar
     { capable: true, count: 1 },
     { capable: false, count: 2 }
   ]);
+});
+
+test('remote Channel requests decode protobuf replies with an optional reply class', async (t) => {
+  const { root } = require('protobufjs').parse('syntax = "proto3"; message Reply { string value = 1; }');
+  const Reply = root.lookupType('Reply').ctor;
+  const { ZLinkSpotSerialTurnExecutor } = require('../../packages/framework/dist/runtime/spots/spot-serial-turn-executor');
+  const serial = new ZLinkSpotSerialTurnExecutor(true);
+  class ProtobufQuery {}
+  class DefaultQuery {}
+  class JsonQuery {}
+  class OtherReply {}
+  const server = new framework.ZLinkFrameworkRuntimeHost({
+    registration: framework.createFrameworkRegistration({
+      channels: {
+        play: {
+          server: { bind: 'tcp://127.0.0.1:0' },
+          requestHandlers: [
+            {
+              packetName: 'ProtobufQuery',
+              messageType: { type: ProtobufQuery },
+              handler: { handle: () => Reply.create({ value: 'protobuf' }) }
+            },
+            {
+              packetName: 'DefaultQuery',
+              messageType: { type: DefaultQuery },
+              handler: { handle: () => Reply.create() }
+            },
+            {
+              packetName: 'JsonQuery',
+              messageType: { type: JsonQuery },
+              handler: { handle: () => ({ value: 'json' }) }
+            }
+          ]
+        }
+      }
+    })
+  });
+  await server.start();
+  const registration = framework.createFrameworkRegistration({
+    channels: {
+      play: { client: { manualConnections: [server.getListenerStatus('clientServer', 'play').endpoint] } }
+    }
+  });
+  const runtime = new framework.ZLinkFrameworkRuntimeHost({ registration });
+  try {
+    await runtime.start();
+    await waitForClientServerTargets(runtime.clientServerRuntime, 'play', 1);
+    const client = new framework.DefaultZLinkChannelClient(registration, runtime.channelTransport);
+    const call = () => client.requestToChannel('play', new ProtobufQuery()).timeout(1000);
+    const typeMismatch = (error) =>
+      error instanceof framework.ZLinkFrameworkException &&
+      error.kind === framework.ZLinkFrameworkErrorKind.TypeMismatch &&
+      error.message.includes('protobuf reply needs submit(ReplyClass)');
+    await assert.rejects(call().submit(), typeMismatch);
+    await assert.rejects(call().submit(new AbortController().signal), typeMismatch);
+    await assert.rejects(call().submit(OtherReply), typeMismatch);
+    for (const reply of [
+      await call().submit(Reply),
+      await serial.execute(() => call().yield(Reply))
+    ]) {
+      assert.ok(reply instanceof Reply);
+      assert.equal(reply.value, 'protobuf');
+    }
+    await assert.rejects(call().submit(Reply, AbortSignal.abort()), { name: 'AbortError' });
+    assert.deepEqual(
+      await client.requestToChannel('play', new JsonQuery()).submit(Reply),
+      { value: 'json' }
+    );
+    const defaultCall = () => client.requestToChannel('play', new DefaultQuery()).timeout(1000);
+    await t.test('empty protobuf reply decodes as a default Reply instance', async () => {
+      assert.equal(Reply.encode(Reply.create()).finish().length, 0);
+      const reply = await defaultCall().submit(Reply);
+      assert.ok(reply instanceof Reply);
+      assert.equal(reply.value, '');
+    });
+    await t.test('empty protobuf reply requires a protobuf reply class', async () => {
+      await assert.rejects(defaultCall().submit(), typeMismatch);
+      await assert.rejects(defaultCall().submit(OtherReply), typeMismatch);
+    });
+  } finally {
+    serial.closeAdmission();
+    await runtime.stop();
+    await server.stop();
+  }
 });

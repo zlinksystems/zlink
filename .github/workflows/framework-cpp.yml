@@ -136,13 +136,21 @@ jobs:
       # GitHub-hosted runners have 4 cores and 16 GB. The largest Framework test
       # translation units take up to about 5.6 GB each, so the self-hosted value
       # runs a hosted runner out of memory and GitHub loses the runner (#5177).
+      # A self-hosted machine also runs other work; its earlyoom killed cc1plus
+      # when the job's -j did not fit the memory left (ws2, 12-11). Cap the
+      # self-hosted value at one compile per 3 GiB available when the job starts.
       - name: Choose build parallelism for this runner
         shell: bash
         run: |
           if [[ "${RUNNER_ENVIRONMENT}" == github-hosted ]]; then
             echo "BUILD_PARALLEL=2" >> "${GITHUB_ENV}"
           else
-            echo "BUILD_PARALLEL=${BUILD_PARALLEL_SELF_HOSTED}" >> "${GITHUB_ENV}"
+            avail_kib=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+            by_memory=$(( avail_kib / (3 * 1024 * 1024) ))
+            parallel=$(( BUILD_PARALLEL_SELF_HOSTED < by_memory ? BUILD_PARALLEL_SELF_HOSTED : by_memory ))
+            (( parallel >= 1 )) || parallel=1
+            echo "BUILD_PARALLEL=${parallel} (variable ${BUILD_PARALLEL_SELF_HOSTED}, MemAvailable ${avail_kib} KiB)"
+            echo "BUILD_PARALLEL=${parallel}" >> "${GITHUB_ENV}"
           fi
 
       - name: Confirm unchanged language
@@ -589,6 +597,9 @@ jobs:
             -Parallel $env:BUILD_PARALLEL `
             -IncludeTests
           if ($LASTEXITCODE -ne 0) { throw "Framework C++ build failed: $LASTEXITCODE" }
+          # The archive limit is 4 GiB (LNK1248, #110); keep its size in the log.
+          $frameworkLib = Join-Path $buildDir "Release\zlink_framework.lib"
+          "zlink_framework.lib bytes=$((Get-Item -LiteralPath $frameworkLib).Length)"
           sccache --show-stats
           if ($LASTEXITCODE -ne 0) { throw "sccache statistics failed: $LASTEXITCODE" }
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "FRAMEWORK_CPP_BUILD_DIR=$buildDir"

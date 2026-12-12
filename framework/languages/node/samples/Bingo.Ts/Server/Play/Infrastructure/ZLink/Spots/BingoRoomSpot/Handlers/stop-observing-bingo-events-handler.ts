@@ -4,7 +4,7 @@ import { PlayerActor } from '../../../Actors/player-actor';
 import { PacketNames } from '../../../../../../../Shared/Contracts/messages';
 import { StopObservingBingoEventsRes } from '../../../../../../../Shared/Contracts/bingo-messages.generated';
 import type { ZLinkMessageContext, ZLinkSpotActorRequestHandler } from '@zlink-systems/framework';
-import type { StopObservingBingoEventsReq } from '../../../../../../../Shared/Contracts/messages';
+import { StopObservingBingoEventsReq } from '../../../../../../../Shared/Contracts/messages';
 
 @zlinkSpotActorRequestHandler({
   actor: () => PlayerActor,
@@ -17,6 +17,8 @@ class StopObservingBingoEventsHandler implements ZLinkSpotActorRequestHandler<
   StopObservingBingoEventsReq,
   StopObservingBingoEventsRes
 > {
+  static readonly messageType = () => StopObservingBingoEventsReq;
+
   async handle(
     spot: BingoRoomSpot,
     actor: PlayerActor,

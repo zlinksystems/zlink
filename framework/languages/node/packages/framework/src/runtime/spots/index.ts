@@ -28,6 +28,7 @@ import type {
   ZLinkSpotInfo,
   ZLinkSpotPublisherClient
 } from '../../contracts';
+import { hasRuntimeMessageDecoder } from '../../contracts/Common/ZLinkMessage';
 import type { ZLinkProviderResolver } from '../../contracts/Common/ZLinkProviderResolver';
 import type {
   ZLinkSpotActorRequestHandlerRegistration,
@@ -1102,15 +1103,13 @@ export class DefaultZLinkSpotManager {
     const args = normalizeSpotCreateArgs(requestOrSignal, signal);
     this.options.admission?.requireRequest('SPOT create', meshName);
     const spotId = this.activations.allocateSpotId(meshName);
-    const ownedRequest =
-      args.request === undefined
-        ? RuntimeMessage.from(Buffer.alloc(0))
-        : encodeFrameworkPayloadMessage(args.request, this.options.messageSerializers);
-    try {
-      return await this.createActivation(meshName, spotType, spotId, ownedRequest, args.signal);
-    } finally {
-      ownedRequest.close();
-    }
+    return await this.createActivation(
+      meshName,
+      spotType,
+      spotId,
+      this.createRequestMessage(args.request),
+      args.signal
+    );
   }
 
   async getOrCreate<TSpot extends ZLinkSpot>(
@@ -1164,21 +1163,16 @@ export class DefaultZLinkSpotManager {
     this.options.admission?.requireRequest('SPOT create', meshName);
     const operation = this.activations.getOrBegin(meshName, spotType, spotId, async () => {
       const release = await this.options.activationAdmission?.acquire(meshName, args.signal);
-      const ownedRequest =
-        args.request === undefined
-          ? RuntimeMessage.from(Buffer.alloc(0))
-          : encodeFrameworkPayloadMessage(args.request, this.options.messageSerializers);
       try {
         return await this.createActivation(
           meshName,
           spotType,
           spotId,
-          ownedRequest,
+          this.createRequestMessage(args.request),
           undefined,
           authority
         );
       } finally {
-        ownedRequest.close();
         release?.();
       }
     });
@@ -3296,11 +3290,28 @@ export class DefaultZLinkSpotManager {
     );
   }
 
+  private createRequestMessage(request: unknown): ZLinkMessage {
+    if (hasRuntimeMessageDecoder(request)) return request;
+    const message =
+      request === undefined
+        ? RuntimeMessage.fromOwned(Buffer.alloc(0))
+        : encodeFrameworkPayloadMessage(request, this.options.messageSerializers);
+    try {
+      return wrapFrameworkPayloadMessage(
+        message,
+        this.options.messageSerializers,
+        frameworkPayloadContentType(message)
+      );
+    } finally {
+      message.close();
+    }
+  }
+
   private async createActivation<TSpot extends ZLinkSpot>(
     meshName: string,
     spotType: Type<TSpot>,
     spotId: RoutingId,
-    request: Message,
+    request: ZLinkMessage,
     signal?: AbortSignal,
     authority?: ZLinkNativeSpotAuthority
   ): Promise<ZLinkLocalSpotCreateResult> {

@@ -1,3 +1,4 @@
+import type { Type } from '../../contracts/Common/CoreTypes';
 import { RequestRuntime } from '../foundation/request-runtime';
 import type { PendingOperation, OperationObserver } from '../foundation/operation-registry';
 import type { ZLinkMeshDispatchAdmission } from '../admission';
@@ -33,7 +34,7 @@ import {
   type ZLinkLocationEventSink,
   type ZLinkLocationRuntimeStores
 } from '../locations';
-import { type ZLinkChannelEnvelopeCodecRegistry } from './channel-envelope';
+import type { ZLinkChannelEnvelopeCodecRegistry } from './channel-envelope';
 import { ZLinkChannelSocketRegistry } from './channel-socket-registry';
 import {
   type ZLinkRouteRuntimeRequestHandler,
@@ -273,10 +274,11 @@ export class ZLinkChannelRuntimeManager {
     signal?: AbortSignal,
     metadata?: ReadonlyMap<string, string>,
     onAdmitted?: () => void,
-    requestOperation?: PendingOperation<unknown>
+    requestOperation?: PendingOperation<unknown>,
+    replyType?: Type<TReply>
   ): ZLinkRequestResult<TReply> {
     try {
-      const operation = this.requests.begin(timeoutMs, signal, requestOperation);
+      const operation = this.requests.begin(timeoutMs, signal, requestOperation, undefined, replyType);
       const pending = this.outbound.request<TReply>(
         channelName,
         packetName,

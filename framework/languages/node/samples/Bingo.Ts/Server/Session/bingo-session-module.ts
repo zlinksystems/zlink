@@ -1,5 +1,4 @@
 import { ZLinkModule, zlinkFramework, zlinkModule } from '@zlink-systems/nestjs';
-import { bingoFrameworkProtobuf } from '../../Shared/Contracts/protobuf-framework-codec';
 import { SessionAuthenticator } from './Sessions/Handlers/authenticate-session-handler';
 import { BingoSessionFactory } from './Sessions/bingo-session';
 import { SampleNames } from '../Configuration/sample-names';
@@ -39,7 +38,6 @@ function createBingoSessionModule() {
           builder.addLocationStore(createBingoLocationStore(endpoints));
           builder.addRelocationStore(createBingoRelocationStore(endpoints));
           bingoLocationOptions(builder.configureLocations());
-          builder.codecs().use(bingoFrameworkProtobuf);
           // --8<-- [start:doc-bingo-session-register]
           const mesh = builder
             .addRouteMesh(SampleNames.roomSpotNode)
