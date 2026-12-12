@@ -1,4 +1,3 @@
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Locations;
@@ -7,6 +6,7 @@ using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Streams;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -603,7 +603,7 @@ public sealed class JoinCallbackSendTests
                 var publication = Assert.IsType<ZLinkAuthorityRelocation>(
                     authority.Snapshot.Relocation
                 );
-                Assert.Equal(ServiceWireCodec.RelocationPhase.Activated, publication.Phase);
+                Assert.Equal(Pb.RelocationPhase.Activated, publication.Phase);
                 Assert.True(
                     ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(authority.Snapshot, out _)
                 );

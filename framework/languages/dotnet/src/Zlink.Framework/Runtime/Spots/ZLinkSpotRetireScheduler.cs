@@ -4,6 +4,7 @@ using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Spots;
 
@@ -527,7 +528,7 @@ internal sealed class ZLinkSpotRetireScheduler(
                     .ConfigureAwait(false);
                 var preparing = new ZLinkAuthorityRelocation(
                     aggregateId,
-                    ServiceWireCodec.RelocationPhase.Preparing,
+                    Pb.RelocationPhase.Preparing,
                     coordinator.Identity,
                     null,
                     coordinator,
@@ -607,7 +608,7 @@ internal sealed class ZLinkSpotRetireScheduler(
                         preparingAuthority,
                         preparing with
                         {
-                            Phase = ServiceWireCodec.RelocationPhase.Captured,
+                            Phase = Pb.RelocationPhase.Captured,
                         },
                         clear: false,
                         cancellationToken
@@ -818,21 +819,21 @@ internal sealed class ZLinkSpotRetireScheduler(
                         progress.RelocationId != aggregateId
                         || progress.Phase
                             is not (
-                                ServiceWireCodec.RelocationPhase.Preparing
-                                or ServiceWireCodec.RelocationPhase.Captured
-                                or ServiceWireCodec.RelocationPhase.Prepared
-                                or ServiceWireCodec.RelocationPhase.Aborted
+                                Pb.RelocationPhase.Preparing
+                                or Pb.RelocationPhase.Captured
+                                or Pb.RelocationPhase.Prepared
+                                or Pb.RelocationPhase.Aborted
                             )
                     )
                         throw new ZLinkRelocationDataLostException(
                             "SPOT relocation progress changed before source abort."
                         );
-                    if (progress.Phase != ServiceWireCodec.RelocationPhase.Aborted)
+                    if (progress.Phase != Pb.RelocationPhase.Aborted)
                         await WriteSourceProgressAsync(
                                 current,
                                 progress with
                                 {
-                                    Phase = ServiceWireCodec.RelocationPhase.Aborted,
+                                    Phase = Pb.RelocationPhase.Aborted,
                                 },
                                 clear: false,
                                 token
@@ -851,7 +852,7 @@ internal sealed class ZLinkSpotRetireScheduler(
                 if (
                     current.Relocation is { } progress
                     && progress.RelocationId == aggregateId
-                    && progress.Phase == ServiceWireCodec.RelocationPhase.Aborted
+                    && progress.Phase == Pb.RelocationPhase.Aborted
                 )
                 {
                     await WriteSourceProgressAsync(current, progress, clear: true, token)

@@ -1,3 +1,5 @@
+using Zlink.Framework.Runtime.Service;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -8,13 +10,13 @@ using Zlink.Framework.Runtime.Messaging;
 
 namespace Zlink.Framework.Runtime.Locations;
 
-// Canonical JSON phase names and ZLAU compatibility projections share the persisted phase values.
+// The durable JSON stores phase names. The ZLAU projection stores the original byte values.
 internal sealed record ZLinkAuthorityRelocation(
     Guid RelocationId,
     [property: JsonConverter(
-        typeof(ZLinkCamelCaseEnumJsonConverter<ServiceWireCodec.RelocationPhase>)
+        typeof(ZLinkCamelCaseEnumJsonConverter<Pb.RelocationPhase>)
     )]
-        ServiceWireCodec.RelocationPhase Phase,
+        Pb.RelocationPhase Phase,
     ZLinkAuthorityRelocation.Fence Source,
     ZLinkAuthorityRelocation.TargetFence? Target,
     ZLinkAuthorityRelocation.CoordinatorFence Coordinator,
@@ -60,10 +62,10 @@ internal sealed record ZLinkAuthorityRelocation(
     ) : Fence(NodeRid, NodeGeneration, OwnerId, OwnerLeaseGeneration);
 
     internal ZLinkAuthorityRelocation ProjectCommitted() =>
-        Phase == ServiceWireCodec.RelocationPhase.Prepared
+        Phase == Pb.RelocationPhase.Prepared
             ? this with
             {
-                Phase = ServiceWireCodec.RelocationPhase.Committed,
+                Phase = Pb.RelocationPhase.Committed,
             }
             : this;
 
@@ -73,7 +75,7 @@ internal sealed record ZLinkAuthorityRelocation(
         ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(snapshot, out var state)
         && IsCommittedTargetAuthority(
             snapshot,
-            (ServiceWireCodec.RelocationPhase)state.Phase,
+            ZLinkServiceWireCodec.FromPersistedRelocationPhase(state.Phase),
             state.State.TargetNodeRid,
             state.State.TargetNodeGeneration,
             state.TargetOwnerId,
@@ -101,15 +103,15 @@ internal sealed record ZLinkAuthorityRelocation(
 
     internal static bool IsCommittedTargetAuthority(
         ZLinkAuthoritySnapshot authority,
-        ServiceWireCodec.RelocationPhase phase,
+        Pb.RelocationPhase phase,
         string targetNodeRid,
         ulong targetNodeGeneration,
         string targetOwnerId,
         ulong targetOwnerLeaseGeneration
     ) =>
         phase
-            is >= ServiceWireCodec.RelocationPhase.Committed
-                and <= ServiceWireCodec.RelocationPhase.Completed
+            is >= Pb.RelocationPhase.Committed
+                and <= Pb.RelocationPhase.Completed
         && targetNodeRid == authority.Allocation.Descriptor.Rid.ToHex()
         && targetNodeGeneration == authority.Allocation.DescriptorLifecycleGeneration
         && targetOwnerId == authority.OwnerId
@@ -123,8 +125,8 @@ internal sealed record ZLinkAuthorityRelocation(
         string originalStoreVersion
     ) =>
         Phase
-            is ServiceWireCodec.RelocationPhase.Captured
-                or ServiceWireCodec.RelocationPhase.Prepared
+            is Pb.RelocationPhase.Captured
+                or Pb.RelocationPhase.Prepared
         && HoldsSourceFence(relocationId, authority, coordinator, originalStoreVersion);
 
     private bool HoldsSourceFence(
@@ -147,8 +149,8 @@ internal sealed record ZLinkAuthorityRelocation(
 
     internal bool AcceptsAttempt(TargetFence target) =>
         (
-            Phase == ServiceWireCodec.RelocationPhase.Captured
-            || Phase == ServiceWireCodec.RelocationPhase.Prepared
+            Phase == Pb.RelocationPhase.Captured
+            || Phase == Pb.RelocationPhase.Prepared
                 && Target?.Identity == target.Identity
         )
         && (
@@ -164,7 +166,7 @@ internal sealed record ZLinkAuthorityRelocation(
         relocation is null
         || relocation
             is {
-                Phase: ServiceWireCodec.RelocationPhase.Prepared,
+                Phase: Pb.RelocationPhase.Prepared,
                 Target.AttemptGeneration: FirstAttempt
             };
 
@@ -180,8 +182,8 @@ internal sealed record ZLinkAuthorityRelocation(
         if (current with { Phase = requested.Phase } == requested)
             return true;
         if (
-            current.Phase != ServiceWireCodec.RelocationPhase.Prepared
-            || requested.Phase != ServiceWireCodec.RelocationPhase.Prepared
+            current.Phase != Pb.RelocationPhase.Prepared
+            || requested.Phase != Pb.RelocationPhase.Prepared
             || requested.Target is not { } target
             || !current.AcceptsAttempt(target)
             || current with { Target = target } != requested
@@ -208,7 +210,7 @@ internal sealed record ZLinkAuthorityRelocation(
     ) =>
         new(
             id,
-            (ServiceWireCodec.RelocationPhase)state.Phase,
+            ZLinkServiceWireCodec.FromPersistedRelocationPhase(state.Phase),
             new(
                 state.SourceNodeRid,
                 state.SourceNodeGeneration,
@@ -259,7 +261,7 @@ internal sealed record ZLinkAuthorityRelocation(
             Coordinator.OwnerLeaseGeneration,
             Coordinator.NodeRid,
             Coordinator.NodeGeneration,
-            (byte)Phase,
+            ZLinkServiceWireCodec.ToPersistedRelocationPhase(Phase),
             unchecked((long)ApplicationVersion)
         )
         {
@@ -394,10 +396,10 @@ internal static class ZLinkAuthorityAggregateCodec
             throw InvalidRecord();
         var phaseText = Text(value, "phase");
         if (
-            !Enum.TryParse<ServiceWireCodec.RelocationPhase>(phaseText, true, out var phase)
+            !Enum.TryParse<Pb.RelocationPhase>(phaseText, true, out var phase)
             || phase
-                is < ServiceWireCodec.RelocationPhase.Preparing
-                    or > ServiceWireCodec.RelocationPhase.Aborted
+                is < Pb.RelocationPhase.Preparing
+                    or > Pb.RelocationPhase.Aborted
             || JsonNamingPolicy.CamelCase.ConvertName(phase.ToString()) != phaseText
         )
             throw InvalidRecord();
@@ -416,14 +418,14 @@ internal static class ZLinkAuthorityAggregateCodec
         if (
             (
                 phase
-                    is ServiceWireCodec.RelocationPhase.Preparing
-                        or ServiceWireCodec.RelocationPhase.Captured
+                    is Pb.RelocationPhase.Preparing
+                        or Pb.RelocationPhase.Captured
                 && target is not null
             )
             || (
                 phase
-                    is >= ServiceWireCodec.RelocationPhase.Prepared
-                        and <= ServiceWireCodec.RelocationPhase.Completed
+                    is >= Pb.RelocationPhase.Prepared
+                        and <= Pb.RelocationPhase.Completed
                 && target is null
             )
         )

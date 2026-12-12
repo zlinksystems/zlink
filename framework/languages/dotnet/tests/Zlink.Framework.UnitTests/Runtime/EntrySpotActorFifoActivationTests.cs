@@ -1,3 +1,4 @@
+using LegacyPhase = Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.RelocationPhase;
 using System.Buffers.Binary;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Systems.Zlink.Stream.Connector.Runtime.Protocol;
@@ -353,7 +354,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 checked((ulong)descriptor.LeaseGeneration),
                 node.RoutingId.ToHex(),
                 descriptor.LifecycleGeneration,
-                (byte)ZLinkStandaloneActorCanonicalPhase.Activated,
+                (byte)LegacyPhase.Activated,
                 stored.Root.Reference,
                 stored.Root.ChecksumCrc32c,
                 1

@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Locations;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -181,7 +182,7 @@ public class ActorTargetStopRepository : DispatchProxy
             && args[2]
                 is ZLinkAuthorityMutation.Restore
                 {
-                    Relocation.Phase: ServiceWireCodec.RelocationPhase.Prepared
+                    Relocation.Phase: Pb.RelocationPhase.Prepared
                 }
         )
         {

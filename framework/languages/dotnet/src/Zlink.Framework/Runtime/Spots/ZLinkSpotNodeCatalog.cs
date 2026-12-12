@@ -1,4 +1,3 @@
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
@@ -9,6 +8,7 @@ using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Timers;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Spots;
 
@@ -2295,7 +2295,7 @@ internal sealed class ZLinkSpotNodeCatalog(
             return new CloseAuthority(CloseAuthorityState.Kept);
         var snapshot = found.Snapshot;
         ThrowIfOtherIncarnation(spotId, activation.ObjectGeneration, snapshot.ObjectGeneration);
-        if (snapshot.Relocation is { Phase: not ServiceWireCodec.RelocationPhase.Aborted })
+        if (snapshot.Relocation is { Phase: not Pb.RelocationPhase.Aborted })
             throw CloseMoving($"Spot '{spotId}' authority is still relocating.");
 
         var userDecoded = ZLinkUserSpotAuthorityPayloadCodec.TryDecode(
@@ -2307,7 +2307,7 @@ internal sealed class ZLinkSpotNodeCatalog(
             && snapshot.Relocation is null
             && !userDecoded
             && ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(snapshot, out var canonical)
-            && canonical.Phase < (byte)ServiceWireCodec.RelocationPhase.Aborted
+            && canonical.RuntimePhase < Pb.RelocationPhase.Aborted
         )
             throw CloseMoving($"User Spot '{spotId}' authority is moving.");
         var instanceDecoded = ZLinkInstanceSpotAuthorityPayloadCodec.TryDecode(

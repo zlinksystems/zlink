@@ -1,4 +1,3 @@
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.DependencyInjection;
@@ -8,6 +7,7 @@ using Zlink.Framework.Contracts.Locations;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -213,7 +213,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             Assert.Equal(
                 committed.Relocation! with
                 {
-                    Phase = ServiceWireCodec.RelocationPhase.Completed,
+                    Phase = Pb.RelocationPhase.Completed,
                 },
                 published.Relocation
             );
@@ -487,7 +487,7 @@ public class SpotWideNormalizationGate : DispatchProxy
                             fence.AttemptGeneration
                         )
                         && Interlocked.Exchange(ref _sourceReadClaimed, 1) == 0
-                    : snapshot.Relocation?.Phase == ServiceWireCodec.RelocationPhase.Committed
+                    : snapshot.Relocation?.Phase == Pb.RelocationPhase.Committed
             )
         )
         {

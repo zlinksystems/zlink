@@ -12,6 +12,7 @@ using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Identifiers;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Spots;
 
@@ -1415,7 +1416,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 source = await ReadRestoreSourceAsync(store, request, envelope, cancellationToken)
                     .ConfigureAwait(false);
                 if (
-                    source?.Relocation?.Phase != ServiceWireCodec.RelocationPhase.Prepared
+                    source?.Relocation?.Phase != Pb.RelocationPhase.Prepared
                     || !await AbortLocalTargetStageAsync(fence, previous).ConfigureAwait(false)
                 )
                     return false;
@@ -1439,7 +1440,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 return false;
             if (
                 existing is not null
-                && source.Relocation?.Phase != ServiceWireCodec.RelocationPhase.Prepared
+                && source.Relocation?.Phase != Pb.RelocationPhase.Prepared
             )
                 return false;
         }
@@ -1453,7 +1454,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
             if (
                 source.Relocation
                     is {
-                        Phase: ServiceWireCodec.RelocationPhase.Prepared,
+                        Phase: Pb.RelocationPhase.Prepared,
                         Target: { } attempt
                     } relocation
                 && attempt.AttemptGeneration != request.TargetAttemptGeneration
@@ -1533,8 +1534,8 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         var capture =
             representative.Relocation
                 is {
-                    Phase: ServiceWireCodec.RelocationPhase.Captured
-                        or ServiceWireCodec.RelocationPhase.Prepared,
+                    Phase: Pb.RelocationPhase.Captured
+                        or Pb.RelocationPhase.Prepared,
                 } progress
             && progress.RelocationId == request.AggregateId
                 ? progress
@@ -1838,7 +1839,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 () =>
                     RecordTargetPhaseAsync(
                         stage,
-                        ServiceWireCodec.RelocationPhase.Activated,
+                        Pb.RelocationPhase.Activated,
                         cancellationToken
                     )
             )
@@ -1847,7 +1848,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
 
     private async ValueTask RecordTargetPhaseAsync(
         TargetStage stage,
-        ServiceWireCodec.RelocationPhase phase,
+        Pb.RelocationPhase phase,
         CancellationToken cancellationToken
     )
     {
@@ -1881,7 +1882,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         IZLinkLocationRepository store,
         TargetStage stage,
         ZLinkAuthoritySnapshot snapshot,
-        ServiceWireCodec.RelocationPhase phase,
+        Pb.RelocationPhase phase,
         CancellationToken cancellationToken
     )
     {
@@ -2216,7 +2217,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                         authorityStore,
                         stage,
                         authority,
-                        ServiceWireCodec.RelocationPhase.Completed,
+                        Pb.RelocationPhase.Completed,
                         cancellationToken
                     )
                     .ConfigureAwait(false);

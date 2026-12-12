@@ -6,6 +6,7 @@ using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Locations;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -157,7 +158,7 @@ public sealed class RestoreAdmissionTests
                 if (
                     record.RootElement.TryGetProperty("aggregate", out var aggregate)
                     && ZLinkAuthorityAggregateCodec.Read(aggregate)?.Phase
-                        == ServiceWireCodec.RelocationPhase.Prepared
+                        == Pb.RelocationPhase.Prepared
                 )
                     Interlocked.Increment(ref _prepareWrites);
             }

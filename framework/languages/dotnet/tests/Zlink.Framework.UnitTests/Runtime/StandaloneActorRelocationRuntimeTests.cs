@@ -1,3 +1,5 @@
+using LegacyPhase = Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.RelocationPhase;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Buffers.Binary;
 using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink.Stream.Connector.Contracts;
@@ -1297,13 +1299,13 @@ public sealed class StandaloneActorRelocationRuntimeTests
         );
         var activating = await coordinator.AdvanceCanonicalPhaseAsync(
             identity,
-            ZLinkStandaloneActorCanonicalPhase.Committed,
-            ZLinkStandaloneActorCanonicalPhase.Activating,
+            Pb.RelocationPhase.Committed,
+            Pb.RelocationPhase.Activating,
             owner,
             CancellationToken.None
         );
         Assert.Equal(
-            (byte)ZLinkStandaloneActorCanonicalPhase.Activating,
+            (byte)LegacyPhase.Activating,
             activating.Canonical!.Phase
         );
         coordinator = new ZLinkStandaloneActorRelocationProgressCoordinator(
@@ -1319,13 +1321,13 @@ public sealed class StandaloneActorRelocationRuntimeTests
         );
         var activated = await coordinator.AdvanceCanonicalPhaseAsync(
             identity,
-            ZLinkStandaloneActorCanonicalPhase.Activating,
-            ZLinkStandaloneActorCanonicalPhase.Activated,
+            Pb.RelocationPhase.Activating,
+            Pb.RelocationPhase.Activated,
             owner,
             CancellationToken.None
         );
         Assert.Equal(
-            (byte)ZLinkStandaloneActorCanonicalPhase.Activated,
+            (byte)LegacyPhase.Activated,
             activated.Canonical!.Phase
         );
         var activatedAuthority = Assert.IsType<ZLinkAuthorityReadResult.Found>(

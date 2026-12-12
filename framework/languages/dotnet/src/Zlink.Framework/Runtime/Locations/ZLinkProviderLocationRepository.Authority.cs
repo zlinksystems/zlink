@@ -12,6 +12,7 @@ using static Zlink.Framework.Runtime.Locations.ZLinkAggregateInventory;
 using Aggregate = Zlink.Framework.Runtime.Locations.ZLinkAggregateInventory.Aggregate;
 using AggregateParticipant = Zlink.Framework.Runtime.Locations.ZLinkAggregateInventory.Participant;
 using ParticipantMarker = Zlink.Framework.Runtime.Locations.ZLinkAuthorityAggregateCodec.ParticipantMarker;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Locations;
 
@@ -227,15 +228,15 @@ internal sealed partial class ZLinkProviderLocationRepository
                         } preserve
                     || current.Snapshot.Relocation
                         is not {
-                            Phase: ServiceWireCodec.RelocationPhase.Prepared
-                                or ServiceWireCodec.RelocationPhase.Captured,
+                            Phase: Pb.RelocationPhase.Prepared
+                                or Pb.RelocationPhase.Captured,
                         } relocation
                     || relocation.RelocationId != fence.AggregateId
                     || relocation.Source.OwnerId != current.Snapshot.OwnerId
                     || relocation.Source.OwnerLeaseGeneration
                         != (ulong)current.Snapshot.OwnerLeaseGeneration
                     || preserve.Relocation
-                        != (relocation with { Phase = ServiceWireCodec.RelocationPhase.Aborted })
+                        != (relocation with { Phase = Pb.RelocationPhase.Aborted })
                     || !current.Snapshot.Payload.Span.SequenceEqual(preserve.Payload.Span)
                 )
                     return AggregatePreserveConflict(current);
@@ -2758,7 +2759,7 @@ internal sealed partial class ZLinkProviderLocationRepository
         )
             return authority.Version.Value == participant.ExpectedStoreVersion;
 
-        return recorded.Phase == ServiceWireCodec.RelocationPhase.Captured
+        return recorded.Phase == Pb.RelocationPhase.Captured
             && recorded with { Phase = requested.Phase, Target = requested.Target } == requested
             && recorded.HoldsRestoreSource(
                 requested.RelocationId,

@@ -1,4 +1,3 @@
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Systems.Zlink.Framework.Runtime.Protocol;
@@ -10,6 +9,7 @@ using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Host;
 
@@ -2074,7 +2074,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     is ZLinkAuthorityReadResult.Found
                     {
                         Snapshot.Relocation:
-                        { Phase: ServiceWireCodec.RelocationPhase.Prepared } progress,
+                        { Phase: Pb.RelocationPhase.Prepared } progress,
                     }
                 && progress.RelocationId == envelope.AggregateId
             )
@@ -2255,7 +2255,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         actorState,
                         remoteJoinRequest,
                         current.Snapshot.Relocation?.Phase
-                            == ServiceWireCodec.RelocationPhase.Prepared,
+                            == Pb.RelocationPhase.Prepared,
                         cancellationToken
                     )
                     .ConfigureAwait(false);
@@ -2444,22 +2444,22 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         var progress = await coordinator
             .ReadAsync(stage.Envelope, owner, cancellationToken)
             .ConfigureAwait(false);
-        if (progress.Canonical?.Phase == (byte)ZLinkStandaloneActorCanonicalPhase.Committed)
+        if (progress.Canonical?.RuntimePhase == Pb.RelocationPhase.Committed)
             progress = await coordinator
                 .AdvanceCanonicalPhaseAsync(
                     stage.Envelope,
-                    ZLinkStandaloneActorCanonicalPhase.Committed,
-                    ZLinkStandaloneActorCanonicalPhase.Activating,
+                    Pb.RelocationPhase.Committed,
+                    Pb.RelocationPhase.Activating,
                     owner,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
-        if (progress.Canonical?.Phase == (byte)ZLinkStandaloneActorCanonicalPhase.Activating)
+        if (progress.Canonical?.RuntimePhase == Pb.RelocationPhase.Activating)
             progress = await coordinator
                 .AdvanceCanonicalPhaseAsync(
                     stage.Envelope,
-                    ZLinkStandaloneActorCanonicalPhase.Activating,
-                    ZLinkStandaloneActorCanonicalPhase.Activated,
+                    Pb.RelocationPhase.Activating,
+                    Pb.RelocationPhase.Activated,
                     owner,
                     cancellationToken
                 )
@@ -2526,17 +2526,17 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         var durable = await progress
             .ReadAsync(stage.Envelope, targetOwner, cancellationToken)
             .ConfigureAwait(false);
-        if (durable.Canonical?.Phase == (byte)ZLinkStandaloneActorCanonicalPhase.Committed)
+        if (durable.Canonical?.RuntimePhase == Pb.RelocationPhase.Committed)
             durable = await progress
                 .AdvanceCanonicalPhaseAsync(
                     stage.Envelope,
-                    ZLinkStandaloneActorCanonicalPhase.Committed,
-                    ZLinkStandaloneActorCanonicalPhase.Activating,
+                    Pb.RelocationPhase.Committed,
+                    Pb.RelocationPhase.Activating,
                     targetOwner,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
-        if (durable.Canonical?.Phase == (byte)ZLinkStandaloneActorCanonicalPhase.Activating)
+        if (durable.Canonical?.RuntimePhase == Pb.RelocationPhase.Activating)
         {
             await runtime
                 .PrepareStandaloneActorRelocationTargetAsync(
@@ -2547,14 +2547,14 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
             _ = await progress
                 .AdvanceCanonicalPhaseAsync(
                     stage.Envelope,
-                    ZLinkStandaloneActorCanonicalPhase.Activating,
-                    ZLinkStandaloneActorCanonicalPhase.Activated,
+                    Pb.RelocationPhase.Activating,
+                    Pb.RelocationPhase.Activated,
                     targetOwner,
                     cancellationToken
                 )
                 .ConfigureAwait(false);
         }
-        else if (durable.Canonical?.Phase != (byte)ZLinkStandaloneActorCanonicalPhase.Activated)
+        else if (durable.Canonical?.RuntimePhase != Pb.RelocationPhase.Activated)
         {
             throw DataLost("Standalone Actor target activation phase is not recoverable.");
         }
@@ -2673,10 +2673,10 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         return;
                     }
                     if (
-                        canonical.Phase
+                        canonical.RuntimePhase
                         is (
-                            (byte)ZLinkStandaloneActorCanonicalPhase.Committed
-                            or (byte)ZLinkStandaloneActorCanonicalPhase.Activating
+                            Pb.RelocationPhase.Committed
+                            or Pb.RelocationPhase.Activating
                         )
                     )
                     {
@@ -2687,11 +2687,11 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                         return;
                     }
                     if (
-                        canonical.Phase
+                        canonical.RuntimePhase
                         is not (
-                            (byte)ZLinkStandaloneActorCanonicalPhase.Activated
-                            or (byte)ZLinkStandaloneActorCanonicalPhase.Cleaning
-                            or (byte)ZLinkStandaloneActorCanonicalPhase.Completed
+                            Pb.RelocationPhase.Activated
+                            or Pb.RelocationPhase.Cleaning
+                            or Pb.RelocationPhase.Completed
                         )
                     )
                         throw DataLost("Standalone Actor target reconciliation phase is invalid.");

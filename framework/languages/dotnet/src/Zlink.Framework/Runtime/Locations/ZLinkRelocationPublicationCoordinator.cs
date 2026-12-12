@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Text;
 using Systems.Zlink.Framework.Runtime.Protocol;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Locations;
 
@@ -136,7 +137,7 @@ internal sealed class ZLinkRelocationPublicationCoordinator(
         var payload = request.ApplicationAuthorityPayload;
         var relocation = new ZLinkAuthorityRelocation(
             request.Envelope.AggregateId,
-            ServiceWireCodec.RelocationPhase.Committed,
+            Pb.RelocationPhase.Committed,
             request.Source.Identity,
             request.Target,
             request.Source,

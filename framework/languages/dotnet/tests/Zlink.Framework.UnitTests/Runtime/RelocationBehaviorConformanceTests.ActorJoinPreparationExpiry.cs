@@ -7,6 +7,7 @@ using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Spots;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -113,7 +114,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             {
                 if (
                     snapshot.Relocation
-                        is { Phase: ServiceWireCodec.RelocationPhase.Committed } commit
+                        is { Phase: Pb.RelocationPhase.Committed } commit
                     && RoutingId.FromHex(commit.Target.NodeRid) == trace.TargetNodeRid
                 )
                     Interlocked.Increment(ref targetCommits);

@@ -5,6 +5,7 @@ using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -129,7 +130,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             if (request is not null)
             {
                 var publication = Assert.IsType<ZLinkAuthorityRelocation>(atCallback);
-                Assert.Equal(ServiceWireCodec.RelocationPhase.Activated, publication.Phase);
+                Assert.Equal(Pb.RelocationPhase.Activated, publication.Phase);
                 await handlerEntered.Task.WaitAsync(timeout);
                 await store.TargetCleaningStarted.Task.WaitAsync(timeout);
                 Assert.Equal(atCallback, await ReadRelocationAsync());
@@ -148,7 +149,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             else
             {
                 var publication = Assert.IsType<ZLinkAuthorityRelocation>(atCallback);
-                Assert.Equal(ServiceWireCodec.RelocationPhase.Activated, publication.Phase);
+                Assert.Equal(Pb.RelocationPhase.Activated, publication.Phase);
                 Assert.False(handlerEntered.Task.IsCompleted);
             }
 

@@ -1,4 +1,3 @@
-using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Runtime.ExceptionServices;
@@ -12,6 +11,7 @@ using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Spots;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Host;
 
@@ -1700,9 +1700,9 @@ internal sealed partial class ZLinkFrameworkRuntime
         string expectedReference
     ) =>
         ZLinkCanonicalRelocationAuthorityStateCodec.TryRead(snapshot, out var publication)
-        && publication.Phase
-            is >= (byte)ZLinkStandaloneActorCanonicalPhase.Activated
-                and <= (byte)ZLinkStandaloneActorCanonicalPhase.Completed
+        && publication.RuntimePhase
+            is >= Pb.RelocationPhase.Activated
+                and <= Pb.RelocationPhase.Completed
         && string.Equals(
             publication.RelocationReference,
             expectedReference,
