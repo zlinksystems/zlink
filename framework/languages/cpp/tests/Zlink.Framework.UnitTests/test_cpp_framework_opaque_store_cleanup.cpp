@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
-#include "../support/opaque_store_creation_fixture.hpp"
 #include "../support/opaque_store_descriptor_fixture.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/location_runtime.hpp"
@@ -35,7 +34,7 @@
 #include <utility>
 #include <vector>
 
-#include "../support/opaque_store_record_fixture.hpp"
+#include "../support/opaque_store_creation_fixture.hpp"
 
 namespace
 {
