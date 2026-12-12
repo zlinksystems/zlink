@@ -122,7 +122,11 @@ public final class ZLinkTelemetryOwner {
     }
 
     public static void logStderr(String message) {
-        PROCESS.admit(null, new StderrRecord(System.err, message));
+        logStderr(null, message);
+    }
+
+    public static void logStderr(Host host, String message) {
+        if (!retired(host)) PROCESS.admit(host, new StderrRecord(System.err, message));
     }
 
     static void submit(

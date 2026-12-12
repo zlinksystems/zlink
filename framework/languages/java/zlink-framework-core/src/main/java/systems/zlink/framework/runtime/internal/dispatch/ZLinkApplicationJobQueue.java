@@ -155,6 +155,10 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
         telemetryHost = Objects.requireNonNull(host, "host");
     }
 
+    ZLinkTelemetryOwner.Host telemetryHost() {
+        return telemetryHost;
+    }
+
     public enum Origin {
         REMOTE,
         LOCAL

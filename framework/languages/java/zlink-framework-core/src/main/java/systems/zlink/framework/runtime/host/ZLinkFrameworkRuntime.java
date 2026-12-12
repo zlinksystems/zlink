@@ -2774,10 +2774,12 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         if (messageFlowMode.get() == ZLinkMessageFlowLogMode.OFF) {
             return work;
         }
-        System.err.println("ZLINK_FRAMEWORK_DRAIN stage=" + stage + " transition=started");
+        systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner.logStderr(
+                telemetryHost, "ZLINK_FRAMEWORK_DRAIN stage=" + stage + " transition=started");
         work.whenComplete(
                 (ignored, failure) ->
-                        System.err.println(
+                        systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner.logStderr(
+                                telemetryHost,
                                 "ZLINK_FRAMEWORK_DRAIN stage="
                                         + stage
                                         + " transition="
