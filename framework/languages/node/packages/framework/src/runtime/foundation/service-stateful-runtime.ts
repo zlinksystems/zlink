@@ -4771,7 +4771,7 @@ export class ServiceStatefulRuntime {
     } finally {
       job?.close();
     }
-    return sourceRid === undefined && result === SubmitResult.NotFound
+    return sourceRid === undefined && channel !== undefined && result === SubmitResult.NotFound
       ? SubmitResult.NotConnected
       : result;
   }

@@ -678,8 +678,8 @@ for (const localActor of [true, false]) {
     const send = () => session.send({ position: 1 }).packetName('Snapshot');
     await assert.rejects(send().submit(), { kind: ZLinkFrameworkErrorKind.Unavailable });
     await assert.rejects(send().unreliable(0).submit(), { kind: ZLinkFrameworkErrorKind.Unavailable });
-    assert.equal(nativeSubmit.mock.callCount(), localActor ? 1 : 0);
-    if (localActor) assert.equal(nativeSubmit.mock.calls[0].arguments.at(-1), undefined);
+    assert.equal(nativeSubmit.mock.callCount(), 1);
+    assert.equal(nativeSubmit.mock.calls[0].arguments.at(-1), undefined);
   });
 }
 

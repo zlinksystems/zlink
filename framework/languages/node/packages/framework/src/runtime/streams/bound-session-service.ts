@@ -139,14 +139,7 @@ export class ZLinkBoundSessionService {
     nativeBindingKnown = false
   ): Promise<ZLinkSubmitResult> {
     if (unreliableChannel === undefined) {
-      return this.submitLocalReliableBoundSession(
-        actorId,
-        message,
-        packetName,
-        metadata,
-        signal,
-        nativeBindingKnown
-      );
+      return this.submitLocalReliableBoundSession(actorId, message, packetName, metadata, signal);
     }
     const route = this.routes.currentRoute(actorId);
     if (route === undefined) {
@@ -179,16 +172,11 @@ export class ZLinkBoundSessionService {
     message: unknown,
     packetName: string | undefined,
     metadata: ReadonlyMap<string, string>,
-    signal: AbortSignal | undefined,
-    nativeBindingKnown: boolean
+    signal?: AbortSignal
   ): Promise<ZLinkSubmitResult> {
     const route = await this.routes.route(actorId);
     if (route === undefined) {
-      return {
-        status: nativeBindingKnown
-          ? ZLinkSubmitStatus.RouteNotConnected
-          : ZLinkSubmitStatus.TargetNotFound
-      };
+      return { status: ZLinkSubmitStatus.TargetNotFound };
     }
     const frame = this.frameMessages.createJsonFrameMessage(
       ZLinkStreamMessageKind.Send,
