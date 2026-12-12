@@ -50,6 +50,13 @@ target_link_libraries(zlink_quic_client_native PRIVATE ${ZLINK_QUIC_CLIENT_LINK_
 # Keep the static ngtcp2 and OpenSSL symbols private to the shared module.
 target_link_options(zlink_quic_client_native PRIVATE LINKER:--exclude-libs,ALL)
 
+# Optional fixture library for deterministic replacement and blocked DATAGRAM writes.
+add_library(zlink_quic_client_interop_seams SHARED EXCLUDE_FROM_ALL zlink_quic_client.c)
+target_compile_features(zlink_quic_client_interop_seams PRIVATE c_std_11)
+target_compile_definitions(zlink_quic_client_interop_seams PRIVATE ZLINK_QUIC_CLIENT_INTEROP_TEST)
+target_link_libraries(zlink_quic_client_interop_seams PRIVATE ${ZLINK_QUIC_CLIENT_LINK_DEPS})
+target_link_options(zlink_quic_client_interop_seams PRIVATE LINKER:--exclude-libs,ALL)
+
 add_executable(zlink_quic_client_test test_zlink_quic_client.c zlink_quic_client.c)
 target_compile_features(zlink_quic_client_test PRIVATE c_std_11)
 target_compile_definitions(zlink_quic_client_test PRIVATE ZLINK_QUIC_CLIENT_TEST)

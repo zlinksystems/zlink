@@ -135,6 +135,7 @@ jobs:
         run: |
           cmake -S core/quic-client -B build-quic-client -G Ninja -DCMAKE_BUILD_TYPE=Release -DZLINK_CLIENT_OPENSSL_ROOT="${QUIC_OPENSSL_PREFIX}"
           cmake --build build-quic-client --parallel 4
+          cmake --build build-quic-client --parallel 4 --target zlink_quic_client_interop_seams
       - name: Run client ABI tests and nm allowlist
         run: |
           ctest --test-dir build-quic-client --no-tests=error --output-on-failure
@@ -146,8 +147,9 @@ jobs:
             -DENABLE_LTO=OFF -DZLINK_BUILD_TESTS=ON -DBUILD_TESTS=ON \
             -DBUILD_BENCHMARKS=OFF -DWITH_DOCS=OFF -DWITH_UDP=OFF \
             -DZLINK_WITH_QUIC_SERVER=ON -DZLINK_QUIC_OPENSSL_ROOT="${QUIC_OPENSSL_PREFIX}" \
-            -DZLINK_QUIC_TEST_CLIENT_LIBRARY="${PWD}/build-quic-client/libzlink_quic_client.so"
-          cmake --build build-quic-interop --parallel 4 --target test_zlink_quic_client_interop
+            -DZLINK_QUIC_TEST_CLIENT_LIBRARY="${PWD}/build-quic-client/libzlink_quic_client.so" \
+            -DZLINK_QUIC_TEST_CLIENT_SEAM_LIBRARY="${PWD}/build-quic-client/libzlink_quic_client_interop_seams.so"
+          cmake --build build-quic-interop --parallel 4 --target test_zlink_quic_client_interop test_zlink_quic_client_datagram_seams
       - name: Run client interop against S1 Core
         run: |
-          ctest --test-dir build-quic-interop --no-tests=error --output-on-failure -R '^test_zlink_quic_client_interop$'
+          ctest --test-dir build-quic-interop --no-tests=error --output-on-failure -R '^test_zlink_quic_client_(interop|datagram_seams)$'
