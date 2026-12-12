@@ -6013,10 +6013,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         }
     }
 
-    Object claimRecordForTest(ZLinkJavaRawServicePort.Inbound inbound) {
-        return port.inStateLane(() -> claimRecord(inbound));
-    }
-
     private ClaimedRecord claimRecord(RouterSocket pumpSocket) {
         var handler = canonicalRelocationControlHandler;
         return handler == null

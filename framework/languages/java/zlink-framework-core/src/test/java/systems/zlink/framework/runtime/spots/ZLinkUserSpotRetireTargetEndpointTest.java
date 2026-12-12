@@ -790,7 +790,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                         "room",
                         false,
                         true,
-                        ZLinkRelocationStreamFixture.receive(prepared.request().root()),
+                        ZLinkRelocationStreamFixture.receive(prepared.request().rootPayload().bytes()),
                         participants,
                         List.of(
                                 new ZLinkSpotRetireControl.SessionRouteFence(
@@ -1172,7 +1172,7 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                         "room",
                         false,
                         true,
-                        ZLinkRelocationStreamFixture.receive(storeRequest.root()),
+                        ZLinkRelocationStreamFixture.receive(storeRequest.rootPayload().bytes()),
                         participants);
 
         endpoint.stage(

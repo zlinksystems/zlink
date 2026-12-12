@@ -185,7 +185,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
                             () -> {
                                 var inbound = pending.pollFirst();
                                 if (inbound == null) return null;
-                                return node.claimRecordForTest(inbound);
+                                return claimInbound(node, inbound);
                             });
                     drain(node);
                     assertTrue(pending.isEmpty());
@@ -1060,7 +1060,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
                                     ServiceRecord.ADMIT_FIELD_NUMBER);
                         }
                         try {
-                            return node.claimRecordForTest(inbound);
+                            return claimInbound(node, inbound);
                         } finally {
                             if (fail)
                                 topology.admit(
@@ -1248,6 +1248,24 @@ final class ZLinkJavaRawMeshNodePumpTest {
         } catch (ReflectiveOperationException failure) {
             throw new AssertionError(failure);
         }
+    }
+
+    private static Object claimInbound(
+            ZLinkJavaRawMeshNode node, ZLinkJavaRawServicePort.Inbound inbound) {
+        return node.port.inStateLane(() -> {
+            try {
+                var claim = ZLinkJavaRawMeshNode.class.getDeclaredMethod(
+                        "claimRecord", ZLinkJavaRawServicePort.Inbound.class);
+                claim.setAccessible(true);
+                return claim.invoke(node, inbound);
+            } catch (java.lang.reflect.InvocationTargetException failure) {
+                if (failure.getCause() instanceof RuntimeException runtime) throw runtime;
+                if (failure.getCause() instanceof Error error) throw error;
+                throw new AssertionError(failure.getCause());
+            } catch (ReflectiveOperationException failure) {
+                throw new AssertionError(failure);
+            }
+        });
     }
 
     private static void installClaims(
@@ -1480,7 +1498,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
                                 var inbound =
                                         new ZLinkJavaRawServicePort.Inbound(
                                                 RoutingId.from("claim-source"), null, received);
-                                return node.claimRecordForTest(inbound);
+                                return claimInbound(node, inbound);
                             });
             node.drainIngressBatchForTest(null);
             assertEquals(ZLinkJavaRawMeshNode.ingressBatchLimit(), claims.get());
