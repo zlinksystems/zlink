@@ -1,0 +1,304 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+package systems.zlink.runtime.sockets;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import org.junit.jupiter.api.Test;
+import systems.zlink.TestSupport;
+import systems.zlink.contracts.core.Context;
+import systems.zlink.contracts.core.Zlink;
+import systems.zlink.contracts.eventing.PollEventFlags;
+import systems.zlink.contracts.eventing.PollEvents;
+import systems.zlink.contracts.eventing.Poller;
+import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.messaging.Received;
+import systems.zlink.contracts.sockets.DealerSocket;
+import systems.zlink.contracts.sockets.RecvFlags;
+import systems.zlink.contracts.sockets.RouterSocket;
+
+class CompletionStrandContractTest {
+    private static final Duration TIMEOUT =
+        Duration.ofMillis(TestSupport.DEFAULT_TIMEOUT_MS);
+    // The busy continuation is six times the drain budget, leaving a clear
+    // margin between normal scheduling noise and a serialized poller.
+    private static final Duration OTHER_DRAIN_BUDGET = Duration.ofMillis(50);
+    private static final Duration BUSY_TIME = OTHER_DRAIN_BUDGET.multipliedBy(6);
+    private static final Duration TWO_SOCKET_BUDGET = BUSY_TIME.plus(BUSY_TIME.dividedBy(2));
+
+    @Test
+    void heavyContinuationDoesNotDelayOtherSocketDrain() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            warmUp(fixture);
+            var heavy = request(fixture.a, "A").thenAccept(parts -> {
+                Message.closeAll(parts);
+                burnCpu();
+            });
+            var other = request(fixture.b, "B").thenAccept(Message::closeAll);
+            fixture.echo("A");
+            long start = System.nanoTime();
+            fixture.waitFor(1);
+            fixture.echo("B");
+            fixture.waitFor(2);
+            Duration elapsed = Duration.ofNanos(System.nanoTime() - start);
+            await(heavy);
+            await(other);
+            assertTrue(elapsed.compareTo(OTHER_DRAIN_BUDGET) < 0,
+                () -> "B drain took " + elapsed.toMillis() + " ms");
+        }
+    }
+
+    @Test
+    void continuationRunsOffPollerThread() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            var thread = request(fixture.a, "A").thenApply(parts -> {
+                Message.closeAll(parts);
+                return Thread.currentThread();
+            });
+            fixture.echo("A");
+            fixture.waitFor(1);
+            assertNotSame(Thread.currentThread(), await(thread));
+        }
+    }
+
+    @Test
+    void sameSocketCompletionOrderPreserved() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            List<String> expected = List.of("0", "1", "2", "3", "4", "5");
+            List<String> observed = new CopyOnWriteArrayList<>();
+            List<CompletableFuture<Void>> callbacks = new ArrayList<>();
+            for (String id : expected) {
+                callbacks.add(request(fixture.a, id).thenAccept(parts -> {
+                    observed.add(parts.getFirst().toUtf8String());
+                    Message.closeAll(parts);
+                }));
+            }
+            for (String id : expected) {
+                fixture.echo(id);
+                fixture.waitFor(1);
+            }
+            for (var callback : callbacks)
+                await(callback);
+            assertEquals(expected, observed);
+        }
+    }
+
+    @Test
+    void blockingTerminalStaysInline() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            List<String> observed = new CopyOnWriteArrayList<>();
+            var release = new CompletableFuture<Void>();
+            var entered = new CompletableFuture<Void>();
+            var first = request(fixture.a, "first").thenAccept(parts -> {
+                Message.closeAll(parts);
+                observed.add("first");
+                entered.complete(null);
+                release.join();
+            });
+            var queued = request(fixture.a, "queued").thenAccept(parts -> {
+                Message.closeAll(parts);
+                observed.add("queued");
+            });
+            var inline = request(fixture.a, "inline").thenApply(parts -> {
+                Message.closeAll(parts);
+                observed.add("inline");
+                return Thread.currentThread();
+            });
+
+            fixture.echo("first");
+            var poll = new FutureTask<>(() -> fixture.waitFor(1));
+            Thread.ofPlatform().daemon().start(poll);
+            try {
+                await(entered);
+                fixture.echo("queued");
+                fixture.waitFor(1);
+                assertTrue(fixture.poller.remove(fixture.a));
+
+                AtomicReference<Thread> caller = new AtomicReference<>();
+                var sync = new FutureTask<>(() -> {
+                    caller.set(Thread.currentThread());
+                    var parts = fixture.a.request().message(Message.from("sync"))
+                        .timeout(TIMEOUT).submit_sync();
+                    observed.add(parts.getFirst().toUtf8String());
+                    Message.closeAll(parts);
+                    return null;
+                });
+                Thread.ofPlatform().daemon().start(sync);
+                fixture.echo("inline");
+                fixture.echo("sync");
+                release.complete(null);
+                sync.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+                assertSame(caller.get(), await(inline));
+                assertEquals(List.of("first", "queued", "inline", "sync"), observed);
+                await(queued);
+            } finally {
+                release.complete(null);
+            }
+            await(first);
+            poll.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+        }
+    }
+
+    @Test
+    void closeCompletesQueuedSettlementsOnce() throws Exception {
+        for (boolean closeFromContinuation : List.of(false, true)) {
+            try (Fixture fixture = new Fixture()) {
+                var entered = new CompletableFuture<Void>();
+                var release = new CompletableFuture<Void>();
+                var count = new AtomicInteger();
+                List<CompletableFuture<Void>> queued = new ArrayList<>();
+                var first = request(fixture.a, "first").thenAccept(parts -> {
+                    Message.closeAll(parts);
+                    count.incrementAndGet();
+                    entered.complete(null);
+                    release.join();
+                    if (closeFromContinuation) {
+                        fixture.a.close();
+                        assertTrue(queued.stream().allMatch(CompletableFuture::isDone),
+                            "reentrant close must settle the queued replies before returning");
+                    }
+                });
+                fixture.echo("first");
+                var poll = new FutureTask<>(() -> fixture.waitFor(1));
+                Thread.ofPlatform().daemon().start(poll);
+                try {
+                    await(entered);
+                    for (String id : List.of("one", "two", "three")) {
+                        queued.add(request(fixture.a, id).thenAccept(parts -> {
+                            Message.closeAll(parts);
+                            count.incrementAndGet();
+                        }));
+                        fixture.echo(id);
+                        fixture.waitFor(1);
+                    }
+                    assertFalse(queued.stream().anyMatch(CompletableFuture::isDone),
+                        "later replies must queue behind the first continuation");
+                    if (!closeFromContinuation) {
+                        var closing = new CompletableFuture<Void>();
+                        var close = new FutureTask<>(() -> {
+                            closing.complete(null);
+                            fixture.a.close();
+                            return null;
+                        });
+                        Thread.ofPlatform().daemon().start(close);
+                        await(closing);
+                        release.complete(null);
+                        close.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+                        assertTrue(queued.stream().allMatch(CompletableFuture::isDone),
+                            "external close must settle the queued replies before returning");
+                    }
+                } finally {
+                    release.complete(null);
+                }
+                await(first);
+                for (var callback : queued)
+                    await(callback);
+                poll.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+                assertEquals(1 + queued.size(), count.get());
+            }
+        }
+    }
+
+    @Test
+    void heavyContinuationsOnDifferentSocketsRunConcurrently() throws Exception {
+        int parallelism = ForkJoinPool.getCommonPoolParallelism();
+        assertTrue(parallelism > 1, "commonPool parallelism is " + parallelism);
+        try (Fixture fixture = new Fixture()) {
+            warmUp(fixture);
+            var first = request(fixture.a, "A").thenApply(CompletionStrandContractTest::burnReply);
+            var second = request(fixture.b, "B").thenApply(CompletionStrandContractTest::burnReply);
+            fixture.echo("A");
+            long start = System.nanoTime();
+            fixture.waitFor(1);
+            fixture.echo("B");
+            fixture.waitFor(2);
+            long end = Math.max(await(first), await(second));
+            Duration elapsed = Duration.ofNanos(end - start);
+            assertTrue(elapsed.compareTo(TWO_SOCKET_BUDGET) < 0,
+                () -> "both continuations took " + elapsed.toMillis() + " ms");
+        }
+    }
+
+    private static long burnReply(List<Message> parts) {
+        Message.closeAll(parts);
+        burnCpu();
+        return System.nanoTime();
+    }
+
+    private static void burnCpu() {
+        long start = System.nanoTime();
+        while (System.nanoTime() - start < BUSY_TIME.toNanos())
+            Thread.onSpinWait();
+    }
+
+    private static void warmUp(Fixture fixture) throws Exception {
+        var reply = request(fixture.a, "warm-up").thenAccept(Message::closeAll);
+        fixture.echo("warm-up");
+        fixture.waitFor(1);
+        await(reply);
+    }
+
+    private static CompletableFuture<List<Message>> request(DealerSocket socket, String id) {
+        return socket.request().message(Message.from(id)).timeout(TIMEOUT)
+            .submit().reply().toCompletableFuture();
+    }
+
+    private static <T> T await(CompletableFuture<T> future) throws Exception {
+        return future.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+    }
+
+    private static final class Fixture implements AutoCloseable {
+        final Context context = Zlink.createContext();
+        final RouterSocket router = context.createRouterSocket();
+        final DealerSocket a = context.createDealerSocket();
+        final DealerSocket b = context.createDealerSocket();
+        final Poller poller = Zlink.createPoller();
+
+        Fixture() {
+            String endpoint = TestSupport.inprocEndpoint("completion-strand");
+            router.bind(endpoint);
+            a.connect(endpoint);
+            b.connect(endpoint);
+            poller.add(a, 1, PollEventFlags.POLLCOMPLETION);
+            poller.add(b, 2, PollEventFlags.POLLCOMPLETION);
+        }
+
+        void echo(String expected) {
+            try (Received received = new Received()) {
+                TestSupport.awaitCondition(() -> router.recv(received, RecvFlags.DONT_WAIT));
+                assertEquals(expected, received.firstPart().toUtf8String());
+                received.reply().message(received.firstPart()).submit();
+            }
+        }
+
+        int waitFor(int slot) {
+            var events = new PollEvents(1);
+            assertEquals(1, poller.wait(events, TIMEOUT));
+            assertEquals(slot, events.slot(0));
+            assertTrue(events.hasEvent(0, PollEventFlags.POLLCOMPLETION));
+            return slot;
+        }
+
+        @Override
+        public void close() {
+            poller.close();
+            b.close();
+            a.close();
+            router.close();
+            context.close();
+        }
+    }
+}
