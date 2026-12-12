@@ -420,6 +420,14 @@ internal sealed class ZLinkStateLane : IAsyncDisposable
         return false;
     }
 
+    // The producer must serialize this with admission. A turn already claimed by
+    // the drainer keeps its completion; a turn removed here never runs.
+    internal void FailPending(Exception failure)
+    {
+        while (_mailbox is { } mailbox && mailbox.TryDequeue(out var work))
+            work.Fail(failure);
+    }
+
     // One queued item per turn. The item owns the result signal of its turn, so a
     // queued turn allocates no wrapper closure around the caller's work.
     private abstract class LaneWork
@@ -445,6 +453,8 @@ internal sealed class ZLinkStateLane : IAsyncDisposable
 #endif
 
         internal abstract ValueTask RunAsync();
+
+        internal abstract void Fail(Exception failure);
     }
 
     private sealed class ResultWork<TState, T>(Func<TState, T> work, TState state) : LaneWork
@@ -454,6 +464,8 @@ internal sealed class ZLinkStateLane : IAsyncDisposable
         );
 
         internal Task<T> Task => _completion.Task;
+
+        internal override void Fail(Exception failure) => _completion.TrySetException(failure);
 
         internal override ValueTask RunAsync()
         {
@@ -477,6 +489,8 @@ internal sealed class ZLinkStateLane : IAsyncDisposable
 
         internal Task Task => _completion.Task;
 
+        internal override void Fail(Exception failure) => _completion.TrySetException(failure);
+
         internal override async ValueTask RunAsync()
         {
             try
@@ -493,6 +507,9 @@ internal sealed class ZLinkStateLane : IAsyncDisposable
 
     private sealed class PostWork<TState>(Action<TState> work, TState state) : LaneWork
     {
+        // A posted turn has no completion to fail.
+        internal override void Fail(Exception failure) { }
+
         internal override ValueTask RunAsync()
         {
             try

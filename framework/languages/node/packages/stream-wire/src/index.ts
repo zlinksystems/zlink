@@ -22,7 +22,8 @@ export enum ZlinkStreamMessageKind {
   Request = 2,
   Response = 3,
   Error = 4,
-  Control = 5
+  Control = 5,
+  Unreliable = 6
 }
 
 export enum ZlinkStreamHeaderFlags {
@@ -96,6 +97,8 @@ export const UINT64_BYTES = 8;
 export const UINT64_MAX = 0xffff_ffff_ffff_ffffn;
 export const UINT32_MAX = 0xffff_ffff;
 export const ZLINK_STREAM_FRAME_PREFIX_BYTES = UINT16_BYTES + UINT32_BYTES;
+/** channel u8 + binding_generation u16 that an `Unreliable` header puts right after `flags`. */
+const UNRELIABLE_FIELDS_BYTES = 1 + UINT16_BYTES;
 export const ZLINK_STREAM_MAX_PACKET_NAME_BYTES = UINT8_MAX;
 export const ZLINK_STREAM_MAX_METADATA_BYTES = 1024;
 const FLOW_ID_BYTES = 36;
@@ -170,6 +173,19 @@ export function encodeStreamWireActorGenerationPayload(
   writeUInt16BE(payload, ACTOR_SLOT_OFFSET, actorSlot);
   writeUInt16BE(payload, ACTOR_GENERATION_OFFSET, generation);
   return payload;
+}
+
+export function decodeStreamWireActorGenerationPayload(payload: Uint8Array): {
+  readonly slot: number;
+  readonly generation: number;
+} {
+  if (payload.length !== ACTOR_GENERATION_BYTES || payload[0] !== CONTROL_PAYLOAD_VERSION) {
+    throw new Error('Actor generation payload is invalid.');
+  }
+  const slot = readUInt16BE(payload, ACTOR_SLOT_OFFSET);
+  const generation = readUInt16BE(payload, ACTOR_GENERATION_OFFSET);
+  if (slot === 0 || generation === 0) throw new Error('Actor generation payload is invalid.');
+  return { slot, generation };
 }
 
 export function encodeStreamWireActorUnboundPayload(actorSlot: number): Uint8Array {
@@ -295,6 +311,10 @@ export interface ZLinkStreamWireHeader {
   readonly flowId?: string;
   readonly flowOrigin?: number;
   readonly actorSlot?: number;
+  /** `Unreliable` (kind 6) only: the sender's channel (spec 32 §4.2). */
+  readonly channel?: number;
+  /** `Unreliable` (kind 6) only: the slot's binding generation, 0 without an Actor slot. */
+  readonly bindingGeneration?: number;
 }
 
 export interface ZLinkStreamWireHeaderFlags {
@@ -416,10 +436,21 @@ export function encodeStreamWireHeader(
   headerFlags = hasActorSlot ? headerFlags | flags.hasActorSlot : headerFlags & ~flags.hasActorSlot;
 
   validateHeaderKindAndControl(header.kind, header.codec, header.flags | headerFlags);
+  const unreliable = header.kind === ZlinkStreamMessageKind.Unreliable;
+  if (unreliable) {
+    validateUnreliableFields(
+      header.flags | headerFlags,
+      header.channel ?? 0,
+      header.bindingGeneration ?? 0,
+      hasRequestSeq,
+      hasActorSlot
+    );
+  }
 
   const metadataBytes = hasMetadata ? encodeStreamWireMetadata(header.metadata) : new Uint8Array();
   const size =
     4 +
+    (unreliable ? UNRELIABLE_FIELDS_BYTES : 0) +
     (hasRequestSeq ? UINT64_BYTES : 0) +
     1 +
     nameBytes.length +
@@ -433,6 +464,11 @@ export function encodeStreamWireHeader(
   buffer[offset++] = header.kind;
   buffer[offset++] = header.codec;
   buffer[offset++] = headerFlags;
+  if (unreliable) {
+    buffer[offset++] = header.channel ?? 0;
+    writeUInt16BE(buffer, offset, header.bindingGeneration ?? 0);
+    offset += UINT16_BYTES;
+  }
   if (hasRequestSeq) {
     if (header.requestSeq === 0n) {
       throw new Error('Request sequence must not be zero.');
@@ -489,6 +525,17 @@ export function decodeStreamWireHeader(
   const hasActorSlot = (headerFlags & flags.hasActorSlot) !== 0;
   if ((headerFlags & ~HEADER_FLAG_MASK) !== 0) {
     throw new Error('Unknown mandatory stream header flag.');
+  }
+  let channel: number | undefined;
+  let bindingGeneration: number | undefined;
+  if (kind === ZlinkStreamMessageKind.Unreliable) {
+    if (header.length - offset < UNRELIABLE_FIELDS_BYTES) {
+      throw new Error('Unreliable channel and generation are incomplete.');
+    }
+    channel = header[offset++];
+    bindingGeneration = readUInt16BE(header, offset);
+    offset += UINT16_BYTES;
+    validateUnreliableFields(headerFlags, channel, bindingGeneration, hasRequestSeq, hasActorSlot);
   }
   let requestSeq: bigint | undefined;
   if (hasRequestSeq) {
@@ -570,8 +617,52 @@ export function decodeStreamWireHeader(
     correlationId,
     flowId,
     flowOrigin,
-    actorSlot
+    actorSlot,
+    channel,
+    bindingGeneration
   };
+}
+
+/**
+ * The one place that knows the `Unreliable` (kind 6) field rules (spec 32 §4.2, §4.3, §4.5):
+ * no request sequence, no compression, and the generation is nonzero exactly when an Actor slot
+ * is present. Encode, decode and the Send-to-Unreliable conversion all call it.
+ */
+function validateUnreliableFields(
+  flags: number,
+  channel: number,
+  bindingGeneration: number,
+  hasRequestSeq: boolean,
+  hasActorSlot: boolean
+): void {
+  if (hasRequestSeq || (flags & ZlinkStreamHeaderFlags.PayloadCompressed) !== 0) {
+    throw new Error('Unreliable packet must not have a request sequence or compression.');
+  }
+  if (!Number.isInteger(channel) || channel < 0 || channel > UINT8_MAX) {
+    throw new Error('Unreliable channel must be an integer from 0 to 255.');
+  }
+  if (
+    !Number.isInteger(bindingGeneration) ||
+    bindingGeneration < 0 ||
+    bindingGeneration > UINT16_MAX
+  ) {
+    throw new Error('Unreliable binding generation must be a 16-bit integer.');
+  }
+  if (hasActorSlot !== (bindingGeneration !== 0)) {
+    throw new Error(
+      'Unreliable binding generation must be nonzero exactly when an Actor slot is present.'
+    );
+  }
+}
+
+/**
+ * UDP carries only `Send` plus the Core unreliable prefix, so an `Unreliable` (kind 6) packet on
+ * a UDP connection is a decode error (spec 32 §5.1). Server and connector share this rule.
+ */
+export function rejectStreamWireUnreliableOnDatagram(kind: number): void {
+  if (kind === ZlinkStreamMessageKind.Unreliable) {
+    throw new Error('An Unreliable packet received on a UDP connection is a decode error.');
+  }
 }
 
 function validateFlowId(flowId: string): void {
