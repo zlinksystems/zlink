@@ -313,13 +313,6 @@ stream_host_service_t::listener_t::create_session (service_provider_t &services,
                {"error_message", std::move (summary.message)}});
         }
         if (first_packet) {
-            const auto mode = detail::dispatch_options_access_t::effective_message_flow (
-              _runtime.dispatch_options_ref ());
-            auto flow_scope = flow_context_t::enter (
-              flow_context_t::tracing (mode) && first_packet->flow_id ()
-                ? std::optional<std::string> (*first_packet->flow_id ())
-                : std::nullopt,
-              first_packet->flow_origin (), mode, flow_origin_t::inbound, std::nullopt);
             report_packet_failure (*first_packet, [&] {
                 return std::pair{dispatch_error_reason_t::session_creation_failed, exception};
             });

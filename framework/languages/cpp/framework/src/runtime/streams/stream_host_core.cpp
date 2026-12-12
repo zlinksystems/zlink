@@ -687,14 +687,19 @@ stream_host_service_t::listener_t::get_or_create_core_session (
     auto connected = _runtime.dispatch_infrastructure_async (
       created->stream,
       [created, dispatch_stream = created->stream] () mutable -> task_t<void> {
-          co_await created->route_ready.task ();
-          {
-              const std::lock_guard lock (created->gate);
-              if (created->closing)
-                  co_return;
-              created->connected = true;
-          }
-          co_await created->session->on_connected (dispatch_stream);
+          // CP.51: the coroutine owns copies of its inputs; the capturing
+          // lambda may be destroyed while the coroutine is suspended.
+          return [] (std::shared_ptr<core_session_t> session,
+                     stream_t stream) -> task_t<void> {
+              co_await session->route_ready.task ();
+              {
+                  const std::lock_guard lock (session->gate);
+                  if (session->closing)
+                      co_return;
+                  session->connected = true;
+              }
+              co_await session->session->on_connected (stream);
+          }(std::move (created), std::move (dispatch_stream));
       },
       [self = shared_from_this (), rid] (const result_t<void> &result) {
           if (!result)
@@ -982,7 +987,7 @@ void stream_host_service_t::listener_t::dispatch_core_packet (
             auto dispatched = _ingress.publish (
               _runtime, *current->session, current->stream, _stream.name, header, payload,
               std::move (application_permit),
-              [this, self = shared_from_this (), current, rid,
+              [this, self = shared_from_this (), current, rid, flow = flow_context_t::current (),
                header] (const result_t<void> &result, detail::stream_metadata_t metadata = {}) {
                   trace_stream_host (
                     "core-dispatch-complete", _stream, header,
@@ -993,7 +998,10 @@ void stream_host_service_t::listener_t::dispatch_core_packet (
                                + " error="
                                + (result.error () ? result.error ()->what () : "unknown")));
                   if (!result) {
-                      report_packet_dispatch_error (header, result);
+                      {
+                          const flow_context_t::scope_t flow_scope (flow);
+                          report_packet_dispatch_error (header, result);
+                      }
                       send_core_error_frame (rid, current->stream, header, result, {},
                                              std::move (metadata));
                   }
@@ -1107,6 +1115,7 @@ bool stream_host_service_t::listener_t::process_core_packet (
     }
 
     try {
+        const auto flow_scope = _runtime.receive_packet (header, rid);
         if (!current)
             current = get_or_create_core_session (rid, received_at, &header);
         if (!current)
@@ -1119,7 +1128,7 @@ bool stream_host_service_t::listener_t::process_core_packet (
           current->stream,
           [self = shared_from_this (), current, rid, header = std::move (header),
            payload = std::move (packet.body ()), queued = std::move (queued),
-           unreliable_kind] () mutable {
+           unreliable_kind, flow = flow_context_t::current ()] () mutable {
               if (unreliable_kind) {
                   const auto *transport = self->find_core_transport (rid);
                   if (transport && transport->route == core_route_t::datagram) {
@@ -1131,6 +1140,7 @@ bool stream_host_service_t::listener_t::process_core_packet (
                       return task_t<void> (result_t<void>::success ());
                   }
               }
+              const flow_context_t::scope_t flow_scope (std::move (flow));
               self->dispatch_core_packet (rid, current, std::move (payload), std::move (header),
                                           std::move (*queued));
               return task_t<void> (result_t<void>::success ());

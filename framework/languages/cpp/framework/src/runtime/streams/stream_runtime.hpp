@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include "runtime/diagnostics/flow_context.hpp"
+
 #include <nlohmann/json_fwd.hpp>
 
 #include <zlink/framework/contracts/dispatch/execution.hpp>
@@ -249,6 +251,23 @@ class stream_runtime_t
     result_t<void> dispatch_connected_async (packet_stream_session_t &session,
                                              stream_t &stream,
                                              async_dispatch_completion_t completion = {}) const;
+    runtime::flow_context_t::scope_t
+    receive_packet (const stream_header_t &header,
+                    const std::optional<zlink::routing_id_t> &rid) const;
+    // The Core reader has already validated and observed this packet.
+    result_t<void> dispatch_packet_async (std::optional<runtime::flow_value_t> flow,
+                                          packet_stream_session_t &session,
+                                          stream_t &stream,
+                                          const stream_header_t &header,
+                                          const zlink::message_t &payload,
+                                          async_dispatch_completion_t completion,
+                                          async_dispatch_started_t started,
+                                          async_dispatch_cancel_t cancelled,
+                                          std::shared_ptr<void> admission_lease,
+                                          std::shared_ptr<void> global_permit,
+                                          async_dispatch_started_t ticket_used,
+                                          bool authentication) const;
+    // Direct dispatch callers supply a constructed header instead of using the Core reader.
     result_t<void> dispatch_packet_async (packet_stream_session_t &session,
                                           stream_t &stream,
                                           const stream_header_t &header,
