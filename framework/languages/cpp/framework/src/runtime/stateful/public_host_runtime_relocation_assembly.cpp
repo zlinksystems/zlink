@@ -200,8 +200,9 @@ void public_host_runtime_t::complete_relocation_assembly (
             }
         }
 
-        auto materialized =
-          stateful::maintenance_runtime_t::materialize_envelope (std::move (*envelope), std::move (inventory));
+        auto session_bindings = std::move (envelope->session_bindings);
+        auto materialized = stateful::maintenance_runtime_t::materialize_envelope (
+          std::move (*envelope), std::move (inventory));
         if (!materialized) {
             trace_mesh_host ("relocation-assembly-failed", "stage=materialize");
             reply_failure ();
@@ -253,7 +254,7 @@ void public_host_runtime_t::complete_relocation_assembly (
             return;
         }
 
-        for (const auto &binding : envelope->session_bindings) {
+        for (const auto &binding : session_bindings) {
             if (binding.participant_id == 0 || binding.participant_id > frozen.size ()) {
                 reply_failure ();
                 return;
