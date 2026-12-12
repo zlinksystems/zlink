@@ -3,7 +3,7 @@ name: wake fix probe (macOS Intel)
 # Runs on push to the probe branch only (a workflow not on the default branch cannot be dispatched).
 on:
   push:
-    branches: [probe/wake17-macos]
+    branches: [probe/wake18-macos]
 permissions:
   contents: read
 jobs:
@@ -45,18 +45,31 @@ jobs:
         run: |
           set -uo pipefail
           unset ZLINK_ASIO_TCP_ASYNC_WRITE_SOME
-          # probe 17: kernel mbuf and IPC counters every 0.25 s around the run.
+          # probe 18: kernel counters with a timestamp around every command, plus a
+          # network-free heartbeat. If the heartbeat also stops, the whole VM was not
+          # scheduled; if only netstat stalls, the kernel network path was blocked.
+          cat > probe-logs/heartbeat.py <<'PY'
+          import sys, time
+          out = open(sys.argv[1], "w", buffering=1)
+          while True:
+              out.write("%d %.6f\n" % (time.monotonic_ns(), time.time()))
+              time.sleep(0.01)
+          PY
+          python3 probe-logs/heartbeat.py probe-logs/heartbeat.log &
+          heartbeat=$!
           ( while :; do
-              python3 -c 'import time; print("SAMPLE wall=%.6f mono_ns=%d" % (time.time(), time.monotonic_ns()))'
+              python3 -c 'import time; print("SAMPLE before_netstat mono_ns=%d wall=%.6f" % (time.monotonic_ns(), time.time()))'
               netstat -m
-              sysctl kern.ipc
+              python3 -c 'import time; print("SAMPLE after_netstat mono_ns=%d" % time.monotonic_ns())'
+              sysctl kern.ipc.nmbclusters kern.ipc.mb_memory_pressure_percentage
+              python3 -c 'import time; print("SAMPLE after_sysctl mono_ns=%d" % time.monotonic_ns())'
               sleep 0.25
             done ) > probe-logs/mbuf.log 2>&1 &
           sampler=$!
           rc=0
           ctest --test-dir build -R '^test_wake_invariants$' -V > probe-logs/run-1-first-process.log 2>&1 || rc=$?
-          kill "$sampler" 2>/dev/null || true
-          wait "$sampler" 2>/dev/null || true
+          kill "$sampler" "$heartbeat" 2>/dev/null || true
+          wait "$sampler" "$heartbeat" 2>/dev/null || true
           prc=0
           ctest --test-dir build -R '^unittest_router_pipe_contract$' -V > probe-logs/pipe-contract.log 2>&1 || prc=$?
           printf 'sample=%s wake_rc=%s pipe_contract_rc=%s\n' "${{ matrix.sample }}" "$rc" "$prc" | tee probe-logs/result.txt
