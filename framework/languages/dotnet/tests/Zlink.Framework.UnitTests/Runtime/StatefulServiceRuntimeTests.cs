@@ -5033,6 +5033,10 @@ public sealed partial class StatefulServiceRuntimeTests
             )
         );
         await Task.Delay(TimeSpan.FromMilliseconds(100));
+        var (replay, replyParts) = DrainCompletion(source, operationId);
+        ZLinkMessageParts.DisposeAll(replyParts);
+        Assert.Equal((int)RequestResult.InternalError, replay.TerminalResult);
+        Assert.Equal((int)ServiceWireConstants.FrameworkErrorCode.WorkerTimedOut, replay.FailureErrno);
 
         Assert.Equal(1, operationTarget.CreateCount);
         Assert.Equal(0, target.RetainedUserSpotOperationCount);
