@@ -4081,7 +4081,10 @@ public sealed partial class EntrySpotActorDispatchTests
             if (ownerExpired)
             {
                 time.AdvanceMonotonicOnly(TimeSpan.FromMinutes(1));
-                await Assert.ThrowsAsync<InvalidOperationException>(() => Relay("second", 1));
+                var closed = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                    Relay("second", 1)
+                );
+                Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, closed.Kind);
                 Assert.Empty(probe.Events);
                 return;
             }
@@ -6370,10 +6373,14 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             Assert.False(objectMessage.Accepted);
             Assert.False(objectTimer.Accepted);
-            await Assert.ThrowsAsync<InvalidOperationException>(async () =>
+            var createClosed = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
                 await runtime.GetOrCreateAsync<EmptyUserSpot>("lease-gated-factory")
             );
-            Assert.Throws<InvalidOperationException>(() => runtime.EnterOperation());
+            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, createClosed.Kind);
+            var operationClosed = Assert.Throws<ZLinkFrameworkException>(() =>
+                runtime.EnterOperation()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, operationClosed.Kind);
 
             Assert.True(await locationRuntime.RenewOwnerLeaseOnceAsync());
 
@@ -6434,7 +6441,10 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             time.AdvanceMonotonicOnly(TimeSpan.FromMinutes(1));
             Assert.False(Assert.IsType<ZLinkLocationRuntime>(locations).IsOwnerAdmissionOpen);
-            Assert.Throws<InvalidOperationException>(() => runtime.EnterOperation(countAsRequest));
+            var closed = Assert.Throws<ZLinkFrameworkException>(() =>
+                runtime.EnterOperation(countAsRequest)
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, closed.Kind);
 
             // Node and Channel handlers share this non-object admission path.
             // Spot and Actor work keeps the owner fence (Location runtime §5).
