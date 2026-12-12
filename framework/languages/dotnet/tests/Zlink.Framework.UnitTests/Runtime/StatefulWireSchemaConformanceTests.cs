@@ -198,6 +198,23 @@ public sealed class StatefulWireSchemaConformanceTests
         }
     }
 
+    [Theory]
+    [InlineData("spotSend-plain")]
+    [InlineData("spotRequest-plain")]
+    public void Runtime_rejects_invalid_utf8_in_the_source_spot(string name)
+    {
+        var vector = ReadCanonical().Single(item => item.Name == name);
+        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(
+            vector.Header, 2, out _, out _, vector.PayloadLength
+        ));
+        var offset = vector.Header.AsSpan().IndexOf("source"u8);
+        Assert.True(offset >= 0);
+        vector.Header[offset] = 0xff;
+        Assert.False(ZLinkServiceWireCodec.TryDecodeServiceRecord(
+            vector.Header, 2, out _, out _, vector.PayloadLength
+        ));
+    }
+
     internal static IEnumerable<(byte[] Header, int PayloadLength, string Name)> ReadCanonical(int? commandId = null)
     {
         using var fixture = JsonDocument.Parse(File.ReadAllText(

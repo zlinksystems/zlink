@@ -365,6 +365,10 @@ public sealed class CanonicalActorAcceptedJournalTests
         Assert.NotNull(ZLinkRelocationEnvelopeCodec.ProjectSavedWork(
             1, encoded, new(1, "ActorType", target.ActorId, target.Generation, 4)).CanonicalRequest);
 
+        var identity = new ZLinkServiceWireCodec.RelocationObjectRecord(
+            (byte)ZLinkPlacementObjectKind.Actor, "ActorType", target.ActorId, target.Generation, 4);
+        Assert.Single(ReadSavedWork(encoded.Head.ToByteArray(), encoded.Payload!.Value, identity).Participants);
+
         if (bytesBeforeSourceEnd == 16)
             encoded.Head.Source.Case4.SourceBindingGeneration = 0;
         if (bytesBeforeSourceEnd == 8 || truncateSequence)
@@ -375,6 +379,8 @@ public sealed class CanonicalActorAcceptedJournalTests
             Convert.ToHexString(encoded.Head.ToByteArray()),
             Convert.ToHexString(encoded.Payload!.Value.Span)
         ));
+        Assert.Throws<InvalidDataException>(() =>
+            ReadSavedWork(encoded.Head.ToByteArray(), encoded.Payload!.Value, identity));
     }
 
     [Fact]
@@ -386,6 +392,50 @@ public sealed class CanonicalActorAcceptedJournalTests
         Assert.Throws<InvalidDataException>(() => ReadFrozen(
             Convert.ToHexString(head), Convert.ToHexString(encoded.Payload!.Value.Span)
         ));
+        var target = encoded.Head.Body.Case10.TargetActor;
+        var identity = new ZLinkServiceWireCodec.RelocationObjectRecord(
+            (byte)ZLinkPlacementObjectKind.Actor, "ActorType", target.ActorId, target.ActorObjectGeneration, 6);
+        Assert.Single(ReadSavedWork(encoded.Head.ToByteArray(), encoded.Payload!.Value, identity).Participants);
+        Assert.Throws<InvalidDataException>(() => ReadSavedWork(head, encoded.Payload!.Value, identity));
+    }
+
+    private static ZLinkRelocationEnvelope ReadSavedWork(
+        byte[] frozenHead, ReadOnlyMemory<byte> payload, ZLinkServiceWireCodec.RelocationObjectRecord identity
+    )
+    {
+        using var stream = new MemoryStream();
+        ZLinkRelocationEnvelopeCodec.WriteStreamRoot(stream, new Guid("00000000-0000-0001-0000-000000000002"),
+            identity, 0);
+        ZLinkRelocationEnvelopeCodec.WriteStreamRecord(stream, new()
+        {
+            ApplicationState = new() { ParticipantId = 1 },
+        }, default);
+
+        using var work = new MemoryStream();
+        using (var output = new CodedOutputStream(work, leaveOpen: true))
+        {
+            output.WriteTag(Pb.SavedWorkEntry.ParticipantIdFieldNumber, WireFormat.WireType.Varint);
+            output.WriteUInt64(1);
+            output.WriteTag(Pb.SavedWorkEntry.OrderFieldNumber, WireFormat.WireType.Varint);
+            output.WriteUInt64(1);
+            output.WriteTag(Pb.SavedWorkEntry.RecordFieldNumber, WireFormat.WireType.LengthDelimited);
+            output.WriteBytes(ByteString.CopyFrom(frozenHead));
+        }
+
+        using var header = new MemoryStream();
+        using (var output = new CodedOutputStream(header, leaveOpen: true))
+        {
+            output.WriteTag(Pb.RelocationRecordHeader.PayloadLengthFieldNumber, WireFormat.WireType.Varint);
+            output.WriteUInt64((ulong)payload.Length);
+            output.WriteTag(Pb.RelocationRecordHeader.SavedWorkFieldNumber, WireFormat.WireType.LengthDelimited);
+            output.WriteBytes(ByteString.CopyFrom(work.ToArray()));
+        }
+        using (var output = new CodedOutputStream(stream, leaveOpen: true))
+            output.WriteBytes(ByteString.CopyFrom(header.ToArray()));
+        stream.Write(payload.Span);
+        var bytes = stream.ToArray();
+        return ZLinkRelocationEnvelopeCodec.DecodeOwned(bytes,
+            expectedStream: ((ulong)bytes.Length, GeneratedRelocationCodecConformanceTests.ReferenceCrc32C(bytes)));
     }
 
     [Theory]
