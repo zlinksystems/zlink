@@ -54,21 +54,21 @@ int bound_session_relay_admission_is_exact_and_monotonic ()
                                              0)) {
         return 2;
     }
-    if (!gateway.admit_session_relay (actor, session_owner, session_rid, 17, 1))
+    if (!gateway.admit_session_relay (actor, &session_owner, session_rid, 17, 1))
         return 4;
-    if (gateway.admit_session_relay (actor, session_owner, session_rid, 17, 1)
-        || gateway.admit_session_relay (
-          actor, zlink::routing_id_t::from (std::string ("other-owner")), session_rid, 17, 2)) {
+    const auto other_owner_rid = zlink::routing_id_t::from ("other-owner");
+    if (gateway.admit_session_relay (actor, &session_owner, session_rid, 17, 1)
+        || gateway.admit_session_relay (actor, &other_owner_rid, session_rid, 17, 2)) {
         return 7;
     }
-    if (!gateway.admit_session_relay (actor, session_owner, session_rid, 17, 2))
+    if (!gateway.admit_session_relay (actor, &session_owner, session_rid, 17, 2))
         return 9;
     const auto route = gateway.bound_session_route_async (actor).result ().value ();
     if (!route || route->session_sequence != 2)
         return 11;
-    if (!gateway.admit_session_relay (actor, session_owner, session_rid, 17, 4)
-        || gateway.admit_session_relay (actor, session_owner, session_rid, 17, 3)
-        || gateway.admit_session_relay (actor, session_owner, session_rid, 17, 4))
+    if (!gateway.admit_session_relay (actor, &session_owner, session_rid, 17, 4)
+        || gateway.admit_session_relay (actor, &session_owner, session_rid, 17, 3)
+        || gateway.admit_session_relay (actor, &session_owner, session_rid, 17, 4))
         return 22;
     const auto after_gap = gateway.bound_session_route_async (actor).result ().value ();
     if (!after_gap || after_gap->session_sequence != 4)
@@ -128,7 +128,7 @@ int bound_session_relay_admission_is_exact_and_monotonic ()
         return 18;
     if (sessions.complete_inbound (*third) != stateful::stateful_error_t::none
         || sessions.complete_inbound (*third) == stateful::stateful_error_t::none
-        || gateway.admit_session_relay (actor, session_owner, session_rid, 17, 3)
+        || gateway.admit_session_relay (actor, &session_owner, session_rid, 17, 3)
         || sessions.complete_inbound (*other) != stateful::stateful_error_t::none)
         return 19;
     const auto [seal_error, seal] = sessions.try_seal_actor (owner);

@@ -869,8 +869,9 @@ void test_application_relocation_remote_production_path (test_context_t &test,
     const auto target_actor = detail::actor_ref_access_t::make (
       framework::node_rid_t::from_string (target.status ().routing_id ().to_string ()),
       "production.actor", std::string (actor.actor_id ().value ()), actor.object_generation ());
+    const auto session_owner_rid = session_owner.status ().routing_id ();
     const auto target_relay = target_gateway.admit_session_relay (
-      target_actor, session_owner.status ().routing_id (), bound_session_route->session,
+      target_actor, &session_owner_rid, bound_session_route->session,
       session_binding.binding_generation,
       continued_inbound ? continued_inbound->inbound_sequence : 0);
     test.require (static_cast<bool> (target_relay),
