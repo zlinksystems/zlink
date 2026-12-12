@@ -84,7 +84,7 @@ function actorRequest(target, index) {
     key: { kind: 'actor', globalId },
     intent: {
       stableType: fixture.actorType,
-      requestContentReference: `request:${globalId}`,
+      requestContentReference: 'inline-v1:' + Buffer.from(`request:${globalId}`).toString('base64url'),
       requestSha256: Buffer.alloc(32, 1),
       requestEncodedSize: 1n
     },

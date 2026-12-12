@@ -53,7 +53,7 @@ for (const [backend, createStore] of [
             key: { kind: 'actor', globalId },
             intent: {
               stableType: 'worker',
-              requestContentReference: globalId,
+              requestContentReference: 'inline-v1:' + Buffer.from(globalId).toString('base64url'),
               requestSha256: Buffer.alloc(SHA256_DIGEST_BYTES),
               requestEncodedSize: 1n
             },

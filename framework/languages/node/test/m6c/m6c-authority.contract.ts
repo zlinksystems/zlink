@@ -232,7 +232,7 @@ for (const backend of ['provider', 'memory'] as const) {
             key: { kind: 'actor' as const, globalId: actorId },
             intent: {
               stableType: 'player',
-              requestContentReference: `request:${actorId}`,
+              requestContentReference: 'inline-v1:' + Buffer.from(`request:${actorId}`).toString('base64url'),
               requestSha256: Buffer.alloc(32, 2),
               requestEncodedSize: 10n
             },
@@ -686,7 +686,7 @@ for (const backend of ['provider', 'memory'] as const) {
           key: { kind: 'actor' as const, globalId: actorId },
           intent: {
             stableType: 'player',
-            requestContentReference: `request:${actorId}`,
+            requestContentReference: 'inline-v1:' + Buffer.from(`request:${actorId}`).toString('base64url'),
             requestSha256: Buffer.alloc(32, 2),
             requestEncodedSize: 10n
           },
@@ -824,7 +824,7 @@ for (const backend of ['provider', 'memory'] as const) {
             key: { kind: 'actor', globalId: 'member-a' },
             intent: {
               stableType: 'player',
-              requestContentReference: 'request:member-a-before-spot-release',
+              requestContentReference: 'inline-v1:' + Buffer.from('request:member-a-before-spot-release').toString('base64url'),
               requestSha256: Buffer.alloc(32, 4),
               requestEncodedSize: 10n
             },
@@ -842,7 +842,7 @@ for (const backend of ['provider', 'memory'] as const) {
             key: { kind: 'actor', globalId: 'member-a' },
             intent: {
               stableType: 'player',
-              requestContentReference: 'request:member-a-reclaimed',
+              requestContentReference: 'inline-v1:' + Buffer.from('request:member-a-reclaimed').toString('base64url'),
               requestSha256: Buffer.alloc(32, 3),
               requestEncodedSize: 10n
             },
@@ -964,7 +964,7 @@ for (const backend of ['provider', 'memory'] as const) {
               key: { kind: 'actor', globalId: 'member-a' },
               intent: {
                 stableType: 'player',
-                requestContentReference: 'request:member-a-reclaimed',
+                requestContentReference: 'inline-v1:' + Buffer.from('request:member-a-reclaimed').toString('base64url'),
                 requestSha256: Buffer.alloc(32, 3),
                 requestEncodedSize: 10n
               },
@@ -1022,7 +1022,7 @@ for (const backend of ['provider', 'memory'] as const) {
           key: { kind: 'actor', globalId: 'member-a' },
           intent: {
             stableType: 'player',
-            requestContentReference: 'request:member-a-again',
+            requestContentReference: 'inline-v1:' + Buffer.from('request:member-a-again').toString('base64url'),
             requestSha256: Buffer.alloc(32, 3),
             requestEncodedSize: 10n
           },
@@ -2294,7 +2294,7 @@ test('generic reservation is the only Missing to Pending to Active path', async 
   assert.equal(reserved.creating.ownerId, 'owner-a');
   assert.deepEqual(reserved.creating.pendingCreation, {
     reservationId: reserved.reservationId,
-    requestContentReference: 'request:room',
+    requestContentReference: 'inline-v1:' + Buffer.from('request:room').toString('base64url'),
     requestSha256: Buffer.alloc(32, 1),
     requestEncodedSize: 10n
   });
@@ -4555,7 +4555,7 @@ async function createReadyMember(
     key: { kind: 'actor' as const, globalId: actorId },
     intent: {
       stableType: 'player',
-      requestContentReference: `request:${actorId}`,
+      requestContentReference: 'inline-v1:' + Buffer.from(`request:${actorId}`).toString('base64url'),
       requestSha256: Buffer.alloc(32, 2),
       requestEncodedSize: 10n
     },

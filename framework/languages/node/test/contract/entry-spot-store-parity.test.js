@@ -68,7 +68,7 @@ async function writeSequence(store, kind) {
         key: { kind: spotKind, globalId: entrySpotId },
         intent: {
           stableType: 'lobby',
-          requestContentReference: 'request:entry-spot-parity',
+          requestContentReference: 'inline-v1:' + Buffer.from('request:entry-spot-parity').toString('base64url'),
           requestSha256: Buffer.alloc(32),
           requestEncodedSize: 1n
         },

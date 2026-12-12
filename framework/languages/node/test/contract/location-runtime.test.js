@@ -124,7 +124,7 @@ test('store record golden fixture: key derivation and value byte vectors decode 
 
 test('inline creation content verifies the shared accepted and rejected references', () => {
   const fixture = require('../fixtures/creation-content-reference-v1.json');
-  const codec = require('../../packages/framework/dist/runtime/host/user-spot-creation-coordinator');
+  const codec = require('../../packages/framework/dist/runtime/locations/creation-content-reference');
   assert.equal(fixture.accepted.length, 1);
   assert.equal(fixture.rejected.length, 2);
   for (const item of fixture.accepted) {
@@ -829,7 +829,7 @@ test('location runtime exact object queries preserve Ready rows as unavailable a
     key: { kind: 'user_spot', globalId: 'spot-query' },
     intent: {
       stableType: 'player',
-      requestContentReference: 'request:spot-query',
+      requestContentReference: 'inline-v1:' + Buffer.from('request:spot-query').toString('base64url'),
       requestSha256: Buffer.alloc(32, 1),
       requestEncodedSize: 1n
     },
@@ -3479,7 +3479,7 @@ test('production repository leaves authority record and next-to-issue counters u
     key: { kind: 'actor', globalId: 'generation-ceiling' },
     intent: {
       stableType: 'Player',
-      requestContentReference: 'request:generation-ceiling',
+      requestContentReference: 'inline-v1:' + Buffer.from('request:generation-ceiling').toString('base64url'),
       requestSha256: Buffer.alloc(32, 1),
       requestEncodedSize: 16n
     },
@@ -3573,7 +3573,7 @@ test('production repository rejects non-canonical decimal bytes for every counte
           key: { kind: 'actor', globalId: globalId },
           intent: {
             stableType: 'Player',
-            requestContentReference: 'counter',
+            requestContentReference: 'inline-v1:' + Buffer.from('counter').toString('base64url'),
             requestSha256: Buffer.alloc(32, 1),
             requestEncodedSize: 1n
           },
@@ -4412,7 +4412,7 @@ function authorityReserveRequest(globalId, descriptor, owner) {
     key: { kind: 'actor', globalId },
     intent: {
       stableType: 'Player',
-      requestContentReference: `request:${globalId}`,
+      requestContentReference: 'inline-v1:' + Buffer.from(`request:${globalId}`).toString('base64url'),
       requestSha256: Buffer.alloc(32, 1),
       requestEncodedSize: 16n
     },
@@ -4550,7 +4550,7 @@ async function creationDescriptorFixture(objectKind = 'actor') {
   request.intent = {
     ...request.intent,
     requestContentReference:
-      require('../../packages/framework/dist/runtime/host/user-spot-creation-coordinator').encodeLocationCreationContent(
+      require('../../packages/framework/dist/runtime/locations/creation-content-reference').encodeLocationCreationContent(
         payload
       ),
     requestSha256: crypto.createHash('sha256').update(payload).digest(),

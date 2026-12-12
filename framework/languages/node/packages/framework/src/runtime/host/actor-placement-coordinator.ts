@@ -39,7 +39,7 @@ import {
 import {
   decodeLocationCreationContent,
   encodeLocationCreationContent
-} from './user-spot-creation-coordinator';
+} from '../locations/creation-content-reference';
 import {
   decodeCreationOperationTerminal,
   encodeCreationOperationTerminal

@@ -10,7 +10,7 @@ const {
 } = require('../../packages/framework/dist/runtime/host/actor-placement-coordinator');
 const {
   encodeLocationCreationContent
-} = require('../../packages/framework/dist/runtime/host/user-spot-creation-coordinator');
+} = require('../../packages/framework/dist/runtime/locations/creation-content-reference');
 
 test('Actor create caller returns at its deadline while Ready commit reply is delayed', async () => {
   const timeoutMs = 40;

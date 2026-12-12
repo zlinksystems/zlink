@@ -101,6 +101,7 @@ import {
   jsonObject,
   type LegacyAggregate
 } from './legacy-aggregate-record';
+import { inlineCreationContentBody } from './creation-content-reference';
 import { decodeAuthorityKey, encodeAuthorityKey } from './authority-key-codec';
 import { ZLinkInMemoryLocationStore } from './in-memory-location-store';
 import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
@@ -4910,6 +4911,30 @@ function parseAuthorityRecord(bytes: Uint8Array): AuthorityRecord {
   const objectKind = runtimePlacementObjectKind(
     authorityRecordText(allocation.objectKind, 'objectKind')
   );
+  let pendingCreation: StoredAuthoritySnapshot['pendingCreation'];
+  if (pending !== null) {
+    const requestContentReference = authorityRecordText(
+      pending.requestContentReference,
+      'requestContentReference'
+    );
+    // Instance activation stores its recovery request in the Relocation Store (§7.1).
+    if (
+      objectKind !== 'instance_spot' &&
+      inlineCreationContentBody(requestContentReference) === undefined
+    ) {
+      throw new TypeError(
+        'Location Store authority requestContentReference is not in the inline-v1 form.'
+      );
+    }
+    pendingCreation = {
+      reservationId: authorityRecordText(pending.reservationId, 'reservationId'),
+      requestContentReference,
+      requestSha256: authorityRecordSha256(pending.requestSha256),
+      requestEncodedSize: BigInt(
+        authorityRecordCount(pending.requestEncodedSize, 'requestEncodedSize')
+      )
+    };
+  }
   const routingIdHex = authorityRecordText(descriptor.routingIdHex, 'routingIdHex');
   const payloadBase64 = authorityRecordText(value.payload, 'payload');
   const payload = Buffer.from(payloadBase64, 'base64');
@@ -4927,7 +4952,9 @@ function parseAuthorityRecord(bytes: Uint8Array): AuthorityRecord {
     terminal: value.terminal as AuthorityRecord['terminal'],
     aggregate: aggregate?.marker,
     visibleStoreVersion:
-      typeof value.visibleStoreVersion === 'string' ? value.visibleStoreVersion : undefined,
+      value.visibleStoreVersion === undefined
+        ? undefined
+        : authorityRecordText(value.visibleStoreVersion, 'visibleStoreVersion'),
     snapshot: {
       ...(aggregate?.relocation === undefined ? {} : { relocation: aggregate.relocation }),
       payload,
@@ -4957,20 +4984,7 @@ function parseAuthorityRecord(bytes: Uint8Array): AuthorityRecord {
             capacity.spotType === null ? undefined : decodeAuthoritySpotType(capacity.spotType)
         }
       },
-      pendingCreation:
-        pending === null
-          ? undefined
-          : {
-              reservationId: authorityRecordText(pending.reservationId, 'reservationId'),
-              requestContentReference: authorityRecordText(
-                pending.requestContentReference,
-                'requestContentReference'
-              ),
-              requestSha256: authorityRecordSha256(pending.requestSha256),
-              requestEncodedSize: BigInt(
-                authorityRecordCount(pending.requestEncodedSize, 'requestEncodedSize')
-              )
-            }
+      pendingCreation
     }
   };
 }

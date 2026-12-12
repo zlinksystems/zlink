@@ -44,7 +44,7 @@ async function authorityFixture(productionStore) {
     spotId: 'close-room', ownerId: 'owner', ownerLeaseGeneration: 1n,
     ownerMeshName: 'mesh', ownerNodeRid: 'node', ownerNodeGeneration: 1n });
   const reserved = await store.reserve({ key: { kind: 'instance_spot', globalId: 'close-room' },
-    intent: { stableType: 'room', requestContentReference: 'close-node:test',
+    intent: { stableType: 'room', requestContentReference: 'inline-v1:' + Buffer.from('close-node:test').toString('base64url'),
       requestSha256: Buffer.alloc(32, 1), requestEncodedSize: 1n }, target,
     creatingPayload: payload('coldActivating'), capacity: { actors: 0, spots: 1 } });
   assert.equal(reserved.kind, 'reserved');

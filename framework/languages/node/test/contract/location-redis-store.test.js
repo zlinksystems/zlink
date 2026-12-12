@@ -1291,7 +1291,7 @@ test('redis-backed repository writes the golden canonical authority allocation e
       key: { kind: 'actor', globalId: 'user:42' },
       intent: {
         stableType: vector.decoded.allocation.stableType,
-        requestContentReference: 'golden-authority-request',
+        requestContentReference: 'inline-v1:' + Buffer.from('golden-authority-request').toString('base64url'),
         requestSha256: Buffer.alloc(32, 1),
         requestEncodedSize: 16n
       },
@@ -1390,7 +1390,7 @@ test('redis-backed repository completes Actor creation from a canonical authorit
       key: { kind: 'actor', globalId: 'actor-canonical' },
       intent: {
         stableType: 'player',
-        requestContentReference: 'inline-v1:creation-request',
+        requestContentReference: 'inline-v1:' + Buffer.from('creation-request').toString('base64url'),
         requestSha256: Buffer.alloc(32, 1),
         requestEncodedSize: 16n
       },
@@ -1541,7 +1541,7 @@ for (const liveMember of [false, true]) {
         key: { kind: 'user_spot', globalId: spotId },
         intent: {
           stableType: 'lobby',
-          requestContentReference: `request:${spotId}`,
+          requestContentReference: 'inline-v1:' + Buffer.from(`request:${spotId}`).toString('base64url'),
           requestSha256: Buffer.alloc(32, 1),
           requestEncodedSize: 16n
         },
@@ -1573,7 +1573,7 @@ for (const liveMember of [false, true]) {
         key: { kind: 'actor', globalId: 'member' },
         intent: {
           stableType: 'player',
-          requestContentReference: 'request:member',
+          requestContentReference: 'inline-v1:' + Buffer.from('request:member').toString('base64url'),
           requestSha256: Buffer.alloc(32, 2),
           requestEncodedSize: 16n
         },
@@ -1982,7 +1982,7 @@ test('immediately resolved capacity Conflict terminates at the original operatio
     key,
     intent: {
       stableType: 'lobby',
-      requestContentReference: 'request:1304-negative',
+      requestContentReference: 'inline-v1:' + Buffer.from('request:1304-negative').toString('base64url'),
       requestSha256: Buffer.alloc(32, 1),
       requestEncodedSize: 16n
     },
@@ -2048,7 +2048,7 @@ test('immediately resolved reservation Abort Conflict terminates at the original
     key,
     intent: {
       stableType: 'lobby',
-      requestContentReference: 'request:1304-negative',
+      requestContentReference: 'inline-v1:' + Buffer.from('request:1304-negative').toString('base64url'),
       requestSha256: Buffer.alloc(32, 1),
       requestEncodedSize: 16n
     },
