@@ -8448,6 +8448,36 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     }
 
     [Fact]
+    public async Task SharedOpaqueProvider_AggregateCleanupContinuesPastAnUnreadableAuthority()
+    {
+        var fixture = await PrepareInventoryFixtureAsync(2);
+        var fence = fixture.Prepared.Fence;
+        var rootKey = new ZLinkStoreKey(InventoryPrefix(AggregatePrefix(fence)) + "root");
+        var root = Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(rootKey));
+        Assert.Equal(ZLinkAggregateCommitResult.Committed, await fixture.Repository.CommitAggregateAsync(fence));
+
+        // Model a cleanup interrupted after deleting the inventory children and before deleting its root.
+        var corruptKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey("unrelated-corrupt-authority");
+        var corruptMeta = ZLinkProviderLocationRepository.AuthorityMetaKey(corruptKey);
+        var corruptBytes = "{"u8.ToArray();
+        var written = Assert.IsType<ZLinkStoreWriteResult.Applied>(await fixture.Provider.WriteAsync(
+            new ZLinkStoreWriteRequest([], [
+                new ZLinkStoreMutation.Put(rootKey, root.Value.Bytes, null),
+                new ZLinkStoreMutation.Put(corruptMeta, corruptBytes, null),
+            ])
+        ));
+
+        Assert.Equal(ZLinkAggregateCommitResult.AlreadyCommitted, await fixture.Repository.CommitAggregateAsync(fence));
+        Assert.IsType<ZLinkStoreReadResult.Missing>(await fixture.Provider.ReadAsync(rootKey));
+        var retained = Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(corruptMeta));
+        Assert.Equal(written.PutVersions[corruptMeta], retained.Value.Version);
+        Assert.Equal(corruptBytes, retained.Value.Bytes.ToArray());
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            fixture.Repository.ReadTypedAuthorityAsync(corruptKey).AsTask());
+        Assert.Equal(ZLinkFrameworkErrorKind.DataLost, failure.Kind);
+    }
+
+    [Fact]
     public async Task SharedOpaqueProvider_AbortUsesInventoryWhenParticipantMetaIsMissing()
     {
         var fixture = await PrepareInventoryFixtureAsync(2);

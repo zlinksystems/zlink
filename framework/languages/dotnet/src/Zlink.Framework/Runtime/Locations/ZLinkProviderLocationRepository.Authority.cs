@@ -2231,8 +2231,18 @@ internal sealed partial class ZLinkProviderLocationRepository
                 continue;
             }
             var page = ((ZLinkStoreScanResult.Page)scan).Value;
-            if (page.Items.Any(row => ReadAuthorityMeta(row.Key, row.Value.Bytes).AggregateFence == fence))
-                return true;
+            foreach (var row in page.Items)
+            {
+                try
+                {
+                    if (ReadAuthorityMeta(row.Key, row.Value.Bytes).AggregateFence == fence)
+                        return true;
+                }
+                catch (ZLinkFrameworkException error) when (error.Kind == ZLinkFrameworkErrorKind.DataLost)
+                {
+                    // ReadAuthorityMeta already observed the unreadable row.
+                }
+            }
             cursor = page.NextCursor;
             if (cursor is null)
                 return false;
