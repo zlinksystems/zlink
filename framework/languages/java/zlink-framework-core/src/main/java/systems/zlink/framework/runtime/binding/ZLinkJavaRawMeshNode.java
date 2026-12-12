@@ -6063,6 +6063,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     boolean request = inbound.requestSequence() != null;
                     if (request == requiresRouteMeshRequest(wireRecord)
                             && !wireRecord.hasReply() && command != CommandCase.COMMAND_NOT_SET
+                            && command != CommandCase.ACTOR_JOINED
                             && (violation == null || wireRecord.hasHello()
                                     || wireRecord.hasAdmit() || wireRecord.hasUpdate())) {
                         acceptedCommand = command;

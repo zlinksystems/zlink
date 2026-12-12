@@ -389,6 +389,21 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                         assertEquals(dropsBeforeOneWay + 1, decodeDrops.get());
                     }
                 }
+                // Protobuf fixture for reserved command 37 with a valid former ActorJoined body.
+                byte[] reserved = java.util.HexFormat.of().parseHex("aa020c0a0161100122017328013001");
+                byte[] unknown = java.util.HexFormat.of().parseHex("c20300");
+                for (byte[] frame : List.of(reserved, unknown)) {
+                    peerPort.send(peer, localRid, List.of(frame))
+                            .toCompletableFuture()
+                            .get(2, TimeUnit.SECONDS);
+                    ZLinkTelemetryTestFence.awaitIdle();
+                    int beforeUnknown = protocolErrors.get();
+                    int dropsBeforeUnknown = decodeDrops.get();
+                    node.dispatch(receiveDecodeRecord(port, router));
+                    ZLinkTelemetryTestFence.awaitIdle();
+                    assertEquals(beforeUnknown + 1, protocolErrors.get());
+                    assertEquals(dropsBeforeUnknown + 1, decodeDrops.get());
+                }
                 var invalidSeal = ServiceWireV1.ServiceRecord.newBuilder()
                         .setSessionRelocationSeal(ServiceWireV1.SessionRelocationSeal.getDefaultInstance())
                         .build().toByteArray();
