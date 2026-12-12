@@ -334,7 +334,7 @@ final class ZLinkTargetRelocationRepliesTest {
                         "room",
                         false,
                         true,
-                        ZLinkRelocationStreamFixture.receive(storeRequest.root()),
+                        ZLinkRelocationStreamFixture.receive(storeRequest.rootPayload().bytes()),
                         participants);
 
         endpoint.stage(

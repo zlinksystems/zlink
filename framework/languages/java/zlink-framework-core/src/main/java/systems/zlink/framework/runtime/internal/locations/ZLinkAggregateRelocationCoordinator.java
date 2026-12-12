@@ -1672,10 +1672,6 @@ public final class ZLinkAggregateRelocationCoordinator {
                             participants, Participant::authorityKey));
         }
 
-        public byte[] root() {
-            return rootPayload.bytes();
-        }
-
         /** Framework-issued identity for the immutable canonical root. */
         public String relocationReference() {
             return aggregateId.toString();

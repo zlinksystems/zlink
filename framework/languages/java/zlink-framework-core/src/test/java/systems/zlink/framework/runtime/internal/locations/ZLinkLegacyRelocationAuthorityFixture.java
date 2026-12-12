@@ -61,7 +61,7 @@ final class ZLinkLegacyRelocationAuthorityFixture {
                                 request.aggregateGeneration(),
                                 request.targetAttemptGeneration(),
                                 request.relocationReference(),
-                                crc32c(request.root()),
+                                crc32c(request.rootPayload().bytes()),
                                 source.nodeRid(),
                                 source.nodeGeneration(),
                                 source.ownerId(),
