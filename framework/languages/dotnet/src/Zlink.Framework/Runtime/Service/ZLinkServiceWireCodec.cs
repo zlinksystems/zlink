@@ -274,6 +274,9 @@ internal static partial class ZLinkServiceWireCodec
             new(value.CurrentAuthorityOwnerGeneration)
         );
 
+    internal static byte[] EncodeRouteReject(Pb.RejectReason reason) =>
+        EncodeControlRecord(new Pb.ServiceRecord { Reject = new() { Reason = reason } });
+
     private static byte[] EncodeControlRecord(Pb.ServiceRecord wire)
     {
         if (ServiceWireValidator.Validate(wire, new ValidatorContext { FrameCount = 1 }) is { } error)
