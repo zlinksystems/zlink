@@ -29,7 +29,7 @@ internal sealed class ZLinkActorOperationTarget(
             .ConfigureAwait(false);
         if (replay is ZLinkCreationTerminalReadResult.Found retained)
         {
-            var retainedTerminal = DecodeTerminal(retained.Record);
+            var retainedTerminal = DecodeTerminal(retained.Record, operation.ActorId);
             await PublishCreatedActorAsync(operation, retainedTerminal, cancellationToken)
                 .ConfigureAwait(false);
             return retainedTerminal;
@@ -401,7 +401,7 @@ internal sealed class ZLinkActorOperationTarget(
                 return terminal;
             case ZLinkObjectCreationCompleteResult.AlreadyCompleted existing:
             {
-                var existingTerminal = DecodeTerminal(existing.Terminal);
+                var existingTerminal = DecodeTerminal(existing.Terminal, operation.ActorId);
                 await PublishCreatedActorAsync(operation, existingTerminal, CancellationToken.None)
                     .ConfigureAwait(false);
                 return existingTerminal;
@@ -426,19 +426,16 @@ internal sealed class ZLinkActorOperationTarget(
             .ReadCreationTerminalAsync(operationId, CancellationToken.None)
             .ConfigureAwait(false);
         if (replay is ZLinkCreationTerminalReadResult.Found found)
-            return DecodeTerminal(found.Record);
+            return DecodeTerminal(found.Record, actorId);
         throw Stale(actorId, "Actor creation lost its reservation without a retained terminal.");
     }
 
-    private ActorCreateOperationTerminal DecodeTerminal(ZLinkCreationTerminalRecord record)
+    private ActorCreateOperationTerminal DecodeTerminal(
+        ZLinkCreationTerminalRecord record,
+        string actorId
+    )
     {
-        if (
-            !ZLinkActorCreationTerminalCodec.TryDecode(
-                record.TerminalEnvelope,
-                out var decoded
-            )
-        )
-            throw Protocol(string.Empty, "The retained Actor creation terminal is invalid.");
+        var decoded = ZLinkActorCreationTerminalCodec.DecodeRetained(record, actorId);
         ActorCreateCompletion? completion = null;
         if (ZLinkActorCreationTerminalCodec.ProjectCompletion(decoded.Creation) is { } retained)
             completion = new ActorCreateCompletion(

@@ -613,6 +613,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                     var retained = await ReadCreationTerminalAsync(
                             store,
                             operationIdentity,
+                            actorId,
                             selectedMesh,
                             target.Rid
                         )
@@ -840,21 +841,12 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
 
     private ZLinkActorCreateResult DecodeCreationTerminal(
         ZLinkCreationTerminalRecord record,
+        string actorId,
         string meshName,
         RoutingId targetNodeRid
     )
     {
-        if (
-            !ZLinkActorCreationTerminalCodec.TryDecode(
-                record.TerminalEnvelope,
-                out var terminal
-            )
-        )
-            throw new ZLinkFrameworkException(
-                ZLinkFrameworkErrorKind.ProtocolError,
-                "The retained Actor creation terminal is invalid.",
-                ZLinkRetryAdvice.DoNotRetry
-            );
+        var terminal = ZLinkActorCreationTerminalCodec.DecodeRetained(record, actorId);
         var result = ZLinkActorCreationTerminalCodec.Result(terminal);
         if (result != RequestResult.Ok
             || ZLinkActorCreationTerminalCodec.ProjectCompletion(terminal.Creation) is not { } retained)
@@ -882,6 +874,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
     private async ValueTask<ZLinkActorCreateResult?> ReadCreationTerminalAsync(
         IZLinkLocationRepository store,
         ZLinkCreationOperationId operation,
+        string actorId,
         string meshName,
         RoutingId targetNodeRid
     )
@@ -890,7 +883,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             .ReadCreationTerminalAsync(operation, CancellationToken.None)
             .ConfigureAwait(false);
         return replay is ZLinkCreationTerminalReadResult.Found found
-            ? DecodeCreationTerminal(found.Record, meshName, targetNodeRid)
+            ? DecodeCreationTerminal(found.Record, actorId, meshName, targetNodeRid)
             : null;
     }
 
