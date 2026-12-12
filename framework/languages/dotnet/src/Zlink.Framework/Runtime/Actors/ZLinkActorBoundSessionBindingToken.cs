@@ -1,3 +1,7 @@
+using System.Security.Cryptography;
+using Google.Protobuf;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
+
 namespace Zlink.Framework.Runtime.Actors;
 
 internal static class ZLinkActorBoundSessionBindingToken
@@ -13,21 +17,17 @@ internal static class ZLinkActorBoundSessionBindingToken
         ulong bindingGeneration
     )
     {
-        // Persisted ZLAU bindings retain the SHA-256 input from the original binding layout.
-        var bytes =
-            Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.EncodeRelocationSessionBinding(
-                new(
-                    new(ZLinkCanonicalActorRelocationWriter.ParticipantId),
-                    new(ownerNodeRid.ToBytes().ToArray()),
-                    new(ownerNodeGeneration),
-                    new(ownerId),
-                    new(ownerLeaseGeneration),
-                    new(sessionRid.ToBytes().ToArray()),
-                    new(bindingGeneration)
-                ),
-                Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.DecodeContext.Empty
-            );
-        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes));
+        var binding = new Pb.RelocationSessionBinding
+        {
+            ParticipantId = ZLinkCanonicalActorRelocationWriter.ParticipantId,
+            SessionOwnerNodeRid = ByteString.CopyFrom(ownerNodeRid.ToBytes()),
+            SessionOwnerNodeGeneration = ownerNodeGeneration,
+            SessionOwnerId = ownerId,
+            SessionOwnerLeaseGeneration = ownerLeaseGeneration,
+            SessionRid = ByteString.CopyFrom(sessionRid.ToBytes()),
+            BindingGeneration = bindingGeneration,
+        };
+        return Convert.ToHexString(SHA256.HashData(binding.ToByteArray()));
     }
 
     public static string Native(RoutingId sourceSessionRid)
