@@ -25,9 +25,9 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicReferenceFieldUpdater;
 import systems.zlink.runtime.nativeapi.InternalAccess;
 import systems.zlink.runtime.nativeapi.Native;
+import systems.zlink.runtime.nativeapi.NativeErrno;
 import systems.zlink.internal.DurationConversions;
 
 public final class NativePoller implements Poller {
@@ -35,17 +35,15 @@ public final class NativePoller implements Poller {
     // PollEvents. Keep the internal bridge monomorphic after class loading.
     private static final ContractAccess.PollEventsAccess POLL_EVENTS_ACCESS =
         ContractAccess.pollEventsAccessForRuntime();
-    private static final AtomicReferenceFieldUpdater<NativePoller, MemorySegment>
-        WAIT_EVENTS_OWNER = AtomicReferenceFieldUpdater.newUpdater(
-            NativePoller.class, MemorySegment.class, "waitEvents");
     private final List<PollItem> items = new ArrayList<>();
     private final Map<Long, Integer> socketIndexes = new HashMap<>();
     private volatile MemorySegment handle;
-    // Core releases a handle once; one owner at a time runs the native close
-    // and later callers observe its outcome.
+    // Guards the wait buffer handoff and native close.
     private final Object closeLock = new Object();
     private Arena waitArena;
-    private volatile MemorySegment waitEvents = MemorySegment.NULL;
+    // An active wait owns the buffer. NULL marks it borrowed; Java null
+    // marks a close requested while it was borrowed.
+    private MemorySegment waitEvents = MemorySegment.NULL;
     private MemorySegment waitErrorOut = MemorySegment.NULL;
     private int waitEventsCapacity;
     private boolean containsOnlySockets = true;
@@ -232,33 +230,29 @@ public final class NativePoller implements Poller {
     }
 
     public int wait(PollEvents events, Duration timeout) {
-        ensureOpen();
         Objects.requireNonNull(events, "events");
-        MemorySegment waitHandle = handle;
-        MemorySegment sharedEvents = waitEvents;
-        boolean shared = sharedEvents.address() != 0
-            && WAIT_EVENTS_OWNER.compareAndSet(this, sharedEvents,
-                MemorySegment.NULL);
-        Arena localArena = shared ? null : Arena.ofConfined();
-        MemorySegment nativeEvents = sharedEvents;
+        MemorySegment waitHandle;
+        MemorySegment nativeEvents;
+        synchronized (closeLock) {
+            ensureOpen();
+            if (waitEvents == null || waitEvents.address() == 0)
+                throw new ZlinkConfigException(ConfigResult.BUSY, NativeErrno.EBUSY);
+            waitHandle = handle;
+            nativeEvents = waitEvents;
+            waitEvents = MemorySegment.NULL;
+        }
         MemorySegment errorOut = waitErrorOut;
         try {
-            if (shared) {
-                if (waitEventsCapacity < events.capacity()) {
-                    Arena grownArena = Arena.ofAuto();
-                    MemorySegment grownEvents = NativePollEvents.create(grownArena,
-                        Math.max(1, events.capacity()));
-                    MemorySegment grownErrorOut = grownArena.allocate(ValueLayout.JAVA_INT);
-                    waitArena = grownArena;
-                    waitErrorOut = grownErrorOut;
-                    waitEventsCapacity = events.capacity();
-                    nativeEvents = grownEvents;
-                    errorOut = grownErrorOut;
-                }
-            } else {
-                nativeEvents = NativePollEvents.create(localArena,
+            if (waitEventsCapacity < events.capacity()) {
+                Arena grownArena = Arena.ofAuto();
+                MemorySegment grownEvents = NativePollEvents.create(grownArena,
                     Math.max(1, events.capacity()));
-                errorOut = localArena.allocate(ValueLayout.JAVA_INT);
+                MemorySegment grownErrorOut = grownArena.allocate(ValueLayout.JAVA_INT);
+                waitArena = grownArena;
+                waitErrorOut = grownErrorOut;
+                waitEventsCapacity = events.capacity();
+                nativeEvents = grownEvents;
+                errorOut = grownErrorOut;
             }
             int readyCount = Native.pollerWait(waitHandle, nativeEvents, events.capacity(),
                 DurationConversions.toIntMillis(timeout, "timeout"), errorOut);
@@ -304,11 +298,11 @@ public final class NativePoller implements Poller {
             POLL_EVENTS_ACCESS.markReadyCount(events, readyCount);
             return readyCount;
         } finally {
-            if (shared) {
-                if (handle == waitHandle)
-                    waitEvents = nativeEvents;
-            } else {
-                localArena.close();
+            synchronized (closeLock) {
+                boolean closeRequested = waitEvents == null;
+                waitEvents = nativeEvents;
+                if (closeRequested)
+                    destroyLocked(waitHandle);
             }
         }
     }
@@ -317,13 +311,23 @@ public final class NativePoller implements Poller {
     public void close() {
         synchronized (closeLock) {
             MemorySegment current = handle;
-            if (current == null || current.address() == 0)
+            if (current == null || current.address() == 0 || waitEvents == null)
                 return;
-            int result = Native.pollerDestroy(current);
-            if (result != CloseResult.OK.value())
-                throw new ZlinkCloseException(CloseResult.fromValue(result), Native.errno());
-            finishClosed();
+            if (waitEvents.address() == 0) {
+                // Core would return BUSY during its wait. Keep the registrations
+                // alive through Java event mapping and completion draining too.
+                waitEvents = null;
+                return;
+            }
+            destroyLocked(current);
         }
+    }
+
+    private void destroyLocked(MemorySegment current) {
+        int result = Native.pollerDestroy(current);
+        if (result != CloseResult.OK.value())
+            throw new ZlinkCloseException(CloseResult.fromValue(result), Native.errno());
+        finishClosed();
     }
 
     private void finishClosed() {
