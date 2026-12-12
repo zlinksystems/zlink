@@ -1,7 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE;
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
 
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.RequestResult;
@@ -17,7 +17,6 @@ import systems.zlink.framework.runtime.internal.configuration.ZLinkObjectFactory
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
@@ -41,10 +40,6 @@ final class ZLinkUserSpotOperationHandler
     // Schema terminal-failure-integrity pairs moving/stale failures with conflict (107).
     // Generic activation InvalidOperation uses invalidState (111) in the failure mapper.
     private static final int TERMINAL_CONFLICT = RequestResult.CONFLICT.value();
-    private static final int FAILURE_SPOT_GENERATION_STALE =
-            ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE);
-    private static final int FAILURE_SPOT_MOVING =
-            ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_SPOT_MOVING);
     private static final ZLinkStoreCancellation OPEN = () -> false;
     private final String meshName;
     private final ZLinkInternalMeshNode node;
@@ -98,7 +93,7 @@ final class ZLinkUserSpotOperationHandler
                             if (!(read instanceof ZLinkAuthoritySnapshot snapshot)) {
                                 return failed(
                                         TERMINAL_CONFLICT,
-                                        FAILURE_SPOT_GENERATION_STALE,
+                                        FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE,
                                         "User Spot reservation is missing");
                             }
                             Admission admission = validate(request, key, snapshot);
@@ -207,7 +202,7 @@ final class ZLinkUserSpotOperationHandler
                                 if (closing == null || closing.commandFence() == null) {
                                     return failed(
                                             TERMINAL_CONFLICT,
-                                            FAILURE_SPOT_MOVING,
+                                            FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE,
                                             "Closing User Spot is missing its owner coordinator");
                                 }
                                 return runClose(closeOwner, closing);
@@ -225,13 +220,13 @@ final class ZLinkUserSpotOperationHandler
                             if (readiness == ZLinkSpotLifecycle.CloseReadiness.LOCAL_MISSING) {
                                 return failed(
                                         TERMINAL_CONFLICT,
-                                        FAILURE_SPOT_MOVING,
+                                        FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE,
                                         "Ready User Spot is missing local admission");
                             }
                             if (readiness == ZLinkSpotLifecycle.CloseReadiness.GENERATION_STALE) {
                                 return failed(
                                         TERMINAL_CONFLICT,
-                                        FAILURE_SPOT_GENERATION_STALE,
+                                        FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE,
                                         "User Spot local generation is stale");
                             }
                             byte[] closing =
@@ -248,7 +243,7 @@ final class ZLinkUserSpotOperationHandler
                             if (activation == null) {
                                 return failed(
                                         TERMINAL_CONFLICT,
-                                        FAILURE_SPOT_MOVING,
+                                        FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE,
                                         "Ready User Spot is missing local activation");
                             }
                             AtomicReference<String> closingVersion = new AtomicReference<>();
@@ -535,7 +530,7 @@ final class ZLinkUserSpotOperationHandler
         Throwable cause = failure == null ? null : unwrap(failure);
         boolean ownerChanged =
                 cause instanceof ZLinkUserSpotOperationException rejected
-                        && rejected.failureCode() == FAILURE_SPOT_MOVING;
+                        && rejected.failureCode() == FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
         if (coordinator.finished()
                 || isDefinitelyUncommitted(coordinator, failure)
                 || ownerChanged) {
@@ -746,12 +741,12 @@ final class ZLinkUserSpotOperationHandler
     }
 
     private static ZLinkUserSpotOperationException moving(String message) {
-        return new ZLinkUserSpotOperationException(TERMINAL_CONFLICT, FAILURE_SPOT_MOVING, message);
+        return new ZLinkUserSpotOperationException(TERMINAL_CONFLICT, FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE, message);
     }
 
     private static ZLinkUserSpotOperationException stale(String message) {
         return new ZLinkUserSpotOperationException(
-                TERMINAL_CONFLICT, FAILURE_SPOT_GENERATION_STALE, message);
+                TERMINAL_CONFLICT, FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE, message);
     }
 
     private static <T> CompletionStage<T> failed(

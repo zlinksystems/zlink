@@ -29,7 +29,7 @@ public final class ZLinkServiceRelocationWireCodec {
                                 .setSequence(value.sequence())))
                 .setTerminalResult(ZLinkServiceM6AWireCodec.protobufTerminal(value.terminalResult()));
         if (value.failureCode() != FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) {
-            relay.setFailureCode(ZLinkServiceM6AWireCodec.protobufFailure(value.failureCode()));
+            relay.setFailureCodeValue(value.failureCode());
         }
         if (reply.payloadDescriptor() != null) relay.setPayloadDescriptor(reply.payloadDescriptor());
         var record = ServiceWireV1.ServiceRecord.newBuilder().setReplyRelay(relay).build();
@@ -54,7 +54,7 @@ public final class ZLinkServiceRelocationWireCodec {
                 projectRelocation(context.getRelocation()), context.getTargetAttemptGeneration(),
                 projectCoordinator(context.getCoordinator()), context.getParticipantId(), context.getSequence(),
                 ZLinkServiceM6AWireCodec.terminalResult(value.getTerminalResult()),
-                value.hasFailureCode() ? ZLinkServiceM6AWireCodec.failureCode(value.getFailureCode()) : FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
+                value.getFailureCodeValue());
         return new StoredReply(relay,
                 value.hasPayloadDescriptor() ? value.getPayloadDescriptor() : null, payload);
     }

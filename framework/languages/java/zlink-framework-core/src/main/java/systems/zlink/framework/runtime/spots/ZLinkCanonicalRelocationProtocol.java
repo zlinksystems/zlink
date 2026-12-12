@@ -4,7 +4,6 @@ import com.google.protobuf.ByteString;
 import systems.zlink.contracts.core.RoutingId;
 import zlink.framework.service.v1.ServiceWireV1;
 import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 
 import java.util.Objects;
@@ -146,14 +145,14 @@ final class ZLinkCanonicalRelocationProtocol {
                         .setTarget(generatedTarget(value.target()))
                         .setObject(generatedObject(value.object()))
                         .setSenderRole(ServiceWireV1.RelocationRole.RELOCATION_ROLE_TARGET)
-                        .setFailureCode(ZLinkServiceM6AWireCodec.protobufFailure(Math.toIntExact(value.failureCode()))))
+                        .setFailureCodeValue(value.failureCode()))
                 .build();
     }
 
     static Failed projectFailed(ServiceWireV1.RelocationFailed value) {
         return new Failed(projectId(value.getRelocation()), value.getTargetAttemptGeneration(),
                 projectCoordinator(value.getCoordinator()), projectTarget(value.getTarget()),
-                projectObject(value.getObject()), TARGET, ZLinkServiceM6AWireCodec.failureCode(value.getFailureCode()));
+                projectObject(value.getObject()), TARGET, value.getFailureCodeValue());
     }
 
     static ServiceWireV1.ServiceRecord buildData(Data value) {
@@ -340,7 +339,7 @@ final class ZLinkCanonicalRelocationProtocol {
             Target target,
             ObjectFence object,
             int senderRole,
-            long failureCode) {
+            int failureCode) {
         Failed {
             requireIdentity(id, targetAttemptGeneration);
             Objects.requireNonNull(coordinator, "coordinator");
@@ -348,9 +347,6 @@ final class ZLinkCanonicalRelocationProtocol {
             Objects.requireNonNull(object, "object");
             if (senderRole != ROLE_TARGET) {
                 throw invalid("failure sender role");
-            }
-            if (failureCode <= 0 || failureCode > ServiceWireValidator.BOUNDS.uint32Max) {
-                throw invalid("failure code");
             }
         }
     }

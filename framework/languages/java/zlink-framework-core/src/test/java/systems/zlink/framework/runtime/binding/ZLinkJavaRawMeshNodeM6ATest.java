@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.binding;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR_VALUE;
+
 import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkControlWireTestDecoder;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.CanonicalRelocationPacket;
@@ -350,7 +352,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                                 var reply = ServiceWireV1.ServiceRecord.parseFrom(response.get().getFirst()).getReply();
                                 assertEquals(correlation, reply.getCorrelation());
                                 assertEquals(104, reply.getTerminalResultValue() - 1);
-                                assertEquals(16, reply.getFailureCodeValue() - 1);
+                                assertEquals(FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR_VALUE, reply.getFailureCodeValue());
                             }
                         }
                         byte[] head = malformedRequest(command, Long.MAX_VALUE);

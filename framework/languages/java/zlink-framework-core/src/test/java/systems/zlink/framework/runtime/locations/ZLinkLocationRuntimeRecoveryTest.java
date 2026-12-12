@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.locations;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -1438,7 +1439,7 @@ final class ZLinkLocationRuntimeRecoveryTest {
         assertArrayEquals(
                 new int[] {
                     RequestResult.TERMINATED.value(),
-                    0
+                    FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE
                 },
                 ZLinkRequestFailureMapping.outgoing(new CompletionException(closed)));
     }

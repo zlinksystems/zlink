@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.actors;
 
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 import static systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration.LEGACY_JSON_CONTENT_TYPE;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -579,7 +580,7 @@ public final class ZLinkActorCreationCoordinator
                                         ZLinkRequestFailureMapping.receivedFailure(
                                                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                                                 "Target has no Entry Spot that accepts this Actor type",
-                                                ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED),
+                                                FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE,
                                                 Map.of()));
                             }
                             ZLinkMessage createRequest =
@@ -623,7 +624,7 @@ public final class ZLinkActorCreationCoordinator
                                     ZLinkServiceM6BWireCodec.ActorCreateResult.REJECTED, null),
                             rejected.reply(),
                             0,
-                            0);
+                            FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
             ZLinkCreationOperationTerminal terminal =
                     terminal(
                             operation,
@@ -663,7 +664,7 @@ public final class ZLinkActorCreationCoordinator
                                 ZLinkServiceM6BWireCodec.ActorCreateResult.CREATED, published),
                         reply,
                         0,
-                        0);
+                        FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
         ZLinkCreationOperationTerminal terminal =
                 terminal(
                         operation,
@@ -859,23 +860,23 @@ public final class ZLinkActorCreationCoordinator
             if (retry != null
                     && terminal.terminalResult() == RequestResult.INTERNAL_ERROR.value()
                     && terminal.failureCode()
-                            == ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED)) {
+                            == FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE) {
                 return retry.get();
             }
             if (terminal.terminalResult() != 0 || terminal.creation() == null) {
                 //  Classify the create terminal + fine failure code via the
                 //  shared translator instead of collapsing to InternalFailure
                 //  (spec 32:81-118).
-                ZLinkFrameworkErrorKind kind =
-                        ZLinkBackendRequestResult.fromWireTerminal(terminal.terminalResult())
-                                .toFrameworkErrorKind(terminal.failureCode());
+                ZLinkBackendRequestResult result =
+                        ZLinkBackendRequestResult.fromWireTerminal(terminal.terminalResult());
+                ZLinkFrameworkErrorKind kind = result.toFrameworkErrorKind(terminal.failureCode());
                 return CompletableFuture.failedFuture(
                         ZLinkRequestFailureMapping.receivedFailure(
                                 kind,
                                 "Actor create failed with terminal result "
-                                        + terminal.terminalResult()
+                                        + result
                                         + " and failure code "
-                                        + terminal.failureCode(),
+                                        + ZLinkRequestFailureMapping.failureName(terminal.failureCode()),
                                 terminal.failureCode(),
                                 Map.of()));
             }

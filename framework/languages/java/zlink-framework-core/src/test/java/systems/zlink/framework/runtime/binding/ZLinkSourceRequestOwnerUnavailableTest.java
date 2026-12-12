@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -116,7 +117,7 @@ final class ZLinkSourceRequestOwnerUnavailableTest {
                                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                                 reply.result().toFrameworkErrorKind(reply.failureCode()));
                         assertEquals(
-                                13,
+                                FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE,
                                 reply.failureCode());
                     }
                 }

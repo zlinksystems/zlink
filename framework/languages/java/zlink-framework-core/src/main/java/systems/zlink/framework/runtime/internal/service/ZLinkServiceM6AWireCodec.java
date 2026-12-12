@@ -9,7 +9,6 @@ import com.google.protobuf.WireFormat;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.sockets.RequestResult;
 import zlink.framework.service.v1.ServiceWireV1;
-import zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode;
 import zlink.framework.service.v1.ServiceWireV1.RequestTerminalResult;
 import systems.zlink.contracts.messaging.Message;
 
@@ -43,61 +42,6 @@ public final class ZLinkServiceM6AWireCodec {
                     Map.entry(RequestResult.INVALID_STATE.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_INVALID_STATE),
                     Map.entry(RequestResult.NOT_SUPPORTED.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_NOT_SUPPORTED),
                     Map.entry(RequestResult.BACKPRESSURED.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_BACKPRESSURED)));
-    // 07-service-wire-schema.ko.md:98. Native Framework error IDs at the backend boundary.
-    // The protobuf enum owns the wire numbers.
-    private static final WireStatuses<FrameworkErrorCode> FAILURES =
-            new WireStatuses<>(Map.ofEntries(
-                    Map.entry(0, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED),
-                    Map.entry(1, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_ROUTE_NOT_FOUND),
-                    Map.entry(2,
-                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED),
-                    Map.entry(3,
-                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS),
-                    Map.entry(4,
-                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_TYPE_MISMATCH),
-                    Map.entry(5,
-                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED),
-                    Map.entry(6,
-                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_ROUTE_NOT_FOUND),
-                    Map.entry(7,
-                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_TYPE_MISMATCH),
-                    Map.entry(8,
-                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_SESSION_NOT_BOUND),
-                    Map.entry(9,
-                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_HANDLER_NOT_FOUND),
-                    Map.entry(10,
-                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_HANDLER_NOT_FOUND),
-                    Map.entry(11,
-                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_DISPATCH_HANDLER_NOT_FOUND),
-                    Map.entry(12,
-                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_PAYLOAD_DECODE_FAILED),
-                    Map.entry(13,
-                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED),
-                    Map.entry(14,
-                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_TARGET_NOT_FOUND),
-                    Map.entry(15,
-                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_REJECTED),
-                    Map.entry(16,
-                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR),
-                    Map.entry(17,
-                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
-                    Map.entry(18,
-                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL),
-                    Map.entry(19,
-                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_WORKER_TIMED_OUT),
-                    Map.entry(20,
-                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_WORKER_FAILED),
-                    Map.entry(21,
-                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE),
-                    Map.entry(22,
-                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_CREATE_REJECTED),
-                    Map.entry(33,
-                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE),
-                    Map.entry(34,
-                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING),
-                    Map.entry(35,
-                            FrameworkErrorCode.FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST)));
-
     private record WireStatuses<E>(Map<Integer, E> outbound, Map<E, Integer> inbound) {
         WireStatuses(Map<Integer, E> outbound) {
             this(outbound, reverse(outbound));
@@ -126,14 +70,6 @@ public final class ZLinkServiceM6AWireCodec {
         return TERMINALS.write(code);
     }
 
-    public static FrameworkErrorCode protobufFailure(int code) {
-        return FAILURES.write(code);
-    }
-
-    public static FrameworkErrorCode protobufFailureOrUnspecified(int code) {
-        return FAILURES.outbound().getOrDefault(code, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED);
-    }
-
     public static boolean allowsBareTerminal(RequestResult result) {
         var candidate = ServiceWireV1.Reply.newBuilder()
                 .setCorrelation(1)
@@ -148,10 +84,6 @@ public final class ZLinkServiceM6AWireCodec {
 
     static int terminalResult(RequestTerminalResult value) {
         return TERMINALS.read(value);
-    }
-
-    public static int failureCode(FrameworkErrorCode value) {
-        return FAILURES.read(value);
     }
 
     private volatile java.util.Map<String, ByteString> channelNames = java.util.Map.of();
@@ -447,7 +379,7 @@ public final class ZLinkServiceM6AWireCodec {
             int payloadSize, int operationKind) {
         var reply = ServiceWireV1.Reply.newBuilder().setCorrelation(correlation)
                 .setTerminalResult(protobufTerminal(terminal)).setTail(tail);
-        if (failure != FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) reply.setFailureCode(protobufFailure(failure));
+        if (failure != FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) reply.setFailureCodeValue(failure);
         if (descriptor != null) reply.setPayloadDescriptor(descriptor);
         var record = ServiceWireV1.ServiceRecord.newBuilder().setReply(reply).build();
         validateRecord(record, payloadSize < 0 ? 1 : 2, payloadSize, operationKind);
@@ -474,7 +406,7 @@ public final class ZLinkServiceM6AWireCodec {
 
     public static Reply replyStatus(ServiceWireV1.Reply reply) {
         return new Reply(reply.getCorrelation(), terminalResult(reply.getTerminalResult()),
-                reply.hasFailureCode() ? failureCode(reply.getFailureCode()) : FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
+                reply.getFailureCodeValue());
     }
 
     public static List<Message> decodeBorrowedReplyPayload(

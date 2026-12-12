@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_ROUTE_NOT_FOUND_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -288,7 +290,7 @@ final class InstanceSpotRuntimeIntegrationTest {
                         .receivedFailure(
                                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                                 "remote request failed",
-                                1,
+                                FRAMEWORK_ERROR_CODE_ACTOR_ROUTE_NOT_FOUND_VALUE,
                                 java.util.Map.of());
         String diagnostic =
                 requestFailureDiagnostic(
@@ -607,7 +609,7 @@ final class InstanceSpotRuntimeIntegrationTest {
                                                 .getCause();
                                 assertProbeKind(ZLinkFrameworkErrorKind.UNAVAILABLE, refused);
                                 assertEquals(
-                                        34,
+                                        FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE,
                                         systems.zlink.framework.runtime.internal.backend
                                                 .ZLinkRequestFailureMapping.causeCode(refused));
                                 boundary.released.get(5, TimeUnit.SECONDS);

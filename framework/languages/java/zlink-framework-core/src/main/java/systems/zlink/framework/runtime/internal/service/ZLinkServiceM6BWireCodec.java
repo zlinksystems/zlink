@@ -374,7 +374,7 @@ public final class ZLinkServiceM6BWireCodec {
         var value = ServiceWireV1.CreationOperationTerminalV2.newBuilder()
                 .setTerminalResult(ZLinkServiceM6AWireCodec.protobufTerminal(terminal.terminalResult()));
         if (terminal.failureCode() != FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) {
-            value.setFailureCode(ZLinkServiceM6AWireCodec.protobufFailure(terminal.failureCode()));
+            value.setFailureCodeValue(terminal.failureCode());
         }
         if (terminal.creation() != null) value.setCreation(protobufCreation(terminal.creation()));
         var payload = terminal.applicationPayload();
@@ -405,7 +405,7 @@ public final class ZLinkServiceM6BWireCodec {
                 : null;
         return new ActorCreationTerminal(
                 ZLinkServiceM6AWireCodec.terminalResult(terminal.getTerminalResult()),
-                terminal.hasFailureCode() ? ZLinkServiceM6AWireCodec.failureCode(terminal.getFailureCode()) : FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
+                terminal.getFailureCodeValue(),
                 terminal.hasCreation() ? projectCreation(terminal.getCreation(), targetMeshName, targetNodeRid) : null,
                 application);
     }

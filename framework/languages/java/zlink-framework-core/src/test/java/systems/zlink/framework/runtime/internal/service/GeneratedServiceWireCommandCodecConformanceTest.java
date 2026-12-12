@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.internal.service;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -431,7 +432,7 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
         assertEquals(ServiceWireV1.ServiceRecord.CommandCase.BOUND_SESSION_CLOSE, record.getCommandCase());
 
         var adapter = new ZLinkServiceM6BWireCodec();
-        var reply = ZLinkServiceM6AWireCodec.encodeGenericReply(1, 0, 0);
+        var reply = ZLinkServiceM6AWireCodec.encodeGenericReply(1, 0, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
         assertEquals(1, adapter.decodeBoundSessionCloseReply(reply).correlation());
         assertThrows(ZLinkServiceWireException.class,
                 () -> adapter.decodeBoundSessionCloseReply(Arrays.copyOf(reply, reply.length + 1)));

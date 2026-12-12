@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE;
+
 import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -80,7 +82,7 @@ final class ZLinkTargetEarlyAdmissionTest {
         assertArrayEquals(
                 new int[] {
                     RequestResult.CONFLICT.value(),
-                    33
+                    FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE
                 },
                 ZLinkRequestFailureMapping.outgoing(rejection));
         fixture.open();
@@ -233,7 +235,7 @@ final class ZLinkTargetEarlyAdmissionTest {
             assertArrayEquals(
                     new int[] {
                         RequestResult.CONFLICT.value(),
-                        33
+                        FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE
                     },
                     ZLinkRequestFailureMapping.outgoing(rejection));
             fixture.open();

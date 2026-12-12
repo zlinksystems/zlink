@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.binding;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 import static systems.zlink.framework.runtime.internal.service.ZLinkServiceReplyValidationFixture.validTerminalFailure;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -353,13 +355,13 @@ final class ZLinkJavaRawMeshNodeCanonicalActorJoinTest {
     void supersededActorJoinMapsToInvalidOperation() {
         // Error model §2.1 sends InvalidOperation without a cause as invalidState/none.
         assertArrayEquals(
-                new int[] {111, 0},
+                new int[] {111, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE},
                 ZLinkJavaRawMeshNode.relayedFailurePair(
                         new ZLinkFrameworkException(
                                 ZLinkFrameworkErrorKind.INVALID_OPERATION,
                                 "attempt was superseded")));
         assertArrayEquals(
-                new int[] {105, 13},
+                new int[] {105, FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE},
                 ZLinkJavaRawMeshNode.relayedFailurePair(
                         new ZLinkFrameworkException(
                                 ZLinkFrameworkErrorKind.UNAVAILABLE,
@@ -368,13 +370,13 @@ final class ZLinkJavaRawMeshNodeCanonicalActorJoinTest {
                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                 systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult
                         .INTERNAL_ERROR
-                        .toFrameworkErrorKind(13));
+                        .toFrameworkErrorKind(FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE));
         int[] unrelatedInvalidOperation =
                 ZLinkJavaRawMeshNode.relayedFailurePair(
                         new ZLinkFrameworkException(
                                 ZLinkFrameworkErrorKind.INVALID_OPERATION,
                                 "an unrelated invalid operation"));
-        assertArrayEquals(new int[] {111, 0}, unrelatedInvalidOperation);
+        assertArrayEquals(new int[] {111, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE}, unrelatedInvalidOperation);
         assertTrue(
                 validTerminalFailure(
                         unrelatedInvalidOperation[0], unrelatedInvalidOperation[1]));

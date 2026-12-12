@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.actors;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -183,7 +184,7 @@ final class ZLinkBoundSessionSendCallContractTest {
                 ZLinkRequestFailureMapping.receivedFailure(
                         ZLinkFrameworkErrorKind.UNAVAILABLE,
                         "session owner rejected close",
-                        13,
+                        FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE,
                         Map.of());
         if (retiresDuringClose) {
             actors.applyRemoteSessionBinding(

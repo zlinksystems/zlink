@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
@@ -63,7 +65,7 @@ final class ZLinkInstanceAdmissionFenceTest {
                                 CURRENT, route("node", Long.MIN_VALUE, 5, "owner", 8, 2)));
         assertEquals(ZLinkFrameworkErrorKind.INVALID_OPERATION, rejection.kind());
         assertEquals(
-                33,
+                FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE,
                 ZLinkRequestFailureMapping.causeCode(rejection));
     }
 
@@ -74,7 +76,7 @@ final class ZLinkInstanceAdmissionFenceTest {
                         ZLinkSpotRuntime.instanceApplicationAdmissionFailure(CURRENT, requested));
         assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, rejection.kind());
         assertEquals(
-                34,
+                FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE,
                 ZLinkRequestFailureMapping.causeCode(rejection));
     }
 }

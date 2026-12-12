@@ -125,7 +125,7 @@ final class ZLinkRelocationSettlementFixture {
         final CompletableFuture<Void> stateEntered = new CompletableFuture<>();
         final AtomicInteger failedReplies = new AtomicInteger();
         final AtomicLong targetAttemptGeneration = new AtomicLong();
-        final List<Long> failedFailureCodes = new CopyOnWriteArrayList<>();
+        final List<Integer> failedFailureCodes = new CopyOnWriteArrayList<>();
         CompletableFuture<Void> prepareCompletion = CompletableFuture.completedFuture(null);
         final CompletableFuture<CompletionStage<?>> prepareEntered = new CompletableFuture<>();
         volatile boolean honorPrepareCancellation;

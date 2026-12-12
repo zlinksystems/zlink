@@ -1,7 +1,10 @@
 package systems.zlink.framework.runtime.spots;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
+
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration.LEGACY_JSON_CONTENT_TYPE;
 
@@ -1148,7 +1151,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
             return ZLinkFrameworkErrorOrigin.framework(
                     ZLinkFrameworkErrorKind.INVALID_OPERATION,
                     "Instance Spot is behind the requested generation",
-                    ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE));
+                    FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE);
         }
         if (!current.targetNodeRid().equals(requested.targetNodeRid())
                 || current.targetNodeGeneration() != requested.targetNodeGeneration()
@@ -2811,11 +2814,10 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     }
 
     private static boolean isInstanceSpotAuthorityRefusal(Throwable failure) {
-        return switch (ZLinkServiceM6AWireCodec.protobufFailureOrUnspecified(
-                ZLinkRequestFailureMapping.causeCode(failure))) {
-            case FRAMEWORK_ERROR_CODE_SPOT_MOVING,
-                    FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE,
-                    FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE ->
+        return switch (ZLinkRequestFailureMapping.causeCode(failure)) {
+            case FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE,
+                    FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE,
+                    FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE ->
                     true;
             default -> false;
         };
@@ -7254,7 +7256,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                 : ZLinkDispatchMessageKind
                                                                         .ACTOR_SEND,
                                                         ZLinkDispatchErrorReporter.reasonFrom(
-                                                                unwrapCompletion(error), 0),
+                                                                unwrapCompletion(error), FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE),
                                                         request
                                                                 ? ZLinkDispatchErrorAction
                                                                         .REPLY_ERROR

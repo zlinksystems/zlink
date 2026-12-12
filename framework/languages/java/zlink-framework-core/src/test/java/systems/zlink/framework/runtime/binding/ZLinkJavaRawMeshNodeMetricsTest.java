@@ -1,5 +1,8 @@
 package systems.zlink.framework.runtime.binding;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
+
 import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -175,8 +178,8 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
             assertEquals(ownerRefusal ? 1 : 0, invalidations.get());
             assertEquals(
                     ownerRefusal
-                            ? 34
-                            : 13,
+                            ? FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE
+                            : FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE,
                     systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping
                             .causeCode(error));
         }

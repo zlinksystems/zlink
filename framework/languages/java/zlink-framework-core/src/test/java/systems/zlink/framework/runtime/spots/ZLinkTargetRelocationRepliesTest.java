@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
+
 import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
@@ -122,7 +124,7 @@ final class ZLinkTargetRelocationRepliesTest {
                             1,
                             1,
                             0,
-                            0);
+                            FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
             var reply = new StoredReply(relay, ServiceWireV1.PayloadDescriptor.newBuilder()
                     .setPacketName("reply").setContentType("application/octet-stream").build(),
                     new byte[] {42});

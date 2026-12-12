@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.internal.locations;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -170,7 +171,7 @@ final class ZLinkProviderCreationTerminalTest {
                 codec.encodeCreationOperationTerminal(
                         new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
                                 0,
-                                0,
+                                FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
                                 new ZLinkServiceM6BWireCodec.ActorCreateTerminal(
                                         ZLinkServiceM6BWireCodec.ActorCreateResult.CREATED,
                                         new ActorRef(

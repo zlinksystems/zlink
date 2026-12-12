@@ -10,7 +10,7 @@ public final class ZLinkServiceReplyValidationFixture {
     public static boolean validTerminalFailure(int terminal, int failure) {
         return validTerminalFailure(
                 ZLinkServiceM6AWireCodec.protobufTerminal(terminal),
-                ZLinkServiceM6AWireCodec.protobufFailure(failure).getNumber());
+                failure);
     }
 
     static boolean validTerminalFailure(RequestTerminalResult terminal, int failure) {

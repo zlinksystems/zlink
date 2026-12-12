@@ -1,7 +1,8 @@
 package systems.zlink.framework.runtime.diagnostics;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
+
 import systems.zlink.framework.runtime.configuration.ZLinkDispatchOptionsRegistration;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorAction;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchErrorReason;
@@ -223,9 +224,9 @@ public final class ZLinkDispatchErrorReporter {
             }
         }
         if (failureCode
-                        == ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED)
+                        == FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE
                 || failureCode
-                        == ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_SPOT_MOVING)) {
+                        == FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE) {
             return ZLinkDispatchErrorReason.STALE_TARGET;
         }
         return error instanceof systems.zlink.framework.errors.ZLinkFrameworkException framework

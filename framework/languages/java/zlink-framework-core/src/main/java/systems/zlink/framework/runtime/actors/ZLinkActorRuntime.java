@@ -1,8 +1,8 @@
 package systems.zlink.framework.runtime.actors;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
+
 import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 import static systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.BINARY_CONTENT_TYPE;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -2823,7 +2823,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                         // handling the close. The Actor owner's binding removal
                                         // confirms completion of this destroy step.
                                         if (ZLinkRequestFailureMapping.causeCode(failure)
-                                                        == ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED)
+                                                        == FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE
                                                 && node.boundSessionRoute(actorRef).isEmpty()) {
                                             return CompletableFuture.completedFuture(null);
                                         }

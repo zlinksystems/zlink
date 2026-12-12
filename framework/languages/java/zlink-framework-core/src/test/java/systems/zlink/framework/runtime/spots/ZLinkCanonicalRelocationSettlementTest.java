@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_FAILED_VALUE;
+
 import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -317,7 +319,7 @@ final class ZLinkCanonicalRelocationSettlementTest {
                     .get(3, TimeUnit.SECONDS);
 
             assertEquals(1, failed.failedReplies.get());
-            assertEquals(List.of(17L), failed.failedFailureCodes);
+            assertEquals(List.of(FRAMEWORK_ERROR_CODE_REQUEST_FAILED_VALUE), failed.failedFailureCodes);
             assertEquals(1L, dispatchErrors.reportedCount());
             assertEquals(1L, dispatchErrors.flow().tracedCount());
             String event = dispatchErrorRecord.get(3, TimeUnit.SECONDS);
