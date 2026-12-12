@@ -7188,7 +7188,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
         if (ZLinkServiceWireCodec.TryProjectLiveness(wire, out var liveness))
         {
-            ProcessLiveness(sourceRid, replyToken, liveness);
+            if (replyToken is not null)
+                return false;
+            ProcessLiveness(sourceRid, liveness);
             return true;
         }
         if (wire.Reject is not null)
@@ -10501,7 +10503,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
     private void ProcessLiveness(
         RoutingId sourceRid,
-        ReplyToken? replyToken,
         ZLinkServiceWireCodec.LivenessRecord record
     )
     {
@@ -10521,15 +10522,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 WireCommand.LivenessAck,
                 record.ProbeId
             );
-            if (replyToken is { } token)
-                SendInfrastructureReply(sourceRid, token, acknowledgement);
-            else
-                SendControl(
-                    peer.PhysicalRoutingId,
-                    routeGeneration,
-                    WireCommand.LivenessAck,
-                    acknowledgement
-                );
+            SendControl(
+                peer.PhysicalRoutingId,
+                routeGeneration,
+                WireCommand.LivenessAck,
+                acknowledgement
+            );
             return;
         }
 
@@ -10538,31 +10536,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             if (_peersByRid.TryGetValue(sourceRid, out var peer) && peer.Admitted)
                 _ = peer.Liveness?.Acknowledge(record.ProbeId, Stopwatch.GetTimestamp()) == true;
         });
-    }
-
-    private bool SendInfrastructureReply(RoutingId target, ReplyToken replyToken, byte[] head)
-    {
-        Message? message = null;
-        try
-        {
-            message = Message.From(head);
-            lock (_socketGate)
-            {
-                var socket = _socket;
-                if (socket is null || _activeSocketGeneration != _lifecycleGeneration)
-                    return false;
-                socket.Reply(target, replyToken).Message(message).Submit();
-            }
-            return true;
-        }
-        catch (ZlinkException)
-        {
-            return false;
-        }
-        finally
-        {
-            message?.Dispose();
-        }
     }
 
     internal TimeSpan ProcessInfrastructure(long now) =>
