@@ -231,14 +231,21 @@ void test_native_service_headers ()
     assert (protocol::encode_application_payload_message (inline_payload).to_bytes ()
             == inline_wire);
 
-    for (const auto &[legacy_correlation, correlation] :
-         {std::pair{std::uint64_t{1}, std::uint64_t{1}},
-          std::pair{std::uint64_t{UINT64_MAX}, std::uint64_t{INT64_MAX}}}) {
-        assert (
-          protocol::encode_channel_request_header_message (legacy_correlation, "alpha").to_bytes ()
-          == protocol::encode_channel_request_header (legacy_correlation, "alpha"));
-        assert (protocol::encode_channel_send_header_message ("alpha").to_bytes ()
-                == protocol::encode_channel_send_header ("alpha"));
+    for (const auto correlation : {std::uint64_t{1}, std::uint64_t{INT64_MAX}}) {
+        frozen_pb::ServiceRecord expected;
+        auto &request = *expected.mutable_channel_request ();
+        request.set_correlation (correlation);
+        request.set_channel_name ("alpha");
+        request.mutable_payload_descriptor ()->set_packet_name ("p");
+        request.mutable_payload_descriptor ()->set_content_type ("c");
+        assert (protocol::encode_route_mesh_send ("alpha", inline_payload, 0, correlation)
+                  .to_string () == expected.SerializeAsString ());
+        auto &send = *expected.mutable_channel_send ();
+        send.set_channel_name ("alpha");
+        send.mutable_payload_descriptor ()->set_packet_name ("p");
+        send.mutable_payload_descriptor ()->set_content_type ("c");
+        assert (protocol::encode_route_mesh_send ("alpha", inline_payload, 0).to_string ()
+                == expected.SerializeAsString ());
         const protocol::spot_route_fence_t spot{"spot", 3, {'n'}, 5, 7, 8};
         const protocol::actor_route_fence_t actor{"actor", 3, {'n'}, 5, 7, 8};
         for (const bool request : {false, true}) {
@@ -301,7 +308,7 @@ void test_native_service_headers ()
     }
     bool rejected = false;
     try {
-        (void) protocol::encode_node_request_header_message (0);
+        (void) protocol::encode_route_mesh_send (std::nullopt, inline_payload, 0, 0);
     }
     catch (const protocol::service_wire_error_t &) {
         rejected = true;
@@ -311,7 +318,6 @@ void test_native_service_headers ()
 
 void test_native_service_wire_length_boundaries_and_goldens ()
 {
-    using protocol::command;
     const auto assert_native_and_vector = [] (zlink::message_t native,
                                               const std::vector<std::uint8_t> &vector,
                                               const std::vector<std::uint8_t> &expected) {
@@ -328,30 +334,30 @@ void test_native_service_wire_length_boundaries_and_goldens ()
         }
         assert (rejected);
     };
-    const auto prefix = [] (std::vector<std::uint8_t> &out, std::uint8_t kind,
-                            std::uint8_t flags = 0) {
-        out.insert (out.end (), {0x5a, 0x4d, 0x01, kind, flags});
-    };
     const auto repeated = [] (std::size_t size, char value) { return std::string (size, value); };
 
     // Channel name, source/target SpotId and source/target Actor ID are text8.
     const auto name255 = repeated (255, 'c');
     {
-        std::vector<std::uint8_t> request;
-        prefix (request, static_cast<std::uint8_t> (command::channelRequest));
-        put_u64 (request, 9);
-        put_text8 (request, name255);
-        assert_native_and_vector (protocol::encode_channel_request_header_message (9, name255),
-                                  protocol::encode_channel_request_header (9, name255), request);
-        std::vector<std::uint8_t> send;
-        prefix (send, static_cast<std::uint8_t> (command::channelSend));
-        put_text8 (send, name255);
-        assert_native_and_vector (protocol::encode_channel_send_header_message (name255),
-                                  protocol::encode_channel_send_header (name255), send);
+        const protocol::application_payload_t payload{"p", "c", {}};
+        frozen_pb::ServiceRecord expected;
+        auto &request = *expected.mutable_channel_request ();
+        request.set_correlation (9);
+        request.set_channel_name (name255);
+        request.mutable_payload_descriptor ()->set_packet_name ("p");
+        request.mutable_payload_descriptor ()->set_content_type ("c");
+        assert (protocol::encode_route_mesh_send (name255, payload, 0, 9).to_string ()
+                == expected.SerializeAsString ());
+        auto &send = *expected.mutable_channel_send ();
+        send.set_channel_name (name255);
+        send.mutable_payload_descriptor ()->set_packet_name ("p");
+        send.mutable_payload_descriptor ()->set_content_type ("c");
+        assert (protocol::encode_route_mesh_send (name255, payload, 0).to_string ()
+                == expected.SerializeAsString ());
         const auto name256 = repeated (256, 'c');
         assert_rejected (
-          [&] { return protocol::encode_channel_request_header_message (9, name256); });
-        assert_rejected ([&] { return protocol::encode_channel_send_header_message (name256); });
+          [&] { return protocol::encode_route_mesh_send (name256, payload, 0, 9); });
+        assert_rejected ([&] { return protocol::encode_route_mesh_send (name256, payload, 0); });
     }
 
     const protocol::wire_operation_id_t operation{1, 2};
@@ -432,51 +438,23 @@ void test_native_service_wire_length_boundaries_and_goldens ()
         return protocol::encode_bound_session_service_send ({owner_route, 9}, bound_payload, 2);
     });
 
-    // The send helper has no unit-test seam. Mirror its header/[metadata]/application part
-    // assembly using the native part constructors and assert the exact part order and bytes.
     const protocol::application_payload_t send_payload{"p", "c", {0x11, 0x22}};
-    const auto application_expected = from_hex ("010000000a01700163000000021122");
-    std::vector<std::uint8_t> send_header_expected;
-    prefix (send_header_expected, static_cast<std::uint8_t> (command::channelSend));
-    put_text8 (send_header_expected, "c");
+    const auto send_header_expected = from_hex ("92010b0a016312060a0170120163");
+    auto native_header = protocol::encode_route_mesh_send ("c", send_payload, 2);
+    auto native_application = protocol::encode_service_payload_frame (send_payload);
+    assert (native_header.to_bytes () == send_header_expected);
+    assert (native_application.to_bytes () == from_hex ("1122"));
     for (const auto metadata_size :
-         {std::size_t{1}, std::size_t{255}, std::size_t{256}, std::size_t{4096}}) {
-        std::vector<std::uint8_t> metadata (metadata_size);
-        for (std::size_t index = 0; index < metadata.size (); ++index)
-            metadata[index] = static_cast<std::uint8_t> (index);
-        const auto expected_metadata = metadata;
-        const auto native_header = protocol::encode_channel_send_header_message ("c");
-        const auto vector_header = protocol::encode_channel_send_header ("c");
-        const auto native_application = protocol::encode_application_payload_message (send_payload);
-        const auto vector_application = protocol::encode_application_payload (send_payload);
-        assert (native_header.to_bytes () == send_header_expected
-                && vector_header == send_header_expected);
-        assert (native_application.to_bytes () == application_expected
-                && vector_application == application_expected);
-        std::vector<zlink::message_t> native_parts;
-        native_parts.push_back (native_header);
-        native_parts.push_back (
-          zlink::framework::detail::backend::materialize_binding_part (std::move (metadata)));
-        native_parts.push_back (native_application);
-        assert (native_parts.size () == 3);
-        assert (native_parts[0].to_bytes () == send_header_expected);
-        assert (native_parts[1].to_bytes () == expected_metadata);
-        assert (native_parts[2].to_bytes () == application_expected);
-    }
-    {
-        const auto native_header = protocol::encode_channel_send_header_message ("c");
-        const auto native_application = protocol::encode_application_payload_message (send_payload);
-        std::vector<zlink::message_t> without_metadata{native_header, native_application};
-        std::vector<zlink::message_t> with_empty_metadata{
-          native_header,
-          zlink::framework::detail::backend::materialize_binding_part (std::vector<std::uint8_t>{}),
+         {std::size_t{0}, std::size_t{1}, std::size_t{255}, std::size_t{256}, std::size_t{4096}}) {
+        std::vector<zlink::message_t> frames{
+          native_header, zlink::message_t::from (std::vector<std::uint8_t> (metadata_size)),
           native_application};
-        assert (without_metadata.size () == 2 && with_empty_metadata.size () == 3);
-        assert (without_metadata[0].to_bytes () == send_header_expected
-                && without_metadata[1].to_bytes () == application_expected);
-        assert (with_empty_metadata[0].to_bytes () == send_header_expected
-                && with_empty_metadata[1].to_bytes ().empty ()
-                && with_empty_metadata[2].to_bytes () == application_expected);
+        assert (frames.size () == 3 && frames[1].size () == metadata_size);
+        assert (frames.front ().to_bytes () == send_header_expected);
+        assert (frames.back ().to_bytes () == from_hex ("1122"));
+        assert_rejected ([&] {
+            return read_ingress_head (send_header_expected, frames.size (), false, 2);
+        });
     }
 
     // Flow version 2 inline and multipart envelopes have test-authored golden bytes.
@@ -626,27 +604,40 @@ void test_retained_multipart_wire_bytes ()
             std::vector<std::uint8_t> expected{1};
             put_u32 (expected, frozen_body.size ());
             expected.insert (expected.end (), frozen_body.begin (), frozen_body.end ());
-            const auto request = protocol::encode_node_request_header (0x0102030405060708);
+            frozen_pb::ServiceRecord expected_head;
+            const auto describe = [&] (auto &operation) {
+                operation.mutable_payload_descriptor ()->set_packet_name (retained.packet_name ());
+                operation.mutable_payload_descriptor ()->set_content_type (retained.content_type ());
+            };
+            auto &node_request = *expected_head.mutable_node_request ();
+            node_request.set_correlation (0x0102030405060708);
+            describe (node_request);
+            const auto request_bytes = expected_head.SerializeAsString ();
+            const auto request = protocol::encode_route_mesh_send (
+              std::nullopt, retained, frozen_parts.size (), 0x0102030405060708).to_bytes ();
+            assert (std::ranges::equal (request, request_bytes, [] (auto a, auto b) {
+                return a == static_cast<std::uint8_t> (b);
+            }));
+            describe (*expected_head.mutable_node_send ());
+            const auto send_bytes = expected_head.SerializeAsString ();
+            const auto send = protocol::encode_route_mesh_send (
+              std::nullopt, retained, frozen_parts.size ()).to_bytes ();
+            assert (std::ranges::equal (send, send_bytes, [] (auto a, auto b) {
+                return a == static_cast<std::uint8_t> (b);
+            }));
             const auto reply = protocol::encode_route_mesh_reply (
               protocol::command::boundSessionClose, {0x0102030405060708, 0, 0});
-            const auto send = protocol::encode_node_send_header ();
-            assert (request == from_hex ("5a4d0111000102030405060708"));
             assert (reply == from_hex ("a2011008888e98a8c0e0808101100122024200"));
             assert (zlink::framework::detail::backend::materialize_binding_part (reply).to_bytes ()
                     == reply);
-            assert (send == from_hex ("5a4d011000"));
-            assert (protocol::encode_node_request_header_message (0x0102030405060708).to_bytes ()
-                    == request);
             const auto projected = std::get<protocol::reply_header_t> (
               project_reply (protocol::command::boundSessionClose, 0x0102030405060708, reply)
                 .value);
             assert (projected.correlation == 0x0102030405060708);
             assert (projected.terminal_result == 0);
             assert (projected.failure_code == 0);
-            assert (
-              protocol::encode_route_mesh_reply (protocol::command::boundSessionClose, projected)
-              == reply);
-            assert (protocol::encode_node_send_header_message ().to_bytes () == send);
+            assert (protocol::encode_route_mesh_reply (protocol::command::boundSessionClose,
+                                                       projected) == reply);
             const auto native_payload = protocol::encode_application_payload_message (retained);
             assert (native_payload.to_bytes () == expected);
             for (const auto &head : {request, reply, send}) {

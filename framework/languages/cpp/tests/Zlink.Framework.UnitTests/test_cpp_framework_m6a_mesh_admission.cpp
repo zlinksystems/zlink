@@ -703,10 +703,11 @@ void verify_unadmitted_route (bool repeat_hello)
             update_result = await_task (target.pump_one (std::chrono::steady_clock::now ()));
         assert (update_result == mesh::raw_mesh_pump_result_t::infrastructure);
         assert (!target.topology ().peer (bytes ("unadmitted-source")));
+        const protocol::application_payload_t payload{"Silent", "application/json", bytes ("{}")};
         auto pending = port.request (
           bytes ("unadmitted-target"),
-          {protocol::encode_node_request_header (91),
-           protocol::encode_application_payload ({"Silent", "application/json", bytes ("{}")})},
+          {protocol::encode_route_mesh_send (std::nullopt, payload, 2, 91).to_bytes (),
+           protocol::encode_service_payload_frame (payload).to_bytes ()},
           100ms);
         while (!pending.await_ready () && std::chrono::steady_clock::now () < deadline) {
             (void) await_task (target.pump_one (std::chrono::steady_clock::now ()));
