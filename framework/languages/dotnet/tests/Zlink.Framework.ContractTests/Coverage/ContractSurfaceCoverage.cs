@@ -6,15 +6,15 @@ using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.AspNetCore;
-using Zlink.Framework.Codecs.MessagePack;
 using Zlink.Framework.Codecs;
-using ZlinkConnectorProtobufCodec = Zlink.Framework.Codecs.Protobuf.ZLinkProtobufCodec;
+using Zlink.Framework.Codecs.MessagePack;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Workers;
 using Zlink.Framework.ContractTests.Support;
 using Zlink.Framework.Locations.Etcd;
 using Zlink.Framework.Locations.Redis;
 using Zlink.HttpClient;
+using ZlinkConnectorProtobufCodec = Zlink.Framework.Codecs.Protobuf.ZLinkProtobufCodec;
 
 namespace Zlink.Framework.ContractTests.Coverage;
 
@@ -364,7 +364,10 @@ public sealed class ContractSurfaceCoverage
         Assert.NotNull(codec.GetMethod(nameof(ZLinkProtobufCodec.Decode)));
         Assert.Contains(typeof(IZlinkStreamPayloadCodec), codec.GetInterfaces());
         Assert.DoesNotContain(typeof(IZlinkStreamCodecRegistration), codec.GetInterfaces());
-        Assert.DoesNotContain(typeof(Zlink.Framework.Contracts.Codecs.IZLinkCodecExtension), codec.GetInterfaces());
+        Assert.DoesNotContain(
+            typeof(Zlink.Framework.Contracts.Codecs.IZLinkCodecExtension),
+            codec.GetInterfaces()
+        );
     }
 
     [Fact]
@@ -1238,8 +1241,7 @@ public sealed class ContractSurfaceCoverage
         {
             ["02-configuration-host.ko.md|ServiceCollectionExtensions"] =
                 "Zlink.Framework.AspNetCore",
-            ["11-serialization.ko.md|ZLinkProtobufCodec"] =
-                "Zlink.Framework.Codecs.Protobuf",
+            ["11-serialization.ko.md|ZLinkProtobufCodec"] = "Zlink.Framework.Codecs.Protobuf",
             ["11-serialization.ko.md|ZLinkMessagePackCodec"] = "Zlink.Framework.Codecs.MessagePack",
         };
 
@@ -1259,7 +1261,11 @@ public sealed class ContractSurfaceCoverage
                 Directory
                     .EnumerateFiles(interfaceRoot, "*.ko.md", SearchOption.TopDirectoryOnly)
                     .Where(path =>
-                        !string.Equals(Path.GetFileName(path), "README.ko.md", StringComparison.Ordinal)
+                        !string.Equals(
+                            Path.GetFileName(path),
+                            "README.ko.md",
+                            StringComparison.Ordinal
+                        )
                     )
                     .SelectMany(path =>
                         ExtractCSharpBlocks(path)
@@ -2254,7 +2260,7 @@ using System.Threading.Tasks;
         string[] Parameters
     );
 
-    private static string FindRepositoryRoot()
+    internal static string FindRepositoryRoot()
     {
         var current = new DirectoryInfo(AppContext.BaseDirectory);
         while (current is not null)
@@ -2338,7 +2344,7 @@ using System.Threading.Tasks;
         }
     }
 
-    private static IEnumerable<MethodInfo> EnumerateInterfaceMethods(Type interfaceType)
+    internal static IEnumerable<MethodInfo> EnumerateInterfaceMethods(Type interfaceType)
     {
         foreach (var method in interfaceType.GetMethods())
             yield return method;
