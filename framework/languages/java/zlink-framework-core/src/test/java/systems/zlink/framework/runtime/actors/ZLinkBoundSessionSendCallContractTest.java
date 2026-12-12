@@ -469,7 +469,10 @@ final class ZLinkBoundSessionSendCallContractTest {
                                         }
                                         case "sendRemoteActorBoundSession" -> {
                                             var parts = (java.util.List<?>) arguments[1];
-                                            channels.add(arguments.length == 2 ? -1 : (Integer) arguments[2]);
+                                            channels.add(
+                                                    arguments.length == 2
+                                                            ? -1
+                                                            : (Integer) arguments[2]);
                                             relayed.add(((Message) parts.getFirst()).toByteArray());
                                             return CompletableFuture.completedFuture(null);
                                         }
@@ -528,7 +531,7 @@ final class ZLinkBoundSessionSendCallContractTest {
 
     @ParameterizedTest
     @ValueSource(ints = {-1, 7})
-    void missingBoundSessionRouteFailsWithoutTransportRetry(int channel) {
+    void missingBoundSessionRouteIsUnavailableWithoutTransportRetry(int channel) {
         AtomicInteger sends = new AtomicInteger();
         ZLinkInternalSpotNode spotNode = spotNode(sends, false);
         var actor = nativeBoundActor(spotNode);
@@ -540,9 +543,7 @@ final class ZLinkBoundSessionSendCallContractTest {
         assertTrue(submission.isCompletedExceptionally());
         var failure = assertThrows(CompletionException.class, submission::join);
         assertEquals(
-                channel < 0
-                        ? ZLinkFrameworkErrorKind.NOT_FOUND
-                        : ZLinkFrameworkErrorKind.INVALID_OPERATION,
+                ZLinkFrameworkErrorKind.UNAVAILABLE,
                 ((ZLinkFrameworkException) failure.getCause()).kind());
         assertEquals(0, sends.get());
     }

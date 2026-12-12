@@ -706,7 +706,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                                 () ->
                                         boundSession
                                                 ? new ZlinkSubmitException(
-                                                        SubmitResult.NOT_SUPPORTED)
+                                                        SubmitResult.NOT_CONNECTED)
                                                 : new IllegalStateException(
                                                         "STREAM unreliable send before Core reported the"
                                                                 + " connection; its route is not known."))

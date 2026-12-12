@@ -213,10 +213,7 @@ final class ZLinkNativeBoundSessionRuntime implements ZLinkSessionBoundSession {
         }
         if (!spotNode.hasLocalActorBoundSessionRoute(actorRef)) {
             frame.close();
-            return channel < 0
-                    ? ZLinkOneWayCalls.oneWayStatus(ZLinkOneWayCalls.TARGET_NOT_FOUND)
-                    : CompletableFuture.failedFuture(
-                            ZLinkOneWayCalls.noUnreliableBoundSessionRoute(null));
+            return ZLinkOneWayCalls.oneWayStatus(ZLinkOneWayCalls.ROUTE_NOT_CONNECTED);
         }
         CompletionStage<Void> submission;
         try {
