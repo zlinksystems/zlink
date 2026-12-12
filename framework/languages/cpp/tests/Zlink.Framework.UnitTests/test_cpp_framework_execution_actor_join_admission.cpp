@@ -425,9 +425,9 @@ bool verify_wire_actor_join_admission_is_approval_only_and_later_attempt_wins ()
                && wire_outcome.application_reply
                && first.application_reply == wire_outcome.application_reply
                && wire_outcome.application_reply->packet_name ()
-                    == runtime::protocol::service_wire::CONSTANTS.frameworkMultipartPacketName.data ()
+                    == runtime::protocol::framework_multipart_packet_name_text ()
                && wire_outcome.application_reply->content_type ()
-                    == runtime::protocol::service_wire::CONSTANTS.frameworkMultipartContentType.data ()
+                    == runtime::protocol::framework_multipart_content_type_text ()
                && wire_outcome.application_reply->payload_bytes () == expected_payload
                && unwrapped_reply == encoded_reply
                && serializers.get<std::string> ().deserialize (

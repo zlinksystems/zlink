@@ -8,7 +8,7 @@
 #include "runtime/protocol/application_payload.hpp"
 #include "runtime/protocol/operation_reply.hpp"
 
-#include <service_wire_validator.generated.hpp>
+#include <service_wire_constants.hpp>
 
 #include <zlink/framework/contracts/dispatch/execution.hpp>
 
@@ -65,6 +65,9 @@ struct service_wire_header_t
     service_command_t kind;
     std::uint8_t flags;
 };
+
+const std::string &framework_multipart_packet_name_text ();
+const std::string &framework_multipart_content_type_text ();
 
 bool same_application_body (const application_payload_t &left, const application_payload_t &right);
 
