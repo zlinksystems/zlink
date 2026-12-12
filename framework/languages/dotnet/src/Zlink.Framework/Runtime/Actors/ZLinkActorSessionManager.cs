@@ -1,3 +1,4 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Identifiers;
 
@@ -358,7 +359,7 @@ internal sealed partial class ZLinkActorSessionManager(
     internal async Task SubmitSourceMembershipLeaveAsync(
         RoutingId sender,
         ulong senderGeneration,
-        ServiceWireCodec.ActorLeft29 command
+        Pb.ActorLeft command
     )
     {
         try
@@ -370,7 +371,7 @@ internal sealed partial class ZLinkActorSessionManager(
                 await SubmitSourceMembershipCallbackAsync(ready).ConfigureAwait(false);
             else if (!matched)
                 runtime.LogActorHandoff(
-                    $"source_leave_unmatched actor={command.Actor.ActorId.Value} sender={sender} generation={senderGeneration} reason=no_pending_match_or_already_received"
+                    $"source_leave_unmatched actor={command.ActorId} sender={sender} generation={senderGeneration} reason=no_pending_match_or_already_received"
                 );
         }
         catch (Exception failure)
@@ -394,7 +395,7 @@ internal sealed partial class ZLinkActorSessionManager(
                 entry.SubmitMigratedActorLeft(notice.Actor);
             else
                 runtime.LogActorHandoff(
-                    $"source_leave_spot_missing actor={notice.ActorRef.ActorId.Value} sender={notice.TargetNodeRid} generation={notice.TargetNodeGeneration}"
+                    $"source_leave_spot_missing actor={notice.ActorRef.ActorId} sender={notice.TargetNodeRid} generation={notice.TargetNodeGeneration}"
                 );
         }
         catch (Exception failure)

@@ -584,7 +584,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
         public bool TrySubmitSourceMembershipLeave(
             RoutingId sender,
             ulong senderGeneration,
-            ServiceWireCodec.ActorLeft29 command
+            Pb.ActorLeft command
         ) => throw new InvalidOperationException("Unexpected ActorLeft in the Join ingress test.");
 
         public ValueTask<ZLinkServiceWireCodec.RelocationReadyRecord> PrepareAsync(

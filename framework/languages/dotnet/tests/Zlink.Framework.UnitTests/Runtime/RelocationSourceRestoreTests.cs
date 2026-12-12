@@ -1,3 +1,4 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Collections.Concurrent;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
@@ -94,7 +95,7 @@ public sealed partial class RelocationBehaviorConformanceTests
 
         public ValueTask SendCanonicalActorLeftAsync(
             RoutingId target,
-            ServiceWireCodec.ActorLeft29 command,
+            Pb.ActorLeft command,
             CancellationToken cancellationToken
         ) => throw new NotSupportedException();
 

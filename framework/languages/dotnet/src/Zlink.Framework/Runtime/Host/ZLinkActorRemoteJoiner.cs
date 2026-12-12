@@ -842,13 +842,8 @@ internal sealed class ZLinkActorRemoteJoiner(
             //  obligation counted, or an abort could race the attach.
             var sourceUserSpot = actorState.LiveActivation;
             var leave = new ZLinkActorSessionRegistry.SourceMembershipNotice(
-                new(new(actorRef.ActorId), new(actorRef.Generation)),
-                new(
-                    new(
-                        new(sourceAuthority.CurrentSpotId),
-                        new(sourceAuthority.CurrentSpotGeneration)
-                    )
-                ),
+                (actorRef.ActorId, actorRef.Generation),
+                (sourceAuthority.CurrentSpotId, sourceAuthority.CurrentSpotGeneration),
                 currentAuthority.Snapshot.AuthorityOwnerGeneration,
                 targetNodeRid,
                 targetReservation.TargetNodeGeneration,

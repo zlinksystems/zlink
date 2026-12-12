@@ -503,7 +503,7 @@ internal interface ICanonicalRelocationTarget
     bool TrySubmitSourceMembershipLeave(
         RoutingId sender,
         ulong senderGeneration,
-        ServiceWireCodec.ActorLeft29 command
+        Pb.ActorLeft command
     );
 
     Func<Task<bool>>? ConfirmSpotIngress(
@@ -1211,7 +1211,7 @@ internal interface IMeshNode : IDisposable, IAsyncDisposable
     );
     ValueTask SendCanonicalActorLeftAsync(
         RoutingId targetNodeRid,
-        ServiceWireCodec.ActorLeft29 command,
+        Pb.ActorLeft command,
         CancellationToken cancellationToken
     );
     ValueTask SendCanonicalRelocationDataAsync(

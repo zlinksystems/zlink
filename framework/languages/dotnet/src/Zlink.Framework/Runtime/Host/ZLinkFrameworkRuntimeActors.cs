@@ -931,7 +931,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         ZLinkActorRuntimeState actorState,
         ZLinkRemoteActorJoinRequest request,
         ZLinkActorRelocationRecoveryRecord recovery,
-        ServiceWireCodec.SpotMembership? previousMembership,
+        (string SpotId, ulong ObjectGeneration)? previousMembership,
         ulong committedAuthorityOwnerGeneration,
         CancellationToken cancellationToken
     )
@@ -987,7 +987,7 @@ internal sealed partial class ZLinkFrameworkRuntime
     internal async ValueTask SubmitCanonicalSourceMembershipLeaveAsync(
         RoutingId targetNodeRid,
         ZLinkRemoteActorJoinRequest request,
-        ServiceWireCodec.SpotMembership? previousMembership,
+        (string SpotId, ulong ObjectGeneration)? previousMembership,
         ulong committedAuthorityOwnerGeneration,
         CancellationToken cancellationToken
     )
@@ -1005,12 +1005,14 @@ internal sealed partial class ZLinkFrameworkRuntime
             await transport
                 .SendCanonicalActorLeftAsync(
                     RoutingId.From(request.SourceNodeRid),
-                    new ServiceWireCodec.ActorLeft29(
-                        0,
-                        new(new(request.ActorId), new(request.ActorGeneration)),
-                        membership,
-                        new(committedAuthorityOwnerGeneration)
-                    ),
+                    new Pb.ActorLeft
+                    {
+                        ActorId = request.ActorId,
+                        ActorObjectGeneration = request.ActorGeneration,
+                        PreviousMembershipSpotId = membership.SpotId,
+                        PreviousMembershipSpotObjectGeneration = membership.ObjectGeneration,
+                        CurrentAuthorityOwnerGeneration = committedAuthorityOwnerGeneration,
+                    },
                     cancellationToken
                 )
                 .ConfigureAwait(false);

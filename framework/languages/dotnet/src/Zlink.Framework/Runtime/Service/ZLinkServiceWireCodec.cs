@@ -252,25 +252,8 @@ internal static partial class ZLinkServiceWireCodec
         ));
     }
 
-    internal static byte[] EncodeActorLeft(ServiceWireCodec.ActorLeft29 value) =>
-        EncodeControlRecord(new Pb.ServiceRecord
-        {
-            ActorLeft = new()
-            {
-                ActorId = value.Actor.ActorId.Value,
-                ActorObjectGeneration = value.Actor.ObjectGeneration.Value,
-                PreviousMembershipSpotId = value.PreviousMembership.Spot.SpotId.Value,
-                PreviousMembershipSpotObjectGeneration = value.PreviousMembership.Spot.ObjectGeneration.Value,
-                CurrentAuthorityOwnerGeneration = value.CurrentAuthorityOwnerGeneration.Value,
-            },
-        });
-
-    internal static ServiceWireCodec.ActorLeft29 ProjectActorLeft(Pb.ActorLeft value) =>
-        new(
-            0, new(new(value.ActorId), new(value.ActorObjectGeneration)),
-            new(new(new(value.PreviousMembershipSpotId), new(value.PreviousMembershipSpotObjectGeneration))),
-            new(value.CurrentAuthorityOwnerGeneration)
-        );
+    internal static byte[] EncodeActorLeft(Pb.ActorLeft value) =>
+        EncodeControlRecord(new Pb.ServiceRecord { ActorLeft = value });
 
     internal static byte[] EncodeRouteReject(Pb.RejectReason reason) =>
         EncodeControlRecord(new Pb.ServiceRecord { Reject = new() { Reason = reason } });
