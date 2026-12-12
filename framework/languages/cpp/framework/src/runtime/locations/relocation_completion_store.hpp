@@ -11,6 +11,11 @@
 #include <string_view>
 #include <vector>
 
+namespace zlink::framework::service::v1
+{
+enum ReplyRelayAckStatus : int;
+}
+
 namespace zlink::framework::runtime
 {
 class provider_location_repository_t;
@@ -50,6 +55,7 @@ inline constexpr std::string_view key_prefix = "$zlink/relocation-reply/";
 
 std::string prefix (std::string_view relocation_id);
 std::string_view state_name (delivery_t state) noexcept;
+std::optional<delivery_t> acknowledged_delivery (service::v1::ReplyRelayAckStatus status) noexcept;
 bool is_terminal_state (std::string_view state) noexcept;
 store_key_t key (const row_t &row);
 store_put_t accepted (const row_t &row);
