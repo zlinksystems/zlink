@@ -350,8 +350,15 @@ class surface_t final : public ASTConsumer
             if (!undeduced_returns_.insert (function->getCanonicalDecl ()).second)
                 return;
             const auto name = function->getQualifiedNameAsString ();
-            // The request coroutine promise uses this hook for co_await lowering.
-            if (name == "zlink::framework::request_task_t::promise_type::await_transform") {
+            // Coroutine promise hooks are called by the compiler's co_await/co_return
+            // lowering, not by applications, so they are not part of the call surface.
+            const auto *method = dyn_cast<CXXMethodDecl> (function);
+            static const std::set<std::string> promise_hooks{
+              "await_transform", "initial_suspend", "final_suspend", "yield_value",
+              "return_value",    "return_void",     "get_return_object",
+              "unhandled_exception"};
+            if (method && method->getParent ()->getName () == "promise_type"
+                && promise_hooks.contains (function->getNameAsString ())) {
                 llvm::errs () << "NOTE " << name << ": coroutine hook with undeduced "
                               << type.getAsString () << " at " << source (function) << '\n';
                 return;
