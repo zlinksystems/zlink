@@ -13,6 +13,8 @@ namespace fork_generation
 {
 // Capture during construction. In a forked child, inherited signalers
 // neither send nor wait for signals, and newly constructed objects can do both.
+// Only forks that run pthread_atfork handlers (such as fork(3)) are detected.
+// A child created by clone or a raw fork system call is not detected.
 uint64_t capture ();
 
 extern std::atomic<uint64_t> generation;
