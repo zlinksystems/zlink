@@ -134,6 +134,11 @@
         "blocking": "submit_sync",
         "yield": "yield"
       },
+      "callTypeFilter": {
+        "namePrefix": "ZLink",
+        "nameSuffix": "Call",
+        "description": "zlink-framework-core 모듈이 비한정 export하는 package의 공개 interface 이름에 적용한다."
+      },
       "callTypes": [
         {
           "type": "systems.zlink.framework.actors.ZLinkActorCreateCall",
@@ -236,6 +241,11 @@
         "yield": "yield"
       },
       "blockingSurface": "submit_sync는 Java 경로를 사용한다. javaBlockingType이 있는 행에서는 해당 Java call type의 종결자를 확인한다.",
+      "callTypeFilter": {
+        "namePrefix": "ZLinkKotlin",
+        "nameSuffix": "Call",
+        "description": "zlink-framework-kotlin의 systems.zlink.framework.kotlin package에서 서버 계약의 공개 interface 이름에 적용한다."
+      },
       "callTypes": [
         {
           "type": "systems.zlink.framework.kotlin.ZLinkKotlinActorCreateCall",
