@@ -57,9 +57,8 @@ export const statefulKindToWire = byWireName(kindByWire);
 const policyToWire = byWireName(policyByWire);
 
 type CommandName = keyof typeof ServiceWireCommand;
-const applicationCommands = new Set<number>(
-  Object.values(COMMANDS).filter((command) => command.layer === 'application')
-    .map((command) => command.id)
+const commandDefinitions = new Map(
+  Object.values(COMMANDS).map((definition) => [serviceWireCase(definition), definition])
 );
 type AdmissionCommand = typeof helloCommand | typeof admitCommand | typeof updateCommand;
 type Admission = zlink.framework.service.v1.ServiceAdmission.$Properties;
@@ -96,27 +95,15 @@ export function decodeRouteMeshIngress(
 ): RouteMeshIngressRecord {
   const { value: wire, payload } = decodeServiceWireRecord(parts);
   const name = wire.command as CommandName;
-  const command = ServiceWireCommand[name];
-  const body = wire[name] as ServiceWireValue;
-  const requiresRequest =
-    name === 'nodeRequest' ||
-    name === 'channelRequest' ||
-    name === 'spotRequest' ||
-    name === 'actorRequest' ||
-    name === 'actorLookup' ||
-    name === 'actorJoin' ||
-    name === 'boundSessionBind' ||
-    name === 'boundSessionClose' ||
-    name === 'userSpotCreate' ||
-    name === 'userSpotClose' ||
-    name === 'actorCreate' ||
-    name === 'relocationPrepare' ||
-    (name === instanceOperationCommand &&
-      body.operationKind === InstanceOperationKind.INSTANCE_OPERATION_KIND_REQUEST);
-  if (request !== requiresRequest || command === ServiceWireCommand.reply) {
+  const definition = commandDefinitions.get(name)!;
+  const transfer = definition.transfer === 'operationKind'
+    ? ((wire[name] as ServiceWireValue).operationKind === InstanceOperationKind.INSTANCE_OPERATION_KIND_REQUEST
+      ? 'request' : 'send')
+    : definition.transfer;
+  if (transfer !== (request ? 'request' : 'send')) {
     throw new RouteMeshCategoryError(wire);
   }
-  return { command, wire, payload, application: applicationCommands.has(command) };
+  return { command: definition.id, wire, payload, application: definition.layer === 'application' };
 }
 
 export function encodeRouteMeshAdmission(
