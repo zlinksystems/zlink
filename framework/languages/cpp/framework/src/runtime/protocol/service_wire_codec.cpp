@@ -2601,7 +2601,7 @@ encode_relocation_service_frames (const relocation_control_t &control)
     write_relocation_identity (*source, target);
     *target.mutable_record () = source->record.record;
     const auto payload = message_bytes (source->record.payload);
-    const bool has_payload = project_saved_record_header (source->record.record).application.has_value ();
+    const bool has_payload = saved_application_descriptor (source->record.record) != nullptr;
     validate_service_record (record, has_payload ? 2 : 1,
                               has_payload ? std::optional{payload.size ()} : std::nullopt);
     std::vector<std::vector<std::uint8_t>> frames;

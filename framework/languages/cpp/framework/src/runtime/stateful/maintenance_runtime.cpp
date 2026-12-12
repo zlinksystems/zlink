@@ -1702,7 +1702,7 @@ std::vector<std::uint8_t> maintenance_runtime_t::encode_envelope (
 }
 
 std::optional<std::vector<frozen_object_state_t>> maintenance_runtime_t::materialize_envelope (
-  const protocol::relocation_envelope_t &envelope,
+  protocol::relocation_envelope_t envelope,
   std::vector<relocation_participant_identity_t> inventory) noexcept
 try {
     if (inventory.empty () || inventory.size () != envelope.application_states.size ())
@@ -1731,25 +1731,22 @@ try {
     participants.reserve (inventory.size ());
     for (std::size_t index = 0; index != inventory.size (); ++index) {
         const auto &identity = inventory[index];
-        const auto &state = envelope.application_states[index];
+        auto &state = envelope.application_states[index];
         participants.push_back (frozen_object_state_t{.owner = identity.owner,
                                                       .stable_type = identity.stable_type,
-                                                      .application_state = state.state,
+                                                      .application_state = std::move (state.state),
                                                       .pending_application = {},
                                                       .timers = {}});
     }
 
-    for (const auto &entry : envelope.saved_work) {
+    for (auto &entry : envelope.saved_work) {
         if (entry.participant_id == 0 || entry.participant_id > participants.size ())
             return std::nullopt;
         auto &participant = participants[static_cast<std::size_t> (entry.participant_id) - 1];
-        std::optional<std::size_t> application_payload_bytes;
-        const auto projection = protocol::project_saved_record (entry.record);
-        if (projection.application)
-            application_payload_bytes = protocol::application_payload_hwm_bytes (*projection.application);
+        const auto application_payload_bytes = protocol::saved_application_payload_bytes (entry.record);
         participant.pending_application.push_back (
-          turn_record_t{entry.order, {}, application_payload_bytes,
-                        std::nullopt, entry.record});
+          turn_record_t{entry.order, {}, application_payload_bytes, std::nullopt,
+                        std::move (entry.record)});
     }
 
     /* Rebuild the runtime timer model. A schema registration whose handler
