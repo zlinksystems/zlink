@@ -1614,20 +1614,16 @@ std::vector<std::uint8_t> maintenance_runtime_t::encode_envelope (
                 if (record.sequence == 0 || record.sequence <= boundary)
                     return {};
                 boundary = record.sequence;
-                protocol::stored_frozen_record_t canonical;
-                try {
-                    if (record.frozen_record)
-                        canonical = *record.frozen_record;
-                    else if (record.application_record)
-                        canonical = protocol::freeze_saved_record (
-                          protocol::summarize_frozen_application_record (*record.application_record));
-                    else
-                        canonical = protocol::decode_saved_record (record.payload);
-                }
-                catch (const protocol::service_wire_error_t &) {
-                    // The accepted boundary includes retained turns without saved work.
+                if (!record.frozen_record && !record.application_record && record.payload.empty ())
                     continue;
-                }
+                protocol::stored_frozen_record_t canonical;
+                if (record.frozen_record)
+                    canonical = *record.frozen_record;
+                else if (record.application_record)
+                    canonical = protocol::freeze_saved_record (
+                      protocol::summarize_frozen_application_record (*record.application_record));
+                else
+                    canonical = protocol::decode_saved_record (record.payload);
                 envelope.saved_work.push_back (
                   {participant_id, record.sequence, std::move (canonical)});
             }
