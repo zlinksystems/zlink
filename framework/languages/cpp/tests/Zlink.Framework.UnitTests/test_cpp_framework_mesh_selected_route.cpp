@@ -166,9 +166,10 @@ TEST_P (CppFrameworkRequestAdmission, FirstRequestWaitsForAdmissionAndSendsOnce)
     const auto [delayed, instance] = GetParam ();
     const auto domain = instance ? mesh::service_mailbox_domain_t::infrastructure
                                  : mesh::service_mailbox_domain_t::application;
-    const auto completed = [completion] (auto result, auto) {
-        completion->complete (zlink::framework::result_t<terminal_t>::success (result));
-    };
+    const auto completed = zlink::framework::runtime::foundation::completion_sink_t::with_reply (
+      [completion] (terminal_t result, zlink::framework::runtime::foundation::completion_payload_t) {
+          completion->complete (zlink::framework::result_t<terminal_t>::success (result));
+      });
     auto submitted = [&] {
         if (!instance)
             return source.request_to_node (descriptor.node_routing_id, payload, 3s, completed);
