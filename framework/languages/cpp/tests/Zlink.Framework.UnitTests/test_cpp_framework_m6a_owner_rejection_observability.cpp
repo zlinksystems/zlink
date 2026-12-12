@@ -470,8 +470,18 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
     assert (first.unregister_local_operation (*local_operation));
     assert (local_operation_callbacks.load (std::memory_order_acquire) == 0);
 
-    std::promise<request_result_t> actor_create_promise;
-    auto actor_create_future = actor_create_promise.get_future ();
+    using actor_create_result_t =
+      std::pair<foundation::operation_terminal_t, std::optional<protocol::actor_create_reply_t>>;
+    const auto actor_create_completion = [] (std::shared_ptr<std::promise<actor_create_result_t>> promise) {
+        return foundation::completion_sink_t::with_reply (
+          [promise = std::move (promise)] (foundation::operation_terminal_t terminal,
+                                          foundation::completion_payload_t payload) {
+              auto *reply = payload.typed_reply<protocol::actor_create_reply_t> ();
+              promise->set_value ({terminal, reply ? std::optional{std::move (*reply)} : std::nullopt});
+          });
+    };
+    auto actor_create_promise = std::make_shared<std::promise<actor_create_result_t>> ();
+    auto actor_create_future = actor_create_promise->get_future ();
     protocol::actor_create_header_t actor_create{
       0,
       {first_descriptor.lifecycle_generation, 91},
@@ -486,13 +496,7 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
                                     .count ())};
     assert (await_task (first.request_actor_create (
       second_descriptor.node_routing_id, actor_create, 2s,
-      [&actor_create_promise] (
-        foundation::operation_terminal_t terminal,
-        ::zlink::framework::result_t<zlink::message_t> completion_payload) mutable {
-          auto native_payload = std::move (completion_payload.value ());
-          auto payload = native_payload.to_bytes ();
-          actor_create_promise.set_value ({terminal, std::move (payload)});
-      })));
+      actor_create_completion (std::move (actor_create_promise)))));
     mesh::raw_mesh_pump_result_t actor_create_pump = mesh::raw_mesh_pump_result_t::no_data;
     while (actor_create_pump != mesh::raw_mesh_pump_result_t::infrastructure
            && mesh::service_liveness_registry_t::clock_t::now () < deadline) {
@@ -527,25 +531,21 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
     assert (actor_create_future.wait_for (0ms) == std::future_status::ready);
     const auto actor_create_result = actor_create_future.get ();
     assert (actor_create_result.first == foundation::operation_terminal_t::completed);
-    assert (!actor_create_result.second.empty ());
+    assert (actor_create_result.second && actor_create_result.second->actor_id == actor_create_reply.actor_id
+            && actor_create_result.second->result == protocol::actor_create_result_t::created);
 
     constexpr std::size_t actor_create_burst_size = 8;
-    std::vector<std::future<request_result_t>> actor_create_burst_futures;
+    std::vector<std::future<actor_create_result_t>> actor_create_burst_futures;
     actor_create_burst_futures.reserve (actor_create_burst_size);
     for (std::size_t index = 0; index < actor_create_burst_size; ++index) {
-        auto promise = std::make_shared<std::promise<request_result_t>> ();
+        auto promise = std::make_shared<std::promise<actor_create_result_t>> ();
         actor_create_burst_futures.push_back (promise->get_future ());
         auto burst_request = actor_create;
         burst_request.operation.low = 100 + index;
         burst_request.actor_id = "actor-burst-" + std::to_string (index);
         assert (await_task (first.request_actor_create (
           second_descriptor.node_routing_id, burst_request, 2s,
-          [promise] (foundation::operation_terminal_t terminal,
-                     ::zlink::framework::result_t<zlink::message_t> completion_payload) mutable {
-              auto native_payload = std::move (completion_payload.value ());
-              auto payload = native_payload.to_bytes ();
-              promise->set_value ({terminal, std::move (payload)});
-          })));
+          actor_create_completion (std::move (promise)))));
     }
 
     std::size_t burst_received = 0;
@@ -587,7 +587,7 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
            && mesh::service_liveness_registry_t::clock_t::now () < deadline) {
         burst_completed = static_cast<std::size_t> (
           std::count_if (actor_create_burst_futures.begin (), actor_create_burst_futures.end (),
-                         [] (std::future<request_result_t> &future) {
+                         [] (std::future<actor_create_result_t> &future) {
                              return future.wait_for (0ms) == std::future_status::ready;
                          }));
         if (burst_completed < actor_create_burst_size) {
@@ -597,10 +597,11 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
         }
     }
     assert (burst_completed == actor_create_burst_size);
-    for (auto &future : actor_create_burst_futures) {
-        const auto result = future.get ();
-        assert (result.first == foundation::operation_terminal_t::completed);
-        assert (!result.second.empty ());
+    for (std::size_t index = 0; index < actor_create_burst_futures.size (); ++index) {
+        const auto [terminal, reply] = actor_create_burst_futures[index].get ();
+        assert (terminal == foundation::operation_terminal_t::completed);
+        assert (reply && reply->result == protocol::actor_create_result_t::created);
+        assert (reply->actor_id == "actor-burst-" + std::to_string (index));
     }
 
     // The paused probe advanced the registry's logical next-probe time by
