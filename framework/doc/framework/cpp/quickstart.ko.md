@@ -14,12 +14,12 @@ process 둘이 서로의 endpoint를 직접 지정해 request/reply 한 번을 �
 program인 `tutorial/`과 `samples/`도 같은 저장소에 있다.
 
 ```bash
-git clone https://github.com/zlink-systems/zlink-cpp-examples.git
+git clone https://github.com/zlinksystems/zlink-cpp-examples.git
 cd zlink-cpp-examples/quickstart
 ```
 
 `main`은 최신 릴리스에 그 뒤의 수정을 더한 것이고, 패키지 버전은 그 릴리스에 맞춰져 있다.
-이전 릴리스는 tag `vA.B.C`로 받는다(`git checkout vA.B.C`). 이슈와 PR은 `zlink-systems/zlink`로
+이전 릴리스는 tag `vA.B.C`로 받는다(`git checkout vA.B.C`). 이슈와 PR은 `zlinksystems/zlink`로
 보낸다.
 
 ## 1. 설치
@@ -50,7 +50,7 @@ recipe를 함께 담고 있으므로 설치 경로는 셋이다. **끝까지 검
     [GitHub Release](#13-github-release)로 한다.
 
 ```bash
-git clone https://github.com/zlink-systems/zlink.git
+git clone https://github.com/zlinksystems/zlink.git
 vcpkg install zlink zlink-cpp zlink-framework \
   --overlay-ports=zlink/vcpkg/ports --triplet=x64-linux
 ```
@@ -70,7 +70,7 @@ cmake -S . -B build \
     [GitHub Release](#13-github-release)로 한다.
 
 ```bash
-git clone https://github.com/zlink-systems/zlink.git
+git clone https://github.com/zlinksystems/zlink.git
 conan create zlink/core/packaging/conan --build=missing -s compiler.cppstd=gnu20
 conan create zlink/bindings/cpp/packaging/conan --build=missing -s compiler.cppstd=gnu20
 conan create zlink/framework/languages/cpp/packaging/conan --build=missing -s compiler.cppstd=gnu20

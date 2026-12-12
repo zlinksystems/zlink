@@ -71,7 +71,7 @@ Under the 0.19.0 contract, `async<T>()`, `async_raw()`, `fetch<T>()`, and `downl
 Runtime code combines these asynchronous terminators with `co_await`, so the current worker does not wait for HTTP
 completion. Although `fetch<T>()` returns only the body, it remains asynchronous.
 
-[#707](https://github.com/zlink-systems/zlink/issues/707) tracks convergence between the current tutorial and the
+[#707](https://github.com/zlinksystems/zlink/issues/707) tracks convergence between the current tutorial and the
 0.19.0 names and execution model. Until #707 reaches the distributed package and tutorial, the code above represents
 the current 0.18.x blocking behavior.
 

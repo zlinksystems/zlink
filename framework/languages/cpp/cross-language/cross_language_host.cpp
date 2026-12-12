@@ -1484,7 +1484,7 @@ class outage_control_t
                     outage_location_store_t::release (g_outage_store->commit_released,
                                                       g_outage_store->commit_release);
                 } else if (command == "completed") {
-                    // Recovered source/coordinator fence is observed only on .NET; the other sources record Preparing/Captured in authority after https://github.com/zlink-systems/zlink/issues/4718.
+                    // Recovered source/coordinator fence is observed only on .NET; the other sources record Preparing/Captured in authority after https://github.com/zlinksystems/zlink/issues/4718.
                     const auto reply = probe ("outage-target-response");
                     if (!reply) {
                         if (!reply.error ())

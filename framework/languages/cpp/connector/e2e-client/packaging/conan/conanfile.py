@@ -7,7 +7,7 @@ class ZlinkStreamE2EClientConan(ConanFile):
     name = "zlink-stream-e2e-client"
     version = "0.10.0"
     license = "MPL-2.0"
-    url = "https://github.com/zlink-systems/zlink"
+    url = "https://github.com/zlinksystems/zlink"
     description = "ZLink C++ Stream Connector scenario client for server e2e, smoke, and perf tests"
     package_type = "header-library"
     no_copy_source = True

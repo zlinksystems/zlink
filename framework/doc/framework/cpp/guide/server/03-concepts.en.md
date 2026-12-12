@@ -22,7 +22,7 @@ View in another language — **C++** · [C#/.NET](../../../dotnet/guide/server/0
 
     You can tell what a channel, a Spot, an Actor, STREAM and Location each are, and when to
     choose them.
-    The code in this chapter comes from the [language-specific example repositories](https://github.com/zlink-systems/zlink-cpp-examples).
+    The code in this chapter comes from the [language-specific example repositories](https://github.com/zlinksystems/zlink-cpp-examples).
 
 The ZLink framework provides **channel · spot · actor · stream · location** as its core
 concepts. Every other chapter is a variation on these. We'll go through them in order below,

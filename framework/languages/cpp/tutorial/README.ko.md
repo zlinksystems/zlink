@@ -49,7 +49,7 @@ bootstrap은 공개 prefix를 내려받아 풀고, 이후 설치는 로컬에 �
 
 ## 내려받기와 설치
 
-[`zlink-cpp-examples`](https://github.com/zlink-systems/zlink-cpp-examples) 저장소를 clone한다.
+[`zlink-cpp-examples`](https://github.com/zlinksystems/zlink-cpp-examples) 저장소를 clone한다.
 아래 명령은 모두 그 저장소의 `tutorial/` 안에서 실행한다.
 
 설치는 [빌드](#빌드) 블록 첫 줄의 `bootstrap.cmake`로 처리한다. 이 script는
@@ -270,7 +270,7 @@ IDE가 같은 `build/`를 이어서 쓴다. 이 파일은 bootstrap이 매번 �
 | `docker: error during connect` / `Cannot connect to the Docker daemon` | Docker Desktop이 실행 중이 아니다. 시작한 뒤 `docker run ...`을 다시 실행한다 |
 | `docker: Error response from daemon: ... port is already allocated` / `Bind for 127.0.0.1:6379 failed` | 6379를 다른 Redis가 쓰고 있다. 아래와 같이 이 tutorial의 키를 삭제한 뒤 사용하거나, 6379에서 새 Redis를 실행한다 |
 | Server 로그에 `Location Store` 연결 실패 | Redis가 없다. Channel 단계까지는 그대로 돌지만 Spot·Actor·Location 단계는 실패한다 |
-| 종료 후 Server가 바로 준비되지 않는다 | 이전 owner lease는 최대 30초 동안 유효할 수 있다([owner lease TTL 기본값](https://github.com/zlink-systems/zlink/blob/main/framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)). Lease가 유효해 시작에 실패하면 만료 뒤 다시 실행한다. Fixed RID는 lease 무효·Missing을 처음 관찰한 뒤에도 `3·margin`(기본값 15초) 동안 `Preparing`에 머문 후 자동으로 게시한다. 정상 종료 뒤 재시작도 이 대기를 거친다. 남은 tutorial record를 정리하려면 이전 tutorial process를 종료하고 아래 명령으로 이 tutorial의 키를 삭제한다. 키를 삭제해도 Fixed RID의 Missing 관찰 대기는 적용된다 |
+| 종료 후 Server가 바로 준비되지 않는다 | 이전 owner lease는 최대 30초 동안 유효할 수 있다([owner lease TTL 기본값](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/spec/server/05-location-relocation/01-location-runtime.ko.md#5-store-장애-중-실행권과-새-작업-수용)). Lease가 유효해 시작에 실패하면 만료 뒤 다시 실행한다. Fixed RID는 lease 무효·Missing을 처음 관찰한 뒤에도 `3·margin`(기본값 15초) 동안 `Preparing`에 머문 후 자동으로 게시한다. 정상 종료 뒤 재시작도 이 대기를 거친다. 남은 tutorial record를 정리하려면 이전 tutorial process를 종료하고 아래 명령으로 이 tutorial의 키를 삭제한다. 키를 삭제해도 Fixed RID의 Missing 관찰 대기는 적용된다 |
 | `bind: Address already in use` / `Only one usage of each socket address` | 위 표의 port를 다른 process가 사용 중이다. 이전 실행의 `tutorial_server`·`tutorial_client`가 아직 실행 중인지 확인한다 |
 | `curl: (7) Failed to connect to 127.0.0.1 port 5180` | Client가 아직 뜨지 않았거나 죽었다. Client의 stderr를 본다 |
 
@@ -511,7 +511,7 @@ Content-Length: 0
 
 !!! warning "두 응답의 error kind가 서로 다른 것은 C++만 남은 차이다"
 
-    [#498](https://github.com/zlink-systems/zlink/issues/498)은 후보가 비었을 때 request와
+    [#498](https://github.com/zlinksystems/zlink/issues/498)은 후보가 비었을 때 request와
     one-way send가 **둘 다 `Unavailable`**로 끝나도록 맞췄고, 0.16.0에 들어갔다. .NET·Java·
     Kotlin·Node는 이 단계에서 두 호출 모두 503을 낸다. **C++만 one-way send가 아직
     `NotFound`(404)다.**

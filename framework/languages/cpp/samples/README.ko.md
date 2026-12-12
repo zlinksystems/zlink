@@ -45,7 +45,7 @@ C++로 샘플과 함께 빌드된다. bootstrap은 공개 prefix를 내려받아
 
 ## 내려받기와 설치
 
-[`zlink-cpp-examples`](https://github.com/zlink-systems/zlink-cpp-examples) 저장소를 clone한다.
+[`zlink-cpp-examples`](https://github.com/zlinksystems/zlink-cpp-examples) 저장소를 clone한다.
 아래 명령은 모두 그 저장소의 `samples/` 안에서 실행한다.
 
 설치는 [빌드](#빌드) 블록 첫 줄의 `bootstrap.cmake`로 처리한다. 이 script는

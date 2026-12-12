@@ -9,7 +9,7 @@ screen and in the log.
 The actor registers `On(ChatNotify, callback)` before connecting. Each `RequestJson` call supplies
 its own completion callback for either a reply or a failure.
 
-The [`engine-lobby` sample contract](https://github.com/zlink-systems/zlink/blob/main/framework/doc/framework/common/sample/engine-lobby/README.md)
+The [`engine-lobby` sample contract](https://github.com/zlinksystems/zlink/blob/main/framework/doc/framework/common/sample/engine-lobby/README.md)
 owns the packet names and JSON fields. This project adds no engine-specific aliases or fields.
 
 ## Unreal and connector versions

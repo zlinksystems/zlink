@@ -72,7 +72,7 @@ runtime code는 이 비동기 종결자를 `co_await`와 결합하므로 현재 
 `fetch<T>()`도 body를 직접 반환하지만 비동기 작업이다.
 
 현재 tutorial과 0.19.0 계약의 이름·실행 방식 차이는
-[#707](https://github.com/zlink-systems/zlink/issues/707)에서 수렴한다. #707이 배포 패키지와 tutorial에
+[#707](https://github.com/zlinksystems/zlink/issues/707)에서 수렴한다. #707이 배포 패키지와 tutorial에
 반영되기 전까지 위 코드는 현재 0.18.x의 blocking 동작을 나타낸다.
 
 ## 5. Blocking 종결자는 CLI에만 둔다
