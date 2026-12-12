@@ -934,12 +934,11 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
             completion_fence = fence->second.lock ();
         }
         remote_sender = _state->bound_session_sender;
+        // The gateway lane removes the current binding when it marks the Actor
+        // disconnected. The retained disconnect terminal is for callbacks (§12).
         if (found == _state->actors_by_id.end () || !found->second.bound) {
             return result_t<void>::failure (framework_error_kind_t::invalid_operation,
                                             "actor has no bound session");
-        } else if (found->second.disconnected) {
-            return detail::boundary_failure<void> (detail::boundary_error_t::disconnected,
-                                                   "actor session is disconnected");
         } else if (!actor_types_compatible (found->second.ref, *_actor_ref)) {
             return result_t<void>::failure (framework_error_kind_t::type_mismatch,
                                             "actor id is already bound to another type");

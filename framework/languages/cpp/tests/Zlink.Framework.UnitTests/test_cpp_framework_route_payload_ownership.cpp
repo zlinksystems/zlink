@@ -2295,6 +2295,14 @@ void expect_queued_push_unavailable (binding_loss_t loss)
         ASSERT_TRUE (gateway.retire_bound_session_route (actor, owner, session_rid, 1));
         break;
     }
+    if (loss != binding_loss_t::replace) {
+        SCOPED_TRACE (loss == binding_loss_t::unbind ? "fresh push after unbind"
+                                                     : "fresh push after peer retire");
+        EXPECT_EQ (session.send (42).async ().result ().error_kind (),
+                   framework_error_kind_t::invalid_operation);
+        EXPECT_EQ (session.send (42).unreliable (3).async ().result ().error_kind (),
+                   framework_error_kind_t::invalid_operation);
+    }
     EXPECT_TRUE (submission.await_ready ()) << "queued push remains pending after binding loss";
     EXPECT_TRUE (gate->complete (result_t<result_t<void>>::success (result_t<void>::success ())));
 
@@ -2428,6 +2436,14 @@ void expect_held_stream_push (held_stream_action_t action)
       manager, peer_close ? detail::bound_session_stop_reason_t::binding_lost
                           : detail::bound_session_stop_reason_t::shutdown);
     EXPECT_TRUE (queued.await_ready ()) << "queued push remains pending during STREAM close";
+    if (peer_close) {
+        SCOPED_TRACE ("fresh push while the disconnect callback is pending");
+        auto session = gateway.actor_context (actor).bound_session ();
+        EXPECT_EQ (session.send (42).async ().result ().error_kind (),
+                   framework_error_kind_t::invalid_operation);
+        EXPECT_EQ (session.send (42).unreliable (3).async ().result ().error_kind (),
+                   framework_error_kind_t::invalid_operation);
+    }
     disconnect_terminal->complete (result_t<void>::success ());
     ASSERT_TRUE (disconnected.result ());
     ASSERT_TRUE (queued.await_ready ());
