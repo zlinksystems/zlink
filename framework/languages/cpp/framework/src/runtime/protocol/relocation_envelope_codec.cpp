@@ -613,12 +613,10 @@ stored_frozen_record_t decode_saved_record (std::span<const std::uint8_t> bytes)
 
 frozen_record_t decode_frozen_record (std::span<const std::uint8_t> bytes)
 {
-    auto record = read_saved_record (bytes, [] (const pb::FrozenRecord &wire, auto payload,
+    return read_saved_record (bytes, [] (const pb::FrozenRecord &wire, auto payload,
                                                 const auto *join) {
         return read_frozen_service_record (wire, payload, join);
     });
-    record.canonical_bytes.assign (bytes.begin (), bytes.end ());
-    return record;
 }
 
 std::vector<std::uint8_t> encode_relocation_envelope (const relocation_envelope_t &envelope,

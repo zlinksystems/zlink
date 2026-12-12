@@ -417,7 +417,6 @@ raw_stateful_dispatch_t::register_accepted_ingress (const object_ref_t &owner,
     admission.admitted_operation = pending.frozen.operation;
     // Pending owns terminal identity and reply routing; the native turn owns body bytes.
     pending.frozen.application.reset ();
-    pending.frozen.canonical_bytes.clear ();
     (void) pending.transport.take_parts ();
     try {
         _pending.emplace (admission.pending_key, std::move (pending));

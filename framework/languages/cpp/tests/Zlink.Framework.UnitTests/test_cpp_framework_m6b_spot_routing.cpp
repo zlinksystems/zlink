@@ -710,9 +710,9 @@ void verify_raw_spot_and_actor_routing ()
     {
         assert (bound_delivery->turn.application_record.has_value ());
         const auto encoded_bound =
-          ::zlink::framework::tests::make_saved_application_fixture (*bound_delivery->turn.application_record);
-        assert (!encoded_bound.canonical_bytes.empty ());
-        const auto canonical = protocol::decode_frozen_record (encoded_bound.canonical_bytes);
+          ::zlink::framework::tests::encode_saved_turn_fixture (*bound_delivery->turn.application_record);
+        assert (!encoded_bound.empty ());
+        const auto canonical = protocol::decode_frozen_record (encoded_bound);
         assert (canonical.source_kind == protocol::frozen_source_kind_t::bound_session);
         assert (canonical.source_session_routing_id
                 && *canonical.source_session_routing_id == bound_session_tail.session_routing_id);
