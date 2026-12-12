@@ -169,6 +169,10 @@
       "excludedBuildBindings": [
         {"name": "systems.zlink:zlink", "reason": "The included build supplies the local binding dependency and is not a Framework Maven publication."}
       ],
+      "separatelyScannedPackages": [
+        {"name": "zlink-framework-kotlin", "reason": "The Kotlin gate scans the Framework Kotlin output with its Kotlin surface inventory."},
+        {"name": "zlink-http-client-kotlin", "reason": "The Kotlin gate scans the HTTP Kotlin output with its Kotlin surface inventory."}
+      ],
       "terminators": {
         "async": "submit",
         "blocking": "submit_sync",

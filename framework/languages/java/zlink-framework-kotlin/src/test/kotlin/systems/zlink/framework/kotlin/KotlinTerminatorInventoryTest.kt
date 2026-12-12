@@ -113,6 +113,15 @@ class KotlinTerminatorInventoryTest {
         val facade = JvmTerminatorInventory.loadClass("$httpPackage.HttpClientCoroutinesKt", javaClass)
         val output = Path.of(facade.protectionDomain.codeSource.location.toURI())
         val classes = discover(listOf(output), httpPackage, facade)
+        val packageOutputs = setOf(
+            JvmTerminatorInventory.outputId(ZLinkKotlinRequestCall::class.java),
+            JvmTerminatorInventory.outputId(facade),
+        )
+        val manifestOutputs = JvmTerminatorInventory.language("Java")
+            .required("separatelyScannedPackages")
+            .map { it.required("name").asText() }
+            .toSet()
+        assertEquals(manifestOutputs, packageOutputs, "Java manifest Kotlin outputs must have Kotlin scan owners")
         JvmTerminatorInventory.assertFilter(
             inventory,
             mapOf(

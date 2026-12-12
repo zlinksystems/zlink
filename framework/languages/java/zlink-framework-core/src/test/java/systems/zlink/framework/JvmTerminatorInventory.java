@@ -88,7 +88,7 @@ public final class JvmTerminatorInventory {
         assertEquals(new TreeSet<>(expected), actual, "Manifest outputs must identify scanned Gradle class outputs");
     }
 
-    static String outputId(Class<?> anchor) throws URISyntaxException {
+    public static String outputId(Class<?> anchor) throws URISyntaxException {
         Path output = Path.of(anchor.getProtectionDomain().getCodeSource().getLocation().toURI());
         for (Path project = output; project != null; project = project.getParent()) {
             if (Files.isRegularFile(project.resolve("build.gradle.kts"))) return project.getFileName().toString();

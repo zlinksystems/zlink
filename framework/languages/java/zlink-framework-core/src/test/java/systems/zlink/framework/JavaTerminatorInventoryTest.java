@@ -162,9 +162,7 @@ final class JavaTerminatorInventoryTest {
         var inventory = JvmTerminatorInventory.language("Java");
         var scanAnchors = List.of(
                 ZLinkFrameworkOptions.class,
-                Class.forName("systems.zlink.framework.kotlin.stream.ZLinkKotlinRequestCall"),
                 ZLinkHttpRequestBuilder.class,
-                Class.forName("systems.zlink.httpclient.kotlin.HttpClientCoroutinesKt"),
                 ZLinkStreamConnector.class, ZLinkMessagePackCodec.class,
                 ZLinkProtobufCodec.class, ZLinkEtcdLocationOptions.class,
                 ZLinkRedisLocationOptions.class, ZLinkFrameworkConfigurer.class,
@@ -179,6 +177,9 @@ final class JavaTerminatorInventoryTest {
                 "zlink-framework-json-internal", "JPMS exports only to named ZLink modules.");
         var expected = new TreeSet<>(scanned);
         expected.addAll(excluded.keySet());
+        for (var entry : inventory.required("separatelyScannedPackages")) {
+            expected.add(entry.required("name").asText());
+        }
         assertEquals(expected, JvmTerminatorInventory.names(inventory.required("publishedPackages")),
                 "JVM manifest package list differs from scan");
         var recordedExclusions = new HashMap<String, String>();

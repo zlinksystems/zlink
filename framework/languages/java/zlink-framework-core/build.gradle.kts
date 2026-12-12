@@ -244,9 +244,7 @@ tasks.named("test") {
 
 dependencies {
     testImplementation(project(":zlink-framework-testkit"))
-    testImplementation(project(":zlink-framework-kotlin"))
     testImplementation(project(":zlink-http-client"))
-    testImplementation(project(":zlink-http-client-kotlin"))
     testImplementation(project(":zlink-stream-connector"))
     testImplementation(project(":zlink-framework-spring-boot-starter"))
     testRuntimeOnly("io.micrometer:micrometer-core:1.15.8")
