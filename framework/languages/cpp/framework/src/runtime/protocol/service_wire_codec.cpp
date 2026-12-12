@@ -1522,6 +1522,8 @@ zlink::message_t encode_bound_session_service_send (
     auto &wire = *record.mutable_bound_session_send ();
     write_route_mesh_fence (*wire.mutable_actor (), send.actor);
     wire.set_expected_binding_generation (send.expected_binding_generation);
+    if (send.channel)
+        wire.set_channel (*send.channel);
     auto &descriptor = *wire.mutable_payload_descriptor ();
     descriptor.set_packet_name (application.packet_name ());
     descriptor.set_content_type (application.content_type ());
@@ -1530,10 +1532,10 @@ zlink::message_t encode_bound_session_service_send (
 
 bound_session_send_t read_bound_session_send (const pb::BoundSessionSend &record)
 {
-    if (record.has_channel ())
-        throw service_wire_error_t ("Bound Session send uses an unsupported channel");
     return {read_route_mesh_fence<actor_route_fence_t> (record.actor ()),
-            record.expected_binding_generation ()};
+            record.expected_binding_generation (),
+            record.has_channel () ? std::optional{static_cast<std::uint8_t> (record.channel ())}
+                                  : std::nullopt};
 }
 
 namespace
