@@ -308,10 +308,26 @@ int bound_session_actor_dispatch_uses_current_binding_without_location_reread ()
         return 6;
     }
 
-    auto stale_target = exact_target;
-    ++stale_target.authority_owner_generation;
-    (void) dispatch (std::move (stale_target), 2);
-    if (!wait_for_calls (2) || location_reads.load (std::memory_order_acquire) != 0) {
+    // A rejected owner fence must leave sequence 2 available to the current route.
+    auto stale_authority = exact_target;
+    ++stale_authority.authority_owner_generation;
+    auto stale_lease = exact_target;
+    ++stale_lease.owner_lease_generation;
+    (void) dispatch (stale_authority, 2);
+    (void) dispatch (stale_lease, 2);
+    node->worker_executor->drain ();
+    test::acknowledge_delivery ();
+    if (handler_calls.load () != 1 || location_reads.load (std::memory_order_acquire) != 0) {
+        node->worker_executor.reset ();
+        return 4;
+    }
+    const auto stale_fence_drops = flows->snapshot ();
+    if (stale_fence_drops.size () != 2) {
+        node->worker_executor.reset ();
+        return 4;
+    }
+    (void) dispatch (exact_target, 2);
+    if (!wait_for_calls (2)) {
         node->worker_executor->drain ();
         node->worker_executor.reset ();
         return 4;
@@ -333,7 +349,8 @@ int bound_session_actor_dispatch_uses_current_binding_without_location_reread ()
     }
     test::acknowledge_delivery ();
     const auto rejected_requests = errors->snapshot ();
-    const auto rejected_sends = flows->snapshot ();
+    auto rejected_sends = flows->snapshot ();
+    rejected_sends.erase (rejected_sends.begin (), rejected_sends.begin () + stale_fence_drops.size ());
     node->worker_executor->drain ();
     const scope_exit_t release_dispatch ([&] {
         node->worker_executor->drain ();
