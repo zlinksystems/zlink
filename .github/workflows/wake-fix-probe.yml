@@ -39,10 +39,6 @@ jobs:
             -DOPENSSL_ROOT_DIR="$ssl"
           cmake --build build --target test_wake_invariants unittest_router_pipe_contract --parallel "$(sysctl -n hw.ncpu)"
       - name: Run the first process once
-        env:
-          ZLINK_WAKE_DUMP: '0'
-          ZLINK_WAKE_OBSERVE: '0'
-          ZLINK_WAKE_DUMP_DIR: ${{ github.workspace }}/probe-logs
         run: |
           set -uo pipefail
           rc=0

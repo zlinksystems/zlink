@@ -1,8 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 #include "utils/precompiled.hpp"
-
-#include "core/wake_trace.hpp"
 #include "protocol/zmp_decoder.hpp"
 #include "core/msg.hpp"
 #include "protocol/wire.hpp"
@@ -169,8 +167,6 @@ int zlink::zmp_decoder_t::header_ready (unsigned char const *read_from_)
     _request_sequence = 0;
     if (zmp_is_request_reply_kind (_wire_kind)) {
         _frame_stage = reading_sequence_extension;
-        ZLINK_WAKE_RECORD ("decoder_stage session decoder stage payload",
-                           _frame_admission_subject, this, _frame_stage, 0);
         next_step (_tmpbuf + zmp_header_size,
                    zmp_request_sequence_size,
                    &zmp_decoder_t::sequence_ready);
@@ -206,8 +202,6 @@ int zlink::zmp_decoder_t::validate_header_and_admit (
       special_frame ? _application_multipart_in_progress
                     : (_wire_flags & zmp_flag_more) != 0;
     _frame_stage = waiting_frame_admission;
-    ZLINK_WAKE_RECORD ("decoder_stage session decoder stage payload",
-                       _frame_admission_subject, this, _frame_stage, get_uint32 (_tmpbuf + 4));
 
     return size_ready (get_uint32 (_tmpbuf + 4), read_from_);
 }
@@ -330,8 +324,6 @@ int zlink::zmp_decoder_t::size_ready (uint32_t msg_size_, unsigned char const *r
         return 1;
     }
     _frame_stage = reading_payload;
-    ZLINK_WAKE_RECORD ("decoder_stage session decoder stage payload",
-                       _frame_admission_subject, this, _frame_stage, _in_progress.size ());
     next_step (_in_progress.data (), _in_progress.size (), &zmp_decoder_t::body_ready);
 
     return 0;
@@ -350,8 +342,6 @@ void zlink::zmp_decoder_t::complete_frame ()
     _application_multipart_payload_size =
       _next_application_multipart_payload_size;
     _frame_stage = reading_base_header;
-    ZLINK_WAKE_RECORD ("decoder_stage session decoder stage payload",
-                       _frame_admission_subject, this, _frame_stage, 0);
     next_step (_tmpbuf, zmp_header_size, &zmp_decoder_t::header_ready);
 }
 

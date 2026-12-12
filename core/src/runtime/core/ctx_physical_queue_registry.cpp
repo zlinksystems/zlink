@@ -2,8 +2,6 @@
 
 #include "utils/precompiled.hpp"
 
-#include "core/wake_trace.hpp"
-
 #include "core/ctx_physical_queue_registry.hpp"
 
 #include <algorithm>
@@ -709,12 +707,6 @@ int zlink::ctx_physical_queue_registry_t::reserve_decoder_frame (
         //  frame may complete the one message that began on an empty origin.
         const bool final_oversize =
           !more && multipart_started_empty;
-        ZLINK_WAKE_RECORD ("physical_admission direction queue generation charge used provisional committed applied_hwm fits empty_exception",
-                           direction_.get (), direction_->queue_id, direction_->generation.load (std::memory_order_relaxed),
-                           frame_bytes, used,
-                           direction_->provisional_accounted_bytes.load (std::memory_order_relaxed),
-                           direction_->committed_accounted_bytes.load (std::memory_order_relaxed),
-                           hwm, fits, final_oversize);
         if (!fits && !final_oversize) {
             errno = EAGAIN;
             return -1;

@@ -2,8 +2,6 @@
 
 #include "utils/precompiled.hpp"
 
-#include "core/wake_trace.hpp"
-
 #include <new>
 
 #include "utils/macros.hpp"
@@ -104,9 +102,5 @@ void zlink::io_thread_t::process_stop ()
 void zlink::io_thread_t::mailbox_handler (void *arg_)
 {
     io_thread_t *self = static_cast<io_thread_t *> (arg_);
-    ZLINK_WAKE_RECORD ("io_callback_begin mailbox owner executor post_id",
-                       &self->_mailbox, self, &self->get_io_context (), wake_trace::post_id ());
     self->process_mailbox ();
-    ZLINK_WAKE_RECORD ("io_callback_return owner post_id", self,
-                       wake_trace::post_id ());
 }

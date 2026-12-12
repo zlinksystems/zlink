@@ -3,11 +3,6 @@
 #include "testutil.hpp"
 #include "testutil_unity.hpp"
 
-#ifdef ZLINK_TEST_WAKE_DRAIN_PROBE
-#include "core/wake_trace.hpp"
-#include "wake_state_dump.hpp"
-#endif
-
 
 #include <chrono>
 #include <condition_variable>
@@ -901,20 +896,11 @@ void wait_for_dealer_pollout (void *poller_, void *client_,
     zlink_poller_event_t event;
     memset (&event, 0, sizeof (event));
     zlink_config_result_t poll_error = ZLINK_CONFIG_OK;
-#ifdef ZLINK_TEST_WAKE_DRAIN_PROBE
-    ZLINK_WAKE_RECORD ("pollout_wait_enter handle poller timeout_ms", client_,
-                       poller_, multi_dealer_wait_safety_timeout_ms);
-#endif
     const int poll_rc =
       zlink_poller_wait (poller_, &event, 1,
                          multi_dealer_wait_safety_timeout_ms, &poll_error);
     const std::chrono::steady_clock::time_point completed =
       std::chrono::steady_clock::now ();
-#ifdef ZLINK_TEST_WAKE_DRAIN_PROBE
-    ZLINK_WAKE_RECORD ("pollout_wait_return handle poller rc result events event_handle errno",
-                       client_, poller_, poll_rc, poll_error, event.events,
-                       event.socket, poll_rc < 0 ? zlink_errno () : 0);
-#endif
     const int64_t elapsed_ms =
       std::chrono::duration_cast<std::chrono::milliseconds> (
         completed - started)
@@ -943,12 +929,6 @@ void wait_for_dealer_pollout (void *poller_, void *client_,
 
 void test_multi_dealer_dealer_tcp_large_hwm_drain_wakes_all_pollout ()
 {
-#ifdef ZLINK_TEST_WAKE_DRAIN_PROBE
-    wake_probe::scope_t probe;
-    wake_probe::receive_t last_recv;
-    wake_probe::receive_t current_recv;
-    bool dumped = false;
-#endif
     void *server = test_context_socket (ZLINK_SOCKET_DEALER);
     TEST_ASSERT_NOT_NULL (server);
     configure_socket (server);
@@ -1251,20 +1231,8 @@ void test_multi_dealer_dealer_tcp_large_hwm_drain_wakes_all_pollout ()
             waiters_blocked = wait_until_poller_wait_is_active (pollers[i]);
 
         while (lwm_ready_clients < multi_dealer_count) {
-#ifdef ZLINK_TEST_WAKE_DRAIN_PROBE
-            if (probe.enabled) {
-                current_recv = wake_probe::receive_t ();
-                current_recv.enter_ns = zlink::wake_trace::now_ns ();
-            }
-#endif
             const int recv_rc =
               zlink_recv (server, &payload[0], payload.size (), 0);
-#ifdef ZLINK_TEST_WAKE_DRAIN_PROBE
-            if (probe.enabled) {
-                current_recv.return_ns = zlink::wake_trace::now_ns ();
-                current_recv.rc = recv_rc;
-            }
-#endif
             if (recv_rc != static_cast<int> (payload.size ())) {
                 drain_error = recv_rc == -1 && zlink_errno () != 0
                                 ? zlink_errno ()
@@ -1286,13 +1254,6 @@ void test_multi_dealer_dealer_tcp_large_hwm_drain_wakes_all_pollout ()
                 break;
             }
             ++drained[client_index];
-#ifdef ZLINK_TEST_WAKE_DRAIN_PROBE
-            if (probe.enabled) {
-                current_recv.client = client_index;
-                current_recv.sequence = sequence;
-                last_recv = current_recv;
-            }
-#endif
             if (drained[client_index] == lwm_drain_records)
                 ++lwm_ready_clients;
             ++drained_total;
@@ -1304,16 +1265,6 @@ void test_multi_dealer_dealer_tcp_large_hwm_drain_wakes_all_pollout ()
       std::chrono::duration_cast<std::chrono::milliseconds> (
         std::chrono::steady_clock::now () - drain_started)
         .count ();
-
-#ifdef ZLINK_TEST_WAKE_DRAIN_PROBE
-    if (probe.enabled && drain_error == EAGAIN) {
-        current_recv.error = drain_error;
-        wake_probe::dump ("drain_eagain", server, clients, accepted, drained,
-                          writable_tokens, false, last_recv, current_recv,
-                          probe.observe, payload, wake_timeout_ms);
-        dumped = true;
-    }
-#endif
 
     for (size_t i = 0; i < waiters.size (); ++i)
         waiters[i].join ();
@@ -1433,20 +1384,8 @@ void test_multi_dealer_dealer_tcp_large_hwm_drain_wakes_all_pollout ()
     const size_t expected_delivery_total = accepted_total + retried_clients;
     if (delivery_error == 0 && retried_clients == multi_dealer_count) {
         while (drained_total < expected_delivery_total) {
-#ifdef ZLINK_TEST_WAKE_DRAIN_PROBE
-            if (probe.enabled) {
-                current_recv = wake_probe::receive_t ();
-                current_recv.enter_ns = zlink::wake_trace::now_ns ();
-            }
-#endif
             const int recv_rc =
               zlink_recv (server, &payload[0], payload.size (), 0);
-#ifdef ZLINK_TEST_WAKE_DRAIN_PROBE
-            if (probe.enabled) {
-                current_recv.return_ns = zlink::wake_trace::now_ns ();
-                current_recv.rc = recv_rc;
-            }
-#endif
             if (recv_rc != static_cast<int> (payload.size ())) {
                 delivery_error = recv_rc == -1 && zlink_errno () != 0
                                    ? zlink_errno ()
@@ -1459,12 +1398,6 @@ void test_multi_dealer_dealer_tcp_large_hwm_drain_wakes_all_pollout ()
             memcpy (&client_index, &payload[0], sizeof (client_index));
             memcpy (&sequence, &payload[sizeof (client_index)],
                     sizeof (sequence));
-#ifdef ZLINK_TEST_WAKE_DRAIN_PROBE
-            if (probe.enabled) {
-                current_recv.client = client_index;
-                current_recv.sequence = sequence;
-            }
-#endif
             if (client_index >= multi_dealer_count
                 || sequence != drained[client_index]) {
                 delivery_error = EPROTO;
@@ -1472,20 +1405,7 @@ void test_multi_dealer_dealer_tcp_large_hwm_drain_wakes_all_pollout ()
             }
             ++drained[client_index];
             ++drained_total;
-#ifdef ZLINK_TEST_WAKE_DRAIN_PROBE
-            if (probe.enabled)
-                last_recv = current_recv;
-#endif
         }
-#ifdef ZLINK_TEST_WAKE_DRAIN_PROBE
-        if (probe.enabled && delivery_error != 0) {
-            current_recv.error = delivery_error;
-            wake_probe::dump ("delivery_error", server, clients, accepted, drained,
-                              writable_tokens, true, last_recv, current_recv,
-                              probe.observe, payload, wake_timeout_ms);
-            dumped = true;
-        }
-#endif
     }
 
     bool delivered_all = delivery_error == 0
@@ -1507,16 +1427,6 @@ void test_multi_dealer_dealer_tcp_large_hwm_drain_wakes_all_pollout ()
                                  ? poll_error
                                  : (poll_rc < 0 ? zlink_errno () : EPROTO);
     }
-
-#ifdef ZLINK_TEST_WAKE_DRAIN_PROBE
-    if (probe.force && !dumped) {
-        wake_probe::receive_t forced;
-        forced.enter_ns = forced.return_ns = zlink::wake_trace::now_ns ();
-        wake_probe::dump ("forced", server, clients, accepted, drained,
-                          writable_tokens, retried_clients == multi_dealer_count,
-                          last_recv, forced, false, payload, wake_timeout_ms);
-    }
-#endif
 
     bool pollers_closed = true;
     for (size_t i = 0; i < pollers.size (); ++i) {

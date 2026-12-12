@@ -1,8 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 #include "utils/precompiled.hpp"
-
-#include "core/wake_trace.hpp"
 #include "utils/macros.hpp"
 #include "core/session_base.hpp"
 #include "core/transport_pair_policy.hpp"
@@ -490,9 +488,6 @@ void zlink::session_base_t::read_activated (pipe_t *pipe_)
 
 void zlink::session_base_t::write_activated (pipe_t *pipe_)
 {
-    ZLINK_WAKE_RECORD ("session_restart_input session pipe engine generation bytes current_pipe",
-                       this, pipe_, dynamic_cast<void *> (_engine),
-                       wake_trace::credit ().generation, wake_trace::credit ().bytes, _pipe);
     // Skip activating if we're detaching this pipe
     if (_pipe != pipe_) {
         zlink_assert (_terminating_pipes.count (pipe_) == 1);
@@ -653,9 +648,6 @@ void zlink::session_base_t::engine_ready ()
         }
 
     }
-    ZLINK_WAKE_RECORD ("session_link session engine socket session_pipe app_pipe lane",
-                       this, dynamic_cast<void *> (_engine), _socket, _pipe, _socket_pipe,
-                       _transport_lane);
     // Publish the live transport identity before the socket can observe the
     // queued bind.  The socket-side pair admission may run immediately on a
     // different thread and CONNECTION_READY must never expose a zero or stale

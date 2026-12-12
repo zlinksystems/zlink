@@ -2,8 +2,6 @@
 
 #include "utils/precompiled.hpp"
 
-#include "core/wake_trace.hpp"
-
 #include "core/ctx.hpp"
 #include "api/socket/part_helper_internal.hpp"
 #include "api/socket/socket_request_reply_internal.hpp"
@@ -1757,8 +1755,6 @@ void zlink::socket_base_t::read_activated (pipe_t *pipe_)
     }
     receive_runtime_t &receive = receive_runtime ();
     socket_receive_entry_scope_t receive_lock (receive);
-    ZLINK_WAKE_RECORD ("socket_read_activate socket pipe epoch", this, pipe_,
-                       receive.progress_epoch.load (std::memory_order_relaxed));
     xread_activated (pipe_);
     notify_receive_progress ();
 }
@@ -1786,7 +1782,6 @@ void zlink::socket_base_t::write_activated (pipe_t *pipe_)
         // waiter before this recheck; check_write_admission() then preserves
         // that new marker for the next credit edge instead of having it erased
         // by this callback.
-        ZLINK_WAKE_RECORD ("socket_write_activate socket pipe", this, pipe_);
         notify_send_writable (pipe_);
     }
     if (dispatch_runtime ().send_recovery_pending ()

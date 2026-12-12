@@ -2,8 +2,6 @@
 
 #include "utils/precompiled.hpp"
 
-#include "core/wake_trace.hpp"
-
 #include <chrono>
 #include <cstring>
 #include <new>
@@ -398,8 +396,6 @@ void finish_writable_wait_locked (
     current_->completion.send_result = result_;
     current_->completion.send_terminal_errno = terminal_errno_;
     append_ready_locked (state_, current_);
-    ZLINK_WAKE_RECORD ("writable_token_ready queue token result errno",
-                       state_, current_->completion.completion_id, result_, terminal_errno_);
 }
 }
 
@@ -505,8 +501,6 @@ int zlink::socket_completion::recv (queue_state_t *state_,
         const size_t previous_count = state_->ready_writable_count.fetch_sub (
           1, std::memory_order_release);
         zlink_assert (previous_count > 0);
-        ZLINK_WAKE_RECORD ("writable_token_recv queue token",
-                           state_, node->completion.completion_id);
     }
     unlink_outstanding_locked (state_, node);
 

@@ -2,8 +2,6 @@
 
 #include "utils/precompiled.hpp"
 
-#include "core/wake_trace.hpp"
-
 #include "sockets/common/socket_base.hpp"
 #include "sockets/common/blocking_receive_test_hook.hpp"
 #include "core/ctx.hpp"
@@ -730,16 +728,8 @@ int zlink::socket_base_t::recv (msg_t *msg_, int flags_,
             errno = ETERM;
             return -1;
         }
-        ZLINK_WAKE_RECORD ("receive_wait_enter socket observed_epoch current_epoch timeout_ms",
-                           this, observed_epoch,
-                           receive_runtime ().progress_epoch.load (std::memory_order_relaxed),
-                           block ? timeout : 0);
         const int progress_rc =
           wait_blocking_receive (observed_epoch, block ? timeout : 0);
-        ZLINK_WAKE_RECORD ("receive_wait_return socket observed_epoch current_epoch rc errno",
-                           this, observed_epoch,
-                           receive_runtime ().progress_epoch.load (std::memory_order_relaxed),
-                           progress_rc, progress_rc != 0 ? errno : 0);
         if (unlikely (progress_rc != 0))
             return -1;
         rc = receive_once_guarded (receive_runtime (), recv_once,
@@ -757,9 +747,6 @@ int zlink::socket_base_t::recv (msg_t *msg_, int flags_,
         if (timeout > 0) {
             timeout = static_cast<int> (end - _clock.now_ms ());
             if (timeout <= 0) {
-                ZLINK_WAKE_RECORD ("receive_recheck_timeout socket observed_epoch current_epoch",
-                                   this, observed_epoch,
-                                   receive_runtime ().progress_epoch.load (std::memory_order_relaxed));
                 errno = EAGAIN;
                 return -1;
             }
@@ -867,16 +854,8 @@ int zlink::socket_base_t::recv_common (
             errno = ETERM;
             return -1;
         }
-        ZLINK_WAKE_RECORD ("receive_wait_enter socket observed_epoch current_epoch timeout_ms",
-                           this, observed_epoch,
-                           receive_runtime ().progress_epoch.load (std::memory_order_relaxed),
-                           block ? timeout : 0);
         const int progress_rc =
           wait_blocking_receive (observed_epoch, block ? timeout : 0);
-        ZLINK_WAKE_RECORD ("receive_wait_return socket observed_epoch current_epoch rc errno",
-                           this, observed_epoch,
-                           receive_runtime ().progress_epoch.load (std::memory_order_relaxed),
-                           progress_rc, progress_rc != 0 ? errno : 0);
         if (unlikely (progress_rc != 0))
             return -1;
         rc = receive_once_guarded (receive_runtime (), recv_once,
@@ -895,9 +874,6 @@ int zlink::socket_base_t::recv_common (
         if (timeout > 0) {
             timeout = static_cast<int> (end - _clock.now_ms ());
             if (timeout <= 0) {
-                ZLINK_WAKE_RECORD ("receive_recheck_timeout socket observed_epoch current_epoch",
-                                   this, observed_epoch,
-                                   receive_runtime ().progress_epoch.load (std::memory_order_relaxed));
                 errno = EAGAIN;
                 return -1;
             }
@@ -1042,16 +1018,8 @@ int zlink::socket_base_t::recv_routed (msg_t *msg_,
             errno = ETERM;
             return -1;
         }
-        ZLINK_WAKE_RECORD ("receive_wait_enter socket observed_epoch current_epoch timeout_ms",
-                           this, observed_epoch,
-                           receive_runtime ().progress_epoch.load (std::memory_order_relaxed),
-                           block ? timeout : 0);
         const int progress_rc =
           wait_blocking_receive (observed_epoch, block ? timeout : 0);
-        ZLINK_WAKE_RECORD ("receive_wait_return socket observed_epoch current_epoch rc errno",
-                           this, observed_epoch,
-                           receive_runtime ().progress_epoch.load (std::memory_order_relaxed),
-                           progress_rc, progress_rc != 0 ? errno : 0);
         if (unlikely (progress_rc != 0))
             return -1;
         rc = receive_once_guarded (receive_runtime (), recv_once,
@@ -1070,9 +1038,6 @@ int zlink::socket_base_t::recv_routed (msg_t *msg_,
         if (timeout > 0) {
             timeout = static_cast<int> (end - _clock.now_ms ());
             if (timeout <= 0) {
-                ZLINK_WAKE_RECORD ("receive_recheck_timeout socket observed_epoch current_epoch",
-                                   this, observed_epoch,
-                                   receive_runtime ().progress_epoch.load (std::memory_order_relaxed));
                 errno = EAGAIN;
                 return -1;
             }

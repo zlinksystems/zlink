@@ -1,8 +1,6 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 #include "utils/precompiled.hpp"
-
-#include "core/wake_trace.hpp"
 #include <string.h>
 #include <stdarg.h>
 
@@ -94,25 +92,14 @@ void zlink::object_t::process_command (const command_t &cmd_)
 {
     switch (cmd_.type) {
         case command_t::activate_read:
-            ZLINK_WAKE_RECORD ("activate_read_dispatch pipe", this);
             process_activate_read ();
             break;
 
-        case command_t::activate_write: {
-            ZLINK_WAKE_CREDIT_SCOPE (cmd_.destination,
-                                     cmd_.args.activate_write.generation,
-                                     cmd_.args.activate_write.bytes_read);
-            ZLINK_WAKE_RECORD ("credit_dispatch pipe generation bytes post_id",
-                               cmd_.destination, cmd_.args.activate_write.generation,
-                               cmd_.args.activate_write.bytes_read, wake_trace::post_id ());
+        case command_t::activate_write:
             process_activate_write (cmd_.args.activate_write.generation,
                                     cmd_.args.activate_write.msgs_read,
                                     cmd_.args.activate_write.bytes_read);
-            ZLINK_WAKE_RECORD ("credit_dispatch_return pipe generation bytes",
-                               cmd_.destination, cmd_.args.activate_write.generation,
-                               cmd_.args.activate_write.bytes_read);
             break;
-        }
 
         case command_t::flow_state:
             process_flow_state (cmd_.args.flow_state.state,
@@ -417,8 +404,6 @@ void zlink::object_t::send_activate_write (pipe_t *destination_,
     cmd.args.activate_write.generation = generation_;
     cmd.args.activate_write.msgs_read = msgs_read_;
     cmd.args.activate_write.bytes_read = bytes_read_;
-    ZLINK_WAKE_RECORD ("credit_send pipe generation bytes sender_tid",
-                       destination_, generation_, bytes_read_, _tid);
     send_pipe_command (destination_, cmd, true);
 }
 
@@ -715,22 +700,8 @@ bool zlink::object_t::send_pipe_command (pipe_t *destination_,
     if (!destination_)
         return false;
 
-    if (!prepare_pipe_command (destination_, cmd_)) {
-        ZLINK_WAKE_ONLY (
-            if (cmd_.type == command_t::activate_write)
-                ZLINK_WAKE_RECORD ("credit_prepare_failed pipe generation bytes",
-                                   destination_, cmd_.args.activate_write.generation,
-                                   cmd_.args.activate_write.bytes_read);
-        )
+    if (!prepare_pipe_command (destination_, cmd_))
         return false;
-    }
-    ZLINK_WAKE_ONLY (
-        if (cmd_.type == command_t::activate_write)
-            ZLINK_WAKE_RECORD ("credit_prepared pipe generation bytes inline",
-                               destination_, cmd_.args.activate_write.generation,
-                               cmd_.args.activate_write.bytes_read,
-                               allow_self_dispatch_ && destination_->get_tid () == _tid);
-    )
     //  Self-dispatch runs the handler synchronously on the caller's stack, not
     //  through the mailbox. A caller that passes the inline flag must therefore
     //  hold no plain (non-recursive) mutex that the handler could take -- the

@@ -4,8 +4,6 @@
 
 #include "utils/precompiled.hpp"
 
-#include "core/wake_trace.hpp"
-
 #include "core/c_api_copy_internal.hpp"
 #include "core/mailbox.hpp"
 #include "sockets/common/socket_base.hpp"
@@ -140,9 +138,6 @@ void zlink::socket_base_t::publish_send_writable_target (
     const int published = socket_completion::publish_writable_waiters (
       &completion_runtime (), target_rid_or_null_, ZLINK_SEND_ADMITTED, 0,
       correlation_released_);
-    ZLINK_WAKE_RECORD ("writable_publish socket published waiting ready", this,
-                       published, completion_runtime ().writable_waiting_count.load (),
-                       completion_runtime ().ready_writable_count.load ());
     if (published > 0)
         notify_send_writable_completion ();
     errno = saved_errno;
@@ -184,12 +179,8 @@ void zlink::socket_base_t::notify_send_writable (pipe_t *pipe_)
 
     // Route/pipe locks are acquired and released inside this predicate before
     // the completion mutex is taken by publish_send_writable_target().
-    if (xsend_writable_target_ready (target)) {
-        ZLINK_WAKE_RECORD ("writable_target socket pipe admissible", this, pipe_, true);
+    if (xsend_writable_target_ready (target))
         publish_send_writable_target (target);
-    } ZLINK_WAKE_ONLY (else {
-        ZLINK_WAKE_RECORD ("writable_target socket pipe admissible", this, pipe_, false);
-    })
 }
 
 int zlink::socket_base_t::register_send_writable_wait_after_failure (
@@ -258,8 +249,6 @@ int zlink::socket_base_t::register_send_writable_wait_after_failure (
             publish_send_writable_target (routed ? target_rid_or_null_ : NULL);
     }
 
-    ZLINK_WAKE_RECORD ("writable_token socket token queue", this, completion_id,
-                       &completion_runtime ());
     if (completion_id_out_)
         *completion_id_out_ = completion_id;
     errno = EAGAIN;
