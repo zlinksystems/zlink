@@ -141,6 +141,9 @@ Ticket 검증과 비밀 키는 다음을 지킨다.
 | Server → client | Send `$zlink.admission.ticket`, `{"ticket": "...", "expiresInMs": t}` | 차례가 되었을 때 한 번 보낸다 |
 | Client → server, 인증 Request | header metadata `$zlink.admission.ticket` = ticket 문자열 | 받은 ticket을 담아 인증 request를 다시 보낸다 |
 
+서버는 위 표의 `$zlink.admission.position`·`$zlink.admission.ticket` Send를 신뢰 STREAM packet으로만 보내고 비신뢰(kind 6)로는
+보내지 않는다. Connector는 비신뢰 packet을 이름으로 구분하지 않고 일반 비신뢰 push로 전달한다.
+
 Ticket이 없거나, 서명이 맞지 않거나, 만료됐거나, epoch가 현재 대기열과 다르면 모두 첫 행과 같은 결과로 거절한다.
 거절 사유를 client에 구분해 알리지 않는다. 대기열은 session이 끝나거나, 보낸 ticket이 쓰이지 않고 만료되면 그
 대기자를 지운다.
