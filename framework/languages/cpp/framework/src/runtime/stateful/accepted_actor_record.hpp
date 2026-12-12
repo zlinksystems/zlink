@@ -24,7 +24,7 @@ auto with_accepted_application (const turn_record_t &turn,
         return std::forward<Consumer> (consumer) (record.kind, application);
     }
     if (turn.frozen_record) {
-        const auto &record = *turn.frozen_record;
+        const auto record = protocol::project_saved_record (*turn.frozen_record);
         if (!record.application)
             throw protocol::service_wire_error_t ("accepted turn has no application payload");
         return std::forward<Consumer> (consumer) (record.kind, *record.application);

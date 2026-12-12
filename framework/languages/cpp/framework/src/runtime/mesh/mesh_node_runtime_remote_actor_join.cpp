@@ -820,7 +820,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
                 return false;
             actor->pending_application.push_back (
               runtime::stateful::turn_record_t{sequence, {}, std::nullopt, std::nullopt,
-                                               recovery_frozen});
+                                               protocol::freeze_saved_record (recovery_frozen)});
             return true;
         },
       .abort_session_routes = [this, s] () -> task_t<void> {

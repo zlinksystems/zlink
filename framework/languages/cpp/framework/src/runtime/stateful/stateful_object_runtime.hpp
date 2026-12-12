@@ -141,7 +141,7 @@ struct turn_record_t
     // source queue is live; the former is the durable saved-work fact and
     // keeps source/correlation/reply-route/deadline fields intact on a
     // C++ -> C++ restore.
-    std::optional<protocol::frozen_record_t> frozen_record;
+    std::optional<protocol::stored_frozen_record_t> frozen_record;
     // A Ready one-way uses the committed route directly and has no frozen record.
     std::shared_ptr<const ready_instance_spot_send_t> instance_follow;
 

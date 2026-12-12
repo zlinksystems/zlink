@@ -74,8 +74,8 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
                                                        staging->targets.front ().mesh_name,
                                                        staging->targets.front ().node_id};
         auto restored_state = staging->frozen;
-        std::vector<std::tuple<stateful::object_ref_t, protocol::relocation_data_t, std::uint64_t>>
-          saved_application;
+        std::vector<std::tuple<stateful::object_ref_t, protocol::relocation_data_t,
+                               protocol::stored_frozen_record_t, std::uint64_t>> saved_application;
         for (std::size_t index = 0; index < restored_state.size (); ++index) {
             const auto &target = staging->targets[index];
             if (!_stateful_dispatch && target.kind != stateful::object_kind_t::actor)
@@ -83,13 +83,16 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
             auto &work = restored_state[index].pending_application;
             std::vector<stateful::turn_record_t> other;
             for (auto &turn : work) {
-                if (!turn.frozen_record || !turn.frozen_record->application) {
+                auto projection = turn.frozen_record
+                                    ? protocol::project_saved_record (*turn.frozen_record)
+                                    : protocol::frozen_record_t{};
+                if (!projection.application) {
                     other.push_back (std::move (turn));
                     continue;
                 }
                 if (target.kind == stateful::object_kind_t::instance_spot
                     && !stateful::frozen_matches_relocation_participant (
-                      *turn.frozen_record, staging->wire_objects[index]))
+                      projection, staging->wire_objects[index]))
                     throw framework_exception_t (framework_error_kind_t::protocol_error,
                                                  "Saved Instance Spot participant is stale");
                 saved_application.emplace_back (
@@ -97,8 +100,8 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
                   protocol::relocation_data_t{
                     pending->prepare.relocation, pending->prepare.target_attempt_generation,
                     pending->prepare.coordinator, protocol::relocation_role_t::source,
-                    staging->wire_objects[index], std::move (turn.frozen_record.value ())},
-                  index + 1);
+                    staging->wire_objects[index], std::move (projection)},
+                  std::move (*turn.frozen_record), index + 1);
             }
             work = std::move (other);
         }
@@ -113,9 +116,9 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
         // The Kernel restores object state; canonical raw intake installs each
         // saved payload together with its original terminal, before Ready.
         if (restored == stateful::stateful_error_t::none)
-            for (auto &[target, data, participant_id] : saved_application)
-                if (!co_await stage_relocation_record (target, data, participant_id, writer,
-                                                       *staging->replies))
+            for (auto &[target, data, saved, participant_id] : saved_application)
+                if (!co_await stage_relocation_record (target, data, std::move (saved),
+                                                       participant_id, writer, *staging->replies))
                     throw framework_exception_t (framework_error_kind_t::internal_failure,
                                                  "Restored application intake failed");
         if (restored == stateful::stateful_error_t::none

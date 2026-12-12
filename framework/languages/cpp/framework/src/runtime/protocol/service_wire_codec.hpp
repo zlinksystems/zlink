@@ -515,6 +515,19 @@ struct frozen_record_t
     friend bool operator== (const frozen_record_t &, const frozen_record_t &) = default;
 };
 
+struct stored_frozen_record_t
+{
+    service::v1::FrozenRecord record;
+    std::vector<std::uint8_t> payload;
+    std::optional<service::v1::JoinRelocationSavedWorkPayload> join_attachment;
+
+    friend bool operator== (const stored_frozen_record_t &, const stored_frozen_record_t &);
+};
+
+stored_frozen_record_t freeze_saved_record (const frozen_record_t &record);
+stored_frozen_record_t decode_saved_record (std::span<const std::uint8_t> bytes);
+frozen_record_t project_saved_record (const stored_frozen_record_t &record);
+
 struct frozen_spot_application_body_t
 {
     spot_route_fence_t target;

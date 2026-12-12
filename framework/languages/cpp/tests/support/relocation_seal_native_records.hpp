@@ -66,7 +66,7 @@ native_spot_record (zlink::framework::runtime::host::public_host_runtime_t &host
 inline std::uint64_t operation_of (const zlink::framework::runtime::stateful::turn_record_t &turn)
 {
     if (turn.frozen_record)
-        return turn.frozen_record->operation.low;
+        return turn.frozen_record->record.operation_id ().low ();
     return turn.application_record ? turn.application_record->operation.low : 0;
 }
 

@@ -416,7 +416,7 @@ void test_instance_spot_relocation (test_context_t &test)
     const wire::application_payload_t reply{"room-reply", "application/octet-stream", {9}};
     for (const auto &record : {send, request}) {
         test.require (await_task (dispatch.stage_relocated (
-                        target, {.frozen_record = record},
+                        target, {.frozen_record = wire::freeze_saved_record (record)},
                         [&] (const auto &response) {
                             if (response) {
                                 ++replies;
@@ -455,7 +455,7 @@ void test_handoff_native_reply (test_context_t &test)
     saved_header.mutable_source ()->mutable_case_2 ()->set_source_node_rid ("client");
     const auto canonical = fw::tests::frame_saved_turn (saved_header, instance_payload);
     stateful::turn_record_t turn;
-    turn.frozen_record = wire::decode_frozen_record (canonical);
+    turn.frozen_record = wire::decode_saved_record (canonical);
     auto record = std::make_shared<fw::runtime::serial_application_record_t> ();
     // Supply the Actor STREAM header expected by the handoff terminal consumer.
     const auto actor_parts =
@@ -804,7 +804,7 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
     const auto request = frozen_record (true, request_source);
     wire::relocation_envelope_t envelope{relocation, object, 1, {{1, false, {}}}, {}, {}, {}, {}};
     if (!use_spot_ingress)
-        envelope.saved_work.push_back ({1, 1, send});
+        envelope.saved_work.push_back ({1, 1, wire::freeze_saved_record (send)});
     std::uint32_t checksum = 0;
     const auto payload = wire::encode_relocation_envelope (envelope, &checksum);
     if (!use_spot_ingress) {

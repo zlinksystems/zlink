@@ -281,7 +281,7 @@ task_t<bool> public_host_runtime_test_access_t::restore_accepted_spot (
               const auto &turn = frozen.pending_application.front ();
               EXPECT_TRUE (turn.frozen_record.has_value ());
               if (turn.frozen_record)
-                  EXPECT_EQ (turn.frozen_record->source, source);
+                  EXPECT_EQ (protocol::project_saved_record (*turn.frozen_record).source, source);
           }
           co_return true;
       });
@@ -301,7 +301,7 @@ task_t<bool> public_host_runtime_test_access_t::restore_accepted_spot (
     record.application = protocol::application_payload_t{"Probe", "application/json", {'{', '}'}};
     stateful::turn_record_t turn;
     turn.sequence = 1;
-    turn.frozen_record = std::move (record);
+    turn.frozen_record = protocol::freeze_saved_record (record);
     staging->frozen.push_back ({owner, "room", {}, {std::move (turn)}, {}});
     staging->sources.push_back (owner);
     staging->targets.push_back (target);

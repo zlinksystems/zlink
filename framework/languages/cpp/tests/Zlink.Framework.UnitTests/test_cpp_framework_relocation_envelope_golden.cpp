@@ -81,7 +81,7 @@ int main ()
       {protocol::relocation_object_kind_t::user_spot, {}, "room", 1, 7},
       1,
       {{1, true, {}}, {2, true, {'{', '}'}}, {3, false, {}}},
-      {{2, 1, std::move (saved)}},
+      {{2, 1, protocol::freeze_saved_record (saved)}},
       {{3, "heartbeat", "HeartbeatTimer", 1000, 1, 1, false, 4, 5, 1760000000000ULL}},
       {{3, 2, "heartbeat", 5, 6, 1760000000000ULL, 1}},
       {{1, {'s'}, 3, "session-owner", 4, {'c'}, 2}}};
@@ -94,6 +94,8 @@ int main ()
     reader.push (stream);
     const auto envelope = reader.finish ();
     require (envelope == expected, "v2 decoder must preserve every golden field");
+    require (protocol::encode_relocation_envelope (envelope) == stream,
+             "restored v2 saved work must retain every golden header and payload byte");
     for (std::size_t split = 0; split <= stream.size (); ++split) {
         protocol::relocation_stream_reader_t reader (length, crc);
         const std::span<const std::uint8_t> view (stream);

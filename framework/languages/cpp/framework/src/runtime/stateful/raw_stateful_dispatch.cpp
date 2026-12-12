@@ -325,7 +325,7 @@ auto raw_stateful_dispatch_t::admit_accepted_ingress (const object_ref_t &owner,
     admission.trace_admitted = detail::message_flow_tracer_t (_transport->dispatch_options ())
                                  .enabled_for (message_flow_outcome_t::admitted);
     if (admission.trace_admitted && turn.frozen_record)
-        pending.frozen.application = turn.frozen_record->application;
+        pending.frozen.application = protocol::project_saved_record (*turn.frozen_record).application;
     // The state lane places the turn in the same turn that takes its original, so a cut
     // of the owner's seal is wholly before or after both (relocation flow §4.2).
     return [this, &owner, &turn, &pending, &take, &admission,
@@ -561,7 +561,7 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
       turn.instance_follow ? protocol::frozen_record_t{}
       : turn.application_record
         ? protocol::summarize_frozen_application_record (std::move (*turn.application_record))
-      : turn.frozen_record ? std::move (*turn.frozen_record)
+      : turn.frozen_record ? protocol::project_saved_record (*turn.frozen_record)
                            : protocol::decode_frozen_record (turn.payload);
     const auto previous_hop = turn.instance_follow
                                 ? turn.instance_follow->header.message_follow_hop_count
@@ -1052,7 +1052,7 @@ raw_stateful_dispatch_t::claim_turn (const object_ref_t &owner,
         }
         auto frozen = turn.application_record
                         ? protocol::summarize_frozen_application_record (*turn.application_record)
-                        : *turn.frozen_record;
+                        : protocol::project_saved_record (*turn.frozen_record);
         const auto request = frozen.reply_route_id.has_value ();
         return {stateful_error_t::none,
                 stateful_delivery_t{owner, std::move (turn), std::move (frozen), request,
@@ -1356,23 +1356,19 @@ task_t<stateful_error_t> raw_stateful_dispatch_t::stage_relocated (
     turn.accepted_owner.reset ();
     protocol::frozen_record_t frozen;
     try {
-        frozen =
-          turn.application_record
-            ? protocol::summarize_frozen_application_record (std::move (*turn.application_record))
-            : turn.frozen_record ? std::move (*turn.frozen_record)
-                                 : protocol::decode_frozen_record (turn.payload);
+        if (!turn.frozen_record)
+            turn.frozen_record = turn.application_record
+              ? protocol::freeze_saved_record (protocol::summarize_frozen_application_record (
+                  std::move (*turn.application_record)))
+              : protocol::decode_saved_record (turn.payload);
         turn.application_record.reset ();
+        turn.payload.clear ();
+        frozen = protocol::project_saved_record (*turn.frozen_record);
         if (!frozen.application)
             co_return stateful_error_t::invalid;
         turn.application_payload_bytes =
           protocol::application_payload_hwm_bytes (*frozen.application);
-        frozen.canonical_bytes.clear ();
-        turn.frozen_record.emplace (std::move (frozen));
-        turn.payload.clear ();
-        auto &staged = *turn.frozen_record;
-        auto application = std::exchange (staged.application, std::nullopt);
-        frozen = staged;
-        staged.application = std::move (application);
+        frozen.application.reset ();
     }
     catch (...) {
         co_return stateful_error_t::invalid;
