@@ -1,15 +1,15 @@
-# Temporary #54 diagnostic. Each matrix cell runs on a fresh Intel runner.
-name: wake fix probe (macOS Intel)
+# Temporary #54 diagnostic. Each matrix cell runs on a fresh arm64 runner (probe 19).
+name: wake fix probe (macOS arm64)
 # Runs on push to the probe branch only (a workflow not on the default branch cannot be dispatched).
 on:
   push:
-    branches: [probe/wake18-macos]
+    branches: [probe/wake19-macos-arm64]
 permissions:
   contents: read
 jobs:
   first-run:
     name: kqueue / A-default / fresh runner ${{ matrix.sample }}
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -31,7 +31,7 @@ jobs:
             printf 'sha=%s run_attempt=%s image=%s sample=%s mode=%s\n' \
               "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT" "${ImageVersion:-unknown}" "${{ matrix.sample }}" "A-default"
           } > probe-logs/runner.log
-          cmake -S core -B build -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_BUILD_TYPE=Release \
+          cmake -S core -B build -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_SHARED=ON -DBUILD_STATIC=ON -DBUILD_TESTS=ON \
             -DZLINK_CXX_STANDARD=17 -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_MACOSX_RPATH=ON \
             -DZLINK_WAKE_TRACE_PROBE=ON -DOPENSSL_ROOT_DIR="$ssl"
