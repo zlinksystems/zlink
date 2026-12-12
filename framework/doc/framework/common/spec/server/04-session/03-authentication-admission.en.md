@@ -159,6 +159,10 @@ numbers, and `ticket` is an RFC 4648 §5 base64url string without padding.
 | Server → client | Send `$zlink.admission.ticket`, `{"ticket": "...", "expiresInMs": t}` | Sent once when it's the client's turn |
 | Client → server, authentication Request | Header metadata `$zlink.admission.ticket` = the ticket string | Resends the authentication request carrying the ticket |
 
+The server sends the `$zlink.admission.position` and `$zlink.admission.ticket` Sends in the table above only as reliable
+STREAM packets, never as unreliable (kind 6) packets. A Connector doesn't classify unreliable packets by name; it delivers
+them as ordinary unreliable pushes.
+
 A missing ticket, a bad signature, an expired ticket, or an epoch that differs from the current queue are all rejected
 with the result in the first row; the client isn't told which reason applied. The queue removes a waiting client when
 its session ends or when a ticket it was sent expires unused.
