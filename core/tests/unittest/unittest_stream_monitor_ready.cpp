@@ -63,19 +63,15 @@ zlink_socket_monitor_event_t assert_single_ready (void *stream_, void *monitor_)
 
 void assert_disconnect (void *stream_,
                         void *monitor_,
-                        const zlink_socket_monitor_event_t &ready_,
-                        bool expect_count_snapshot_)
+                        const zlink_socket_monitor_event_t &ready_)
 {
     const zlink_socket_monitor_event_t disconnected = next_event (monitor_);
     TEST_ASSERT_EQUAL_UINT64 (ZLINK_EVENT_DISCONNECTED, disconnected.event);
     TEST_ASSERT_EQUAL_UINT64 (ready_.connection_id, disconnected.connection_id);
-    if (expect_count_snapshot_) {
-        // Network disconnects also publish the existing count snapshot.
-        const zlink_socket_monitor_event_t snapshot = next_event (monitor_);
-        TEST_ASSERT_EQUAL_UINT64 (ZLINK_EVENT_CONNECTION_READY, snapshot.event);
-        TEST_ASSERT_EQUAL_UINT64 (0, snapshot.value);
-        TEST_ASSERT_EQUAL_UINT32 (0, snapshot.flags);
-    }
+    const zlink_socket_monitor_event_t snapshot = next_event (monitor_);
+    TEST_ASSERT_EQUAL_UINT64 (ZLINK_EVENT_CONNECTION_READY, snapshot.event);
+    TEST_ASSERT_EQUAL_UINT64 (0, snapshot.value);
+    TEST_ASSERT_EQUAL_UINT32 (0, snapshot.flags);
     zlink_pollitem_t item = {monitor_, 0, ZLINK_POLLIN, 0};
     TEST_ASSERT_EQUAL_INT_MESSAGE (
       0, zlink_poll (&item, 1, 50, NULL), "unexpected monitor event after disconnect");
@@ -98,7 +94,7 @@ void run_network_stream_monitor (bool ipc_)
     const zlink_socket_monitor_event_t ready = assert_single_ready (stream, monitor);
     TEST_ASSERT_SUCCESS_RAW_ERRNO (close (network_peer));
     network_peer = retired_fd;
-    assert_disconnect (stream, monitor, ready, true);
+    assert_disconnect (stream, monitor, ready);
 }
 
 void test_stream_tcp_single_ready ()
@@ -124,7 +120,7 @@ void test_stream_inproc_single_ready ()
     const zlink_socket_monitor_event_t ready = assert_single_ready (stream, monitor);
 
     test_context_socket_close_zero_linger (peer);
-    assert_disconnect (stream, monitor, ready, false);
+    assert_disconnect (stream, monitor, ready);
 }
 }
 
