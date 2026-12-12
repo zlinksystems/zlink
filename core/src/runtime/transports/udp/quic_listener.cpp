@@ -217,10 +217,8 @@ struct quic_listener_t::connection_t final : i_engine, io_object_t
             return true;
 
         msg_t chunk;
-#ifdef ZLINK_BUILD_TESTS
         const int init_rc = chunk.init ();
         errno_assert (init_rc == 0);
-#endif
         while (receive->index != receive->buffers.size ()) {
             auto &buffer = receive->buffers[receive->index];
             uint32_t size = buffer.Length;
