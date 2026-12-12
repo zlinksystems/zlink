@@ -274,9 +274,7 @@ stateful_object_runtime_t::try_seal_relocation_aggregate (
                         }
                     }
                     if (saved.application_record) {
-                        saved.frozen_record = protocol::freeze_saved_record (
-                          protocol::summarize_frozen_application_record (
-                            std::move (*saved.application_record)));
+                        saved.frozen_record = protocol::freeze_saved_record (*saved.application_record);
                         saved.application_record.reset ();
                     }
                     frozen.pending_application.push_back (std::move (saved));
