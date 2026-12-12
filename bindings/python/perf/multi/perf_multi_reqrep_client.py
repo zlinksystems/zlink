@@ -208,13 +208,7 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
 
                         with scoped_relay_eager_task_factory():
                             next_sender = 0
-                            payload_size = max(args.msg_size, HEADER_SIZE)
                             submit_count = len(sockets)
-                            if args.transport in {"ws", "wss"}:
-                                submit_count = min(
-                                    submit_count,
-                                    max(1, 32 * 1024 // payload_size),
-                                )
                             while now() < active_deadline and not failures:
                                 submitted_any = False
                                 for _ in range(submit_count):
