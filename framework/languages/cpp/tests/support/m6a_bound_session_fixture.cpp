@@ -60,11 +60,13 @@ void complete_bound_session_bind (
         assert (pumped != mesh::raw_mesh_pump_result_t::protocol_error);
     }
     assert (completion.wait_for (0ms) == std::future_status::ready);
-    const auto settled = completion.get ();
+    auto settled = completion.get ();
     assert (settled.first == foundation::operation_terminal_t::completed);
     const auto *reply = settled.second.reply_status ();
     assert (reply && reply->terminal_result == 0 && reply->failure_code == 0);
-    if (accepted)
-        assert (std::get<protocol::stream_bind_reply_t> (settled.second.reply).binding == accepted);
+    if (accepted) {
+        const auto *bind = settled.second.typed_reply<protocol::stream_bind_reply_t> ();
+        assert (bind && bind->binding == accepted);
+    }
 }
 }
