@@ -198,14 +198,28 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
     [Fact]
     public void Decode_failure_recovery_requires_schema_command_and_complete_nonzero_correlation()
     {
-        foreach (byte command in new byte[] { 17, 19, 22, 25, 26, 27, 28, 38, 47, 48, 49, 54 })
+        WireCommand[] recoverable =
+        [
+            WireCommand.NodeRequest,
+            WireCommand.ChannelRequest,
+            WireCommand.SpotRequest,
+            WireCommand.ActorRequest,
+            WireCommand.ActorDestroy,
+            WireCommand.ActorJoin,
+            WireCommand.BoundSessionBind,
+            WireCommand.UserSpotCreate,
+            WireCommand.UserSpotClose,
+            WireCommand.ActorCreate,
+            WireCommand.BoundSessionClose,
+        ];
+        foreach (var command in recoverable)
         {
             byte[] head =
             [
                 0x5a,
                 0x4d,
                 1,
-                command,
+                (byte)command,
                 0xff,
                 0xff,
                 0xff,
@@ -226,7 +240,17 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
             head.AsSpan(5).Clear();
             Assert.False(ServiceWireConstants.TryRecoverRequestCorrelation(head, out _));
         }
-        foreach (byte command in new byte[] { 16, 18, 20, 21, 24, 255 })
+        var reservedCommands = Pb.ServiceRecord.Descriptor.ToProto().ReservedRange
+            .SelectMany(range => Enumerable.Range(range.Start, range.End - range.Start))
+            .Select(command => checked((byte)command));
+        foreach (var command in new byte[]
+            {
+                (byte)WireCommand.NodeSend,
+                (byte)WireCommand.ChannelSend,
+                (byte)WireCommand.Reply,
+                (byte)WireCommand.SpotSend,
+                (byte)WireCommand.ActorSend,
+            }.Concat(reservedCommands))
         {
             byte[] head = [0x5a, 0x4d, 1, command, 0, 0, 0, 0, 0, 0, 0, 0, 1];
             Assert.False(ServiceWireConstants.TryRecoverRequestCorrelation(head, out _));
