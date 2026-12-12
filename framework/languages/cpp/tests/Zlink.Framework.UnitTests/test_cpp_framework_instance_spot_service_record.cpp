@@ -132,7 +132,7 @@ void check_instance_shapes ()
     }
 
     const auto metadata =
-      zlink::framework::detail::mesh_metadata_codec_t::encode ({{"trace", "abc"}});
+      std::map<std::string, std::string>{{"trace", "abc"}};
     const auto with_metadata = protocol::encode_instance_spot_service_record (
       cold, metadata, "Ping", "application/json", 2);
     auto record = parse (with_metadata, 2);

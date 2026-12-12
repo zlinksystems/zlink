@@ -126,7 +126,7 @@ bool public_host_runtime_t::register_relocation_completion (
 
 task_t<bool> public_host_runtime_t::accept_relocated_instance_spot_send (
   const protocol::instance_spot_activation_header_t &header,
-  const std::optional<std::vector<std::uint8_t>> &metadata,
+  const std::optional<std::map<std::string, std::string>> &metadata,
   const protocol::application_payload_t &payload,
   const std::vector<std::uint8_t> &peer,
   std::uint64_t peer_generation)

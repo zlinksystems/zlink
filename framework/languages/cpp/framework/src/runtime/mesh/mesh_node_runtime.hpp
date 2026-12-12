@@ -228,14 +228,14 @@ class mesh_node_runtime_t
     task_t<bool> activate_instance_spot_remote (
       const zlink::routing_id_t &target_node,
       zlink::framework::runtime::protocol::instance_spot_activation_header_t request,
-      std::optional<std::vector<std::uint8_t>> metadata,
+      std::optional<std::map<std::string, std::string>> metadata,
       zlink::framework::runtime::protocol::application_payload_t application_payload,
       std::chrono::milliseconds timeout,
       host::instance_spot_activation_completion_t completion);
     task_t<bool> send_instance_spot_activation_remote (
       const zlink::routing_id_t &target_node,
       zlink::framework::runtime::protocol::instance_spot_activation_header_t request,
-      std::optional<std::vector<std::uint8_t>> metadata,
+      std::optional<std::map<std::string, std::string>> metadata,
       zlink::framework::runtime::protocol::application_payload_t application_payload);
     void configure_peer_reconcile (std::function<void (const std::vector<std::uint8_t> &)> request);
     void connect_peer (const zlink::routing_id_t &expected_routing_id,

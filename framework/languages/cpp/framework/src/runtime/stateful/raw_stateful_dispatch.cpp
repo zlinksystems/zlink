@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
-#include "runtime/mesh/mesh_metadata_codec.hpp"
 
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/stateful/accepted_actor_record.hpp"
@@ -544,9 +543,9 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
         std::map<std::string, std::string> entries;
         for (auto &entry : application.instance_metadata)
             entries.emplace (std::move (entry.key), std::move (entry.value));
-        std::optional<std::vector<std::uint8_t>> metadata;
+        std::optional<std::map<std::string, std::string>> metadata;
         if (!entries.empty ())
-            metadata = detail::mesh_metadata_codec_t::encode (entries);
+            metadata = std::move (entries);
         protocol::instance_spot_activation_header_t header{
           .target = std::move (application.instance_route->target),
           .source_node_generation = application.instance_route->source_node_generation,

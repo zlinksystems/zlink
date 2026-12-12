@@ -228,7 +228,7 @@ class raw_mesh_node_owner_t
     prepare_logical_multicast (const std::string &channel_name, const std::string &topic,
                                const std::string &source_spot_id,
                                const protocol::application_payload_t &application_payload,
-                               const std::vector<std::uint8_t> &metadata);
+                               const std::map<std::string, std::string> &metadata);
     task_t<zlink::submit_result_t>
     send_logical_multicast (const std::vector<std::uint8_t> &target_routing_id,
                             const std::array<zlink::message_t, 2> &prepared);
@@ -406,23 +406,23 @@ class raw_mesh_node_owner_t
     task_t<bool>
     request_instance_spot_activation (const std::vector<std::uint8_t> &target_routing_id,
                                       protocol::instance_spot_activation_header_t request,
-                                      std::optional<std::vector<std::uint8_t>> metadata,
+                                      std::optional<std::map<std::string, std::string>> metadata,
                                       protocol::application_payload_t application_payload,
                                       std::chrono::milliseconds timeout,
                                       foundation::operation_registry_t::callback_t callback);
     task_t<bool> relay_instance_spot_send (protocol::instance_spot_activation_header_t header,
-                                           std::optional<std::vector<std::uint8_t>> metadata,
+                                           std::optional<std::map<std::string, std::string>> metadata,
                                            protocol::application_payload_t application);
     task_t<bool>
     send_instance_spot_follow (const protocol::instance_spot_activation_header_t &source,
                                const protocol::spot_route_fence_t &target,
                                std::uint8_t hop,
-                               std::optional<std::vector<std::uint8_t>> metadata,
+                               std::optional<std::map<std::string, std::string>> metadata,
                                protocol::application_payload_t application);
     task_t<bool>
     send_instance_spot_activation (const std::vector<std::uint8_t> &target_routing_id,
                                    protocol::instance_spot_activation_header_t request,
-                                   std::optional<std::vector<std::uint8_t>> metadata,
+                                   std::optional<std::map<std::string, std::string>> metadata,
                                    protocol::application_payload_t application_payload);
     task_t<bool> request_user_spot_close (std::vector<std::uint8_t> target_routing_id,
                                           protocol::user_spot_close_header_t request,

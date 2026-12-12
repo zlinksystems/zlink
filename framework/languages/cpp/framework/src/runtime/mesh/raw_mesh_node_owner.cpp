@@ -2304,7 +2304,7 @@ task_t<bool> raw_mesh_node_owner_t::send_instance_spot_follow (
   const protocol::instance_spot_activation_header_t &source,
   const protocol::spot_route_fence_t &target,
   std::uint8_t hop,
-  std::optional<std::vector<std::uint8_t>> metadata,
+  std::optional<std::map<std::string, std::string>> metadata,
   protocol::application_payload_t application)
 {
     auto payload = protocol::encode_service_payload_frame (application);
@@ -2319,7 +2319,7 @@ task_t<bool> raw_mesh_node_owner_t::send_instance_spot_follow (
 
 task_t<bool>
 raw_mesh_node_owner_t::relay_instance_spot_send (protocol::instance_spot_activation_header_t header,
-                                                 std::optional<std::vector<std::uint8_t>> metadata,
+                                                 std::optional<std::map<std::string, std::string>> metadata,
                                                  protocol::application_payload_t application)
 {
     auto payload = protocol::encode_service_payload_frame (application);
@@ -2334,7 +2334,7 @@ raw_mesh_node_owner_t::relay_instance_spot_send (protocol::instance_spot_activat
 task_t<bool> raw_mesh_node_owner_t::send_instance_spot_activation (
   const std::vector<std::uint8_t> &target_routing_id,
   protocol::instance_spot_activation_header_t request,
-  std::optional<std::vector<std::uint8_t>> metadata,
+  std::optional<std::map<std::string, std::string>> metadata,
   protocol::application_payload_t application_payload)
 {
     const auto local = _topology.local_descriptor ();
@@ -2367,7 +2367,7 @@ task_t<bool> raw_mesh_node_owner_t::send_instance_spot_activation (
 task_t<bool> raw_mesh_node_owner_t::request_instance_spot_activation (
   const std::vector<std::uint8_t> &target_routing_id,
   protocol::instance_spot_activation_header_t request,
-  std::optional<std::vector<std::uint8_t>> metadata,
+  std::optional<std::map<std::string, std::string>> metadata,
   protocol::application_payload_t application_payload,
   std::chrono::milliseconds timeout,
   foundation::operation_registry_t::callback_t callback)

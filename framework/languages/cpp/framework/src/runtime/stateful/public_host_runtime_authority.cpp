@@ -532,7 +532,7 @@ void public_host_runtime_t::configure_instance_spot_operations (
 task_t<bool> public_host_runtime_t::activate_instance_spot_remote (
   const zlink::routing_id_t &target_node,
   protocol::instance_spot_activation_header_t request,
-  std::optional<std::vector<std::uint8_t>> metadata,
+  std::optional<std::map<std::string, std::string>> metadata,
   protocol::application_payload_t application_payload,
   std::chrono::milliseconds timeout,
   instance_spot_activation_completion_t completion)
@@ -558,7 +558,7 @@ task_t<bool> public_host_runtime_t::activate_instance_spot_remote (
 task_t<bool> public_host_runtime_t::send_instance_spot_activation_remote (
   const zlink::routing_id_t &target_node,
   protocol::instance_spot_activation_header_t request,
-  std::optional<std::vector<std::uint8_t>> metadata,
+  std::optional<std::map<std::string, std::string>> metadata,
   protocol::application_payload_t application_payload)
 {
     co_return co_await _transport->send_instance_spot_activation (

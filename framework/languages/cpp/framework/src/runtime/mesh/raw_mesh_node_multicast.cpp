@@ -2,7 +2,6 @@
 
 #include "raw_mesh_node_owner.hpp"
 
-#include "runtime/mesh/mesh_metadata_codec.hpp"
 #include "runtime/protocol/service_record_codec.hpp"
 
 #include <array>
@@ -13,7 +12,7 @@ namespace zlink::framework::runtime::mesh
 std::array<zlink::message_t, 2> raw_mesh_node_owner_t::prepare_logical_multicast (
   const std::string &channel_name, const std::string &topic, const std::string &source_spot_id,
   const protocol::application_payload_t &application_payload,
-  const std::vector<std::uint8_t> &metadata)
+  const std::map<std::string, std::string> &metadata)
 {
     ::zlink::framework::service::v1::ServiceRecord record;
     auto &command = *record.mutable_logical_multicast ();
@@ -23,15 +22,10 @@ std::array<zlink::message_t, 2> raw_mesh_node_owner_t::prepare_logical_multicast
     auto &descriptor = *command.mutable_payload_descriptor ();
     descriptor.set_packet_name (application_payload.packet_name ());
     descriptor.set_content_type (application_payload.content_type ());
-    if (!metadata.empty ()) {
-        std::map<std::string, std::string> values;
-        if (!detail::mesh_metadata_codec_t::decode (metadata, values))
-            throw protocol::service_wire_error_t ("invalid logical multicast metadata");
-        for (const auto &[key, value] : values) {
-            auto &entry = *command.mutable_metadata ()->add_items ();
-            entry.set_key (key);
-            entry.set_value (value);
-        }
+    for (const auto &[key, value] : metadata) {
+        auto &entry = *command.mutable_metadata ()->add_items ();
+        entry.set_key (key);
+        entry.set_value (value);
     }
     auto body = protocol::encode_service_payload_frame (application_payload);
     auto head = protocol::encode_service_record_frame (record, body.size ());

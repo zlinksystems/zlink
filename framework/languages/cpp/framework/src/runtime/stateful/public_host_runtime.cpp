@@ -11,7 +11,6 @@
 #include "runtime/execution/serial_application_record.hpp"
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/execution/task_result.hpp"
-#include "runtime/mesh/mesh_metadata_codec.hpp"
 #include "runtime/mesh/service_channel_membership.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/protocol/service_record_codec.hpp"
@@ -1509,10 +1508,6 @@ protocol::frozen_application_record_t public_host_runtime_t::freeze_ready_instan
 {
     const auto &activation = command.activation;
     const auto &route = activation.target;
-    std::map<std::string, std::string> metadata;
-    if (command.metadata && !detail::mesh_metadata_codec_t::decode (*command.metadata, metadata))
-        throw framework_exception_t (framework_error_kind_t::protocol_error,
-                                     "Invalid Instance Spot metadata");
     // Validate the application before accepting its original. The same frozen
     // record is used for native dispatch, relocation relay and source Preserve.
     messaging::decode_instance_spot_application (
@@ -1533,8 +1528,9 @@ protocol::frozen_application_record_t public_host_runtime_t::freeze_ready_instan
         frozen.operation_kind = service::v1::MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST;
         frozen.reply_route_id = activation.reply_route_id;
     }
-    for (auto &[name, value] : metadata)
-        frozen.metadata.push_back ({name, std::move (value)});
+    if (command.metadata)
+        for (const auto &[name, value] : *command.metadata)
+            frozen.metadata.push_back ({name, value});
     // The Ready wire variant projects only the address fence. Factory fields
     // used by authority validation are absent from its canonical record.
     protocol::instance_spot_activation_target_t frozen_route{
@@ -2369,7 +2365,7 @@ task_t<void> public_host_runtime_t::enqueue_local_multicast (
   std::string channel_name,
   std::string topic,
   std::vector<zlink::message_t> parts,
-  std::shared_ptr<const std::vector<std::uint8_t>> metadata,
+  std::shared_ptr<const std::map<std::string, std::string>> metadata,
   zlink::routing_id_t source_node,
   std::function<void ()> before_application_handler,
   application_job_queue_t::permit_t application_permit)
