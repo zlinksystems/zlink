@@ -663,15 +663,14 @@ test('bound session losing its slot inside the egress FIFO completes with Unavai
 });
 
 for (const localActor of [true, false]) {
-  test(`native binding without a ready Session route reports Unavailable (local Actor: ${localActor})`, async () => {
+  test(`native binding without a ready Session route reports Unavailable (local Actor: ${localActor})`, async (t) => {
     const runtime = new framework.ZLinkStreamBindingRuntime();
     const actorRef = { actorId: 'actor', nodeRid: 'node', objectGeneration: 1n, bindingGeneration: 1n };
+    const nativeSubmit = t.mock.fn(async () => ({ status: ZLinkSubmitStatus.RouteNotConnected }));
     const session = new ZLinkNativeFallbackBoundSession({
       runtime,
       targetProvider: () => ({ actorRef }),
-      nativeActorNodeProvider: () => ({
-        sendActorBoundSession() { assert.fail('pending binding reached native send'); }
-      }),
+      nativeActorNodeProvider: () => ({ sendActorBoundSession: nativeSubmit }),
       localActorProvider: () => localActor,
       actorId: actorRef.actorId,
       flowCreationEnabled: () => false
@@ -679,6 +678,8 @@ for (const localActor of [true, false]) {
     const send = () => session.send({ position: 1 }).packetName('Snapshot');
     await assert.rejects(send().submit(), { kind: ZLinkFrameworkErrorKind.Unavailable });
     await assert.rejects(send().unreliable(0).submit(), { kind: ZLinkFrameworkErrorKind.Unavailable });
+    assert.equal(nativeSubmit.mock.callCount(), localActor ? 1 : 0);
+    if (localActor) assert.equal(nativeSubmit.mock.calls[0].arguments.at(-1), undefined);
   });
 }
 

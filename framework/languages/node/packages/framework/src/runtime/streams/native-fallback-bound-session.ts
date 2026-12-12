@@ -122,16 +122,20 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
     const sameNodeBinding =
       localActor &&
       bindingGeneration !== undefined &&
-      ownerNodeRid !== undefined &&
-      actorRef?.nodeRid !== undefined &&
-      routingIdsEqual(ownerNodeRid, actorRef.nodeRid);
+      (ownerNodeRid === undefined
+        ? remoteTarget === undefined
+        : actorRef?.nodeRid !== undefined && routingIdsEqual(ownerNodeRid, actorRef.nodeRid));
     const remoteSession = ownerNodeRid !== undefined && !sameNodeBinding;
     const channel = this.unreliableChannel;
-    const shouldSubmitLocally =
+    const shouldSubmitLocally = sameNodeBinding
+      ? channel !== undefined
+      : ownerNodeRid === undefined && (localActor || remoteTarget === undefined);
+    if (
+      !shouldSubmitLocally &&
+      channel !== undefined &&
+      bindingGeneration !== undefined &&
       ownerNodeRid === undefined
-        ? localActor || remoteTarget === undefined
-        : sameNodeBinding && channel !== undefined;
-    if (!shouldSubmitLocally && bindingGeneration !== undefined && ownerNodeRid === undefined) {
+    ) {
       return Promise.resolve({ status: ZLinkSubmitStatus.RouteNotConnected });
     }
     const fallback = () => {
