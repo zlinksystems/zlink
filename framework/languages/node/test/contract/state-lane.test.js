@@ -2,6 +2,8 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 
 const { ZLinkStateLane } = require('../../packages/framework/dist/internal');
+const { debugPendingWorkNames, isStructuralGuardEnabled } =
+  require('../../packages/framework/dist/runtime/execution/state-lane');
 
 /*
  * The .NET golden tests ConcurrentCallers_MutateUnsynchronizedStateWithoutLosingUpdates and
@@ -123,23 +125,27 @@ test('dispose is idempotent', async () => {
   await lane.dispose();
 });
 
-test('discard notifies queued runs and posts independently, and dispose waits for the active turn', async () => {
+test('discard settles queued runs, drops queued posts, and dispose waits for the active turn', async () => {
   const lane = new ZLinkStateLane();
   const { promise, resolve } = Promise.withResolvers();
   const active = lane.run(() => promise);
   const discarded = () => assert.fail('discarded lane work ran');
-  const posted = [];
-  assert.equal(lane.tryPost(discarded, (error) => posted.push(error)), true);
+  let postRan = false;
+  const discardedPost = () => { postRan = true; };
+  const postIsRegistered = () => debugPendingWorkNames().some(name => name.includes('post discardedPost '));
+  assert.equal(lane.tryPost(discardedPost), true);
+  if (isStructuralGuardEnabled()) assert.equal(postIsRegistered(), true);
   const first = lane.run(discarded).catch((error) => error);
   const second = lane.run(discarded).catch((error) => error);
   lane.discardPending(() => new Error('route retired'));
+  assert.equal(postIsRegistered(), false);
   let disposed = false;
   const disposal = lane.dispose().then(() => { disposed = true; });
   try {
     const [one, two] = await Promise.all([first, second]);
     assert.equal(disposed, false);
-    assert.deepEqual([one, two, ...posted].map((error) => error.message), Array(3).fill('route retired'));
-    assert.equal(new Set([one, two, ...posted]).size, 3);
+    assert.deepEqual([one.message, two.message], ['route retired', 'route retired']);
+    assert.notEqual(one, two);
     assert.throws(() => lane.run(discarded), /route retired/);
   } finally {
     resolve(42);
@@ -147,4 +153,5 @@ test('discard notifies queued runs and posts independently, and dispose waits fo
     await disposal;
   }
   assert.equal(disposed, true);
+  assert.equal(postRan, false);
 });

@@ -2,7 +2,10 @@ import { FrameworkContextField } from '../framework-context';
 const UNKNOWN_DIAGNOSTIC_CALLER = '<unknown caller>';
 
 type ZLinkStateLaneWork<T> = () => Promise<T> | T;
-type ZLinkStateLaneEntry = (() => Promise<void>) & { reject?: (reason: unknown) => void };
+type ZLinkStateLaneEntry = (() => Promise<void>) & {
+  reject?: (reason: unknown) => void;
+  releaseOnDiscard?: () => void;
+};
 
 interface ZLinkStateLaneTurn {
   readonly lane: ZLinkStateLane;
@@ -76,13 +79,28 @@ export class ZLinkStateLane {
     return completion;
   }
 
-  /** Queues work without waiting. An accepted post can observe a later discard. */
-  tryPost(work: ZLinkStateLaneWork<void>, onDiscard?: (reason: unknown) => void): boolean {
+  /** Queues work without waiting for its completion. */
+  tryPost(work: ZLinkStateLaneWork<void>): boolean {
     if (this.closeReason !== undefined) return false;
-    const entry: ZLinkStateLaneEntry = async () => {
-      await work();
-    };
-    if (onDiscard !== undefined) entry.reject = onDiscard;
+    let entry: ZLinkStateLaneEntry;
+    if (diagnosticPending === undefined) {
+      entry = async () => {
+        await work();
+      };
+    } else {
+      const release = registerDiagnosticWork(
+        `${diagnosticLaneName(this)} post ${diagnosticWorkName(work)}`
+      );
+      entry = async () => {
+        try {
+          const result = runDiagnosticTurn(this, work, release.description);
+          if (result instanceof Promise) await result;
+        } finally {
+          release();
+        }
+      };
+      entry.releaseOnDiscard = release;
+    }
     this.mailbox.push(entry);
     this.scheduleDrain();
     return true;
@@ -112,11 +130,8 @@ export class ZLinkStateLane {
     if (this.closeReason !== undefined) return;
     this.closeReason = createReason;
     for (const entry of this.mailbox.splice(0)) {
-      try {
-        entry.reject?.(createReason());
-      } catch {
-        // One posted callback must not prevent notification of later callers.
-      }
+      entry.reject?.(createReason());
+      entry.releaseOnDiscard?.();
     }
   }
 
@@ -186,37 +201,6 @@ if (isStructuralGuardEnabled()) {
       `another state lane completion [${release.description}]`,
       this
     );
-  };
-
-  const tryPost = ZLinkStateLane.prototype.tryPost;
-  ZLinkStateLane.prototype.tryPost = function (
-    this: ZLinkStateLane,
-    work: ZLinkStateLaneWork<void>,
-    onDiscard?: (reason: unknown) => void
-  ): boolean {
-    const release = registerDiagnosticWork(
-      `${diagnosticLaneName(this)} post ${diagnosticWorkName(work)}`
-    );
-    const accepted = tryPost.call(
-      this,
-      () => {
-        try {
-          const result = runDiagnosticTurn(this, work, release.description);
-          if (result instanceof Promise) return result.finally(release);
-          release();
-          return result;
-        } catch (error) {
-          release();
-          throw error;
-        }
-      },
-      (reason) => {
-        release();
-        onDiscard?.(reason);
-      }
-    );
-    if (!accepted) release();
-    return accepted;
   };
 }
 
