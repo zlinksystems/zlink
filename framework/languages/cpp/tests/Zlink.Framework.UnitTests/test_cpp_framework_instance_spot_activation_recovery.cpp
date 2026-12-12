@@ -40,7 +40,7 @@
 #include <vector>
 #include "../support/instance_spot_activation_messages.hpp"
 
-namespace wire_pb = ::zlink::framework::service::v1;
+namespace wire_pb = ::zlink::framework::service::v2;
 
 using namespace framework_instance_spot_activation_fixture;
 
@@ -303,7 +303,8 @@ static void verify_ready_recovery_root_deletion (bool local_available)
             if (command->activation.operation.low == 1)
                 co_return co_await first_handler.task ();
             co_return host::instance_spot_activation_result_t{
-              0, 0, rt::protocol::application_payload_t{"reply", "application/json", {'2'}}};
+              wire_pb::REQUEST_TERMINAL_RESULT_OK, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
+              rt::protocol::application_payload_t{"reply", "application/json", {'2'}}};
         },
         {},
         {},
@@ -391,7 +392,8 @@ static void verify_ready_recovery_root_deletion (bool local_available)
         pump ();
     ASSERT_TRUE (store->captured.load ());
     first_handler.complete (fw::result_t<host::instance_spot_activation_result_t>::success (
-      {0, 0, rt::protocol::application_payload_t{"reply", "application/json", {'1'}}}));
+      {wire_pb::REQUEST_TERMINAL_RESULT_OK, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
+              rt::protocol::application_payload_t{"reply", "application/json", {'1'}}}));
     while (!relocations->deleted.load () && std::chrono::steady_clock::now () < until)
         pump ();
     ASSERT_TRUE (relocations->deleted.load ());
@@ -404,12 +406,12 @@ static void verify_ready_recovery_root_deletion (bool local_available)
     ASSERT_EQ (std::future_status::ready, second.wait_for (0ms));
     const auto [first_header, first_payload] = first.get ();
     const auto [second_header, second_payload] = second.get ();
-    EXPECT_EQ (::zlink::framework::service::v1::REQUEST_TERMINAL_RESULT_OK,
+    EXPECT_EQ (wire_pb::REQUEST_TERMINAL_RESULT_OK,
                first_header.terminal_result);
     ASSERT_TRUE (first_payload);
     EXPECT_EQ (std::vector<std::uint8_t>{'1'}, first_payload->payload_bytes ());
     if (local_available) {
-        EXPECT_EQ (::zlink::framework::service::v1::REQUEST_TERMINAL_RESULT_OK,
+        EXPECT_EQ (wire_pb::REQUEST_TERMINAL_RESULT_OK,
                    second_header.terminal_result);
         ASSERT_TRUE (second_payload);
         EXPECT_EQ (std::vector<std::uint8_t>{'2'}, second_payload->payload_bytes ());

@@ -40,7 +40,7 @@
 #include <typeinfo>
 #include <vector>
 
-namespace wire_pb = ::zlink::framework::service::v1;
+namespace wire_pb = ::zlink::framework::service::v2;
 
 
 namespace
@@ -223,7 +223,7 @@ static void verify_same_target_activation_order (
             if (read_after_delete && command->activation.operation.low == 1)
                 co_return co_await first_handler.task ();
             co_return host::instance_spot_activation_result_t{
-              0, 0,
+              wire_pb::REQUEST_TERMINAL_RESULT_OK, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
               command->activation.request
                 ? std::optional<rt::protocol::application_payload_t> (
                     rt::protocol::application_payload_t{"reply", "application/json", {'1'}})
@@ -374,7 +374,8 @@ static void verify_same_target_activation_order (
     const auto header = result.get ();
     EXPECT_EQ (retransmission_mismatch ? static_cast<std::uint32_t> (
                                            rt::protocol::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR)
-                                       : 0u,
+                                       : static_cast<std::uint32_t> (
+                                           wire_pb::REQUEST_TERMINAL_RESULT_OK),
                header.terminal_result)
       << (header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK
             ? std::string{}
@@ -440,9 +441,9 @@ static void verify_same_target_activation_order (
         EXPECT_EQ (2u, batch.get ());
         ASSERT_EQ (std::future_status::ready, first_result.wait_for (2s));
         ASSERT_EQ (std::future_status::ready, next_result.wait_for (2s));
-        EXPECT_EQ (::zlink::framework::service::v1::REQUEST_TERMINAL_RESULT_OK,
+        EXPECT_EQ (wire_pb::REQUEST_TERMINAL_RESULT_OK,
                    first_result.get ().terminal_result);
-        EXPECT_EQ (::zlink::framework::service::v1::REQUEST_TERMINAL_RESULT_OK,
+        EXPECT_EQ (wire_pb::REQUEST_TERMINAL_RESULT_OK,
                    next_result.get ().terminal_result);
     }
 }
