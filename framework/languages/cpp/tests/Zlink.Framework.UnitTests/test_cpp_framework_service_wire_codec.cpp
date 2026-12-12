@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/service_control_fixture.hpp"
+
 #include "../support/service_wire_codec_test_support.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/protocol/service_record_codec.hpp"
@@ -222,7 +224,7 @@ int main (int argc, char **argv)
           .session_routing_id = {'s', 'e', 's', 's', 'i', 'o', 'n', '-', 'a'},
           .binding = {.state = state, .generation = 7}};
         const auto encoded = protocol::encode_bound_session_bind (bound_bind);
-        assert (protocol::decode_bound_session_bind (encoded) == bound_bind);
+        assert (::zlink::framework::test::decode_bound_session_bind (encoded) == bound_bind);
     }
 
     {
@@ -253,7 +255,7 @@ int main (int argc, char **argv)
         const auto malformed = record.SerializeAsString ();
         bool rejected = false;
         try {
-            static_cast<void> (protocol::decode_bound_session_bind ({
+            static_cast<void> (::zlink::framework::test::decode_bound_session_bind ({
               reinterpret_cast<const std::uint8_t *> (malformed.data ()), malformed.size ()}));
         }
         catch (const protocol::service_wire_error_t &) {
@@ -953,7 +955,7 @@ int main (int argc, char **argv)
     const auto encoded_reply_relay_ack = protocol::encode_reply_relay_ack (reply_relay_ack);
     assert (encoded_reply_relay_ack
             == canonical_head ("reply-relay-v2.json", "replyRelayAlreadyTerminalAck"));
-    assert (protocol::decode_reply_relay_ack (encoded_reply_relay_ack) == reply_relay_ack);
+    assert (::zlink::framework::test::decode_reply_relay_ack (encoded_reply_relay_ack) == reply_relay_ack);
     const auto reject_trailing_byte = [] (auto bytes, const auto &decode) {
         bytes.push_back (0);
         bool rejected = false;
@@ -966,7 +968,7 @@ int main (int argc, char **argv)
         assert (rejected);
     };
     reject_trailing_byte (encoded_reply_relay, decode_relay);
-    reject_trailing_byte (encoded_reply_relay_ack, protocol::decode_reply_relay_ack);
+    reject_trailing_byte (encoded_reply_relay_ack, ::zlink::framework::test::decode_reply_relay_ack);
     {
         auto invalid = reply_relay;
         invalid.terminal_result = 102;
@@ -987,7 +989,7 @@ int main (int argc, char **argv)
         const std::vector<std::uint8_t> invalid (invalid_string.begin (), invalid_string.end ());
         bool rejected = false;
         try {
-            static_cast<void> (protocol::decode_reply_relay_ack (invalid));
+            static_cast<void> (::zlink::framework::test::decode_reply_relay_ack (invalid));
         }
         catch (const protocol::service_wire_error_t &) {
             rejected = true;
@@ -1021,7 +1023,7 @@ int main (int argc, char **argv)
       session_seal.session_owner_lease_generation,
       session_seal.session_routing_id,
       session_seal.binding_generation};
-    assert (protocol::decode_session_relocation_sealed (
+    assert (::zlink::framework::test::decode_session_relocation_sealed (
               protocol::encode_session_relocation_sealed (session_sealed))
             == session_sealed);
 
@@ -1084,7 +1086,7 @@ int main (int argc, char **argv)
           golden_seal.binding_generation,
           result};
         const auto sealed_head = canonical_head ("session-relocation-barrier-v2.json", name);
-        assert (protocol::decode_session_relocation_sealed (sealed_head) == golden_sealed);
+        assert (::zlink::framework::test::decode_session_relocation_sealed (sealed_head) == golden_sealed);
         assert (protocol::encode_session_relocation_sealed (golden_sealed) == sealed_head);
     }
     const auto barrier = load_service_golden ("session-relocation-barrier-v2.json");

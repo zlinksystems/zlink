@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/service_control_fixture.hpp"
+
 #include "../support/service_wire_codec_test_support.hpp"
 
 #include "runtime/messaging/request_failure_mapper.hpp"
@@ -307,7 +309,7 @@ void verify_session_owner_identity_contract ()
               .retired_session,
             local),
           protocol::same_session_owner_identity (
-            protocol::decode_bound_session_close (protocol::encode_bound_session_close (closed))
+            ::zlink::framework::test::decode_bound_session_close (protocol::encode_bound_session_close (closed))
               .session,
             local)};
     };

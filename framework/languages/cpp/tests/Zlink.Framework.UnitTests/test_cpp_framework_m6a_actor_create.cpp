@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/service_control_fixture.hpp"
+
 #include "runtime/protocol/service_record_codec.hpp"
 #include "m6a_runtime_tests.hpp"
 #include "../support/m6a_mesh_fixture.hpp"
@@ -79,7 +81,7 @@ void verify_actor_create_command_49_roundtrip ()
       "player",
       {"reservation-1", "store-1", 23, 24, bytes ("target"), 25, "owner-1", 26, 1},
       27};
-    assert (protocol::decode_actor_create_header (protocol::encode_actor_create_header (request))
+    assert (::zlink::framework::test::decode_actor_create_header (protocol::encode_actor_create_header (request))
             == request);
 
     const auto project = [] (const protocol::actor_create_reply_t &reply) {
@@ -149,7 +151,7 @@ void verify_actor_create_retries_until_route_is_admitted ()
     assert (claim && claim->records.size () == 1);
     const auto &record = (*claim->records.front ());
     const auto decoded =
-      protocol::decode_actor_create_header (protocol::message_bytes (record.parts ().front ()));
+      ::zlink::framework::test::decode_actor_create_header (protocol::message_bytes (record.parts ().front ()));
     assert (decoded.actor_id == "startup-actor");
     assert (target.reply_actor_create (
       record, protocol::actor_create_reply_t{{*record.correlation, 0, 0},

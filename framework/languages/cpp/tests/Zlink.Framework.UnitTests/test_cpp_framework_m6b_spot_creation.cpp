@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/service_control_fixture.hpp"
+
 #include "../support/m6b_cases.hpp"
 #include "../support/m6b_task.hpp"
 #include "../support/m6b_mesh_fixture.hpp"
@@ -215,7 +217,7 @@ void verify_actor_create_does_not_replay_after_reciprocal_handover ()
     };
     auto losing = receive ();
     const auto first_record = losing->records.front ()->reply_source ();
-    const auto first = protocol::decode_actor_create_header (
+    const auto first = ::zlink::framework::test::decode_actor_create_header (
       protocol::message_bytes (losing->records.front ()->parts ().front ()));
     assert (first.operation == request.operation);
     assert (first.correlation != 0);
