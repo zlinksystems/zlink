@@ -44,7 +44,6 @@ export class ZlinkStreamConnectionEnd extends Error {
 
 /** Counts of unreliable packets dropped without ending the connection (spec 32 §5.6). */
 export interface ZlinkStreamUnreliableDrops {
-  admissionPush: number;
   unknownActorSlot: number;
   actorGenerationUnavailable: number;
   bindingGenerationMismatch: number;
@@ -57,7 +56,6 @@ export interface ZlinkStreamReceiveResult {
 
 export class ZlinkStreamReceiveDispatcher {
   readonly unreliableDrops: ZlinkStreamUnreliableDrops = {
-    admissionPush: 0,
     unknownActorSlot: 0,
     actorGenerationUnavailable: 0,
     bindingGenerationMismatch: 0
@@ -238,10 +236,6 @@ export class ZlinkStreamReceiveDispatcher {
     payload: Uint8Array,
     signal: AbortSignal | undefined
   ): void {
-    if (header.name === ADMISSION_POSITION || header.name === ADMISSION_TICKET) {
-      this.unreliableDrops.admissionPush += 1;
-      return;
-    }
     // Only for equality with the slot's current generation, never by magnitude; a mismatch, a
     // slot without a generation yet and an unknown slot are dropped, the connection stays.
     let actor: DefaultZlinkStreamActor | undefined;

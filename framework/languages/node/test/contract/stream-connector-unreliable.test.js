@@ -207,7 +207,7 @@ test('kind 6 reaches the Send handler while keeping channel and generation inter
   const received = [];
   const { unreliableDrops } = dispatcher;
   const assertDrops = (expected = {}) => assert.deepEqual(unreliableDrops, {
-    admissionPush: 0, unknownActorSlot: 0, actorGenerationUnavailable: 0,
+    unknownActorSlot: 0, actorGenerationUnavailable: 0,
     bindingGenerationMismatch: 0, ...expected
   });
   instance.on('Move', (message) => {
@@ -250,6 +250,25 @@ test('kind 6 reaches the Send handler while keeping channel and generation inter
     assertDrops({
       unknownActorSlot: 1, actorGenerationUnavailable: 1, bindingGenerationMismatch: 1
     });
+    assert.equal(instance.state, connector.ZlinkStreamConnectionState.Connected);
+  } finally {
+    await instance.close();
+  }
+});
+
+test('kind 6 admission names go through the ordinary push queue', async (t) => {
+  const { ZlinkStreamReceivedMessages } = require('../../packages/stream-connector/dist/Runtime/ZlinkStreamReceivedMessages');
+  const push = t.mock.method(ZlinkStreamReceivedMessages.prototype, 'enqueue');
+  const { instance, connection } = await connect();
+  const names = ['$zlink.admission.position', '$zlink.admission.ticket'];
+  try {
+    for (const name of names) {
+      const header = { ...kindSix({ name }), metadata: new Map() };
+      connection.inbound.push(wire.encodeStreamWireFrame(wire.encodeStreamWireHeader(header), Uint8Array.of(7)));
+    }
+    await instance.dispatch();
+    assert.deepEqual(push.mock.calls.map(({ arguments: [message] }) =>
+      [message.name, ...message.payload.payload]), names.map(name => [name, 7]));
     assert.equal(instance.state, connector.ZlinkStreamConnectionState.Connected);
   } finally {
     await instance.close();
