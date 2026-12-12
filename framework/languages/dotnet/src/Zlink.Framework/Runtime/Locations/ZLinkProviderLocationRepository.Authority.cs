@@ -2684,7 +2684,8 @@ internal sealed partial class ZLinkProviderLocationRepository
                 break;
         }
 
-        Dictionary<ZLinkAggregateFence, HashSet<ZLinkStoreKey>>? markerKeys = null;
+        var markerKeys = new Dictionary<ZLinkAggregateFence, HashSet<ZLinkStoreKey>>();
+        await using var markers = ScanAggregateMarkersAsync(cancellationToken).GetAsyncEnumerator();
         foreach (var (key, stored) in recovery)
         {
             try
@@ -2754,29 +2755,26 @@ internal sealed partial class ZLinkProviderLocationRepository
                 [EnumeratorCancellation] CancellationToken token
             )
         {
-            if (markerKeys is null)
-            {
-                var scanned = new Dictionary<ZLinkAggregateFence, HashSet<ZLinkStoreKey>>();
-                await foreach (var marker in ScanAggregateMarkersAsync(token).ConfigureAwait(false))
-                {
-                    if (!scanned.TryGetValue(marker.Fence, out var keys))
-                        scanned.Add(marker.Fence, keys = []);
-                    keys.Add(marker.Key);
-                }
-                markerKeys = scanned;
-            }
+            // Installing a marker requires the preparing version. An already
+            // terminal aggregate can only lose markers observed by this scan.
+            if (markerKeys.TryGetValue(fence, out var candidates))
+                foreach (var key in candidates)
+                    if (
+                        await _provider.ReadAsync(key, token).ConfigureAwait(false)
+                            is ZLinkStoreReadResult.Found found
+                        && ReadScannedAggregateMarker(key, found.Value) is { } currentFence
+                    )
+                        yield return (key, currentFence);
 
-            // Recovery shares this scan only for already terminal aggregates. Installing
-            // a marker requires the preparing version, so a terminal can only lose markers.
-            if (!markerKeys.TryGetValue(fence, out var candidates))
-                yield break;
-            foreach (var key in candidates)
-                if (
-                    await _provider.ReadAsync(key, token).ConfigureAwait(false)
-                        is ZLinkStoreReadResult.Found found
-                    && ReadScannedAggregateMarker(key, found.Value) is { } currentFence
-                )
-                    yield return (key, currentFence);
+            while (await markers.MoveNextAsync().ConfigureAwait(false))
+            {
+                var marker = markers.Current;
+                if (!markerKeys.TryGetValue(marker.Fence, out var keys))
+                    markerKeys.Add(marker.Fence, keys = []);
+                keys.Add(marker.Key);
+                if (marker.Fence == fence)
+                    yield return marker;
+            }
         }
     }
 
