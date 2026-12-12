@@ -228,14 +228,7 @@ template <typename SocketT> class client_bench_t
           std::memory_order_release);
 
         size_t submit_cursor = 0;
-        const bool websocket = _transport == "ws" || _transport == "wss";
-        using perf_multi_measurement::progress_quantum_bytes;
-        // The payload is sized to max(msg_size, header_size) during setup, as in C.
-        const size_t submit_count =
-          websocket ? std::min (_slots.size (),
-                                std::max<size_t> (1, progress_quantum_bytes
-                                                       / _slots.front ()->logical.payload.size ()))
-                    : _slots.size ();
+        const size_t submit_count = _slots.size ();
         while (std::chrono::steady_clock::now () < deadline
                && !_completion->fatal.load (std::memory_order_acquire)) {
             const auto [ok, submitted] = submit_round (submit_cursor, submit_count);
