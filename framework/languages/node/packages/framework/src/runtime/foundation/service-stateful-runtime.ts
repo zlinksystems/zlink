@@ -362,7 +362,7 @@ export interface ServiceSessionDelivery {
     sessionRid: string,
     payload: Uint8Array,
     unreliableChannel?: number
-  ) => Promise<number | undefined>;
+  ) => Promise<SubmitResult | undefined>;
   readonly close?: () => Promise<void>;
   /** Enqueues the replacement lifecycle callback on the owning STREAM session. */
   readonly onBindingReplaced?: (

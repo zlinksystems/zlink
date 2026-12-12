@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const deferred = require('./helpers/deferred.cjs');
 const framework = require('../../packages/framework/dist/internal');
+const { METRIC_NAMES } = require('../../packages/framework/dist/runtime/diagnostics/runtime-metrics');
 const { ZLinkFrameworkErrorKind, ZLinkFrameworkException } = require('../../packages/framework/dist');
 const { ZLinkManagedStream, submitStreamRaw } = require('../../packages/framework/dist/runtime/streams/managed-stream');
 const {
@@ -422,7 +423,7 @@ test('UDP dispatch rejects stale and unknown generations and uses the same handl
     metrics: {
       change() {},
       count(name, value, labels) {
-        if (name === 'zlink.stream.unreliable.dropped') drops.push([name, value, labels]);
+        if (name === METRIC_NAMES.StreamUnreliableDrops) drops.push([name, value, labels]);
       }
     },
     sessionFactory: (context) => ({
@@ -451,7 +452,7 @@ test('UDP dispatch rejects stale and unknown generations and uses the same handl
   await dispatch(3, 'reliable-bound');
   await dispatch(undefined, 'udp-unbound', { channel: 0, sequence: 1, bindingGeneration: 0 });
   assert.deepEqual(drops, Array(3).fill([
-    'zlink.stream.unreliable.dropped', 1, { reason: 'stale_binding' }
+    METRIC_NAMES.StreamUnreliableDrops, 1, { reason: 'stale_binding' }
   ]));
   assert.deepEqual(handled.map(([, { packetId }]) => packetId), [
     'udp-bound', 'reliable-bound', 'udp-unbound'
