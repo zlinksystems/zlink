@@ -17083,7 +17083,7 @@ public sealed partial class EntrySpotActorDispatchTests
         public Action<IReadOnlyList<byte[]>>? OnActorPacket { get; set; }
 
         public async ValueTask SubmitActorPacketAsync(
-            RoutingId targetNodeRid, ulong targetNodeGeneration, byte[] head,
+            RoutingId targetNodeRid, ulong targetNodeGeneration, Pb.ServiceRecord wire,
             IReadOnlyList<Message> parts, ulong correlation, TimeSpan timeout,
             Func<byte[]?, Exception?, ValueTask>? complete, CancellationToken cancellationToken
         )
@@ -17098,7 +17098,7 @@ public sealed partial class EntrySpotActorDispatchTests
             LastActorPacketTarget = targetNodeRid;
             ActorPacketTerminal = complete;
             var payload = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(parts);
-            IReadOnlyList<byte[]> snapshot = [head, payload];
+            IReadOnlyList<byte[]> snapshot = [wire.ToByteArray(), payload];
             while (true)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -17115,7 +17115,7 @@ public sealed partial class EntrySpotActorDispatchTests
             {
                 var command = correlation == 0
                     ? Pb.ServiceRecord.CommandOneofCase.ActorSend : Pb.ServiceRecord.CommandOneofCase.ActorRequest;
-                var wire = ReadActorPacket(snapshot, command);
+                var decoded = ReadActorPacket(snapshot, command);
                 var source = runtime.GetMeshNodeRuntime("entry").LocalRequestSource;
                 _ = DeliverLocalAsync();
 
@@ -17124,7 +17124,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     try
                     {
                         await DispatchDecodedActorPacketAsync(
-                            runtime, wire, RoutingId, source.NodeGeneration, source, 0,
+                            runtime, decoded, RoutingId, source.NodeGeneration, source, 0,
                             complete is null ? null : reply =>
                             {
                                 _ = complete(Assert.Single(reply).ToArray(), null);

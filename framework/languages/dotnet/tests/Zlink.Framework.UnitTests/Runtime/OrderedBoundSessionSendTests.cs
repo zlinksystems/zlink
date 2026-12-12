@@ -170,7 +170,7 @@ public sealed class OrderedBoundSessionSendTests
 
             var reply = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
             await source.SubmitActorPacketAsync(
-                target.RoutingId, route.TargetNodeGeneration, wire.ToByteArray(), parts,
+                target.RoutingId, route.TargetNodeGeneration, wire, parts,
                 operationId.Low, TimeSpan.FromSeconds(2),
                 (_, error) => { reply.TrySetResult(error); return ValueTask.CompletedTask; }, token
             );
@@ -200,7 +200,7 @@ public sealed class OrderedBoundSessionSendTests
             wire.ActorRequest.MessageFollowHopCount = 0;
             var stalePeer = await Assert.ThrowsAsync<ZlinkSubmitException>(() =>
                 source.SubmitActorPacketAsync(
-                    target.RoutingId, route.TargetNodeGeneration ^ 1UL << 63, wire.ToByteArray(),
+                    target.RoutingId, route.TargetNodeGeneration ^ 1UL << 63, wire,
                     parts, operationId.Low, TimeSpan.FromSeconds(2), null, token
                 ).AsTask()
             );
@@ -208,7 +208,7 @@ public sealed class OrderedBoundSessionSendTests
 
             var reply = new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously);
             await source.SubmitActorPacketAsync(
-                target.RoutingId, route.TargetNodeGeneration, wire.ToByteArray(), parts,
+                target.RoutingId, route.TargetNodeGeneration, wire, parts,
                 operationId.Low, TimeSpan.FromSeconds(2),
                 (frame, error) =>
                 {
@@ -274,11 +274,11 @@ public sealed class OrderedBoundSessionSendTests
     private static Pb.ServiceRecord CreateRequest(
         ActorRef actor, ZLinkActorBoundSession route, MeshOperationId operationId,
         IReadOnlyList<Message> parts, Pb.BoundSessionTail? tail
-    ) => Pb.ServiceRecord.Parser.ParseFrom(ZLinkServiceWireCodec.EncodeActorRecord(
+    ) => ZLinkServiceWireCodec.CreateActorRecord(
         true, operationId.Low, operationId, actor, route.TargetNodeGeneration,
         route.AuthorityOwnerGeneration, route.OwnerLeaseGeneration,
         ZLinkApplicationPayloadEnvelopeCodec.GetMultipartPayloadLength(parts), 1, tail
-    ));
+    );
 
     private static IHost BuildOwner(ZLinkInMemoryProviderLocationStore locations, OrderedSendProbe probe)
     {

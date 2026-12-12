@@ -5687,7 +5687,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     internal async ValueTask SubmitActorPacketAsync(
         RoutingId targetNodeRid,
         ulong targetNodeGeneration,
-        byte[] head,
+        Pb.ServiceRecord wire,
         IReadOnlyList<Message> parts,
         ulong correlation,
         TimeSpan timeout,
@@ -5698,7 +5698,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         cancellationToken.ThrowIfCancellationRequested();
         if (targetNodeRid == _routingId)
         {
-            var wire = Pb.ServiceRecord.Parser.ParseFrom(head);
             var stateful = ZLinkServiceWireCodec.ProjectStateful(wire, _meshName);
             var authority = new ObservedAuthority(
                 stateful.TargetNodeGeneration, stateful.AuthorityOwnerGeneration,
@@ -5758,6 +5757,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
 
         var peer = RequireDirectPeer(targetNodeRid, targetNodeGeneration);
+        var head = ZLinkServiceWireCodec.WriteServiceHeadBytes(wire);
         if (complete is null)
             await SendDirectWireAsync(
                 peer.PhysicalRoutingId, CreateStatefulMessages(head, parts), cancellationToken

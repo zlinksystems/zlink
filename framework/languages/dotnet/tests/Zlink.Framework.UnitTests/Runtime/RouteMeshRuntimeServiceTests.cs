@@ -175,7 +175,7 @@ public sealed class RouteMeshRuntimeServiceTests(Xunit.Abstractions.ITestOutputH
                 ZLinkStreamProtocolDefaults.EncodeHeader(header).ToArray()
             );
             var parts = new[] { wireHeader, payload };
-            var stale = ZLinkServiceWireCodec.EncodeActorRecord(
+            var stale = ZLinkServiceWireCodec.CreateActorRecord(
                 true, 1, new MeshOperationId(1, 2),
                 new ActorRef(actorId, 1, RuntimeFixture.MeshName, node.RoutingId),
                 generation ^ 1UL << 63, 1, 1,
