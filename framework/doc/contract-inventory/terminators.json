@@ -244,8 +244,21 @@
       "callTypeFilter": {
         "namePrefix": "ZLinkKotlin",
         "nameSuffix": "Call",
-        "description": "zlink-framework-kotlin의 systems.zlink.framework.kotlin package에서 서버 계약의 공개 interface 이름에 적용한다."
+        "description": "zlink-framework-kotlin main 출력 전체에서 서버 계약의 공개 interface 이름에 적용한다."
       },
+      "excludedTypes": [
+        {"type": "systems.zlink.framework.kotlin.ZLinkKotlinLifecycleCall", "reason": "Stream Connector는 서버 §16 gate 범위 밖(.NET gate #188과 같은 범위); §1의 Connector 행은 Connector gate가 맡는다."},
+        {"type": "systems.zlink.framework.kotlin.ZLinkKotlinRawRequestCall", "reason": "Stream Connector는 서버 §16 gate 범위 밖(.NET gate #188과 같은 범위); §1의 Connector 행은 Connector gate가 맡는다."},
+        {"type": "systems.zlink.framework.kotlin.ZLinkKotlinSendCall", "reason": "Stream Connector는 서버 §16 gate 범위 밖(.NET gate #188과 같은 범위); §1의 Connector 행은 Connector gate가 맡는다."},
+        {"type": "systems.zlink.framework.kotlin.ZLinkStreamTypedExpectNoneCall", "reason": "Stream Connector는 서버 §16 gate 범위 밖(.NET gate #188과 같은 범위); §1의 Connector 행은 Connector gate가 맡는다."},
+        {"type": "systems.zlink.framework.kotlin.ZLinkStreamTypedSequenceCall", "reason": "Stream Connector는 서버 §16 gate 범위 밖(.NET gate #188과 같은 범위); §1의 Connector 행은 Connector gate가 맡는다."},
+        {"type": "systems.zlink.framework.kotlin.ZLinkStreamTypedWaitCall", "reason": "Stream Connector는 서버 §16 gate 범위 밖(.NET gate #188과 같은 범위); §1의 Connector 행은 Connector gate가 맡는다."},
+        {"type": "systems.zlink.framework.kotlin.stream.ZLinkKotlinRequestCall", "reason": "Stream Connector는 서버 §16 gate 범위 밖(.NET gate #188과 같은 범위); §1의 Connector 행은 Connector gate가 맡는다."}
+      ],
+      "facadeTerminatorFunctions": [
+        {"facade": "systems.zlink.framework.kotlin.ZLinkCoroutineTurnAwaitKt", "name": "await", "receiver": "CompletionStage", "reason": "일반 CompletionStage helper로 ZLink call type API 밖이다."},
+        {"facade": "systems.zlink.framework.kotlin.ZLinkConnectorExtensionsKt", "name": "await", "receiver": "ZLinkStreamRequestCall", "reason": "Stream Connector convenience extension으로 서버 §16 gate 범위 밖이다."}
+      ],
       "callTypes": [
         {
           "type": "systems.zlink.framework.kotlin.ZLinkKotlinActorCreateCall",
