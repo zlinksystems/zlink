@@ -9,6 +9,20 @@ public sealed class TerminatorInventoryTests
     private const string ManifestPath = "framework/doc/contract-inventory/terminators.json";
     private const string SpecPath =
         "framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion.ko.md";
+    private const string CallTypeNamePrefix = "IZLink";
+    private const string CallTypeNameSuffix = "Call";
+
+    private static readonly HashSet<string> EmptyTerminatorCallTypes =
+    [
+        // Defer-only actor lifecycle calls.
+        "Zlink.Framework.Contracts.Actors.IZLinkActorDeferredJoinCall",
+        "Zlink.Framework.Contracts.Actors.IZLinkActorJoinEntrySpotCall",
+        "Zlink.Framework.Contracts.Actors.IZLinkActorJoinSpotCall",
+        // Shared fluent metadata base; concrete calls provide the terminators.
+        "Zlink.Framework.Contracts.Channels.IZLinkMetadataCall`1",
+        // Defer-only relocation readiness call.
+        "Zlink.Framework.Contracts.Spots.IZLinkSpotRelocationReadyCall",
+    ];
 
     [Fact]
     public void Manifest_terminator_names_match_section_16()
@@ -80,8 +94,8 @@ public sealed class TerminatorInventoryTests
         var filter = dotnet.GetProperty("callTypeFilter");
         var prefix = filter.GetProperty("namePrefix").GetString();
         var suffix = filter.GetProperty("nameSuffix").GetString();
-        Assert.False(string.IsNullOrEmpty(prefix), ".NET call type filter requires a name prefix.");
-        Assert.False(string.IsNullOrEmpty(suffix), ".NET call type filter requires a name suffix.");
+        Assert.Equal(CallTypeNamePrefix, prefix);
+        Assert.Equal(CallTypeNameSuffix, suffix);
 
         var assembly = typeof(IZLinkFrameworkOptions).Assembly;
         var actual = assembly
@@ -90,14 +104,24 @@ public sealed class TerminatorInventoryTests
             {
                 var name = type.Name.Split('`', 2)[0];
                 return type.IsInterface
-                    && name.StartsWith(prefix, StringComparison.Ordinal)
-                    && name.EndsWith(suffix, StringComparison.Ordinal);
+                    && name.StartsWith(CallTypeNamePrefix, StringComparison.Ordinal)
+                    && name.EndsWith(CallTypeNameSuffix, StringComparison.Ordinal);
             })
             .ToDictionary(type => type.FullName!, StringComparer.Ordinal);
         var expected = dotnet
             .GetProperty("callTypes")
             .EnumerateArray()
             .ToDictionary(row => row.GetProperty("type").GetString()!, StringComparer.Ordinal);
+        var emptyTerminatorTypes = expected
+            .Where(row => ReadNames(row.Value.GetProperty("terminators")).Count == 0)
+            .Select(row => row.Key)
+            .ToHashSet(StringComparer.Ordinal);
+        Assert.True(
+            EmptyTerminatorCallTypes.SetEquals(emptyTerminatorTypes),
+            "The .NET call types with no terminators must match the test-owned allowlist. "
+                + $"Unexpected: {string.Join(", ", emptyTerminatorTypes.Except(EmptyTerminatorCallTypes))}. "
+                + $"Missing: {string.Join(", ", EmptyTerminatorCallTypes.Except(emptyTerminatorTypes))}."
+        );
         var sectionNames = dotnet
             .GetProperty("terminators")
             .EnumerateObject()
@@ -172,7 +196,12 @@ public sealed class TerminatorInventoryTests
 
     private static JsonDocument ReadManifest(string root)
     {
-        return JsonDocument.Parse(File.ReadAllText(Path.Combine(root, ManifestPath)));
+        var manifestPath = Environment.GetEnvironmentVariable("ZLINK_TERMINATOR_MANIFEST_PATH");
+        return JsonDocument.Parse(
+            File.ReadAllText(
+                string.IsNullOrEmpty(manifestPath) ? Path.Combine(root, ManifestPath) : manifestPath
+            )
+        );
     }
 
     private static string? ReadSpecName(string language, string kind, string cell)
