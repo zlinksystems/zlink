@@ -185,8 +185,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             Assert.Equal(target.LocalNodeRid, committed.Allocation.Descriptor.Rid);
             Assert.Equal(original.ObjectGeneration, committed.ObjectGeneration);
             Assert.Empty(
-                await authorityStore.ReadRelocationRepliesAsync(
-                    committed.Relocation!.RelocationId,
+                await RelocationCompletionStoreTests.ReadStoredReplyRowsAsync(store, committed.Relocation!.RelocationId,
                     default
                 )
             );

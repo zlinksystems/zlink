@@ -3388,9 +3388,11 @@ public sealed partial class RelocationRuntimeTests
             ZLinkAggregateCommitResult.Committed,
             await store.CommitAggregateAsync(prepared.Fence, [acceptedReply], default)
         );
-        var acceptedRow = Assert.Single(
-            await store.ReadRelocationRepliesAsync(request.AggregateId, default)
+        var identity = new ZLinkRelocationReplyRow(request.AggregateId, target.Token, acceptedReply);
+        var acceptedRow = Assert.IsType<ZLinkRelocationReplyRow>(
+            await store.UpdateRelocationReplyAsync(identity, identity, default)
         );
+        Assert.Equal(identity, acceptedRow);
         Assert.Equal(ZLinkRelocationCompletionDelivery.Accepted, acceptedRow.Entry.Delivery);
         var pendingRow = acceptedRow with
         {

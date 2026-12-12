@@ -5,6 +5,7 @@ using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.UnitTests.Runtime;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -126,7 +127,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                     .AsTask()
             );
             Assert.Empty(
-                await repository.ReadRelocationRepliesAsync(aggregate.AggregateId, default)
+                await RelocationCompletionStoreTests.ReadStoredReplyRowsAsync(provider, aggregate.AggregateId, default)
             );
             var unchanged = Assert.IsType<ZLinkAuthorityReadResult.Found>(
                 await repository.ReadAuthorityAsync(participant.Key)
@@ -149,7 +150,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             )
         );
         Assert.NotNull(commit);
-        var rows = await repository.ReadRelocationRepliesAsync(aggregate.AggregateId, default);
+        var rows = await RelocationCompletionStoreTests.ReadStoredReplyRowsAsync(provider, aggregate.AggregateId, default);
         Assert.Equal(requestCount, rows.Count);
         foreach (var row in rows)
         {

@@ -3613,7 +3613,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                 var relocationId = committed.Snapshot.Relocation!.RelocationId;
                 _ = await saved.WaitAsync(TimeSpan.FromSeconds(15));
                 var acceptedRow = Assert.Single(
-                    await authorityStore.ReadRelocationRepliesAsync(relocationId, default)
+                    await RelocationCompletionStoreTests.ReadStoredReplyRowsAsync(locationStore, relocationId, default)
                 );
                 Assert.True(
                     acceptedRow.Entry.Delivery
@@ -3679,7 +3679,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             var completedId = completedRelocation!.Snapshot.Relocation!.RelocationId;
             await WaitUntilAsync(async () =>
                 Assert
-                    .Single(await authorityStore.ReadRelocationRepliesAsync(completedId, default))
+                    .Single(await RelocationCompletionStoreTests.ReadStoredReplyRowsAsync(locationStore, completedId, default))
                     .Entry.Delivery
                     is ZLinkRelocationCompletionDelivery.TerminalReceived
                         or ZLinkRelocationCompletionDelivery.AlreadyTerminal
@@ -3831,7 +3831,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         var actor = await actors.FindAsync(actorId);
         Assert.Equal(destination.LocalNodeRid, actor?.NodeRid);
         var relocationId = await firstPublication.Task.WaitAsync(timeout);
-        Assert.Single(await authority.ReadRelocationRepliesAsync(relocationId, default));
+        Assert.Single(await RelocationCompletionStoreTests.ReadStoredReplyRowsAsync(locations, relocationId, default));
         Assert.Single(trace.DeliveredMarkers, marker => marker == "saved");
     }
 

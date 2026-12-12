@@ -138,7 +138,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                 await WaitForSteadyActorAuthorityAsync(store, actorId).WaitAsync(timeout);
                 Assert.Null(await ReadRelocationAsync());
                 var row = Assert.Single(
-                    await authority.ReadRelocationRepliesAsync(publication.RelocationId, default)
+                    await RelocationCompletionStoreTests.ReadStoredReplyRowsAsync(store, publication.RelocationId, default)
                 );
                 Assert.Equal(ZLinkRelocationCompletionDelivery.Accepted, row.Entry.Delivery);
                 Assert.False(request.IsCompleted);
