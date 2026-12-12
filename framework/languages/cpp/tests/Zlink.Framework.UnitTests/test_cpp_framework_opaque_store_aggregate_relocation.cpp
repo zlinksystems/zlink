@@ -119,7 +119,9 @@ TEST_P (NewOwnerRecoveryTest, SourceDescriptorAndLeaseDoNotOwnTargetCommit)
         const auto committed =
           repository.commit ({request.key, reservation->fence,
                               kind == placement_object_kind_t::actor
-                                ? bytes ("ready") : spot_authority_fixture (request, false)})
+                                ? ready_actor_record (request.key.global_id, request.intent.stable_type,
+                                                      "source-entry", source_placement)
+                                : spot_authority_fixture (request, false)})
             .result ().value ();
         const auto *ready = std::get_if<object_committed_t> (&committed);
         EXPECT_NE (ready, nullptr);
@@ -147,7 +149,7 @@ TEST_P (NewOwnerRecoveryTest, SourceDescriptorAndLeaseDoNotOwnTargetCommit)
         request.aggregate_generation = 1;
         request.participants = {
           {actor_authority_key ("actor"), actor.store_version,
-           authority_generation_transition_t::new_owner, bytes ("moved-actor")},
+           authority_generation_transition_t::new_owner, ready_actor_record ("actor", "player", "target-entry", target_placement)},
           {spot_authority_key ("spot"), spot.store_version,
            authority_generation_transition_t::new_owner,
            spot_authority_fixture ({placement_object_kind_t::user_spot, "spot"},
@@ -176,7 +178,7 @@ TEST_P (NewOwnerRecoveryTest, SourceDescriptorAndLeaseDoNotOwnTargetCommit)
         const auto moved =
           repository
             .compare_exchange_authority (actor_authority_key ("actor"), actor.store_version,
-                                         authority_retarget_t{bytes ("moved"), target_placement})
+                                         authority_retarget_t{ready_actor_record ("actor", "player", "target-entry", target_placement), target_placement})
             .result ()
             .value ();
         EXPECT_EQ (std::holds_alternative<authority_stored_t> (moved), target_live);

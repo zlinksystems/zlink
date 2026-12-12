@@ -14,6 +14,23 @@ using namespace std::chrono_literals;
 using namespace zlink::framework;
 using namespace zlink::framework::runtime;
 
+inline std::vector<std::byte> ready_actor_record (
+  std::string_view actor_id, std::string_view stable_type, std::string_view entry_spot,
+  const object_creation_target_t &target)
+{
+    return encode_actor_authority_payload ({
+      .stable_type = std::string (stable_type),
+      .actor_id = std::string (actor_id),
+      .current_spot_id = std::string (entry_spot),
+      .current_spot_generation = target.node_lifecycle_generation,
+      .current_spot_kind = actor_authority_spot_kind_t::entry,
+      .owner_id = target.owner.owner_id,
+      .owner_lease_generation = static_cast<std::uint64_t> (target.owner.lease_generation),
+      .mesh_name = target.mesh_name,
+      .node_rid = target.node_rid,
+      .node_generation = target.node_lifecycle_generation});
+}
+
 class creation_terminal_failure_store_t final : public location_store_t
 {
   public:

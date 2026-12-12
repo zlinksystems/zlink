@@ -752,6 +752,7 @@ TEST_P (EndedSpotReclaimTest, NewIncarnationRequiresEndedOwnerAndDisabledRegistr
         repository.release_owner_lease (old_owner).result ().value ();
     request.target = {"ended-spot-mesh", node_rid_t::from_string ("ended-spot-target"), 1,
                       new_owner};
+    request.creating_payload = zlink::framework::test::spot_authority_fixture (request, true);
     if (scenario == "lateJoinCommit" || scenario == "lateJoinVersion") {
         opaque.before_member_write = [&] () -> task_t<void> {
             if (scenario == "lateJoinCommit")
@@ -1085,6 +1086,8 @@ TEST_P (EndedSpotMemberReleaseTest, ReleasesOnlyEndedOwnerMembers)
         // Include a separate Spot so the member lock is the rejection being tested.
         auto aggregate_spot_request = request;
         aggregate_spot_request.key.global_id = "aggregate-spot";
+        aggregate_spot_request.creating_payload =
+          zlink::framework::test::spot_authority_fixture (aggregate_spot_request, true);
         const auto reserved = std::get<object_reserved_t> (
           repository.reserve (aggregate_spot_request).result ().value ());
         auto aggregate_spot_payload = *decode_ready_user_spot_authority_payload (spot.payload);

@@ -456,7 +456,18 @@ TEST (AuthorityAggregateRelocation, ForeignCommittedRecordFencesItsTargetAttempt
     // The storage codec accepts a full-range record token. The repository's
     // live owner lease counter is bounded, so use a live counter value here.
     aggregate["relocation"]["target"]["ownerLeaseGeneration"] = "8";
-    aggregate["authorityPayloadSha256"] = zlink::framework::detail::sha256_hex ("");
+    const auto payload = encode_actor_authority_payload ({
+      .stable_type = "Game.Actor",
+      .actor_id = "golden-actor",
+      .current_spot_id = "entry",
+      .current_spot_generation = 5,
+      .current_spot_kind = actor_authority_spot_kind_t::entry,
+      .owner_id = "owner-tgt",
+      .owner_lease_generation = 8,
+      .mesh_name = "mesh",
+      .node_rid = node_rid_t::from_string (std::string ("\x0c\x0d", 2)),
+      .node_generation = 5});
+    aggregate["authorityPayloadSha256"] = aggregate_inventory::digest_hex (payload);
     const auto id = aggregate.at ("aggregateId").get<std::string> ();
     const auto generation = aggregate.at ("aggregateGeneration").get<std::string> ();
     const auto suffix = id + ":" + generation;
@@ -469,7 +480,7 @@ TEST (AuthorityAggregateRelocation, ForeignCommittedRecordFencesItsTargetAttempt
       {"targetOwner", {{"ownerId", "owner-tgt"}, {"ownerLeaseGeneration", "8"}}}};
     const nlohmann::json row = {
       {"recordVersion", 1},
-      {"payload", ""},
+      {"payload", base64_encode (payload)},
       {"objectGeneration", "1"},
       {"authorityOwnerGeneration", "12"},
       {"ownerId", "owner-tgt"},
@@ -491,7 +502,7 @@ TEST (AuthorityAggregateRelocation, ForeignCommittedRecordFencesItsTargetAttempt
       store_put_t{{"zlink:v11:aggregate:" + suffix}, bytes (stored_aggregate.dump ()), {}},
       store_put_t{{"zlink:v11:aggregate-inventory:" + suffix
                    + ":participant:" + std::to_string (index) + ":authorityPayload"},
-                  {},
+                  payload,
                   {}}};
     ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
       provider.write (std::move (seed)).result ().value ()));
