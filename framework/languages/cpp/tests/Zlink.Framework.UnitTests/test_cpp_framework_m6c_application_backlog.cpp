@@ -361,7 +361,7 @@ void test_relocation_hold_restores_without_dedicated_limits (test_context_t &tes
         held.reply_route_id = 61;
         held.body = protocol::frozen_actor_application_body_t{
           {"held-actor", 5, node_rid, 1, 1, 19},
-          {protocol::service_wire::CONSTANTS.frameworkMultipartPacketName.data (), protocol::service_wire::CONSTANTS.frameworkMultipartContentType.data (),
+          {protocol::framework_multipart_packet_name_text (), protocol::framework_multipart_content_type_text (),
            multipart ({'h', 'e', 'l', 'd'})}};
         return ::zlink::framework::tests::encode_saved_turn_fixture (
           protocol::summarize_frozen_application_record (held));
