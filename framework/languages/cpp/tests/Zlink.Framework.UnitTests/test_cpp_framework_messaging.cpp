@@ -579,17 +579,11 @@ int main ()
         }
         {
             namespace pb = zlink::framework::service::v1;
-            namespace enums = zlink::framework::runtime::protocol::wire_enum;
-            const auto alias = mapper.reply_header_exception (
-              static_cast<std::uint32_t> (enums::decode (pb::REQUEST_TERMINAL_RESULT_TIMED_OUT,
-                                                        enums::terminal_results)),
-              static_cast<std::uint32_t> (enums::decode (pb::FRAMEWORK_ERROR_CODE_ACTOR_TYPE_MISMATCH,
-                                                        enums::failure_codes)), "alias");
+            const auto alias =
+              mapper.reply_header_exception (pb::REQUEST_TERMINAL_RESULT_TIMED_OUT,
+                                             pb::FRAMEWORK_ERROR_CODE_ACTOR_TYPE_MISMATCH, "alias");
             const auto failed = mapper.reply_header_exception (
-              static_cast<std::uint32_t> (enums::decode (pb::REQUEST_TERMINAL_RESULT_OK,
-                                                        enums::terminal_results)),
-              static_cast<std::uint32_t> (enums::decode (pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED,
-                                                        enums::failure_codes)), "compound");
+              pb::REQUEST_TERMINAL_RESULT_OK, pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED, "compound");
             if (alias.kind () != framework_error_kind_t::type_mismatch
                 || std::string (alias.what ())
                      != "alias failed because the object type did not match."
