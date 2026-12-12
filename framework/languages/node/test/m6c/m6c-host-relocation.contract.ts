@@ -871,8 +871,8 @@ test('the integrity fault gate fails the original Prepare with replayable DataLo
 
 test('an explicit Failed(53) on the Prepare reply leg rejects promptly with its classified failure', async () => {
   for (const [failureCode, expectedKind] of [
-    [35, ZLinkFrameworkErrorKind.DataLost],
-    [17, ZLinkFrameworkErrorKind.InternalFailure]
+    [code.relocationDataLost, ZLinkFrameworkErrorKind.DataLost],
+    [code.requestFailed, ZLinkFrameworkErrorKind.InternalFailure]
   ] as const) {
     const harness = createActorJoinHostHarness({ explicitFailureCode: failureCode });
     try {

@@ -143,10 +143,8 @@ import {
   type ServiceApplicationPayload
 } from './service-wire-m6a-codec';
 
-const SPOT_MOVING = 34;
 const USER_SPOT_OPERATION_CAPACITY = 65_536;
 const USER_SPOT_OPERATION_REPLAY_RETENTION_MS = 5 * 60_000;
-const ACTOR_ROUTE_NOT_FOUND = 1;
 
 export interface ServiceSpotMessageFollowSeal {
   readonly key: string;
@@ -4102,9 +4100,9 @@ export class ServiceStatefulRuntime {
   ): RawServicePumpResult {
     const actor = this.registry.actor(record.actorId);
     if (actor === undefined) {
-      this.replyWire(ingress, record.correlation, RequestResult.NotFound, ACTOR_ROUTE_NOT_FOUND);
+      this.replyWire(ingress, record.correlation, RequestResult.NotFound, ServiceWireFrameworkErrorCode.actorRouteNotFound);
     } else {
-      this.replyWire(ingress, record.correlation, RequestResult.Ok, 0, undefined, {
+      this.replyWire(ingress, record.correlation, RequestResult.Ok, ServiceWireFrameworkErrorCode.none, undefined, {
         kind: 'actorLookup',
         actor: actor.ref,
         spot: actor.spot,
@@ -4265,7 +4263,7 @@ export class ServiceStatefulRuntime {
         }
         return delivery.close!();
       });
-      this.replyWire(ingress, record.correlation, RequestResult.Ok, 0);
+      this.replyWire(ingress, record.correlation, RequestResult.Ok, ServiceWireFrameworkErrorCode.none);
     } catch (error) {
       const result = failure(error);
       this.replyWire(ingress, record.correlation, result.terminalResult, result.failureCode);
@@ -4393,7 +4391,7 @@ export class ServiceStatefulRuntime {
       current.sessionOwnerNodeRid !== ingress.sourceRoutingId ||
       current.sessionOwnerNodeGeneration !== sourceGeneration
     ) {
-      this.replyWire(ingress, record.correlation, RequestResult.Ok, 0);
+      this.replyWire(ingress, record.correlation, RequestResult.Ok, ServiceWireFrameworkErrorCode.none);
       return;
     }
     const delivery = this.sessionDeliveries.get(actorKey(actor));
@@ -4871,7 +4869,7 @@ export class ServiceStatefulRuntime {
       target.targetNodeRid !== this.nodeRid ||
       target.targetNodeGeneration !== this.nodeGeneration
     ) {
-      this.replyWire(ingress, record.correlation, RequestResult.Conflict, SPOT_MOVING);
+      this.replyWire(ingress, record.correlation, RequestResult.Conflict, ServiceWireFrameworkErrorCode.spotMoving);
       return 'infrastructure';
     }
     const operationKey = [
@@ -4891,14 +4889,14 @@ export class ServiceStatefulRuntime {
     }
     if (admitted === undefined) {
       if (record.deadlineUnixMs < BigInt(Date.now())) {
-        this.replyWire(ingress, record.correlation, RequestResult.TimedOut, 0);
+        this.replyWire(ingress, record.correlation, RequestResult.TimedOut, ServiceWireFrameworkErrorCode.none);
         return 'infrastructure';
       }
       if (this.admittedUserSpotOperations.size >= USER_SPOT_OPERATION_CAPACITY) {
         this.releaseExpiredUserSpotOperations();
       }
       if (this.admittedUserSpotOperations.size >= USER_SPOT_OPERATION_CAPACITY) {
-        this.replyWire(ingress, record.correlation, RequestResult.Busy, 0);
+        this.replyWire(ingress, record.correlation, RequestResult.Busy, ServiceWireFrameworkErrorCode.none);
         return 'infrastructure';
       }
       const replayExpiresAtMs =
@@ -5365,7 +5363,7 @@ export class ServiceStatefulRuntime {
       const found = this.registry.actor(decoded.actorId);
       pending.reply(
         found === undefined
-          ? { terminalResult: RequestResult.NotFound, failureCode: ACTOR_ROUTE_NOT_FOUND }
+          ? { terminalResult: RequestResult.NotFound, failureCode: ServiceWireFrameworkErrorCode.actorRouteNotFound }
           : {
               terminalResult: RequestResult.Ok,
               failureCode: ServiceWireFrameworkErrorCode.none,
