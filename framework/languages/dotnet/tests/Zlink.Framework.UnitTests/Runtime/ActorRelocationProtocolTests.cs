@@ -221,6 +221,15 @@ public sealed class ActorRelocationProtocolTests
 
         Assert.Equal(requestPayload, restoredRecovery.Request.Request);
         Assert.Equal(replyPayload, restoredRecovery.Reply);
+
+        var job = Assert.Single(restoredParticipant.AcceptedJobs);
+        var duplicate = inventory with
+        {
+            Participants = [inventory.Participants[0] with { AcceptedJobs = [job, job] }],
+        };
+        var failure = Assert.Throws<InvalidDataException>(() =>
+            ZLinkCanonicalActorRelocationWriter.CreateInitial(duplicate, 0));
+        Assert.Contains("duplicate operation identity", failure.Message);
     }
 
     [Fact]

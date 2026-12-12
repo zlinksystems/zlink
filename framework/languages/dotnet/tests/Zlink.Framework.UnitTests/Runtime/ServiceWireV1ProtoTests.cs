@@ -252,6 +252,39 @@ public sealed class ServiceWireV1ProtoTests
     }
 
     [Fact]
+    public void V2_relocation_stream_checks_binding_record_order_and_boundaries()
+    {
+        using var document = ReadGolden("relocation-envelope-v2");
+        var golden = document.RootElement.GetProperty("canonical")[0];
+        var bytes = Convert.FromHexString(golden.GetProperty("streamHex").GetString()!);
+        const int bindingOffset = 283;
+        const int bindingParticipantOffset = 4;
+        const int timerOverrunPolicyOffset = 236;
+        var withoutBinding = bytes[..bindingOffset];
+        var binding = bytes[bindingOffset..];
+        var secondBinding = binding.ToArray();
+        secondBinding[bindingParticipantOffset] = 2;
+        var invalidTimer = bytes.ToArray();
+        Assert.Equal(2, invalidTimer[timerOverrunPolicyOffset]);
+        invalidTimer[timerOverrunPolicyOffset] = 1;
+
+        // CRC-32C values are for the independent mutations of the golden stream.
+        Check(withoutBinding, 0x5cdafc23, null);
+        Check([.. bytes, .. binding], 0xcd79a45b, "relocation-stream-participant-order-unique");
+        Check([.. withoutBinding, .. secondBinding, .. binding], 0xcbbc7043,
+            "relocation-session-binding-stream-order");
+        Check([.. withoutBinding, 0x80], 0xe33acfff, "relocation-record-incomplete");
+        Check(invalidTimer, 0xae4b659a, "timer-overrun-policy-kind");
+
+        static void Check(byte[] input, uint crc, string? expectedRule)
+        {
+            using var validator = new ServiceWireValidator.RelocationStreamValidator((ulong)input.Length, crc);
+            var error = validator.Push(input) ?? validator.Finish();
+            Assert.Equal(expectedRule, error?.Rule);
+        }
+    }
+
+    [Fact]
     public void V2_operation_boundaries_keep_route_and_vector_validation()
     {
         // Independent ActorRouteFence with actor "a" and generations 1, 2, 3, 4.
