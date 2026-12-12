@@ -1029,7 +1029,7 @@ TEST (CppFrameworkOpaqueLocationStore, OversizedAuthorityRecordIsRejectedAsCalle
     request.creating_payload = std::vector<std::byte> (900 * 1024);
     request.capacity_bundle.actor_slots = 1;
 
-    // PM 결정 12-11 #19-2: the encoded authority record decides; over the limit is a caller error.
+    // 01-location-runtime.ko.md:488: encode before writing and enforce the 1 MiB value limit.
     EXPECT_THROW ((void) repository.reserve (request).result ().value (), std::invalid_argument);
 
     const auto authority =
