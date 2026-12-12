@@ -633,8 +633,7 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
             test.require (
               record.kind == host::record_kind_t::spot_request && identity
                 && identity->frozen_record
-                && identity->frozen_record->kind
-                     == wire::frozen_record_kind_t::instance_spot_activation
+                && identity->frozen_record->record.body ().has_case_14 ()
                 && record.application_record->native_reply,
               "Spot ingress must receive the accepted kind 14 request and its terminal");
             auto header = runtime::decode_mesh_record_header (record, parts, false);
