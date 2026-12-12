@@ -170,6 +170,11 @@ CompletionStage가 남아 있는 동안 다른 thread가 `wait()` loop를 계속
 `wait()`가 native completion을 drain해 Java state를 settle/cleanup하므로 같은 thread에서
 wait 사이에 blocking terminal을 호출하면 진행이 멈출 수 있습니다.
 
+public poller가 drain한 완료에 미리 등록한 비-async 후속 코드(예: `whenComplete`,
+`thenApply`)는 해당 socket의 completion strand에서 `ForkJoinPool.commonPool()`을
+통해 차례로 실행됩니다. 서로 다른 socket의 strand는 병렬로 실행될 수 있으며, 이
+후속 코드는 poller의 `wait()` 스레드에서 실행되지 않습니다.
+
 직접 `recv(..., RecvFlags.NONE)`를 호출하면 현재 Java thread가 native recv에서
 대기합니다. 이 표면은 low-level socket API입니다. 많은 session이나 handler를 처리하는
 framework 경로에서는 이 호출을 handler thread에 직접 올리지 말고, `Poller`로 readiness를
