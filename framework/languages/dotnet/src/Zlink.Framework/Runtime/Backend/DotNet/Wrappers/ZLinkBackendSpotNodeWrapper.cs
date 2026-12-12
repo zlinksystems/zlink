@@ -499,8 +499,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
                     terminal.TrySetException(
                         new ZLinkFrameworkException(
                             activationKind,
-                            "Remote Instance Spot activation failed.",
-                            RetryAdviceFor(activationKind)
+                            "Remote Instance Spot activation failed."
                         )
                         {
                             FrameworkFailureCode = record.FailureErrno,
@@ -571,8 +570,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
                     terminal.TrySetException(
                         new ZLinkFrameworkException(
                             createKind,
-                            "Remote User Spot create failed.",
-                            RetryAdviceFor(createKind)
+                            "Remote User Spot create failed."
                         )
                         {
                             FrameworkFailureCode = record.FailureErrno,
@@ -737,8 +735,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
                             closeKind,
                             "Remote User Spot close failed: "
                                 + $"result={record.TerminalResult}; "
-                                + $"failure={record.FailureErrno}.",
-                            RetryAdviceFor(closeKind)
+                                + $"failure={record.FailureErrno}."
                         )
                         {
                             FrameworkFailureCode = record.FailureErrno,
@@ -1240,8 +1237,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
                 completion.TrySetException(
                     new ZLinkFrameworkException(
                         destroyKind,
-                        $"Actor destroy failed for '{actor.ActorId}'.",
-                        RetryAdviceFor(destroyKind)
+                        $"Actor destroy failed for '{actor.ActorId}'."
                     )
                     {
                         FrameworkFailureCode = record.FailureErrno,
@@ -1742,13 +1738,5 @@ internal sealed class ZLinkBackendSpotNodeWrapper
                 ZLinkFrameworkErrorKind.InvalidOperation,
             _ => ZLinkFrameworkErrorKind.InternalFailure,
         };
-    }
-
-    internal static ZLinkRetryAdvice RetryAdviceFor(ZLinkFrameworkErrorKind kind)
-    {
-        return
-            kind is ZLinkFrameworkErrorKind.Unavailable or ZLinkFrameworkErrorKind.DeadlineExceeded
-            ? ZLinkRetryAdvice.RetryAfterBackoff
-            : ZLinkRetryAdvice.DoNotRetry;
     }
 }
