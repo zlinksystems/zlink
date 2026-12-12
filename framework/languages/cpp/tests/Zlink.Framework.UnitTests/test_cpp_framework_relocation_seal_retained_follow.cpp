@@ -590,8 +590,10 @@ TEST (FrameworkRelocationSealContract, accepted_follow_preserves_actor_and_spot_
                       protocol::service_wire_error_t);
         auto invalid = record;
         invalid.message_follow_hop_count = 9;
-        EXPECT_THROW (::zlink::framework::tests::make_saved_application_fixture (invalid),
-                      protocol::service_wire_error_t);
+        EXPECT_THROW (
+          (void) protocol::decode_frozen_record (
+            ::zlink::framework::tests::encode_saved_turn_fixture (invalid)),
+          protocol::service_wire_error_t);
     }
     actor.message_follow_hop_count = 0;
     EXPECT_TRUE (stateful::accepted_actor_record (actor, {}, {}, false).metadata.empty ());
