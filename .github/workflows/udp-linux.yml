@@ -7,7 +7,11 @@ on:
       - "core/src/runtime/transports/udp/**"
       - "core/src/runtime/sockets/**"
       - "core/builds/cmake/msquic.cmake"
+      - "core/builds/cmake/ngtcp2.cmake"
+      - "core/quic-client/**"
       - "core/third_party/msquic/**"
+      - "core/third_party/ngtcp2/**"
+      - "THIRD_PARTY_NOTICES.md"
       - "core/tests/integration/test_stream_quic_lifetime.cpp"
   workflow_dispatch:
 
@@ -94,3 +98,48 @@ jobs:
           grep -Eq 'Test +#[0-9]+: test_stream_quic_lifetime$' <<< "${tests}"
           # hotpath_gate is the performance gate (LTO builds); this job builds without LTO.
           ctest --test-dir build-quic -j2 --no-tests=error --output-on-failure -E '^hotpath_gate$'
+
+  quic-client:
+    name: Standalone QUIC client
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+      - name: Resolve the static OpenSSL prefix
+        shell: bash
+        run: |
+          echo "QUIC_OPENSSL_PREFIX=${RUNNER_TOOL_CACHE}/udp-linux-quic-openssl-${QUIC_OPENSSL_VERSION}-${QUIC_OPENSSL_SHA256:0:12}" >> "${GITHUB_ENV}"
+      - name: Cache static OpenSSL
+        id: quic-openssl
+        uses: actions/cache@v5
+        with:
+          path: ${{ env.QUIC_OPENSSL_PREFIX }}
+          key: udp-linux-quic-openssl-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.QUIC_OPENSSL_VERSION }}-${{ env.QUIC_OPENSSL_SHA256 }}
+      - name: Build static OpenSSL
+        if: steps.quic-openssl.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_dir="$(mktemp -d "${RUNNER_TEMP}/quic-openssl.XXXXXX")"
+          trap 'rm -rf -- "${source_dir}"' EXIT
+          cd "${source_dir}"
+          archive="openssl-${QUIC_OPENSSL_VERSION}.tar.gz"
+          curl --fail --silent --show-error --location --output "${archive}" "${QUIC_OPENSSL_URL}openssl-${QUIC_OPENSSL_VERSION}/${archive}"
+          printf '%s  %s\n' "${QUIC_OPENSSL_SHA256}" "${archive}" | sha256sum --check
+          tar -xzf "${archive}" --strip-components=1
+          rm -rf -- "${QUIC_OPENSSL_PREFIX}"
+          ./Configure no-shared no-tests -fPIC --prefix="${QUIC_OPENSSL_PREFIX}" --libdir=lib
+          make -j4
+          make install_sw
+      - name: Configure and build standalone client
+        run: |
+          cmake -S core/quic-client -B build-quic-client -G Ninja -DCMAKE_BUILD_TYPE=Release -DZLINK_CLIENT_OPENSSL_ROOT="${QUIC_OPENSSL_PREFIX}"
+          cmake --build build-quic-client --parallel 4
+      - name: Run client lifecycle test and nm allowlist
+        run: |
+          ctest --test-dir build-quic-client --output-on-failure
+          core/quic-client/check-symbols.sh nm build-quic-client/libzlink_quic_client.a build-quic-client/libzlink_quic_client.so
