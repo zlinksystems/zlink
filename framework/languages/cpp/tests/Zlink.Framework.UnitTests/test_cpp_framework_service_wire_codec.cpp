@@ -1950,6 +1950,8 @@ int main (int argc, char **argv)
               ingress.record.actor_join (), frames.size () == 2 ? &frames[1] : nullptr);
         };
         for (const auto &row : fixture.at ("canonical")) {
+            std::vector<std::uint8_t> backing;
+            zlink::message_t original;
             auto frames = decode_frames (row);
             const auto head = frames.front ().to_bytes ();
             if (reply) {
