@@ -97,7 +97,7 @@ public final class ZLinkServiceM6BWireCodec {
 
     public byte[] encodeBoundSessionBindReply(BoundSessionBindReply reply, boolean active) {
         var tail = ZLinkServiceM6AWireCodec.genericReplyTail();
-        if (active && reply.terminalResult() == 0) {
+        if (active && reply.terminalResult() == RequestResult.OK.value()) {
             tail = ServiceWireV1.RequestSpecificTail.newBuilder()
                     .setCase3(ServiceWireV1.RequestSpecificTail.Case3.newBuilder()
                             .setBindingGeneration(reply.bindingGeneration())

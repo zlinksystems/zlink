@@ -2918,7 +2918,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                 });
         return result.thenCompose(
                 reply -> {
-                    if (reply.terminalResult() != 0 || reply.failureCode() != FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) {
+                    if (reply.terminalResult() != RequestResult.OK.value() || reply.failureCode() != FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) {
                         throw ZLinkRequestFailureMapping.receivedFailure(
                                 ZLinkBackendRequestResult.fromWireTerminal(reply.terminalResult())
                                         .toFrameworkErrorKind(reply.failureCode()),

@@ -2458,7 +2458,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     ZLinkFrameworkErrorKind.PROTOCOL_ERROR, "canonical actorJoin reply is invalid", invalid);
         }
         var status = ZLinkServiceM6AWireCodec.replyStatus(reply);
-        if (status.terminalResult() != 0) {
+        if (status.terminalResult() != RequestResult.OK.value()) {
             ZLinkBackendRequestResult result = backendResult(status.terminalResult());
             throw ZLinkRequestFailureMapping.receivedFailure(
                     result.toFrameworkErrorKind(status.failureCode()),
@@ -3011,7 +3011,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             List<Message> replyParts = reply.hasPayloadDescriptor()
                     ? ZLinkServiceM6AWireCodec.decodeBorrowedReplyPayload(reply, frames.get(1)) : List.of();
             return new ZLinkBackendReceived(
-                    header.terminalResult() == 0
+                    header.terminalResult() == RequestResult.OK.value()
                             ? ZLinkBackendRequestResult.OK
                             : backendResult(header.terminalResult()),
                     header.failureCode(),
@@ -3157,7 +3157,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         }
         var reply = readActorReply(correlation, replyFrames);
         var replyHeader = ZLinkServiceM6AWireCodec.replyStatus(reply);
-        if (replyHeader.terminalResult() != 0) {
+        if (replyHeader.terminalResult() != RequestResult.OK.value()) {
             throw new ZLinkRelayedReplyTerminalException(
                     replyHeader.terminalResult(), replyHeader.failureCode());
         }
@@ -3255,7 +3255,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             var wireReply = readApplicationReplyBytes(correlation, replyFrames,
                     ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_SPOT_REQUEST_VALUE);
             var response = ZLinkServiceM6AWireCodec.replyStatus(wireReply);
-            if (response.terminalResult() != 0) {
+            if (response.terminalResult() != RequestResult.OK.value()) {
                 //  Spec 32-framework-error-model:83-92 — preserve the received
                 //  terminal AND fine failure code so the relay re-encodes the
                 //  real pair instead of collapsing every forwarded failure
@@ -3384,7 +3384,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 }
                                 var reply = readActorReply(correlation, replyFrames);
                                 var response = ZLinkServiceM6AWireCodec.replyStatus(reply);
-                                if (response.terminalResult() != 0) {
+                                if (response.terminalResult() != RequestResult.OK.value()) {
                                     //  Classify the carried terminal + fine failure code
                                     //  via the authoritative ownership-aware translator
                                     //  instead of discarding the fine code
@@ -3609,7 +3609,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 replyRoute,
                 reply -> {
                     operation.requestProgress().replyReceived();
-                    if (reply.relay().terminalResult() != 0) {
+                    if (reply.relay().terminalResult() != RequestResult.OK.value()) {
                         throw instanceReplyFailure(
                                 reply.relay().terminalResult(), reply.relay().failureCode());
                     }
@@ -3651,7 +3651,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             var wireReply = readApplicationReplyBytes(correlation, replyFrames,
                     ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST_VALUE);
             var header = ZLinkServiceM6AWireCodec.replyStatus(wireReply);
-            if (header.terminalResult() != 0 || header.failureCode() != FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) {
+            if (header.terminalResult() != RequestResult.OK.value() || header.failureCode() != FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) {
                 //  Spec 51-internal-service-wire-protocol:97 — a
                 //  failed reply carries exactly the header frame; an
                 //  attached tail is rejected as a protocol error
@@ -4122,7 +4122,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         throw new IllegalArgumentException(
                                 "bound session binding reply correlation");
                     }
-                    if (reply.terminalResult() != 0 || reply.failureCode() != FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) {
+                    if (reply.terminalResult() != RequestResult.OK.value() || reply.failureCode() != FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) {
                         throw ZLinkRequestFailureMapping.receivedFailure(
                                 ZLinkBackendRequestResult.fromWireTerminal(reply.terminalResult())
                                         .toFrameworkErrorKind(reply.failureCode()),
@@ -5185,7 +5185,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
                         "remote User Spot create correlation mismatch");
             }
-            if (reply.terminalResult() != 0 || reply.failureCode() != FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) {
+            if (reply.terminalResult() != RequestResult.OK.value() || reply.failureCode() != FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) {
                 //  Classify the carried terminal + fine failure code via the
                 //  authoritative ownership-aware translator instead of
                 //  collapsing to a generic rejection
@@ -5286,7 +5286,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
                         "remote User Spot close correlation mismatch");
             }
-            if (reply.terminalResult() != 0 || reply.failureCode() != FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) {
+            if (reply.terminalResult() != RequestResult.OK.value() || reply.failureCode() != FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) {
                 //  Classify the carried terminal + fine failure code via the
                 //  authoritative ownership-aware translator instead of
                 //  collapsing to a generic rejection
@@ -5427,7 +5427,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             var reply = readApplicationReply(correlation, frames,
                     ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_ACTOR_REQUEST_VALUE);
             header = ZLinkServiceM6AWireCodec.replyStatus(reply);
-            if (header.terminalResult() == 0) {
+            if (header.terminalResult() == RequestResult.OK.value()) {
                 return ZLinkServiceM6AWireCodec.decodeBorrowedReplyPayload(reply, frames.get(1));
             }
         } catch (RuntimeException failure) {
@@ -5576,14 +5576,14 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST_VALUE);
             var header = ZLinkServiceM6AWireCodec.replyStatus(reply);
             List<Message> parts = List.of();
-            if (header.terminalResult() == 0) {
+            if (header.terminalResult() == RequestResult.OK.value()) {
                 // The reply keeps the received frame; its parts are read from it in place.
                 Message frame = new Message();
                 frames.get(1).move(frame);
                 parts = ZLinkServiceM6AWireCodec.decodeReplyPayload(reply, frame, true);
             }
             ZLinkBackendRequestResult terminal =
-                    header.terminalResult() == 0
+                    header.terminalResult() == RequestResult.OK.value()
                             ? ZLinkBackendRequestResult.OK
                             : backendResult(header.terminalResult());
             return new ZLinkBackendReceived(
@@ -6840,7 +6840,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 replyRoute,
                 reply -> {
                     try {
-                        if (reply.relay().terminalResult() != 0) {
+                        if (reply.relay().terminalResult() != RequestResult.OK.value()) {
                             throw actorReplyFailure(
                                     reply.relay().terminalResult(), reply.relay().failureCode());
                         }
