@@ -14,7 +14,7 @@ namespace service_wire_codec_tests
 {
 namespace messaging = zlink::framework::runtime::messaging;
 
-void verify_service_control_goldens (std::optional<protocol::command> only)
+void verify_service_control_goldens (std::optional<protocol::service_command_t> only)
 {
     std::size_t canonical_count = 0;
     std::size_t reject_count = 0;
@@ -31,7 +31,7 @@ void verify_service_control_goldens (std::optional<protocol::command> only)
             using record_t = zlink::framework::service::v1::ServiceRecord;
             record_t parsed;
             assert (protocol::parse_service_record_head (bytes, parsed));
-            if (only && protocol::service_record_command (parsed).id != static_cast<std::uint8_t> (*only))
+            if (only && parsed.command_case () != *only)
                 continue;
             ++canonical_count;
             auto payload = frames.size () == 2
@@ -39,7 +39,7 @@ void verify_service_control_goldens (std::optional<protocol::command> only)
             parsed = read_ingress_head (bytes, frames.size (),
                                         control_has_reply_token (parsed.command_case ()),
                                         payload ? std::optional{payload->size ()} : std::nullopt);
-            if (only == protocol::command::relocationPrepare) {
+            if (only == protocol::service_command_t::kRelocationPrepare) {
                 const auto prepare = std::get<protocol::relocation_prepare_t> (
                   protocol::relocation_service_record (parsed, bytes));
                 assert (prepare.deadline_unix_ms == 1700000000000ULL);
@@ -54,7 +54,7 @@ void verify_service_control_goldens (std::optional<protocol::command> only)
                       "deadlineUnixMs");
                 }
             }
-            if (only == protocol::command::sessionRelocationSeal) {
+            if (only == protocol::service_command_t::kSessionRelocationSeal) {
                 const auto seal =
                   protocol::read_session_relocation_seal (parsed.session_relocation_seal ());
                 assert (seal.target_node_routing_id
@@ -252,7 +252,7 @@ void verify_actor_create_reply_canonical_union ()
     const auto golden = from_hex ("a201170801100122113a0f0a0d120b0a076163746f722d611005");
     const std::vector<std::uint8_t> expected_node_routing_id{'s', 'r', 'c'};
     const auto decoded = std::get<protocol::actor_create_reply_t> (
-      project_reply (protocol::command::actorCreate, 1, golden, expected_node_routing_id).value);
+      project_reply (protocol::service_command_t::kActorCreate, 1, golden, expected_node_routing_id).value);
     assert (decoded.header.correlation == 1);
     assert (decoded.header.terminal_result == 0);
     assert (decoded.header.failure_code == 0);

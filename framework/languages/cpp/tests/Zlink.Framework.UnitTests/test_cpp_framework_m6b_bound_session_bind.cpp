@@ -140,7 +140,7 @@ void verify_remote_bound_session_bind_returns_terminal_fences ()
                   mesh::service_mailbox_domain_t::infrastructure, 1, 4096);
                 if (claim && claim->records.size () == 1) {
                     assert (claim->records.front ()->service_header ().kind
-                            == protocol::command::boundSessionBind);
+                            == protocol::service_command_t::kBoundSessionBind);
                     assert (target.native_node ().transport ().reply_bound_session_bind (
                       (*claim->records.front ()), static_cast<std::uint32_t> (terminal),
                       static_cast<std::uint32_t> (failure), accepted));
@@ -167,7 +167,7 @@ void verify_remote_bound_session_bind_returns_terminal_fences ()
         std::vector<zlink::message_t> frames;
         frames.push_back (zlink::message_t::from (bytes));
         return std::get<protocol::stream_bind_reply_t> (
-          protocol::complete_service_infrastructure_reply (protocol::command::boundSessionBind, 9,
+          protocol::complete_service_infrastructure_reply (protocol::service_command_t::kBoundSessionBind, 9,
                                                            std::move (frames))
             .value);
     };
@@ -303,7 +303,7 @@ void verify_remote_bound_session_bind_returns_terminal_fences ()
               mesh::service_mailbox_domain_t::infrastructure, 1, 4096);
             if (claim && claim->records.size () == 1) {
                 assert (claim->records.front ()->service_header ().kind
-                        == protocol::command::boundSessionBind);
+                        == protocol::service_command_t::kBoundSessionBind);
                 assert (target.native_node ().transport ().mailbox ().release (*claim));
                 admitted_without_reply = true;
             }

@@ -181,7 +181,7 @@ class service_mailbox_reply_target_t
     std::vector<std::uint8_t> source_routing_id;
     std::optional<std::uint64_t> correlation;
 
-    std::optional<protocol::command> request_command;
+    std::optional<protocol::service_command_t> request_command;
 
   private:
     std::optional<zlink::routing_id_t> _routing_id;
@@ -309,7 +309,7 @@ struct service_mailbox_record_t
     }
     const protocol::service_wire_header_t &service_header () const;
     std::optional<host::record_kind_t> application_kind () const;
-    std::optional<protocol::command> classified_command () const noexcept
+    std::optional<protocol::service_command_t> classified_command () const noexcept
     {
         return _service_header ? std::optional{_service_header->kind} : std::nullopt;
     }
@@ -354,7 +354,7 @@ class service_mailbox_reply_view_t
     const std::vector<std::uint8_t> &source_routing_id;
     const std::optional<std::uint64_t> &correlation;
 
-    std::optional<protocol::command> request_command;
+    std::optional<protocol::service_command_t> request_command;
 
   private:
     const std::optional<zlink::routing_id_t> &_routing_id;
