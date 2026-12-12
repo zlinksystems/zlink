@@ -13643,6 +13643,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 1
             );
         var serviceCollection = new ServiceCollection()
+            .AddSingleton(locationTime)
             .AddSingleton<FlowJoinProbe>()
             .AddSingleton<LocalEntryJoinProbe>()
             .AddSingleton<IZLinkAutoConnectTopologyQuery>(
