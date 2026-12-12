@@ -204,6 +204,27 @@ bool verify_remote_actor_create_target_owns_completion ()
       && source_location_store->terminal_reads.load (std::memory_order_acquire)
            == exceptional_terminal_reads_before + 2;
 
+    auto target_services = target.advanced ().services ().build_provider ();
+    auto &target_repository =
+      target_services.get_required<zlink::framework::location_repository_t> ();
+    auto access = std::make_shared<zlink::framework::location_repository_t::access_t> ();
+    access->admit = [] { return false; };
+    target_repository.configure_access (std::move (access));
+    const auto factories_before =
+      configuration_actor_factory_t::create_count.load (std::memory_order_acquire);
+    const auto closed_reply =
+      actors.get_or_create (zlink::framework::actor_id_t ("actor-closed-admission"),
+                            "remote-create-actor")
+        .timeout (std::chrono::seconds (5))
+        .async ()
+        .result ();
+    const bool closed_admission_reported =
+      !closed_reply
+      && closed_reply.error_kind () == zlink::framework::framework_error_kind_t::shutting_down
+      && configuration_actor_factory_t::create_count.load (std::memory_order_acquire)
+           == factories_before;
+    target_repository.configure_access ({});
+
     const auto source_stopped = source.shutdown (std::chrono::seconds (2)).result ().value ();
     const auto target_stopped = target.shutdown (std::chrono::seconds (2)).result ().value ();
     source_thread.join ();
@@ -211,7 +232,8 @@ bool verify_remote_actor_create_target_owns_completion ()
 
     const bool passed =
       descriptor_rebuilt_once && route_ready && created && authority_active && cpp_schema_encoded
-      && node_schema_decoded && exceptional_reply_replayed && source_terminal_reads == 1
+      && node_schema_decoded && exceptional_reply_replayed && closed_admission_reported
+      && source_terminal_reads == 1
       && std::holds_alternative<zlink::framework::actor_create_created_t> (created.value ())
       && remote_create_entry_spot_t::created_count.load (std::memory_order_acquire) == 2
       && remote_create_entry_spot_t::joined_count.load (std::memory_order_acquire) == 0
@@ -238,6 +260,8 @@ bool verify_remote_actor_create_target_owns_completion ()
                   << (exceptional_reply_replay.error () ? exceptional_reply_replay.error ()->what ()
                                                         : "-")
                   << " source-terminal-reads=" << source_terminal_reads
+                  << " closed-admission=" << closed_admission_reported
+                  << " closed-error=" << (closed_reply.error () ? closed_reply.error ()->what () : "-")
                   << " error=" << (created.error () ? created.error ()->what () : "-") << '\n';
     }
     return passed;
