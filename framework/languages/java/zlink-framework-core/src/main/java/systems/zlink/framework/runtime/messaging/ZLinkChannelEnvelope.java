@@ -4,6 +4,7 @@ import com.google.protobuf.ByteString;
 import com.google.protobuf.CodedInputStream;
 import com.google.protobuf.CodedOutputStream;
 import com.google.protobuf.InvalidProtocolBufferException;
+import com.google.protobuf.UnknownFieldSet;
 
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
@@ -11,6 +12,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.monitoring.ZLinkFlowOrigin;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.json.ZLinkFrameworkJsonProfile;
+import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 
@@ -361,8 +363,8 @@ public final class ZLinkChannelEnvelope {
                                 .setKey(entry.getKey())
                                 .setValue(entry.getValue())
                                 .build();
-                metadataBytes +=
-                        ZLinkApplicationMetadata.entrySize(entry.getKey(), entry.getValue());
+                metadataBytes += CodedOutputStream.computeMessageSize(
+                        ChannelHeader.METADATA_FIELD_NUMBER, metadata);
                 builder.addMetadata(metadata);
             }
         }
@@ -448,7 +450,11 @@ public final class ZLinkChannelEnvelope {
         Map<String, String> metadata = new HashMap<>();
         int metadataBytes = 0;
         for (MetadataEntry entry : proto.getMetadataList()) {
-            metadataBytes += ZLinkApplicationMetadata.entrySize(entry.getKey(), entry.getValue());
+            var withoutUnknownFields = entry.getUnknownFields().asMap().isEmpty()
+                    ? entry
+                    : entry.toBuilder().setUnknownFields(UnknownFieldSet.getDefaultInstance()).build();
+            metadataBytes += CodedOutputStream.computeMessageSize(
+                    ChannelHeader.METADATA_FIELD_NUMBER, withoutUnknownFields);
             if (metadata.putIfAbsent(entry.getKey(), entry.getValue()) != null)
                 throw protocolError("duplicate envelope metadata key", null);
         }
@@ -501,14 +507,12 @@ public final class ZLinkChannelEnvelope {
     }
 
     private static void validateMetadataSize(int metadataBytes) {
-        try {
-            ZLinkApplicationMetadata.validateSize(metadataBytes);
-        } catch (IllegalArgumentException error) {
+        if (metadataBytes > ServiceWireValidator.BOUNDS.metadataBytes) {
             throw protocolError(
                     "ZLink envelope metadata exceeds "
-                            + ZLinkApplicationMetadata.MAX_ENCODED_SIZE
+                            + ServiceWireValidator.BOUNDS.metadataBytes
                             + " encoded bytes",
-                    error);
+                    null);
         }
     }
 

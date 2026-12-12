@@ -1,10 +1,7 @@
 package systems.zlink.framework.runtime.messaging;
 
 import com.google.protobuf.ByteString;
-import com.google.protobuf.CodedOutputStream;
 import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
-import zlink.framework.channel.v1.ChannelHeaderV1.ChannelHeader;
-import zlink.framework.channel.v1.ChannelHeaderV1.MetadataEntry;
 import zlink.framework.service.v1.ServiceWireV1;
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
@@ -16,13 +13,16 @@ import java.util.Objects;
 
 /** Immutable metadata builder for application calls. */
 public final class ZLinkApplicationMetadata {
-    static final long MAX_ENCODED_SIZE = ServiceWireValidator.BOUNDS.metadataBytes;
     private static final ZLinkApplicationMetadata EMPTY = new ZLinkApplicationMetadata(Map.of());
 
     private final Map<String, String> values;
+    private final MetadataFrame frame;
+    private final ServiceWireValidator.ValidationError frameError;
 
     private ZLinkApplicationMetadata(Map<String, String> values) {
         this.values = values;
+        frame = frameOf(values);
+        frameError = frame.getItemsCount() == 0 ? null : ServiceWireValidator.validate(frame);
     }
 
     public static ZLinkApplicationMetadata empty() {
@@ -64,11 +64,7 @@ public final class ZLinkApplicationMetadata {
     }
 
     public MetadataFrame frame() {
-        var frame = frameOf(values);
-        if (frame.getItemsCount() != 0) {
-            var error = ServiceWireValidator.validate(frame);
-            if (error != null) throw invalid(error.rule() + " at " + error.field());
-        }
+        if (frameError != null) throw invalid(frameError.rule() + " at " + frameError.field());
         return frame;
     }
 
@@ -85,25 +81,10 @@ public final class ZLinkApplicationMetadata {
     }
 
     public static Map<String, String> values(MetadataFrame frame) {
-        if (frame == null || frame.getItemsCount() == 0) return Map.of();
+        if (frame.getItemsCount() == 0) return Map.of();
         var values = new LinkedHashMap<String, String>();
         for (var entry : frame.getItemsList()) values.put(entry.getKey(), entry.getValue());
         return Collections.unmodifiableMap(values);
-    }
-
-    static int entrySize(String key, String value) {
-        int entry = (key.isEmpty() ? 0 : CodedOutputStream.computeStringSize(
-                MetadataEntry.KEY_FIELD_NUMBER, key))
-                + (value.isEmpty() ? 0 : CodedOutputStream.computeStringSize(
-                        MetadataEntry.VALUE_FIELD_NUMBER, value));
-        return CodedOutputStream.computeTagSize(ChannelHeader.METADATA_FIELD_NUMBER)
-                + CodedOutputStream.computeUInt32SizeNoTag(entry) + entry;
-    }
-
-    static void validateSize(int size) {
-        if (size > MAX_ENCODED_SIZE) {
-            throw invalid("application metadata exceeds " + MAX_ENCODED_SIZE + " channel metadata bytes");
-        }
     }
 
     private static String requireKey(String key) {
