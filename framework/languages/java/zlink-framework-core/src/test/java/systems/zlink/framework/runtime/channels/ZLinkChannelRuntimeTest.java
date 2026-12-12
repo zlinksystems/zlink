@@ -1231,9 +1231,7 @@ final class ZLinkChannelRuntimeTest {
             source.put("tenant", "mutated");
 
             assertEquals("reply", reply.value());
-            assertEquals(
-                    Map.of("tenant", "green"),
-                    ZLinkApplicationMetadata.values(backend.spotNode.lastMetadata));
+            assertEquals(Map.of("tenant", "green"), backend.spotNode.lastChannelMetadata);
         }
     }
 
@@ -3242,6 +3240,7 @@ final class ZLinkChannelRuntimeTest {
         private final FakeSpotRouteBridge bridge;
         private final FakeSpot entrySpot = new FakeSpot();
         private volatile MetadataFrame lastMetadata = MetadataFrame.getDefaultInstance();
+        private volatile Map<String, String> lastChannelMetadata = Map.of();
         private final CompletableFuture<Void> metadataObserved = new CompletableFuture<>();
         private int requestAttempts;
         private int channelClassifications;
@@ -3365,7 +3364,7 @@ final class ZLinkChannelRuntimeTest {
         @Override
         public CompletionStage<Void> sendToChannel(
                 String channelName, MetadataFrame metadata, List<Message> parts) {
-            lastMetadata = metadata;
+            lastChannelMetadata = ZLinkChannelEnvelope.decodeHeader(parts.getFirst().dataBuffer(), false).metadata();
             return CompletableFuture.completedFuture(null);
         }
 
@@ -3401,7 +3400,7 @@ final class ZLinkChannelRuntimeTest {
                                 new ZlinkSubmitException(requestFailureResult, 2)),
                         requestAdmission);
             }
-            lastMetadata = metadata;
+            lastChannelMetadata = ZLinkChannelEnvelope.decodeHeader(parts.getFirst().dataBuffer(), false).metadata();
             return ZLinkTestAdmissionFactory.acceptedRequest(
                     CompletableFuture.completedFuture(
                             new ZLinkBackendReceived(
