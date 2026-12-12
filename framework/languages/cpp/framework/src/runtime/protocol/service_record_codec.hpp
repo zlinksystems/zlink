@@ -106,7 +106,7 @@ void read_route_mesh_ingress (std::span<const std::uint8_t> head,
                               route_mesh_ingress_t &ingress);
 
 relocation_control_t relocation_service_record (
-  const service::v1::ServiceRecord &record, std::span<const std::uint8_t> received_head,
+  service::v1::ServiceRecord record, std::span<const std::uint8_t> received_head,
   const zlink::message_t *payload = nullptr);
 mesh::service_node_descriptor_t
 route_mesh_descriptor (const service::v1::ServiceRecord &record,
