@@ -7,6 +7,7 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkClientServerServerDescriptor;
 import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import zlink.framework.service.v1.ServiceWireV1;
 
 import java.nio.ByteBuffer;
@@ -80,6 +81,21 @@ final class ZLinkClientServerServiceWire {
             throw new MissingCommand("ClientServer record has no head", null);
         }
         return project(parse(parts.getFirst().dataBuffer()), parts.size());
+    }
+
+    static Control decodeServerInbound(List<Message> parts, boolean request) {
+        var record = parse(parts.getFirst().dataBuffer());
+        var command = record.getCommandCase();
+        var transfer = ZLinkServiceM6AWireCodec.commandTransfer(command);
+        // ClientServer admission uses the Hello request's reply leg (wire §4).
+        if (command != ServiceWireV1.ServiceRecord.CommandCase.COMMAND_NOT_SET
+                && (command == ServiceWireV1.ServiceRecord.CommandCase.HELLO
+                        ? !request
+                        : request || transfer != ServiceWireValidator.CommandTransfer.SEND)) {
+            throw new UnexpectedTransfer("ClientServer protocol error: " + command
+                    + " arrived as Core " + (request ? "request" : "send"));
+        }
+        return project(record, parts.size());
     }
 
     private static ServiceWireV1.ServiceRecord parse(ByteBuffer head) {
@@ -218,6 +234,12 @@ final class ZLinkClientServerServiceWire {
     record Reject(ServiceWireV1.RejectReason reason) implements Control {}
     record LivenessProbe(long probeId) implements Control {}
     record LivenessAck(long probeId) implements Control {}
+
+    static final class UnexpectedTransfer extends IllegalArgumentException {
+        private UnexpectedTransfer(String message) {
+            super(message);
+        }
+    }
 
     static final class UnsupportedVersion extends IllegalArgumentException {
         private UnsupportedVersion(String field) {

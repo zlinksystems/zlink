@@ -623,34 +623,47 @@ final class ZLinkClientServerM6ARuntimeTest {
     }
 
     @Test
-    void livenessProbeUsesOpaqueDirectReplyPath() {
+    void requestLivenessProbeIsDroppedAndSendProbeGetsOneWayAck() {
         ZLinkChannelSocketRegistry sockets = new ZLinkChannelSocketRegistry();
-        List<Message> reply = new ArrayList<>();
         ControlledRouter router = new ControlledRouter();
-        ZLinkBackendReceived received =
-                new ZLinkBackendReceived(
-                        ZLinkBackendRequestResult.OK,
-                        Optional.of(RoutingId.from("client")),
-                        Optional.empty(),
-                        Optional.empty(),
-                        List.of(Message.from(ZLinkClientServerServiceWire.encodeLivenessProbe(91))),
-                        parts -> {
-                            for (Message part : parts) {
-                                reply.add(Message.from(part));
-                            }
-                        },
-                        () -> {});
+        RoutingId source = RoutingId.from("client");
+        byte[] probe = java.util.HexFormat.of().parseHex("2a02085b");
+        List<byte[]> replies = new ArrayList<>();
+        ZLinkBackendReceived request = new ZLinkBackendReceived(
+                ZLinkBackendRequestResult.OK, Optional.of(source), Optional.empty(),
+                Optional.empty(), List.of(Message.from(probe)),
+                parts -> replies.add(parts.getFirst().toByteArray()), () -> {});
 
-        assertTrue(sockets.tryHandleClientServerControl("orders", router, received));
+        assertTrue(sockets.tryHandleClientServerControl("orders", router, request));
+        assertTrue(replies.isEmpty());
         assertTrue(router.sent.isEmpty());
         assertTrue(router.disconnected.isEmpty());
-        assertEquals(1, reply.size());
-        try (Message response = reply.get(0)) {
-            ZLinkClientServerServiceWire.LivenessAck ack =
-                    (ZLinkClientServerServiceWire.LivenessAck)
-                            decodeControl(response.toByteArray());
-            assertEquals(91, ack.probeId());
-        }
+
+        ZLinkBackendReceived send = new ZLinkBackendReceived(
+                Optional.of(source), Optional.empty(), Optional.empty(), List.of(Message.from(probe)));
+        assertTrue(sockets.tryHandleClientServerControl("orders", router, send));
+        assertEquals(1, router.sent.size());
+        assertArrayEquals(java.util.HexFormat.of().parseHex("3202085b"),
+                router.sent.getFirst());
+        assertEquals(91, assertInstanceOf(ZLinkClientServerServiceWire.LivenessAck.class,
+                decodeControl(router.sent.getFirst())).probeId());
+    }
+
+    @Test
+    void sendHelloDoesNotAdmitPeer() {
+        ZLinkChannelSocketRegistry sockets = new ZLinkChannelSocketRegistry();
+        sockets.setClientServerServerDescriptor("orders",
+                descriptor("orders", RoutingId.from("server"), 5, 2, "tcp://127.0.0.1:7001", 80));
+        ControlledRouter router = new ControlledRouter();
+        RoutingId source = RoutingId.from("client");
+        byte[] hello = ZLinkClientServerServiceWire.encodeHello(
+                new ZLinkClientServerServiceWire.Hello("orders", "default", 4096));
+        ZLinkBackendReceived received = new ZLinkBackendReceived(
+                Optional.of(source), Optional.empty(), Optional.empty(), List.of(Message.from(hello)));
+
+        assertTrue(sockets.tryHandleClientServerControl("orders", router, received));
+        assertFalse(sockets.clientServerServerPeersForChannel("orders").containsKey(source));
+        assertTrue(router.sent.isEmpty());
     }
 
     @Test
