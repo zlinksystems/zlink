@@ -72,6 +72,8 @@ namespace zlink::framework::runtime::aggregate_inventory
 using json_t = nlohmann::json;
 using bytes_t = std::vector<std::byte>;
 
+// Location runtime §8.3 defines the durable inventory page partition and its
+// digest. These limits are separate from the generated v2 descriptor scan bound.
 inline constexpr std::size_t page_item_limit = protocol::maintenanceAggregateParticipants;
 inline constexpr std::size_t page_byte_limit = protocol::maintenanceAggregateBytes;
 
