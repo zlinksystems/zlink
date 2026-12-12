@@ -26,7 +26,7 @@ namespace service_wire_codec_tests
 {
 namespace protocol = zlink::framework::runtime::protocol;
 
-void verify_service_control_goldens (std::optional<protocol::command> only = std::nullopt);
+void verify_service_control_goldens (std::optional<protocol::service_command_t> only = std::nullopt);
 void verify_actor_create_reply_canonical_union ();
 void verify_session_owner_identity_contract ();
 
@@ -252,7 +252,7 @@ inline bool control_has_reply_token (frozen_pb::ServiceRecord::CommandCase kind)
            || kind == record_t::kUserSpotClose;
 }
 
-inline protocol::operation_reply_t project_reply (protocol::command request,
+inline protocol::operation_reply_t project_reply (protocol::service_command_t request,
                                                   std::uint64_t correlation,
                                                   const std::vector<std::uint8_t> &head,
                                                   std::span<const std::uint8_t> actor_node = {})

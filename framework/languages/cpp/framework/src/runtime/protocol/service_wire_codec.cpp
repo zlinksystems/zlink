@@ -213,9 +213,9 @@ read_bytes8 (std::span<const std::uint8_t> bytes, std::size_t &offset, const cha
     return value;
 }
 
-void validate_admission_kind (command kind)
+void validate_admission_kind (service_command_t kind)
 {
-    if (kind != command::hello && kind != command::admit && kind != command::update) {
+    if (kind != service_command_t::kHello && kind != service_command_t::kAdmit && kind != service_command_t::kUpdate) {
         throw service_wire_error_t ("command is not a RouteMesh admission record");
     }
 }
@@ -1338,7 +1338,7 @@ void read_route_mesh_ingress (std::span<const std::uint8_t> head,
                 correlation = request.GetReflection ()->GetUInt64 (request, field);
         }
         if (correlation)
-            ingress.reply.emplace (static_cast<command> (info.id), *correlation);
+            ingress.reply.emplace (record.command_case (), *correlation);
     }
     validate_service_record (record, frames, payload_bytes);
     if (has_reply_token != (transfer == service_wire::command_transfer::request))
@@ -1356,11 +1356,11 @@ std::vector<std::uint8_t> serialize_service_record (const pb::ServiceRecord &rec
     return head;
 }
 
-pb::ServiceRecord read_service_control (std::span<const std::uint8_t> head, command expected)
+pb::ServiceRecord read_service_control (std::span<const std::uint8_t> head, service_command_t expected)
 {
     pb::ServiceRecord record;
     if (!parse_service_record_head (head, record)
-        || service_record_command (record).id != static_cast<std::uint8_t> (expected))
+        || record.command_case () != expected)
         throw service_wire_error_t ("unexpected service control command");
     validate_service_record (record, 1);
     return record;
@@ -1698,7 +1698,7 @@ actor_left_command_t read_actor_left (const pb::ActorLeft &record)
 
 actor_left_command_t decode_actor_left (std::span<const std::uint8_t> bytes)
 {
-    return read_actor_left (read_service_control (bytes, command::actorLeft).actor_left ());
+    return read_actor_left (read_service_control (bytes, service_command_t::kActorLeft).actor_left ());
 }
 
 std::vector<std::uint8_t> encode_actor_destroy (const actor_destroy_command_t &command)
@@ -1741,7 +1741,7 @@ message_follow_notice_t read_message_follow (const pb::MessageFollow &record)
 
 message_follow_notice_t decode_message_follow (std::span<const std::uint8_t> bytes)
 {
-    return read_message_follow (read_service_control (bytes, command::messageFollow).message_follow ());
+    return read_message_follow (read_service_control (bytes, service_command_t::kMessageFollow).message_follow ());
 }
 
 zlink::message_t encode_route_mesh_spot (const spot_message_header_t &route,
@@ -1910,7 +1910,7 @@ reply_header_t read_reply_status (const pb::Reply &wire)
             wire.has_failure_code () ? static_cast<std::uint32_t> (wire_enum::decode (wire.failure_code (), wire_enum::failure_codes)) : 0u};
 }
 
-void validate_application_reply (const pb::ServiceRecord &record, command request,
+void validate_application_reply (const pb::ServiceRecord &record, service_command_t request,
                                  std::size_t frames, std::optional<std::size_t> payload_size,
                                  bool active_binding = true)
 {
@@ -1918,38 +1918,38 @@ void validate_application_reply (const pb::ServiceRecord &record, command reques
     context.frameCount = frames;
     context.payloadBytes = payload_size;
     switch (request) {
-        case command::nodeRequest:
+        case service_command_t::kNodeRequest:
             context.originalOperationKind = pb::MESH_OPERATION_KIND_NODE_REQUEST;
             break;
-        case command::channelRequest:
+        case service_command_t::kChannelRequest:
             context.originalOperationKind = pb::MESH_OPERATION_KIND_CHANNEL_REQUEST;
             break;
-        case command::spotRequest:
+        case service_command_t::kSpotRequest:
             context.originalOperationKind = pb::MESH_OPERATION_KIND_SPOT_REQUEST;
             break;
-        case command::actorRequest:
+        case service_command_t::kActorRequest:
             context.originalOperationKind = pb::MESH_OPERATION_KIND_ACTOR_REQUEST;
             break;
-        case command::actorJoin:
+        case service_command_t::kActorJoin:
             context.originalOperationKind = pb::MESH_OPERATION_KIND_ACTOR_JOIN;
             break;
-        case command::boundSessionBind:
+        case service_command_t::kBoundSessionBind:
             context.originalOperationKind = active_binding ? pb::MESH_OPERATION_KIND_STREAM_BIND
                                                            : pb::MESH_OPERATION_KIND_STREAM_UNBIND;
             break;
-        case command::boundSessionClose:
+        case service_command_t::kBoundSessionClose:
             context.originalOperationKind = pb::MESH_OPERATION_KIND_STREAM_CLOSE;
             break;
-        case command::userSpotCreate:
+        case service_command_t::kUserSpotCreate:
             context.originalOperationKind = pb::MESH_OPERATION_KIND_USER_SPOT_CREATE;
             break;
-        case command::userSpotClose:
+        case service_command_t::kUserSpotClose:
             context.originalOperationKind = pb::MESH_OPERATION_KIND_USER_SPOT_CLOSE;
             break;
-        case command::actorCreate:
+        case service_command_t::kActorCreate:
             context.originalOperationKind = pb::MESH_OPERATION_KIND_ACTOR_CREATE;
             break;
-        case command::instanceSpot:
+        case service_command_t::kInstanceSpot:
             context.originalOperationKind = pb::MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST;
             break;
         default:
@@ -1961,7 +1961,7 @@ void validate_application_reply (const pb::ServiceRecord &record, command reques
 }
 
 std::vector<std::uint8_t> encode_route_mesh_reply (
-  command request, const reply_header_t &header, const application_payload_t *application,
+  service_command_t request, const reply_header_t &header, const application_payload_t *application,
   std::optional<std::size_t> payload_size)
 {
     // Initial scratch for the ServiceRecord, reply status and optional descriptor.
@@ -1987,7 +1987,7 @@ std::vector<std::uint8_t> encode_route_mesh_reply (
 namespace
 {
 std::vector<std::vector<std::uint8_t>> write_infrastructure_reply_frames (
-  pb::ServiceRecord &record, command request, const application_payload_t *payload)
+  pb::ServiceRecord &record, service_command_t request, const application_payload_t *payload)
 {
     std::vector<std::vector<std::uint8_t>> frames (1);
     if (payload) {
@@ -2016,7 +2016,7 @@ std::vector<std::vector<std::uint8_t>> encode_service_infrastructure_reply (
         tail.set_spot_id (reply.spot_id);
         tail.set_spot_object_generation (reply.object_generation);
     }
-    return write_infrastructure_reply_frames (record, command::userSpotCreate, payload);
+    return write_infrastructure_reply_frames (record, service_command_t::kUserSpotCreate, payload);
 }
 
 std::vector<std::vector<std::uint8_t>> encode_service_infrastructure_reply (
@@ -2041,7 +2041,7 @@ std::vector<std::vector<std::uint8_t>> encode_service_infrastructure_reply (
                 break;
         }
     }
-    return write_infrastructure_reply_frames (record, command::actorCreate, payload);
+    return write_infrastructure_reply_frames (record, service_command_t::kActorCreate, payload);
 }
 
 std::vector<std::uint8_t> encode_service_infrastructure_reply (const user_spot_close_reply_t &reply)
@@ -2051,7 +2051,7 @@ std::vector<std::uint8_t> encode_service_infrastructure_reply (const user_spot_c
     write_reply_status (wire, reply.header);
     if (reply.header.terminal_result == 0)
         wire.mutable_tail ()->mutable_case_6 ()->set_closed (reply.closed);
-    return std::move (write_infrastructure_reply_frames (record, command::userSpotClose, nullptr).front ());
+    return std::move (write_infrastructure_reply_frames (record, service_command_t::kUserSpotClose, nullptr).front ());
 }
 
 std::vector<std::uint8_t> encode_service_binding_reply (
@@ -2069,13 +2069,13 @@ std::vector<std::uint8_t> encode_service_binding_reply (
             wire.mutable_tail ()->mutable_case_4 ()->set_rejection_message (*binding->rejection_message);
         }
     }
-    validate_application_reply (record, command::boundSessionBind, 1, std::nullopt, active);
+    validate_application_reply (record, service_command_t::kBoundSessionBind, 1, std::nullopt, active);
     const auto bytes = record.SerializeAsString ();
     return {bytes.begin (), bytes.end ()};
 }
 
 operation_reply_t complete_service_infrastructure_reply (
-  command request, std::uint64_t correlation,
+  service_command_t request, std::uint64_t correlation,
   std::vector<zlink::message_t> frames,
   std::span<const std::uint8_t> actor_create_node, bool active_binding)
 {
@@ -2091,7 +2091,7 @@ operation_reply_t complete_service_infrastructure_reply (
         throw service_wire_error_t ("infrastructure reply correlation does not match");
     operation_reply_value_t projected = reply;
     switch (request) {
-        case command::boundSessionBind: {
+        case service_command_t::kBoundSessionBind: {
             if (!active_binding)
                 break;
             std::optional<stream_bind_reply_tail_t> binding;
@@ -2105,9 +2105,9 @@ operation_reply_t complete_service_infrastructure_reply (
             projected = stream_bind_reply_t{reply, std::move (binding)};
             break;
         }
-        case command::boundSessionClose:
+        case service_command_t::kBoundSessionClose:
             break;
-        case command::userSpotCreate: {
+        case service_command_t::kUserSpotCreate: {
             const auto &tail = wire.tail ().case_5 ();
             const auto result = reply.terminal_result == 0
               ? wire_enum::decode (tail.create_result (), wire_enum::spot_create_results)
@@ -2116,10 +2116,10 @@ operation_reply_t complete_service_infrastructure_reply (
                                                  tail.spot_object_generation ()};
             break;
         }
-        case command::userSpotClose:
+        case service_command_t::kUserSpotClose:
             projected = user_spot_close_reply_t{reply, wire.tail ().case_6 ().closed ()};
             break;
-        case command::actorCreate: {
+        case service_command_t::kActorCreate: {
             const auto &tail = wire.tail ().case_7 ().creation ();
             actor_create_reply_t created{};
             created.header = reply;
@@ -2178,7 +2178,7 @@ zlink::message_t encode_actor_join_service_reply (
         descriptor.set_packet_name (application->packet_name ());
         descriptor.set_content_type (application->content_type ());
     }
-    validate_application_reply (record, command::actorJoin, payload_bytes ? 2 : 1, payload_bytes);
+    validate_application_reply (record, service_command_t::kActorJoin, payload_bytes ? 2 : 1, payload_bytes);
     auto frame = zlink::message_t::allocate (record.ByteSizeLong ());
     if (!frame.valid ())
         throw std::bad_alloc ();
@@ -2194,7 +2194,7 @@ decode_actor_join_service_reply (std::uint64_t correlation,
     pb::ServiceRecord record;
     if (frames.empty () || !parse_service_record_head (message_bytes (frames.front ()), record) || !record.has_reply ())
         throw service_wire_error_t ("expected Actor Join reply");
-    validate_application_reply (record, command::actorJoin, frames.size (),
+    validate_application_reply (record, service_command_t::kActorJoin, frames.size (),
                                 frames.size () == 2 ? std::optional{frames[1].size ()} : std::nullopt);
     const auto &reply = record.reply ();
     if (reply.correlation () != correlation)
@@ -2222,7 +2222,7 @@ decode_actor_join_service_reply (std::uint64_t correlation,
     return {std::move (result), std::move (payload)};
 }
 
-static reply_header_t decode_application_service_reply (command request, std::uint64_t correlation,
+static reply_header_t decode_application_service_reply (service_command_t request, std::uint64_t correlation,
                                         std::span<const std::uint8_t> head,
                                         std::size_t frames, std::optional<std::size_t> payload_size,
                                         std::pair<std::string, std::string> *descriptor)
@@ -2239,7 +2239,7 @@ static reply_header_t decode_application_service_reply (command request, std::ui
     return read_reply_status (reply);
 }
 
-reply_header_t decode_route_mesh_reply (command request, std::uint64_t correlation,
+reply_header_t decode_route_mesh_reply (service_command_t request, std::uint64_t correlation,
                                         std::span<const std::uint8_t> head,
                                         std::size_t frames, std::optional<std::size_t> payload_size,
                                         std::pair<std::string, std::string> *descriptor)
@@ -2253,7 +2253,7 @@ reply_header_t decode_instance_spot_service_reply (
   std::optional<std::size_t> payload_size, std::pair<std::string, std::string> &descriptor)
 {
     return decode_application_service_reply (
-      command::instanceSpot, correlation, head, frames, payload_size, &descriptor);
+      service_command_t::kInstanceSpot, correlation, head, frames, payload_size, &descriptor);
 }
 
 namespace
@@ -2442,7 +2442,7 @@ session_relocation_route_t read_session_relocation_route (const pb::SessionReloc
 session_relocation_route_t decode_session_relocation_route (std::span<const std::uint8_t> bytes)
 {
     return read_session_relocation_route (
-      read_service_control (bytes, command::sessionRelocationRoute).session_relocation_route ());
+      read_service_control (bytes, service_command_t::kSessionRelocationRoute).session_relocation_route ());
 }
 
 namespace
@@ -2730,16 +2730,16 @@ relocation_control_t decode_relocation_service_reply (std::span<const std::uint8
 }
 
 std::vector<std::uint8_t>
-encode_route_mesh_admission (command kind, const mesh::service_node_descriptor_t &descriptor)
+encode_route_mesh_admission (service_command_t kind, const mesh::service_node_descriptor_t &descriptor)
 {
     validate_admission_kind (kind);
     pb::ServiceRecord record;
     pb::ServiceAdmission *admission;
-    if (kind == command::hello) {
+    if (kind == service_command_t::kHello) {
         auto &hello = *record.mutable_hello ();
         hello.set_wire_major (service_wire::CONSTANTS.wireMajor);
         admission = hello.mutable_admission ();
-    } else if (kind == command::admit) {
+    } else if (kind == service_command_t::kAdmit) {
         admission = record.mutable_admit ()->mutable_admission ();
     } else {
         admission = record.mutable_update ()->mutable_admission ();
@@ -2829,23 +2829,23 @@ route_mesh_descriptor (const pb::ServiceRecord &record, std::vector<std::uint8_t
 
 mesh::service_node_descriptor_t
 decode_route_mesh_admission (std::span<const std::uint8_t> bytes,
-                             command expected_kind,
+                             service_command_t expected_kind,
                              std::vector<std::uint8_t> source_routing_id)
 {
     validate_admission_kind (expected_kind);
     pb::ServiceRecord record;
     if (!parse_service_record_head (bytes, record)
-        || service_record_command (record).id != static_cast<std::uint8_t> (expected_kind))
+        || record.command_case () != expected_kind)
         throw service_wire_error_t ("unexpected RouteMesh admission command");
     validate_service_record (record, 1);
     return route_mesh_descriptor (record, std::move (source_routing_id));
 }
 
 std::vector<std::uint8_t>
-encode_client_server_client_admission (command kind,
+encode_client_server_client_admission (service_command_t kind,
                                        const client_server_client_admission_t &admission)
 {
-    if (kind != command::hello)
+    if (kind != service_command_t::kHello)
         throw service_wire_error_t ("expected ClientServer HELLO");
     pb::ServiceRecord record;
     auto &hello = *record.mutable_hello ();
@@ -2870,20 +2870,20 @@ client_server_client_admission_t client_server_hello (const pb::ServiceRecord &r
 }
 
 client_server_client_admission_t
-decode_client_server_client_admission (std::span<const std::uint8_t> bytes, command expected_kind)
+decode_client_server_client_admission (std::span<const std::uint8_t> bytes, service_command_t expected_kind)
 {
     return client_server_hello (read_service_control (bytes, expected_kind));
 }
 
 std::vector<std::uint8_t>
-encode_client_server_server_admission (command kind,
+encode_client_server_server_admission (service_command_t kind,
                                        const client_server_server_admission_t &admission)
 {
     pb::ServiceRecord record;
     pb::ServiceAdmission *body;
-    if (kind == command::admit)
+    if (kind == service_command_t::kAdmit)
         body = record.mutable_admit ()->mutable_admission ();
-    else if (kind == command::update)
+    else if (kind == service_command_t::kUpdate)
         body = record.mutable_update ()->mutable_admission ();
     else
         throw service_wire_error_t ("expected ClientServer ADMIT or UPDATE");
@@ -2921,7 +2921,7 @@ client_server_server_admission_t client_server_descriptor (const pb::ServiceReco
 }
 
 client_server_server_admission_t
-decode_client_server_server_admission (std::span<const std::uint8_t> bytes, command expected_kind)
+decode_client_server_server_admission (std::span<const std::uint8_t> bytes, service_command_t expected_kind)
 {
     return client_server_descriptor (read_service_control (bytes, expected_kind));
 }
@@ -2933,12 +2933,12 @@ std::vector<std::uint8_t> encode_service_reject (pb::RejectReason reason)
     return serialize_service_record (record);
 }
 
-std::vector<std::uint8_t> encode_liveness (command kind, std::uint64_t probe_id)
+std::vector<std::uint8_t> encode_liveness (service_command_t kind, std::uint64_t probe_id)
 {
     pb::ServiceRecord record;
-    if (kind == command::livenessProbe)
+    if (kind == service_command_t::kLivenessProbe)
         record.mutable_liveness_probe ()->set_probe_id (probe_id);
-    else if (kind == command::livenessAck)
+    else if (kind == service_command_t::kLivenessAck)
         record.mutable_liveness_ack ()->set_probe_id (probe_id);
     else
         throw service_wire_error_t ("expected service liveness command");
@@ -2948,9 +2948,9 @@ std::vector<std::uint8_t> encode_liveness (command kind, std::uint64_t probe_id)
 liveness_record_t service_liveness (const pb::ServiceRecord &record)
 {
     if (record.has_liveness_probe ())
-        return {command::livenessProbe, record.liveness_probe ().probe_id ()};
+        return {service_command_t::kLivenessProbe, record.liveness_probe ().probe_id ()};
     if (record.has_liveness_ack ())
-        return {command::livenessAck, record.liveness_ack ().probe_id ()};
+        return {service_command_t::kLivenessAck, record.liveness_ack ().probe_id ()};
     throw service_wire_error_t ("expected service liveness command");
 }
 

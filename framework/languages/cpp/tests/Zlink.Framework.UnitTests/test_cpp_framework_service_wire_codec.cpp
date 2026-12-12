@@ -88,11 +88,11 @@ int main (int argc, char **argv)
 {
     assert (protocol::native_wire_writer_bounds_test_access ());
     if (argc == 2 && std::string_view (argv[1]) == "--command40-deadline") {
-        verify_service_control_goldens (protocol::command::relocationPrepare);
+        verify_service_control_goldens (protocol::service_command_t::kRelocationPrepare);
         return 0;
     }
     if (argc == 2 && std::string_view (argv[1]) == "--command42-target") {
-        verify_service_control_goldens (protocol::command::sessionRelocationSeal);
+        verify_service_control_goldens (protocol::service_command_t::kSessionRelocationSeal);
         return 0;
     }
     {
@@ -364,15 +364,15 @@ int main (int argc, char **argv)
     admission_descriptor.application_version = 42;
     // Text fixtures encoded by protoc with the pinned zlink-wire schema.
     const std::array admission_golden{
-      std::pair{protocol::command::hello, std::string_view{
+      std::pair{protocol::service_command_t::kHello, std::string_view{
                   "0a79080212750a730a710a0a636f6465632d6d65736812047465737419010000000000000020072a14"
                   "7463703a2f2f3132372e302e302e313a37303030320b0a090a05616c70686110643a2f080210541a00"
                   "220032170a156672616d65776f726b2d736572766963652d7631353801406448904e50800158006000"}},
-      std::pair{protocol::command::admit, std::string_view{
+      std::pair{protocol::service_command_t::kAdmit, std::string_view{
                   "12770a750a730a710a0a636f6465632d6d65736812047465737419010000000000000020072a147463"
                   "703a2f2f3132372e302e302e313a37303030320b0a090a05616c70686110643a2f080210541a002200"
                   "32170a156672616d65776f726b2d736572766963652d7631353801406448904e50800158006000"}},
-      std::pair{protocol::command::update, std::string_view{
+      std::pair{protocol::service_command_t::kUpdate, std::string_view{
                   "22770a750a730a710a0a636f6465632d6d65736812047465737419010000000000000020072a147463"
                   "703a2f2f3132372e302e302e313a37303030320b0a090a05616c70686110643a2f080210541a002200"
                   "32170a156672616d65776f726b2d736572766963652d7631353801406448904e50800158006000"}}};
@@ -388,7 +388,7 @@ int main (int argc, char **argv)
     const auto rejected_record = read_ingress_head (rejected_admission, 1, false);
     assert (rejected_record.has_reject () && rejected_record.reject ().reason () == reject_reason);
     auto wrong_major = read_ingress_head (
-      protocol::encode_route_mesh_admission (protocol::command::hello, admission_descriptor), 1,
+      protocol::encode_route_mesh_admission (protocol::service_command_t::kHello, admission_descriptor), 1,
       false);
     wrong_major.mutable_hello ()->set_wire_major (1);
     expect_wire_rejection (
@@ -400,9 +400,9 @@ int main (int argc, char **argv)
     const protocol::client_server_client_admission_t client_admission{"alpha", "security-a",
                                                                       1024 * 1024};
     assert (protocol::decode_client_server_client_admission (
-              protocol::encode_client_server_client_admission (protocol::command::hello,
+              protocol::encode_client_server_client_admission (protocol::service_command_t::kHello,
                                                                client_admission),
-              protocol::command::hello)
+              protocol::service_command_t::kHello)
             == client_admission);
     const protocol::client_server_server_admission_t server_admission{
       "alpha",
@@ -415,9 +415,9 @@ int main (int argc, char **argv)
       1024 * 1024,
       "tcp://127.0.0.1:7002"};
     assert (protocol::decode_client_server_server_admission (
-              protocol::encode_client_server_server_admission (protocol::command::admit,
+              protocol::encode_client_server_server_admission (protocol::service_command_t::kAdmit,
                                                                server_admission),
-              protocol::command::admit)
+              protocol::service_command_t::kAdmit)
             == server_admission);
     constexpr std::uint64_t correlation = 0x0102030405060708ULL;
     const auto node_request =
@@ -435,7 +435,7 @@ int main (int argc, char **argv)
     assert (decoded_channel_request.record.has_channel_request ());
     assert (decoded_channel_request.record.channel_request ().correlation () == correlation);
     assert (decoded_channel_request.record.channel_request ().channel_name () == "alpha");
-    const auto command = protocol::command::boundSessionClose;
+    const auto command = protocol::service_command_t::kBoundSessionClose;
     const auto reply = std::get<protocol::reply_header_t> (
       project_reply (command, correlation,
                      protocol::encode_route_mesh_reply (command, {correlation, 0, 0}))
@@ -445,7 +445,7 @@ int main (int argc, char **argv)
     assert (reply.failure_code == 0);
 
     {
-        const auto request = protocol::command::nodeRequest;
+        const auto request = protocol::service_command_t::kNodeRequest;
         const auto reply_head =
           protocol::encode_route_mesh_reply (request, {correlation, 0, 0}, &application, 3);
         std::pair<std::string, std::string> descriptor;
@@ -468,7 +468,7 @@ int main (int argc, char **argv)
     assert (golden_empty_tail_reply.size () == 11);
     // zlink-wire golden/protobuf-operation-boundaries-v2.json, boundary-runtime-predicate-accept.
     const auto golden_reply_without_payload = from_hex ("a201080801100122024200");
-    for (const auto request : {protocol::command::nodeRequest, protocol::command::channelRequest}) {
+    for (const auto request : {protocol::service_command_t::kNodeRequest, protocol::service_command_t::kChannelRequest}) {
         std::pair<std::string, std::string> descriptor;
         const auto decoded = protocol::decode_route_mesh_reply (
           request, 1, golden_reply_without_payload, 1, std::nullopt, &descriptor);
@@ -794,11 +794,11 @@ int main (int argc, char **argv)
     const auto create = [correlation] (protocol::user_spot_create_reply_t value) {
         const auto frames = protocol::encode_service_infrastructure_reply (value, nullptr);
         return std::get<protocol::user_spot_create_reply_t> (
-          project_reply (protocol::command::userSpotCreate, correlation, frames.front ()).value);
+          project_reply (protocol::service_command_t::kUserSpotCreate, correlation, frames.front ()).value);
     };
     const auto close = [correlation] (protocol::user_spot_close_reply_t value) {
         return std::get<protocol::user_spot_close_reply_t> (
-          project_reply (protocol::command::userSpotClose, correlation,
+          project_reply (protocol::service_command_t::kUserSpotClose, correlation,
                          protocol::encode_service_infrastructure_reply (value))
             .value);
     };
@@ -1683,7 +1683,7 @@ int main (int argc, char **argv)
           {11, 0, 0}, protocol::actor_create_result_t::created, {1}, "actor", 2};
         const auto encoded = protocol::encode_service_infrastructure_reply (creation, &application);
         auto reply = protocol::complete_service_infrastructure_reply (
-          protocol::command::actorCreate, 11,
+          protocol::service_command_t::kActorCreate, 11,
           {zlink::message_t::from (encoded.front ()), application.service_frame ()->copy ()},
           creation.node_routing_id);
         const auto decoded = std::get<protocol::actor_create_reply_t> (reply.value);
@@ -1703,9 +1703,9 @@ int main (int argc, char **argv)
     const auto ack = canonical_head ("service-decoder-fixtures-v2.json", "livenessAck");
     const auto decoded_probe = protocol::service_liveness (read_ingress_head (probe, 1, false));
     const auto decoded_ack = protocol::service_liveness (read_ingress_head (ack, 1, false));
-    assert (decoded_probe.kind == protocol::command::livenessProbe);
+    assert (decoded_probe.kind == protocol::service_command_t::kLivenessProbe);
     assert (decoded_probe.probe_id == probe_id);
-    assert (decoded_ack.kind == protocol::command::livenessAck);
+    assert (decoded_ack.kind == protocol::service_command_t::kLivenessAck);
     assert (decoded_ack.probe_id == decoded_probe.probe_id);
     std::size_t liveness_rejects = 0;
     for (const auto &row : liveness.at ("reject")) {
@@ -1771,8 +1771,8 @@ int main (int argc, char **argv)
     }
 
     {
-        const auto close = protocol::command::boundSessionClose;
-        const auto bind = protocol::command::boundSessionBind;
+        const auto close = protocol::service_command_t::kBoundSessionClose;
+        const auto bind = protocol::service_command_t::kBoundSessionBind;
         const auto no_tail = protocol::encode_route_mesh_reply (close, {correlation, 0, 0});
         const auto decoded_no_tail =
           std::get<protocol::reply_header_t> (project_reply (close, correlation, no_tail).value);

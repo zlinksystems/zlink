@@ -335,7 +335,7 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
       second.mailbox (), mesh::service_mailbox_domain_t::application, 1, 1024);
     assert (claim && claim->records.size () == 1);
     const auto &record = *claim->records.front ();
-    assert (record.service_header ().kind == protocol::command::nodeSend);
+    assert (record.service_header ().kind == protocol::service_command_t::kNodeSend);
     const protocol::application_payload_t expected_payload{"Probe", "application/json",
                                                            bytes ("payload")};
     const auto &descriptor = record.service_control->record.node_send ().payload_descriptor ();
@@ -421,7 +421,7 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
     protocol::read_route_mesh_ingress (
       protocol::message_bytes (request_record.parts ().front ()), request_record.parts ().size (),
       request_record.parts ().back ().size (), true, request_ingress);
-    assert (request_ingress.reply && request_ingress.reply->first == protocol::command::nodeRequest
+    assert (request_ingress.reply && request_ingress.reply->first == protocol::service_command_t::kNodeRequest
             && request_ingress.reply->second == *request_record.correlation);
     assert (second.reply (request_record, {"RequestReply", "application/json", bytes ("reply")}));
     assert (second.mailbox ().release (*request_claim));

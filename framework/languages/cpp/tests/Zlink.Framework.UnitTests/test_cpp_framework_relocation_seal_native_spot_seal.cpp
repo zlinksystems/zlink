@@ -102,7 +102,7 @@ void verify_native_spot_seal (bool fail_second,
                 runtime::handler_entry_t (record.before_application_handler, std::move (permit)));
           if (fail_second && record.operation_id.low == 2) {
               const auto wire = native_wire (2, 77);
-              ASSERT_EQ (wire.service_header ().kind, protocol::command::spotRequest);
+              ASSERT_EQ (wire.service_header ().kind, protocol::service_command_t::kSpotRequest);
               auto invalid =
                 std::get<protocol::spot_message_header_t> (wire.application_route->route);
               invalid.correlation = 0;

@@ -263,7 +263,7 @@ task_t<std::size_t> spot_node_runtime_t::cleanup_expired_actor_admissions_at_asy
                   return false;
               namespace protocol = runtime::protocol;
               try {
-                  if (record.service_header ().kind != protocol::command::relocationPrepare)
+                  if (record.service_header ().kind != protocol::service_command_t::kRelocationPrepare)
                       return false;
                   const auto *prepare = std::get_if<protocol::relocation_prepare_t> (
                     record.relocation_control.get ());

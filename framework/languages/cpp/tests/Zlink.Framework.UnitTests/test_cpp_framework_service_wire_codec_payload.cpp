@@ -626,17 +626,17 @@ void test_retained_multipart_wire_bytes ()
                 return a == static_cast<std::uint8_t> (b);
             }));
             const auto reply = protocol::encode_route_mesh_reply (
-              protocol::command::boundSessionClose, {0x0102030405060708, 0, 0});
+              protocol::service_command_t::kBoundSessionClose, {0x0102030405060708, 0, 0});
             assert (reply == from_hex ("a2011008888e98a8c0e0808101100122024200"));
             assert (zlink::framework::detail::backend::materialize_binding_part (reply).to_bytes ()
                     == reply);
             const auto projected = std::get<protocol::reply_header_t> (
-              project_reply (protocol::command::boundSessionClose, 0x0102030405060708, reply)
+              project_reply (protocol::service_command_t::kBoundSessionClose, 0x0102030405060708, reply)
                 .value);
             assert (projected.correlation == 0x0102030405060708);
             assert (projected.terminal_result == 0);
             assert (projected.failure_code == 0);
-            assert (protocol::encode_route_mesh_reply (protocol::command::boundSessionClose,
+            assert (protocol::encode_route_mesh_reply (protocol::service_command_t::kBoundSessionClose,
                                                        projected) == reply);
             const auto native_payload = protocol::encode_application_payload_message (retained);
             assert (native_payload.to_bytes () == expected);

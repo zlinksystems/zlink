@@ -244,7 +244,7 @@ void verify_node_request_requires_remote_admission ()
     }
     assert (claim && claim->records.size () == 1);
     const auto &request = (*claim->records.front ());
-    assert (request.service_header ().kind == protocol::command::nodeRequest);
+    assert (request.service_header ().kind == protocol::service_command_t::kNodeRequest);
     assert (request.correlation && *request.correlation == 4242);
     assert (request.parts ().at (1).to_bytes () == bytes ("request"));
     assert (target.reply (request, {"DeferredReply", "application/json", bytes ("reply")}));

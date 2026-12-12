@@ -226,7 +226,7 @@ TEST (FrameworkRelocationSealContract, native_follow_increments_wire_hop_and_sto
         ASSERT_TRUE (received.application_route);
         if (actor) {
             ASSERT_EQ (received.service_header ().kind,
-                       request ? protocol::command::actorRequest : protocol::command::actorSend);
+                       request ? protocol::service_command_t::kActorRequest : protocol::service_command_t::kActorSend);
             const auto &header =
               std::get<protocol::actor_message_header_t> (received.application_route->route);
             EXPECT_EQ (header.message_follow_hop_count, 8);
@@ -234,7 +234,7 @@ TEST (FrameworkRelocationSealContract, native_follow_increments_wire_hop_and_sto
             EXPECT_EQ (header.target.object_generation, 7u);
         } else {
             ASSERT_EQ (received.service_header ().kind,
-                       request ? protocol::command::spotRequest : protocol::command::spotSend);
+                       request ? protocol::service_command_t::kSpotRequest : protocol::service_command_t::kSpotSend);
             const auto &header =
               std::get<protocol::spot_message_header_t> (received.application_route->route);
             EXPECT_EQ (header.message_follow_hop_count, 8);
@@ -853,7 +853,7 @@ TEST (FrameworkRelocationSealContract, committed_payload_release_keeps_later_fol
     ASSERT_EQ (host->objects ().commit_create (created.attempt), stateful::stateful_error_t::none);
     const auto turn = [&] (std::uint64_t operation) {
         auto wire = native_spot_record (*host, spot, operation, operation + 70);
-        EXPECT_EQ (wire.service_header ().kind, protocol::command::spotRequest);
+        EXPECT_EQ (wire.service_header ().kind, protocol::service_command_t::kSpotRequest);
         const auto &route = *wire.application_route;
         const auto &header = std::get<protocol::spot_message_header_t> (route.route);
         const auto application = protocol::application_payload_t::from_service_frame (

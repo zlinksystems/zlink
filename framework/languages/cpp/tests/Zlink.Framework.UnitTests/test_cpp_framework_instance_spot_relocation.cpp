@@ -354,7 +354,7 @@ void test_instance_spot_relocation (test_context_t &test)
         test.require (data_record.record.application->payload_view ().data ()
                         == wire::message_bytes (mailbox.parts ().at (1)).data (),
                       "Command 31 must retain the received payload frame");
-        mailbox.classify ({wire::command::relocationData, 0});
+        mailbox.classify ({wire::service_command_t::kRelocationData, 0});
         mailbox.relocation_control =
           std::make_unique<const wire::relocation_control_t> (std::move (control));
         return await_task (coordinator.process (mailbox));
