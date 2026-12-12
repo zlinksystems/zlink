@@ -1139,65 +1139,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS OR ZLINK_FRAMEWORK_CPP_BUILD_TESTS
   include(${CMAKE_CURRENT_LIST_DIR}/tests/Zlink.Framework.ContractTests/release_test_labels.cmake)
 endif()
 
-function(zlink_framework_cpp_add_test)
-  set(one_value_args NAME LABELS TIER TIMEOUT)
-  set(multi_value_args COMMAND ENVIRONMENT PROPERTIES)
-  cmake_parse_arguments(PARSE_ARGV 0 ZLINK_TEST "" "${one_value_args}" "${multi_value_args}")
-  if(NOT ZLINK_TEST_NAME OR NOT ZLINK_TEST_COMMAND OR
-      NOT ZLINK_TEST_LABELS OR NOT DEFINED ZLINK_TEST_TIMEOUT OR
-      ZLINK_TEST_UNPARSED_ARGUMENTS OR ZLINK_TEST_KEYWORDS_MISSING_VALUES)
-    message(FATAL_ERROR "Invalid zlink framework CTest registration: ${ARGV}")
-  endif()
-
-  list(GET ZLINK_TEST_COMMAND 0 command_target)
-  if(TARGET "${command_target}")
-    zlink_framework_cpp_enable_test_assertions("${command_target}")
-    zlink_framework_cpp_enable_test_unused_result_errors("${command_target}")
-  endif()
-  add_test(NAME "${ZLINK_TEST_NAME}" COMMAND ${ZLINK_TEST_COMMAND})
-  set(test_environment ${ZLINK_TEST_ENVIRONMENT})
-  # Tests locate source fixtures through ZLINK_CPP_SOURCE_ROOT, never through __FILE__
-  # (ccache CCACHE_BASEDIR rewrites __FILE__ to a relative path).
-  list(APPEND test_environment "ZLINK_CPP_SOURCE_ROOT=${ZLINK_FRAMEWORK_CPP_DIR}")
-  if(WIN32)
-    set(test_path
-      "${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}/bin;${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CPP_PREFIX}/bin")
-    # Package-only builds do not define vcpkg toolchain variables. An empty
-    # prefix/triplet would put the network path //bin in the DLL search path.
-    if(VCPKG_INSTALLED_DIR AND VCPKG_TARGET_TRIPLET)
-      list(APPEND test_path "${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin")
-    endif()
-    if(TARGET zlink::udp_issuer)
-      list(APPEND test_path "$<TARGET_FILE_DIR:zlink::udp_issuer>")
-    endif()
-    list(APPEND test_path "$ENV{PATH}")
-    string(REPLACE ";" "\\;" test_path "${test_path}")
-    list(PREPEND test_environment "PATH=${test_path}")
-  endif()
-  set(test_labels ${ZLINK_TEST_LABELS})
-  if(ZLINK_TEST_TIER)
-    list(APPEND test_labels "${ZLINK_TEST_TIER}")
-  else()
-    foreach(tier IN LISTS ZLINK_FRAMEWORK_CPP_TEST_TIERS)
-      foreach(prefix framework connector http-client)
-        list(FIND test_labels "${prefix}-${tier}" tier_index)
-        if(NOT tier_index EQUAL -1)
-          list(APPEND test_labels "${tier}")
-          break()
-        endif()
-      endforeach()
-    endforeach()
-  endif()
-  set_tests_properties("${ZLINK_TEST_NAME}" PROPERTIES
-    LABELS "${test_labels}"
-    TIMEOUT "${ZLINK_TEST_TIMEOUT}")
-  if(test_environment)
-    set_property(TEST "${ZLINK_TEST_NAME}" PROPERTY ENVIRONMENT "${test_environment}")
-  endif()
-  if(ZLINK_TEST_PROPERTIES)
-    set_tests_properties("${ZLINK_TEST_NAME}" PROPERTIES ${ZLINK_TEST_PROPERTIES})
-  endif()
-endfunction()
+include(cmake/zlink-cpp-test-registration.cmake)
 
 function(zlink_framework_cpp_enable_test_unused_result_errors target_name)
   get_target_property(unused_result_errors_enabled "${target_name}"
@@ -5201,4 +5143,15 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
       LABELS "framework-unit;framework-foundation;execution"
       TIMEOUT 60)
   endforeach()
+endif()
+
+if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+    AND EXISTS "${CMAKE_CURRENT_LIST_DIR}/../../../.git")
+  include(tests/Zlink.Framework.ContractTests/terminator_inventory/register.cmake)
+  zlink_framework_cpp_add_terminator_inventory(
+    "$<TARGET_PROPERTY:zlink::cpp,INTERFACE_INCLUDE_DIRECTORIES>"
+    "${ZLINK_FRAMEWORK_CPP_LOCAL_ZLINK_CORE_PREFIX}/include"
+    "$<TARGET_PROPERTY:protobuf::libprotobuf,INTERFACE_INCLUDE_DIRECTORIES>"
+    "$<TARGET_PROPERTY:opentelemetry-cpp::api,INTERFACE_INCLUDE_DIRECTORIES>"
+    "$<TARGET_PROPERTY:nlohmann_json::nlohmann_json,INTERFACE_INCLUDE_DIRECTORIES>")
 endif()
