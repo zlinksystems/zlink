@@ -1588,7 +1588,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_authority_record_data_lost
     COMMAND test_cpp_framework_authority_record_data_lost
-    LABELS "framework-unit;framework-foundation;location"
+    LABELS "framework-unit;framework-foundation;framework-location"
     TIER unit
     TIMEOUT 30)
 
