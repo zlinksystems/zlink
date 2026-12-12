@@ -879,7 +879,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
                                                    s->target.node_generation);
         },
       .abort_target_before_cutover = [] { return true; }};
-    configure_relocation_metric_context (wire, s->source_actor.kind, recovery.actor_type);
+    configure_relocation_metric_context (wire, s->source_actor.kind, object.stable_type);
     const auto inventory_digest =
       runtime::stateful::maintenance_runtime_t::compute_inventory_digest ({s->source_actor});
     auto preparation = co_await maintenance->relocate_to_ready (
