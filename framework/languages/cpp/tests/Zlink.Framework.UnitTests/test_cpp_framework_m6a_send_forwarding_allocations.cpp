@@ -88,7 +88,7 @@ void verify_node_send_forwarding_allocations ()
     std::shared_ptr<const mesh::admitted_peer_t> peer;
     const auto argument_allocations = count_allocations ([&] {
         copied_target = target;
-        encoded_header.emplace (protocol::encode_node_send_header_message ());
+        encoded_header.emplace (protocol::encode_route_mesh_send (std::nullopt, payload, 0));
         peer = source.topology ().peer (target);
     });
     assert (copied_target == target && encoded_header && encoded_header->size () != 0 && !peer);

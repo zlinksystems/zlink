@@ -1025,6 +1025,12 @@ int main (int argc, char **argv)
               protocol::encode_session_relocation_sealed (session_sealed))
             == session_sealed);
 
+    auto unknown_seal_result = session_sealed;
+    unknown_seal_result.seal_result = static_cast<protocol::session_relocation_seal_result_t> (3);
+    expect_wire_rejection ([&] {
+        return protocol::encode_session_relocation_sealed (unknown_seal_result);
+    });
+
     const protocol::session_relocation_route_t session_route{
       {1, 2},
       {"coord", 3, {0xc1}, 4, "v5"},

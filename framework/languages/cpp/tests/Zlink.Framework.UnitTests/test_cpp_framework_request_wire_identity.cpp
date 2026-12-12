@@ -106,9 +106,9 @@ INSTANTIATE_TEST_SUITE_P (MainEncoderFixtures, RequestWireIdentity, testing::Ran
 
 TEST (RequestWireIdentity, NodeRequestHeaderKeepsMainWireIdentity)
 {
-    EXPECT_EQ (
-      fw::detail::encode_hex (protocol::encode_node_request_header_message (0x123abc).bytes ()),
-      "5a4d0111000000000000123abc");
+    const protocol::application_payload_t payload{"p", "c", {}};
+    const auto head = protocol::encode_route_mesh_send (std::nullopt, payload, 0, 0x123abc);
+    EXPECT_EQ (fw::detail::encode_hex (head.bytes ()), "8a010c08bcf5481a060a0170120163");
 }
 
 TEST (RequestWireIdentity, InvalidMetadataFailsBeforeServicePacking)

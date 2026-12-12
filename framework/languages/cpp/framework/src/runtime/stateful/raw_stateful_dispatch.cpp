@@ -1919,6 +1919,7 @@ raw_relocation_replay_coordinator_t::retry_due_terminal_relays (clock_t::time_po
         .get ();
     std::size_t sent = 0;
     for (auto &item : pending) {
+        std::shared_ptr<const std::vector<std::vector<std::uint8_t>>> outbound;
         if (item.prepare) {
             const auto retire = [&] {
                 _lane
@@ -1933,7 +1934,7 @@ raw_relocation_replay_coordinator_t::retry_due_terminal_relays (clock_t::time_po
             };
             raw_relocation_delivery_t delivery;
             try {
-                delivery = item.prepare (item.relay, item.reply);
+                delivery = item.prepare (item.relay, item.reply, outbound);
             }
             catch (...) {
                 retire ();
@@ -1952,8 +1953,12 @@ raw_relocation_replay_coordinator_t::retry_due_terminal_relays (clock_t::time_po
                 continue;
         }
         try {
-            if (co_await _transport->send_reply_relay (item.key.source.node_routing_id, item.relay,
-                                                       std::move (item.reply)))
+            const bool delivered =
+              outbound ? co_await _transport->send_reply_relay_frames (
+                           item.key.source.node_routing_id, *outbound)
+                       : co_await _transport->send_reply_relay (item.key.source.node_routing_id,
+                                                               item.relay, std::move (item.reply));
+            if (delivered)
                 ++sent;
         }
         catch (...) {
