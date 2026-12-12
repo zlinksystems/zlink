@@ -486,8 +486,8 @@ TEST_F (ReceiveRecord, EmptyLogicalSourceKeepsNativeContextButRejectsReplies)
     record->source_routing_id.clear ();
     const auto retained = record->reply_source ();
     const wire::user_spot_close_reply_t close_reply{
-      {*record->correlation, protocol::pb::REQUEST_TERMINAL_RESULT_OK,
-       protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+      {*record->correlation, wire::pb::REQUEST_TERMINAL_RESULT_OK,
+       wire::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
       false};
     const auto reply_payload = payload ();
     const auto check = [&] (mesh::service_mailbox_reply_view_t request) {
@@ -496,8 +496,8 @@ TEST_F (ReceiveRecord, EmptyLogicalSourceKeepsNativeContextButRejectsReplies)
         EXPECT_FALSE (target.prepare_relocation_ready_reply (request, wire::relocation_ready_t{})
                         .result ()
                         .value ());
-        EXPECT_THROW (target.reply_failure (request, protocol::pb::REQUEST_TERMINAL_RESULT_REJECTED,
-                                            protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED),
+        EXPECT_THROW (target.reply_failure (request, wire::pb::REQUEST_TERMINAL_RESULT_REJECTED,
+                                            wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED),
                       std::invalid_argument);
         EXPECT_THROW (target.reply_user_spot_close (request, close_reply), std::invalid_argument);
         EXPECT_FALSE (target.reply_actor_join (
@@ -541,16 +541,16 @@ TEST_F (ReceiveRecord, LocalReplyDecisionsUseLogicalIdentityDespiteDifferentNati
             const auto request = source ? mesh::service_mailbox_reply_view_t (*source)
                                         : mesh::service_mailbox_reply_view_t (*record);
             const wire::reply_header_t header{operation->low,
-                                              protocol::pb::REQUEST_TERMINAL_RESULT_OK,
-                                              protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
+                                              wire::pb::REQUEST_TERMINAL_RESULT_OK,
+                                              wire::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
             // Failed create replies encode only the header, so no object fields apply.
             const wire::reply_header_t rejected_header{
-              operation->low, protocol::pb::REQUEST_TERMINAL_RESULT_REJECTED,
-              protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED};
+              operation->low, wire::pb::REQUEST_TERMINAL_RESULT_REJECTED,
+              wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED};
             if (kind == 0) {
                 EXPECT_TRUE (
-                  target.reply_failure (request, protocol::pb::REQUEST_TERMINAL_RESULT_REJECTED,
-                                        protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED));
+                  target.reply_failure (request, wire::pb::REQUEST_TERMINAL_RESULT_REJECTED,
+                                        wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED));
             } else if (kind == 1) {
                 EXPECT_TRUE (target.reply_user_spot_close (
                   request, wire::user_spot_close_reply_t{header, false}));
@@ -564,8 +564,8 @@ TEST_F (ReceiveRecord, LocalReplyDecisionsUseLogicalIdentityDespiteDifferentNati
                              rejected_header, wire::actor_create_result_t::rejected, {}, {}, 0}));
             } else {
                 EXPECT_TRUE (target.reply_instance_spot_activation (
-                  request, protocol::pb::REQUEST_TERMINAL_RESULT_REJECTED,
-                  protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED));
+                  request, wire::pb::REQUEST_TERMINAL_RESULT_REJECTED,
+                  wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED));
             }
             EXPECT_FALSE (target.operation_pending (*operation));
             (void) target.unregister_local_operation (*operation);
@@ -593,8 +593,8 @@ TEST_F (ReceiveRecord, RetainedLocalReplyDoesNotRequireNativeContext)
     const auto source = record.reply_source ();
     EXPECT_FALSE (source->routing_id ());
     EXPECT_FALSE (source->reply_token ());
-    EXPECT_TRUE (target.reply_failure (*source, protocol::pb::REQUEST_TERMINAL_RESULT_REJECTED,
-                                       protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED));
+    EXPECT_TRUE (target.reply_failure (*source, wire::pb::REQUEST_TERMINAL_RESULT_REJECTED,
+                                       wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED));
     EXPECT_FALSE (target.operation_pending (*operation));
     (void) target.unregister_local_operation (*operation);
 }
