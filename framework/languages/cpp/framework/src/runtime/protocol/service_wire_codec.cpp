@@ -2045,7 +2045,7 @@ std::vector<std::uint8_t> encode_route_mesh_reply (
     constexpr std::size_t reply_arena_initial_block_bytes = 512;
     alignas (std::max_align_t) std::array<char, reply_arena_initial_block_bytes> arena_buffer;
     google::protobuf::Arena arena (arena_buffer.data (), arena_buffer.size ());
-    auto &record = *google::protobuf::Arena::CreateMessage<pb::ServiceRecord> (&arena);
+    auto &record = *google::protobuf::Arena::Create<pb::ServiceRecord> (&arena);
     auto &reply = *record.mutable_reply ();
     write_reply_status (reply, header);
     if (application) {
