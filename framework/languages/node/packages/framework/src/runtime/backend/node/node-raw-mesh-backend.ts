@@ -2597,15 +2597,16 @@ class RawStreamSessionService implements StreamSessionService {
     const target = this.sessionTargets.get(sessionRid);
     if (target === undefined) return false;
     const parts = decodeMultipartParts(payload, borrowMultipartPart);
+    if (parts.length !== 1)
+      throw new ServiceWireProtocolError('A bound Session push requires one STREAM frame.');
+    const frame = parts[0]!;
     const ingress = serviceSessionBindingIngressPortIfRegistered(this);
     try {
       if (unreliableChannel !== undefined) {
-        // 02-session-actor-binding.en.md §5 (spec 0e0b31d701): frame count other than one,
-        // or a STREAM frame header with the payload-compressed flag, is a protocol error.
+        // Session–Actor binding §5 prohibits compression for an unreliable push.
         let flags: ZLinkStreamHeaderFlags;
         try {
-          if (parts.length !== 1) throw new Error('Invalid frame count.');
-          flags = decodeStreamHeader(decodeStreamFrame(parts[0]!).header).flags;
+          flags = decodeStreamHeader(decodeStreamFrame(frame).header).flags;
         } catch {
           throw new ServiceWireProtocolError('Invalid unreliable STREAM push frame.');
         }
@@ -2613,22 +2614,14 @@ class RawStreamSessionService implements StreamSessionService {
           throw new ServiceWireProtocolError('Invalid unreliable STREAM push frame.');
         }
         return (
-          (await ingress?.submitUnreliableInTurn?.(
-            actorId,
-            target,
-            parts[0]!,
-            unreliableChannel
-          )) ?? false
+          (await ingress?.submitUnreliableInTurn?.(actorId, target, frame, unreliableChannel)) ??
+          false
         );
       }
       const actorSlot = await ingress?.actorSlot(actorId, target);
       if (actorSlot === undefined) return false;
       const operation = this.stream.send(target as unknown as BindingRoutingId);
-      let submit = operation.message(streamFrameWithActorSlot(parts[0]!, actorSlot));
-      for (let index = 1; index < parts.length; index++) {
-        submit = submit.message(parts[index]!);
-      }
-      await submit.submit().admitted;
+      await operation.message(streamFrameWithActorSlot(frame, actorSlot)).submit().admitted;
       return true;
     } catch (error) {
       if (

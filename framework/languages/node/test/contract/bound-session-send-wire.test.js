@@ -283,6 +283,23 @@ test('record 36 rejects compressed unreliable STREAM before binding FIFO admissi
   assert.equal(streamSubmissions, 1);
 });
 
+test('record 36 rejects a reliable push with more than one STREAM frame', async t => {
+  const session = receiver(t);
+  const write = t.mock.fn(() => Promise.resolve());
+  await boundReceiver(t, {
+    send() { return { message() { return this; }, submit: () => ({ admitted: write() }) }; },
+    async submit() {}
+  }, session);
+  const head = Buffer.from(golden.canonical[0].hex, 'hex');
+  const frame = streamProtocol.encodeStreamFrame({
+    kind: streamProtocol.ZLinkStreamMessageKind.Send, codec: streamProtocol.ZLinkStreamCodec.Json,
+    flags: 0, name: 'Push', metadata: new Map()
+  }, Buffer.from('{}'));
+  const parts = encodeMultipartApplicationPayload([frame, frame], 'Push', 'application/octet-stream');
+  assert.equal(await session.receive([head, parts]), 'protocolError');
+  assert.equal(write.mock.callCount(), 0);
+});
+
 for (const exit of ['runtime close', 'STREAM close', 'unbind']) {
   test(`a queued unreliable bound push settles on ${exit} while the active write is pending`, async t => {
     const session = receiver(t);
