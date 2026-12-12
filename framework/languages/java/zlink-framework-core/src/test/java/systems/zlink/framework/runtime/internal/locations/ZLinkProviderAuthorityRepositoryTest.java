@@ -3760,10 +3760,11 @@ final class ZLinkProviderAuthorityRepositoryTest {
         }
         assertTrue(
                 new ZLinkProviderLocationRepository(fixture.store())
-                        .readPendingRelocationReplies(prepared.fence().aggregateId(), () -> false)
+                        .readActiveRelocationReplies(prepared.fence().aggregateId(), () -> false)
                         .toCompletableFuture()
                         .join()
-                        .isEmpty());
+                        .stream()
+                        .noneMatch(stored -> stored.row().state() == State.PENDING));
     }
 
     @org.junit.jupiter.params.ParameterizedTest
@@ -3859,10 +3860,12 @@ final class ZLinkProviderAuthorityRepositoryTest {
         assertEquals(
                 1,
                 new ZLinkProviderLocationRepository(dropped)
-                        .readPendingRelocationReplies(result.relocationId(), () -> false)
+                        .readActiveRelocationReplies(result.relocationId(), () -> false)
                         .toCompletableFuture()
                         .join()
-                        .size());
+                        .stream()
+                        .filter(entry -> entry.row().state() == State.PENDING)
+                        .count());
         var next =
                 repository
                         .updateRelocationReply(result.withState(terminal), () -> false)
@@ -3891,10 +3894,11 @@ final class ZLinkProviderAuthorityRepositoryTest {
         assertEquals(2, dropped.writes);
         assertTrue(
                 new ZLinkProviderLocationRepository(dropped)
-                        .readPendingRelocationReplies(result.relocationId(), () -> false)
+                        .readActiveRelocationReplies(result.relocationId(), () -> false)
                         .toCompletableFuture()
                         .join()
-                        .isEmpty());
+                        .stream()
+                        .noneMatch(entry -> entry.row().state() == State.PENDING));
         clock.advance(Duration.ofMinutes(5).minusNanos(1));
         assertInstanceOf(
                 ZLinkStoreReadFound.class,
