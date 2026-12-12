@@ -2271,7 +2271,7 @@ test('remote channel requests preserve successful and failed terminal results', 
         payload: Buffer.from('must-not-be-returned')
       },
       RequestResult.NotFound,
-      14
+      code.requestTargetNotFound
     );
     failureClaim.record!.applicationJob?.close();
     assert.equal(peer.mailbox.release(failureClaim), true);
