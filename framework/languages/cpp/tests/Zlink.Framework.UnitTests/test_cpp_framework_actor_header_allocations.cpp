@@ -5,6 +5,7 @@
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/streams/stream_runtime.hpp"
 #include "runtime/diagnostics/flow_context.hpp"
+#include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include <algorithm>
