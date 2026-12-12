@@ -38,7 +38,6 @@ const relocationDataCommand = serviceWireCase(COMMANDS.relocation_data);
 const sessionRelocationSealCommand = serviceWireCase(COMMANDS.session_relocation_seal);
 const instanceSpotFollowCommand = serviceWireCase(COMMANDS.instance_spot_follow);
 const logicalMulticastCommand = serviceWireCase(COMMANDS.logical_multicast);
-const actorLookupCommand = serviceWireCase(COMMANDS.actor_lookup);
 const actorDestroyCommand = serviceWireCase(COMMANDS.actor_destroy);
 const actorJoinCommand = serviceWireCase(COMMANDS.actor_join);
 const boundSessionSendCommand = serviceWireCase(COMMANDS.bound_session_send);
@@ -735,11 +734,6 @@ export type ServiceStatefulWireRecord =
       readonly boundSession?: ServiceBoundSessionSource;
     }
   | {
-      readonly kind: 'actorLookup';
-      readonly correlation: bigint;
-      readonly actorId: string;
-    }
-  | {
       readonly kind: 'actorDestroy';
       readonly correlation: bigint;
       readonly actor: ServiceActorRouteFence;
@@ -810,13 +804,6 @@ export type ServiceStatefulWireRecord =
   | ServiceMessageFollowRecord;
 
 export type ServiceStatefulReplyTail =
-  | {
-      readonly kind: 'actorLookup';
-      readonly actor: ServiceActorRef;
-      readonly spot: ServiceSpotRef;
-      readonly membershipEpoch: bigint;
-      readonly authorityOwnerGeneration: bigint;
-    }
   | {
       readonly kind: 'actorJoin';
       readonly joinResult: 0 | 1;
@@ -992,10 +979,6 @@ export function encodeLogicalMulticastHeader(
       ? undefined
       : { packetName: payload.packetName, contentType: payload.contentType }
   });
-}
-
-export function encodeActorLookupHeader(correlation: bigint, actorId: string): Buffer {
-  return encodeServiceRecord(actorLookupCommand, { correlation, actorId });
 }
 
 export function encodeActorDestroyHeader(correlation: bigint, actor: ServiceActorRouteFence): Buffer {
@@ -1351,8 +1334,6 @@ export function decodeStatefulHeader(value: ServiceWireValue): ServiceStatefulWi
         kind, channelName: body.channelName as string, topic: body.topic as string,
         sourceSpotId: body.sourceSpotId as string
       };
-    case 'actorLookup':
-      return { kind, correlation, actorId: body.actorId as string };
     case 'actorDestroy':
       return {
         kind, correlation, actor: fromGeneratedActorFence(body.actor as ReturnType<typeof generatedActorFence>)
@@ -1796,7 +1777,6 @@ export const operationKindToWire = {
   [OperationKind.ChannelRequest]: MeshOperationKind.MESH_OPERATION_KIND_CHANNEL_REQUEST,
   [OperationKind.SpotRequest]: MeshOperationKind.MESH_OPERATION_KIND_SPOT_REQUEST,
   [OperationKind.ActorRequest]: MeshOperationKind.MESH_OPERATION_KIND_ACTOR_REQUEST,
-  [OperationKind.ActorLookup]: MeshOperationKind.MESH_OPERATION_KIND_ACTOR_LOOKUP,
   [OperationKind.ActorDestroy]: MeshOperationKind.MESH_OPERATION_KIND_ACTOR_DESTROY,
   [OperationKind.ActorJoin]: MeshOperationKind.MESH_OPERATION_KIND_ACTOR_JOIN,
   [OperationKind.ActorLeave]: MeshOperationKind.MESH_OPERATION_KIND_ACTOR_LEAVE,
@@ -1816,7 +1796,6 @@ const replyOperationKinds = {
   channelRequest: OperationKind.ChannelRequest,
   spotRequest: OperationKind.SpotRequest,
   actorRequest: OperationKind.ActorRequest,
-  actorLookup: OperationKind.ActorLookup,
   actorDestroy: OperationKind.ActorDestroy,
   actorJoin: OperationKind.ActorJoin,
   streamBind: OperationKind.StreamBind,
@@ -1866,14 +1845,6 @@ function decodeReplyTail(body: ServiceWireValue, targetNodeRid: string): Service
   const selectedCase = body.selectedCase as string;
   const tail = body[selectedCase] as ServiceWireValue;
   switch (selectedCase) {
-    case 'case_1':
-      return {
-        kind: 'actorLookup',
-        actor: { nodeRid: targetNodeRid, actorId: tail.actorId as string, generation: tail.actorObjectGeneration as bigint },
-        spot: { spotId: tail.spotId as string, generation: tail.spotGeneration as bigint },
-        membershipEpoch: tail.membershipEpoch as bigint,
-        authorityOwnerGeneration: tail.authorityOwnerGeneration as bigint
-      };
     case 'case_2': {
       const join = tail.join as {
         case_1?: { spotId: string; spotObjectGeneration: bigint; membershipEpoch: bigint; receiveChunkLimitBytes: number };
@@ -1955,15 +1926,6 @@ export function sessionBindingFromWire(
 
 function encodeReplyTail(tail: ServiceStatefulReplyTail | undefined): ServiceWireValue {
   switch (tail?.kind) {
-    case 'actorLookup':
-      return { case_1: {
-        actorId: tail.actor.actorId,
-        actorObjectGeneration: tail.actor.generation,
-        spotId: tail.spot.spotId,
-        spotGeneration: tail.spot.generation,
-        membershipEpoch: tail.membershipEpoch,
-        authorityOwnerGeneration: tail.authorityOwnerGeneration
-      } };
     case 'actorJoin': {
       const spot = tail.spot === undefined ? undefined : {
         spotId: tail.spot.spotId, spotObjectGeneration: tail.spot.generation

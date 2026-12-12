@@ -393,7 +393,6 @@ export interface ZLinkBackendMeshNode {
     readonly spotGeneration: bigint;
     readonly membershipEpoch: bigint;
   };
-  lookupRemoteActor(targetNodeRid: unknown, actorId: string, timeoutMs?: number): MeshOperationId;
   destroyActor(actor: ZLinkBackendActorRef, timeoutMs?: number): MeshOperationId;
   rememberSpotRoute?(route: ServiceDirectSpotRouteFence): void;
   forgetSpotRoute?(
