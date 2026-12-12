@@ -2,28 +2,28 @@
 
 #include "runtime/locations/location_runtime.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
-#include "runtime/protocol/service_runtime_rule.hpp"
+#include <service_wire_validator.generated.hpp>
 
 namespace zlink::framework::detail
 {
 
-using runtime::protocol::service_wire::runtime_rule_value;
+using runtime::protocol::service_wire::CONSTANTS;
 
 std::chrono::milliseconds default_owner_lease_renew_interval () noexcept
 {
-    return std::chrono::milliseconds{runtime_rule_value<std::int64_t> ("owner-lease-timing-integrity", 1)};
+    return std::chrono::milliseconds{CONSTANTS.owner_lease_renew_interval_ms};
 }
 std::chrono::milliseconds default_owner_lease_ttl () noexcept
 {
-    return std::chrono::milliseconds{runtime_rule_value<std::int64_t> ("owner-lease-timing-integrity", 2)};
+    return std::chrono::milliseconds{CONSTANTS.owner_lease_ttl_ms};
 }
 std::chrono::milliseconds default_owner_lease_renew_timeout () noexcept
 {
-    return std::chrono::milliseconds{runtime_rule_value<std::int64_t> ("owner-lease-timing-integrity", 3)};
+    return std::chrono::milliseconds{CONSTANTS.owner_lease_renew_timeout_ms};
 }
 std::chrono::milliseconds default_owner_lease_fencing_margin () noexcept
 {
-    return std::chrono::milliseconds{runtime_rule_value<std::int64_t> ("owner-lease-timing-integrity", 4)};
+    return std::chrono::milliseconds{CONSTANTS.owner_lease_fencing_margin_ms};
 }
 
 } // namespace zlink::framework::detail
