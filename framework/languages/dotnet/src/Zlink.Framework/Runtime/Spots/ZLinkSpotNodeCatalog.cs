@@ -1,3 +1,4 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
@@ -2233,7 +2234,7 @@ internal sealed class ZLinkSpotNodeCatalog(
             )
             {
                 FrameworkFailureCode = (int)
-                    ServiceWireConstants.FrameworkErrorCode.SpotGenerationStale,
+                    Pb.FrameworkErrorCode.SpotGenerationStale,
             };
     }
 
@@ -2275,7 +2276,7 @@ internal sealed class ZLinkSpotNodeCatalog(
     private static ZLinkFrameworkException CloseMoving(string message) =>
         new(ZLinkFrameworkErrorKind.Unavailable, message, ZLinkRetryAdvice.RetryAfterBackoff)
         {
-            FrameworkFailureCode = (int)ServiceWireConstants.FrameworkErrorCode.SpotMoving,
+            FrameworkFailureCode = (int)Pb.FrameworkErrorCode.SpotMoving,
         };
 
     private async ValueTask<CloseAuthority> BeginCloseAuthorityAsync(
@@ -2625,8 +2626,8 @@ internal sealed class ZLinkSpotNodeCatalog(
                         "The Instance Spot Close released authority without Reincarnate."
                     ),
                     drainOwner == ZLinkDrainOwner.Shutdown
-                        ? ServiceWireConstants.FrameworkErrorCode.None
-                        : ServiceWireConstants.FrameworkErrorCode.RouteNotConnected
+                        ? Pb.FrameworkErrorCode.Unspecified
+                        : Pb.FrameworkErrorCode.RouteNotConnected
                 )
                 : null
         );

@@ -119,7 +119,7 @@ internal static partial class ZLinkServiceWireCodec
     internal static byte[] EncodeActorJoinReply(
         ulong correlation,
         RequestResult terminalResult,
-        ServiceWireConstants.FrameworkErrorCode failureCode,
+        Pb.FrameworkErrorCode failureCode,
         ActorJoinReplyCompletion? completion,
         long? payloadBytes = null
     )
@@ -153,12 +153,12 @@ internal static partial class ZLinkServiceWireCodec
         var body = new Pb.Reply
         {
             Correlation = correlation,
-            TerminalResult = (Pb.RequestTerminalResult)((int)terminalResult + 1),
+            TerminalResult = ToWireRequestResult(terminalResult),
             Tail = tail,
             PayloadDescriptor = payloadBytes.HasValue ? FrameworkMultipartDescriptor() : null,
         };
-        if (failureCode != ServiceWireConstants.FrameworkErrorCode.None)
-            body.FailureCode = (Pb.FrameworkErrorCode)((uint)failureCode + 1);
+        if (failureCode != Pb.FrameworkErrorCode.Unspecified)
+            body.FailureCode = failureCode;
 
         var wire = new Pb.ServiceRecord { Reply = body };
         var context = new ValidatorContext
@@ -212,8 +212,8 @@ internal static partial class ZLinkServiceWireCodec
             );
         reply = new(
             body.Correlation,
-            (int)body.TerminalResult - 1,
-            body.HasFailureCode ? (uint)body.FailureCode - 1 : 0
+            (int)FromWireRequestResult(body.TerminalResult),
+            (uint)body.FailureCode
         );
         return true;
     }
@@ -623,8 +623,8 @@ internal static partial class ZLinkServiceWireCodec
         Pb.MeshOperationKind operationKind = Pb.MeshOperationKind.InstanceSpotRequest,
         Pb.RequestSpecificTail? tail = null
     ) => (_applicationReplyWriter ??= new()).Write(
-        correlation, (Pb.RequestTerminalResult)((int)terminal + 1),
-        failureCode == 0 ? null : (Pb.FrameworkErrorCode)(failureCode + 1),
+        correlation, ToWireRequestResult(terminal),
+        failureCode == 0 ? null : (Pb.FrameworkErrorCode)failureCode,
         payloadBytes, operationKind, tail, WriteServiceHeadBytes
     );
 
@@ -691,8 +691,8 @@ internal static partial class ZLinkServiceWireCodec
 
         reply = new ReplyRecord(
             body.Correlation,
-            (int)body.TerminalResult - 1,
-            body.HasFailureCode ? (uint)body.FailureCode - 1 : 0
+            (int)FromWireRequestResult(body.TerminalResult),
+            (uint)body.FailureCode
         );
         return true;
     }

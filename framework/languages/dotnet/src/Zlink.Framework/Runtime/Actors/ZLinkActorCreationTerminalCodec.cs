@@ -1,5 +1,5 @@
 using Google.Protobuf;
-using Systems.Zlink.Framework.Runtime.Protocol;
+using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
@@ -17,10 +17,10 @@ internal static class ZLinkActorCreationTerminalCodec
     {
         var record = new Pb.CreationOperationTerminalV2
         {
-            TerminalResult = (Pb.RequestTerminalResult)((int)terminal.Result + 1),
+            TerminalResult = ZLinkServiceWireCodec.ToWireRequestResult(terminal.Result),
         };
-        if (terminal.FailureCode != ServiceWireConstants.FrameworkErrorCode.None)
-            record.FailureCode = (Pb.FrameworkErrorCode)((int)terminal.FailureCode + 1);
+        if (terminal.FailureCode != Pb.FrameworkErrorCode.Unspecified)
+            record.FailureCode = terminal.FailureCode;
 
         if (terminal.Completion is { } completion)
             record.Creation = ToWireCompletion(completion);
@@ -60,12 +60,12 @@ internal static class ZLinkActorCreationTerminalCodec
     }
 
     internal static RequestResult Result(Pb.CreationOperationTerminalV2 terminal) =>
-        (RequestResult)((int)terminal.TerminalResult - 1);
+        ZLinkServiceWireCodec.FromWireRequestResult(terminal.TerminalResult);
 
-    internal static ServiceWireConstants.FrameworkErrorCode FailureCode(Pb.CreationOperationTerminalV2 terminal) =>
+    internal static Pb.FrameworkErrorCode FailureCode(Pb.CreationOperationTerminalV2 terminal) =>
         terminal.HasFailureCode
-            ? (ServiceWireConstants.FrameworkErrorCode)((int)terminal.FailureCode - 1)
-            : ServiceWireConstants.FrameworkErrorCode.None;
+            ? terminal.FailureCode
+            : Pb.FrameworkErrorCode.Unspecified;
 
     internal static Pb.ActorCreateTerminal ToWireCompletion(ActorCreateCompletion completion) =>
         completion.Result switch

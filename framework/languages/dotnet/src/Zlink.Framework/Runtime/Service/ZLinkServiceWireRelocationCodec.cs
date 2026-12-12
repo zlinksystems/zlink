@@ -52,7 +52,7 @@ internal static partial class ZLinkServiceWireCodec
         ulong ParticipantId,
         ulong Sequence,
         uint TerminalResult,
-        ServiceWireConstants.FrameworkErrorCode FailureCode
+        Pb.FrameworkErrorCode FailureCode
     );
 
     internal readonly record struct ReplyRelayAckRecord(
@@ -81,11 +81,11 @@ internal static partial class ZLinkServiceWireCodec
                     Sequence = record.Sequence,
                 },
             },
-            TerminalResult = (Pb.RequestTerminalResult)(record.TerminalResult + 1),
+            TerminalResult = ToWireRequestResult((RequestResult)record.TerminalResult),
             PayloadDescriptor = payloadBytes.HasValue ? FrameworkMultipartDescriptor() : null,
         };
-        if (record.FailureCode != ServiceWireConstants.FrameworkErrorCode.None)
-            relay.FailureCode = (Pb.FrameworkErrorCode)((uint)record.FailureCode + 1);
+        if (record.FailureCode != Pb.FrameworkErrorCode.Unspecified)
+            relay.FailureCode = record.FailureCode;
 
         var wire = new Pb.ServiceRecord { ReplyRelay = relay };
         var context = new ValidatorContext
@@ -131,8 +131,8 @@ internal static partial class ZLinkServiceWireCodec
             ProjectRelocationCoordinator(context.Coordinator),
             context.ParticipantId,
             context.Sequence,
-            (uint)relay.TerminalResult - 1,
-            relay.HasFailureCode ? (ServiceWireConstants.FrameworkErrorCode)((uint)relay.FailureCode - 1) : default
+            (uint)FromWireRequestResult(relay.TerminalResult),
+            relay.FailureCode
         );
         return true;
     }

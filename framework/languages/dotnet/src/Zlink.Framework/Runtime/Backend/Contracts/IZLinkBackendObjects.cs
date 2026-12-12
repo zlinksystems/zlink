@@ -1,3 +1,4 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Service;
 
@@ -137,7 +138,7 @@ internal readonly record struct ZLinkBackendActorJoinResult(
     string JoinedSpotId,
     ulong JoinEpoch,
     uint Flags,
-    //  Fine failure code (ServiceWireConstants.FrameworkErrorCode) from the join
+    //  Fine failure code (Pb.FrameworkErrorCode) from the join
     //  reply header, 0 (None) on success or when the reply carried no fine code.
     //  Defaulted so existing/test constructors need not thread it.
     int FailureErrno = 0,
@@ -357,7 +358,7 @@ internal interface IZLinkBackendBoundSessionBind
             ValueTask
         > handler
     );
-    ValueTask<Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.RequestSpecificTailCase2?> BindBoundSessionAsync(
+    ValueTask<Pb.RequestSpecificTail.Types.Case3?> BindBoundSessionAsync(
         Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.BoundSessionBind38 request,
         TimeSpan timeout,
         CancellationToken cancellationToken

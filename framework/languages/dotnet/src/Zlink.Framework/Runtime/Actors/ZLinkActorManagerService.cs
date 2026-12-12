@@ -1,3 +1,4 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Security.Cryptography;
@@ -648,7 +649,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             is ZLinkFrameworkException
             {
                 FrameworkFailureCode: (int)
-                    ServiceWireConstants.FrameworkErrorCode.RouteNotConnected,
+                    Pb.FrameworkErrorCode.RouteNotConnected,
             };
 
     private static MeshOperationId CreateOperationId()

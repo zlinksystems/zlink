@@ -55,7 +55,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
         AssertTerminal(
             reply,
             RequestResult.InternalError,
-            ServiceWireConstants.FrameworkErrorCode.RouteNotConnected,
+            Pb.FrameworkErrorCode.RouteNotConnected,
             ZLinkFrameworkErrorKind.Unavailable
         );
     }
@@ -84,7 +84,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
         AssertTerminal(
             reply,
             RequestResult.InvalidState,
-            ServiceWireConstants.FrameworkErrorCode.None
+            Pb.FrameworkErrorCode.Unspecified
         );
     }
 
@@ -106,7 +106,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
         AssertTerminal(
             reply,
             RequestResult.Conflict,
-            ServiceWireConstants.FrameworkErrorCode.SpotTypeMismatch
+            Pb.FrameworkErrorCode.SpotTypeMismatch
         );
     }
 
@@ -128,7 +128,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
         AssertTerminal(
             reply,
             RequestResult.ProtocolError,
-            ServiceWireConstants.FrameworkErrorCode.RequestProtocolError
+            Pb.FrameworkErrorCode.RequestProtocolError
         );
     }
 
@@ -172,7 +172,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
         AssertTerminal(
             reply,
             RequestResult.ProtocolError,
-            ServiceWireConstants.FrameworkErrorCode.RequestProtocolError
+            Pb.FrameworkErrorCode.RequestProtocolError
         );
     }
 
@@ -191,7 +191,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
         AssertTerminal(
             await fixture.SendAsync(request, correlatedInvalid),
             RequestResult.ProtocolError,
-            ServiceWireConstants.FrameworkErrorCode.RequestProtocolError
+            Pb.FrameworkErrorCode.RequestProtocolError
         );
     }
 
@@ -303,7 +303,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
     private static void AssertTerminal(
         IReadOnlyList<Message> parts,
         RequestResult expectedResult,
-        ServiceWireConstants.FrameworkErrorCode expectedCode,
+        Pb.FrameworkErrorCode expectedCode,
         ZLinkFrameworkErrorKind? expectedKind = null
     )
     {
@@ -648,7 +648,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
             AssertTerminal(
                 await SendAsync(CreateRequest(), correlatedInvalid),
                 RequestResult.ProtocolError,
-                ServiceWireConstants.FrameworkErrorCode.RequestProtocolError
+                Pb.FrameworkErrorCode.RequestProtocolError
             );
             Assert.True(monitor.Status().ProtocolErrors >= errors + 2);
         }
@@ -660,7 +660,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
             AssertTerminal(
                 await SendAsync(CreateRequest(), head),
                 RequestResult.ProtocolError,
-                ServiceWireConstants.FrameworkErrorCode.RequestProtocolError
+                Pb.FrameworkErrorCode.RequestProtocolError
             );
             using var unexpected = Received.Create();
             Assert.False(_source.Recv(unexpected, RecvFlags.DontWait));

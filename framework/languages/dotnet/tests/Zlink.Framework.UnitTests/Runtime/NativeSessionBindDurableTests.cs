@@ -714,7 +714,7 @@ public sealed partial class StatefulServiceRuntimeTests
         );
         var reply = await terminal.Completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(
-            (ServiceWireCodec.RequestTerminalResult.Ok, ServiceWireCodec.FrameworkErrorCode.None),
+            (Pb.RequestTerminalResult.Ok, Pb.FrameworkErrorCode.Unspecified),
             (reply.TerminalResult, reply.FailureCode)
         );
     }
@@ -758,7 +758,7 @@ public sealed partial class StatefulServiceRuntimeTests
         var sourceRid = RoutingId.From("bind-failure-source");
         InvokeBindControl(node, sourceRid, 17, replyToken, terminal);
         var reply = await terminal.Completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(ServiceWireCodec.RequestTerminalResult.InternalError, reply.TerminalResult);
+        Assert.Equal(Pb.RequestTerminalResult.InternalError, reply.TerminalResult);
         var failures = events.Where(item =>
             Equals(item.GetTagItem("event_id"), "zlink.message_flow")
             && Equals(item.GetTagItem("packet_name"), "BoundSessionBind")
@@ -888,7 +888,7 @@ public sealed partial class StatefulServiceRuntimeTests
     private sealed class CapturedBindReply : ReplyOperation, ReplySubmitOperation
     {
         private readonly List<Message> _parts = [];
-        internal TaskCompletionSource<ServiceWireCodec.Reply20> Completed { get; } =
+        internal TaskCompletionSource<Pb.Reply> Completed { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         public ReplySubmitOperation Message(Message message)
@@ -1045,8 +1045,8 @@ public sealed partial class StatefulServiceRuntimeTests
         {
             var accepted = await request;
             Assert.NotNull(accepted);
-            Assert.Equal(1UL, accepted.BindingGeneration.Value);
-            Assert.Equal(3UL, accepted.AuthorityOwnerGeneration.Value);
+            Assert.Equal(1UL, accepted.BindingGeneration);
+            Assert.Equal(3UL, accepted.AuthorityOwnerGeneration);
         }
         Assert.Equal(1, attempts);
         using var ready = new MeshReadyBatch();

@@ -301,7 +301,7 @@ public sealed class ServiceWireRelocationCodecTests
             Target(),
             Object(),
             2,
-            ServiceWireConstants.FrameworkErrorCode.RelocationDataLost
+            Pb.FrameworkErrorCode.RelocationDataLost
         );
 
         var encoded = ZLinkServiceWireCodec.EncodeRelocationFailed(record);
@@ -506,7 +506,7 @@ public sealed class ServiceWireRelocationCodecTests
             8,
             9,
             101,
-            ServiceWireConstants.FrameworkErrorCode.None
+            Pb.FrameworkErrorCode.Unspecified
         );
 
         var encoded = ZLinkServiceWireCodec.EncodeReplyRelay(expected);

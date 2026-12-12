@@ -1,3 +1,4 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -7296,7 +7297,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var dotnetEnvelope = ZLinkActorCreationTerminalCodec.Encode(
             new ActorCreateOperationTerminal(
                 RequestResult.Ok,
-                ServiceWireConstants.FrameworkErrorCode.None,
+                Pb.FrameworkErrorCode.Unspecified,
                 new ActorCreateCompletion(
                     ActorCreateResult.Created,
                     new ActorRef("actor-a", 1, "mesh", RoutingId.From("node"))
@@ -7313,7 +7314,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             )
         );
         Assert.Equal(RequestResult.TimedOut, ZLinkActorCreationTerminalCodec.Result(decodedBoundary));
-        Assert.Equal(ServiceWireConstants.FrameworkErrorCode.None, ZLinkActorCreationTerminalCodec.FailureCode(decodedBoundary));
+        Assert.Equal(Pb.FrameworkErrorCode.Unspecified, ZLinkActorCreationTerminalCodec.FailureCode(decodedBoundary));
         Assert.Null(decodedBoundary.Creation);
         Assert.Null(decodedBoundary.PayloadDescriptor);
         Assert.False(decodedBoundary.HasPayload);
@@ -7322,7 +7323,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             ZLinkActorCreationTerminalCodec.Encode(
                 new ActorCreateOperationTerminal(
                     RequestResult.TimedOut,
-                    ServiceWireConstants.FrameworkErrorCode.None
+                    Pb.FrameworkErrorCode.Unspecified
                 )
             )
         );

@@ -176,9 +176,9 @@ public sealed class MessagingHotPathWireTests
     [InlineData(RequestResult.Ok, 0u, false, "A2011008FFFFFFFFFFFFFFFF7F100122024200")]
     [InlineData(RequestResult.Ok, 0u, true, "A2014A08FFFFFFFFFFFFFFFF7F1001220242002A38" + MultipartDescriptorHex)]
     [InlineData(RequestResult.TimedOut, 0u, false, "A2011008FFFFFFFFFFFFFFFF7F106622024200")]
-    [InlineData(RequestResult.NotFound, (uint)ServiceWireConstants.FrameworkErrorCode.ActorRouteNotFound, false, "A2011208FFFFFFFFFFFFFFFF7F1067180222024200")]
-    [InlineData(RequestResult.InternalError, (uint)ServiceWireConstants.FrameworkErrorCode.RequestFailed, false, "A2011208FFFFFFFFFFFFFFFF7F106A181222024200")]
-    [InlineData(RequestResult.ProtocolError, (uint)ServiceWireConstants.FrameworkErrorCode.RequestProtocolError, false, "A2011208FFFFFFFFFFFFFFFF7F1069181122024200")]
+    [InlineData(RequestResult.NotFound, (uint)Pb.FrameworkErrorCode.ActorRouteNotFound, false, "A2011208FFFFFFFFFFFFFFFF7F1067180222024200")]
+    [InlineData(RequestResult.InternalError, (uint)Pb.FrameworkErrorCode.RequestFailed, false, "A2011208FFFFFFFFFFFFFFFF7F106A181222024200")]
+    [InlineData(RequestResult.ProtocolError, (uint)Pb.FrameworkErrorCode.RequestProtocolError, false, "A2011208FFFFFFFFFFFFFFFF7F1069181122024200")]
     public void Service_reply_heads_match_independent_golden_bytes(
         RequestResult terminal,
         uint failure,
@@ -272,9 +272,9 @@ public sealed class MessagingHotPathWireTests
     [Theory]
     [InlineData(0UL, RequestResult.Ok, 0u, "A20106100122024200")]
     [InlineData(1UL, (RequestResult)(-1), 0u, "A20106080122024200")]
-    [InlineData(1UL, RequestResult.Ok, (uint)ServiceWireConstants.FrameworkErrorCode.ActorRouteNotFound, "A2010A08011001180222024200")]
+    [InlineData(1UL, RequestResult.Ok, (uint)Pb.FrameworkErrorCode.ActorRouteNotFound, "A2010A08011001180222024200")]
     [InlineData(1UL, RequestResult.NotFound, 0u, "A201080801106722024200")]
-    [InlineData(1UL, RequestResult.InternalError, (uint)ServiceWireConstants.FrameworkErrorCode.ActorRouteNotFound, "A2010A0801106A180222024200")]
+    [InlineData(1UL, RequestResult.InternalError, (uint)Pb.FrameworkErrorCode.ActorRouteNotFound, "A2010A0801106A180222024200")]
     [InlineData(1UL, RequestResult.ProtocolError, 999u, "A2010B0801106918E80722024200")]
     public void Service_reply_rejection_is_shared_by_encoder_and_ingress(
         ulong correlation,

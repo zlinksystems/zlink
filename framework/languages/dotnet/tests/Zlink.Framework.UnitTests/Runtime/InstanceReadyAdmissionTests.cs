@@ -130,9 +130,9 @@ public sealed partial class StatefulServiceRuntimeTests
                 (int)(
                     nodeGenerationOffset == 1
                         ? resolvedGeneration > currentGeneration
-                            ? ServiceWireConstants.FrameworkErrorCode.SpotGenerationStale
-                            : ServiceWireConstants.FrameworkErrorCode.SpotMoving
-                        : ServiceWireConstants.FrameworkErrorCode.ActorLocationStale
+                            ? Pb.FrameworkErrorCode.SpotGenerationStale
+                            : Pb.FrameworkErrorCode.SpotMoving
+                        : Pb.FrameworkErrorCode.ActorLocationStale
                 ),
                 failure.FailureErrno
             );

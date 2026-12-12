@@ -1,3 +1,4 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Collections.Concurrent;
 using Systems.Zlink.Framework.Runtime.Protocol;
 
@@ -297,9 +298,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                                 relay with
                                 {
                                     TerminalResult = (uint)RequestResult.InternalError,
-                                    FailureCode = ServiceWireConstants
-                                        .FrameworkErrorCode
-                                        .RequestFailed,
+                                    FailureCode = Pb.FrameworkErrorCode.RequestFailed,
                                 },
                                 sourceFence,
                                 null

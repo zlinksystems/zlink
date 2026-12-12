@@ -1,3 +1,4 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Systems.Zlink;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Configuration;
@@ -240,7 +241,7 @@ public sealed class ActorCreateCommandRuntimeTests
             return ValueTask.FromResult(
                 new ActorCreateOperationTerminal(
                     RequestResult.Ok,
-                    ServiceWireConstants.FrameworkErrorCode.None,
+                    Pb.FrameworkErrorCode.Unspecified,
                     new ActorCreateCompletion(ActorCreateResult.Rejected, default)
                 )
             );
