@@ -1581,10 +1581,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     internal SubmitResult SendBoundSession(
         RoutingId sessionNodeRid,
         ServiceWireCodec.BoundSessionSend36 record,
-        byte[] frame
+        byte[] frame,
+        CancellationToken cancellationToken = default
     )
     {
-        if (BoundSessionSubmissionClosed)
+        if (BoundSessionSubmissionClosed || cancellationToken.IsCancellationRequested)
             return SubmitResult.Terminated;
         if (_channelSelection.DirectPeer(sessionNodeRid) is not { Admitted: true } peer)
             return SubmitResult.NotConnected;
@@ -1602,18 +1603,23 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         peer.PhysicalRoutingId,
                         record.Actor.Actor.ActorId,
                         wire,
-                        _stop?.Token ?? CancellationToken.None
+                        cancellationToken
                     )
                     .ConfigureAwait(false);
             }
-            catch (Exception error)
-                when (error
-                        is OperationCanceledException
-                            or ObjectDisposedException
-                            or ZlinkException
-                    || error
-                        is ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.ShuttingDown }
-                ) { }
+            catch (Exception failure)
+            {
+                var reason = failure
+                    is OperationCanceledException
+                        or ObjectDisposedException
+                        or ZlinkSubmitException
+                        {
+                            Result: ZlinkSubmitException.ErrorCode.Terminated
+                        }
+                    ? ZLinkDispatchErrorReason.Shutdown
+                    : ZLinkDispatchErrorReporter.ReasonFrom(failure);
+                RecordBoundSessionSendDrop(_routingId, sessionNodeRid, record, reason, failure);
+            }
         }
     }
 
@@ -1624,55 +1630,32 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         CancellationToken cancellationToken
     )
     {
-        if (BoundSessionSubmissionClosed)
-            throw BoundSessionSubmissionsClosed();
         var stopping = ReceiveStopToken;
-        using var terminal = CancellationTokenSource.CreateLinkedTokenSource(
-            cancellationToken,
-            stopping
+        if (BoundSessionSubmissionClosed || stopping.IsCancellationRequested)
+            throw BoundSessionSubmissionsClosed();
+        cancellationToken.ThrowIfCancellationRequested();
+        var peer = RequireDirectPeer(sessionNodeRid);
+        var wire = CreateBoundSessionSendWire(record, frame);
+        var submission = ScheduleRoutedOperation(() =>
+            SubmitOrderedBoundSessionAsync(
+                peer.PhysicalRoutingId,
+                record.Actor.Actor.ActorId,
+                wire,
+                cancellationToken
+            )
         );
+        if (submission is null)
+            throw BoundSessionSubmissionsClosed();
+
         try
         {
-            terminal.Token.ThrowIfCancellationRequested();
-            var peer = RequireDirectPeer(sessionNodeRid);
-            var wire = CreateBoundSessionSendWire(record, frame);
-            var completion = new TaskCompletionSource(
-                TaskCreationOptions.RunContinuationsAsynchronously
-            );
-            var token = terminal.Token;
-            if (!RunRoutedOperation(SubmitAsync))
-                throw BoundSessionSubmissionsClosed();
-
-            await completion.Task.WaitAsync(token).ConfigureAwait(false);
-            Publish(MeshMonitorEventKind.MessageSubmitted, peerRid: sessionNodeRid);
-
-            async Task SubmitAsync()
-            {
-                try
-                {
-                    await SubmitOrderedBoundSessionAsync(
-                            peer.PhysicalRoutingId,
-                            record.Actor.Actor.ActorId,
-                            wire,
-                            token
-                        )
-                        .ConfigureAwait(false);
-                    completion.TrySetResult();
-                }
-                catch (OperationCanceledException) when (token.IsCancellationRequested)
-                {
-                    completion.TrySetCanceled(token);
-                }
-                catch (Exception failure)
-                {
-                    completion.TrySetException(failure);
-                }
-            }
+            await submission.ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (stopping.IsCancellationRequested)
         {
             throw BoundSessionSubmissionsClosed();
         }
+        Publish(MeshMonitorEventKind.MessageSubmitted, peerRid: sessionNodeRid);
     }
 
     private bool BoundSessionSubmissionClosed => _state == MeshNodeState.Stopped || IsDisposing;
@@ -1692,6 +1675,13 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         CancellationToken cancellationToken
     )
     {
+        var stopping = ReceiveStopToken;
+        using var terminal =
+            cancellationToken.CanBeCanceled && stopping.CanBeCanceled
+                ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, stopping)
+                : null;
+        var token =
+            terminal?.Token ?? (cancellationToken.CanBeCanceled ? cancellationToken : stopping);
         var send = SendAfterAsync(_boundSessionSendTails.GetValueOrDefault(actorId));
         if (send.IsCompleted)
         {
@@ -1713,8 +1703,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         {
             if (previous is not null)
                 await previous.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
-            cancellationToken.ThrowIfCancellationRequested();
-            await SendDirectWireAsync(target, wire, cancellationToken).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            await SendDirectWireAsync(target, wire, token).ConfigureAwait(false);
         }
     }
 
@@ -1790,8 +1780,9 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         if (handler is null)
         {
             ZLinkMessageParts.DisposeAll(payloadParts);
-            RecordUnadmittedBoundSessionSend(
+            RecordBoundSessionSendDrop(
                 sourceRid,
+                _routingId,
                 record,
                 ZLinkDispatchErrorReason.StaleTarget
             );
@@ -1829,16 +1820,23 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         )
         {
             permit?.Dispose();
-            RecordUnadmittedBoundSessionSend(sourceRid, record, ZLinkDispatchErrorReason.Shutdown);
+            RecordBoundSessionSendDrop(
+                sourceRid,
+                _routingId,
+                record,
+                ZLinkDispatchErrorReason.Shutdown
+            );
         }
         return false;
     }
 
-    // Mesh ingress owns drops before handing a record to the Session owner.
-    private void RecordUnadmittedBoundSessionSend(
+    // Mesh owns drops before handing a record to the Session owner.
+    private void RecordBoundSessionSendDrop(
         RoutingId sourceRid,
+        RoutingId targetRid,
         ServiceWireCodec.BoundSessionSend36 record,
-        ZLinkDispatchErrorReason reason
+        ZLinkDispatchErrorReason reason,
+        Exception? failure = null
     )
     {
         const ZLinkDispatchErrorSurface surface = ZLinkDispatchErrorSurface.StreamSession;
@@ -1859,7 +1857,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     PacketName: null,
                     ActorId: record.Actor.Actor.ActorId.Value,
                     SourceRid: sourceRid.ToHex(),
-                    TargetRid: _routingId.ToHex(),
+                    TargetRid: targetRid.ToHex(),
+                    Exception: failure,
                     MeshName: _meshName
                 )
             );
@@ -4710,7 +4709,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         return true;
     }
 
-    private bool RunRoutedOperation(Func<Task> operation)
+    private bool RunRoutedOperation(Func<Task> operation) =>
+        ScheduleRoutedOperation(operation) is not null;
+
+    private Task? ScheduleRoutedOperation(Func<Task> operation)
     {
         ArgumentNullException.ThrowIfNull(operation);
         var task = RunInboundOperationState(() =>
@@ -4731,7 +4733,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             return task;
         });
         if (task is null)
-            return false;
+            return null;
 
         _ = task.ContinueWith(
             static (completed, state) =>
@@ -4744,7 +4746,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default
         );
-        return true;
+        return task;
     }
 
     private async Task CloseInboundOperationAdmissionAsync(CancellationToken shutdownToken)

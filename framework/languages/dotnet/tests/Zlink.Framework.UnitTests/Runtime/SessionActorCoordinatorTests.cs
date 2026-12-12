@@ -929,12 +929,65 @@ public sealed partial class SessionActorCoordinatorTests
         using var payload = Message.From(ActorFrame([1, 2, 3]));
         Assert.True(runtime.TryGetActorBoundSessionForOutbound(actor.ActorId, out var binding));
         var result = await runtime.SendActorBoundSessionIfCurrentAsync(
-            actor.ActorId, binding.BindingToken, [payload], CancellationToken.None
+            actor.ActorId,
+            binding.BindingToken,
+            [payload],
+            CancellationToken.None
         );
         Assert.Equal(ZLinkOneWaySubmitStatus.Submitted, result.Status);
 
         var frame = Assert.Single(stream.Writes);
         Assert.NotEmpty(frame.Payload);
+    }
+
+    [Fact]
+    public async Task Queued_claimed_reply_finishes_without_delivery_when_binding_is_removed()
+    {
+        var runtime = CreateRuntime();
+        var stream = new TestStream(RoutingId.From("session-node"));
+        var context = new ZLinkSessionContext(
+            runtime,
+            stream,
+            new TestSessionHandlerRegistry(),
+            static () => ValueTask.CompletedTask,
+            static _ => ValueTask.CompletedTask
+        );
+        var actor = new ActorRef("actor-1", 1, "actors", RoutingId.From("actor-node"));
+        await BindWithDescriptorFixtureAsync(context, actor, CancellationToken.None);
+        Assert.True(runtime.TryGetSessionActorBinding(actor.ActorId, context, out var entry));
+        var writes = stream.Writes.Count;
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var blocker = entry.EgressLane.RunAsync(() =>
+        {
+            entered.SetResult();
+            return new ValueTask(release.Task);
+        });
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            var reply = runtime
+                ._actorBoundSessionCoordinator._sessionBindings.DeliverReplyAsync(
+                    actor.ActorId,
+                    entry,
+                    ActorFrame([1, 2, 3])
+                )
+                .AsTask();
+            await WaitUntilAsync(() => entry.EgressLane.QueuedWorkCount == 1 || reply.IsCompleted);
+            Assert.Equal(1, entry.EgressLane.QueuedWorkCount);
+            await runtime.UnbindSessionActorAsync(actor.ActorId, context, entry.BindingToken);
+
+            var result = await reply.WaitAsync(TimeSpan.FromSeconds(3));
+            Assert.Equal(ZLinkSessionOutboundAdmissionKind.WrongSession, result.Kind);
+            Assert.Equal(0, entry.EgressLane.QueuedWorkCount);
+            Assert.Equal(writes, stream.Writes.Count);
+        }
+        finally
+        {
+            release.TrySetResult();
+            await blocker;
+        }
     }
 
     [Fact]
@@ -1358,9 +1411,14 @@ public sealed partial class SessionActorCoordinatorTests
         using var payload = Message.From(new byte[] { 1, 2, 3 });
 
         var exception = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
-            await runtime.SendActorBoundSessionIfCurrentAsync(
-                "actor-1", "local-binding-token", [payload], CancellationToken.None
-            ).EnsureAcceptedAsync("Bound Session send")
+            await runtime
+                .SendActorBoundSessionIfCurrentAsync(
+                    "actor-1",
+                    "local-binding-token",
+                    [payload],
+                    CancellationToken.None
+                )
+                .EnsureAcceptedAsync("Bound Session send")
         );
 
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, exception.Kind);

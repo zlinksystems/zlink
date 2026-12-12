@@ -420,8 +420,8 @@ internal sealed class ZLinkStateLane : IAsyncDisposable
 
     private sealed class PostWork<TState>(Action<TState> work, TState state) : LaneWork
     {
-        internal override void Fail(Exception failure) =>
-            _ = System.Threading.Tasks.Task.FromException(failure);
+        // A posted turn has no completion to fail.
+        internal override void Fail(Exception failure) { }
 
         internal override ValueTask RunAsync()
         {

@@ -16322,9 +16322,12 @@ public sealed partial class EntrySpotActorDispatchTests
         public SubmitResult SendBoundSession(
             RoutingId sessionNodeRid,
             ServiceWireCodec.BoundSessionSend36 record,
-            byte[] frame
+            byte[] frame,
+            CancellationToken cancellationToken
         )
         {
+            if (cancellationToken.IsCancellationRequested)
+                return SubmitResult.Terminated;
             BoundSessionPushes.Add((sessionNodeRid, record, frame));
             return SubmitResult.Ok;
         }

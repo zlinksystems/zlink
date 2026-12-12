@@ -1243,7 +1243,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
             !TryScheduleTerminal(
                 ZlinkStreamCloseReason.TransportError,
                 () => CompleteAfterTransportClosedAsync(notifyDisconnected: true),
-            socketClose: true
+                socketClose: true
             )
         )
             return ValueTask.CompletedTask;
@@ -1268,7 +1268,9 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                     return (Scheduled: false, Rejected: false);
 
                 var terminal = new TerminalClose(
-                    reason, GetEgressStopReason(reason, socketClose), DisposeOwnsClose: false
+                    reason,
+                    GetEgressStopReason(reason, socketClose),
+                    DisposeOwnsClose: false
                 );
                 SetTerminalClose(terminal);
                 if (EnqueueTerminalOutsideStateLane(finalWork))
@@ -1294,7 +1296,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
     private void SetTerminalClose(TerminalClose terminal)
     {
         Volatile.Write(ref _terminalClose, terminal);
-        _runtime.StopSessionEgress(_context, terminal.EgressStopReason);
+        _runtime.StopSessionEgress(_context);
         _livenessTimer?.Dispose();
         _livenessTimer = null;
     }

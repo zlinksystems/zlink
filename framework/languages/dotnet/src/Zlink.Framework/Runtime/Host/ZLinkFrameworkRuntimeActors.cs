@@ -4093,10 +4093,8 @@ internal sealed partial class ZLinkFrameworkRuntime
     internal bool UnsealCommittedSessionActorRoute(ZLinkSessionRouteCommit request) =>
         _actorBoundSessionCoordinator.UnsealCommittedSessionRoute(request);
 
-    internal void StopSessionEgress(
-        ZLinkSessionContext context,
-        ZLinkMessageFlowReason reason
-    ) => _actorBoundSessionCoordinator.StopSessionEgress(context, reason);
+    internal void StopSessionEgress(ZLinkSessionContext context) =>
+        _actorBoundSessionCoordinator.StopSessionEgress(context);
 
     internal ValueTask UnbindSessionActorAsync(
         string actorId,
@@ -4734,7 +4732,12 @@ internal sealed partial class ZLinkFrameworkRuntime
     )
     {
         var push = PrepareRemoteBoundSessionPush(actorId, session, unreliableChannel);
-        var submit = push.Node.SendBoundSession(push.SessionNodeRid, push.Record, frame);
+        var submit = push.Node.SendBoundSession(
+            push.SessionNodeRid,
+            push.Record,
+            frame,
+            BoundSessionShutdownToken
+        );
         ZLinkFrameworkDebugLog.SpotDiscovery(
             $"session_push_submit actor={actorId} target_node={push.SessionNodeRid} submit={submit} bytes={frame.Length}"
         );

@@ -374,7 +374,8 @@ internal interface IZLinkBackendBoundSessionSend
     SubmitResult SendBoundSession(
         RoutingId sessionNodeRid,
         Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.BoundSessionSend36 record,
-        byte[] frame
+        byte[] frame,
+        CancellationToken cancellationToken
     );
     ValueTask SendBoundSessionAsync(
         RoutingId sessionNodeRid,

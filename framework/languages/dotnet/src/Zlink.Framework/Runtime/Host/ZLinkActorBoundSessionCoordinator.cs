@@ -728,13 +728,10 @@ internal sealed class ZLinkActorBoundSessionCoordinator
     public bool TryGetActorBoundSession(string actorId, out ZLinkActorBoundSession session) =>
         _getState(actorId).TryGetBoundSession(out session);
 
-    internal void StopSessionEgress(
-        ZLinkSessionContext context,
-        ZLinkMessageFlowReason reason
-    ) => _sessionBindings.StopSessionEgress(context, reason);
+    internal void StopSessionEgress(ZLinkSessionContext context) =>
+        _sessionBindings.StopSessionEgress(context);
 
-    internal ValueTask SetSessionEgressAdmissionAsync(bool open) =>
-        _sessionBindings.SetEgressAdmissionAsync(open);
+    internal ValueTask FailPendingSessionEgressAsync() => _sessionBindings.FailPendingEgressAsync();
 
     public void ResetGeneration()
     {

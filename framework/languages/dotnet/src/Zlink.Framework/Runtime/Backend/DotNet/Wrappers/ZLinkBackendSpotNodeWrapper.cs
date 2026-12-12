@@ -93,8 +93,9 @@ internal sealed class ZLinkBackendSpotNodeWrapper
     public SubmitResult SendBoundSession(
         RoutingId sessionNodeRid,
         ServiceWireCodec.BoundSessionSend36 record,
-        byte[] frame
-    ) => _node.SendBoundSession(sessionNodeRid, record, frame);
+        byte[] frame,
+        CancellationToken cancellationToken
+    ) => _node.SendBoundSession(sessionNodeRid, record, frame, cancellationToken);
 
     public ValueTask SendBoundSessionAsync(
         RoutingId sessionNodeRid,

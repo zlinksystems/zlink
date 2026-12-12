@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Spots;
@@ -62,12 +63,57 @@ public sealed partial class BoundSessionSendIngressTests
         await fixture.AssertClosedBoundSessionSendAsync();
     }
 
+    [Fact]
+    public async Task Sync_push_accepted_before_mesh_closes_records_one_drop()
+    {
+        var observed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var drops = 0L;
+        using var metrics = new MeterListener();
+        metrics.InstrumentPublished = (instrument, listener) =>
+        {
+            if (instrument.Name == "zlink.mesh_node.messages.dropped")
+                listener.EnableMeasurementEvents(instrument);
+        };
+        metrics.SetMeasurementEventCallback<long>(
+            (_, value, tags, _) =>
+            {
+                var mesh = false;
+                var reason = false;
+                foreach (var tag in tags)
+                {
+                    mesh |= tag is { Key: "mesh_name", Value: "bound-send" };
+                    reason |= tag is { Key: "reason", Value: "shutdown" };
+                }
+                if (mesh && reason)
+                {
+                    Interlocked.Add(ref drops, value);
+                    observed.TrySetResult();
+                }
+            }
+        );
+        metrics.Start();
+
+        await using (var fixture = await RawIngressFixture.StartAsync())
+        {
+            await fixture.CloseMeshAfterSyncPushAdmissionAsync();
+            await observed.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        Assert.Equal(1L, Volatile.Read(ref drops));
+    }
+
     private sealed partial class RawIngressFixture
     {
         internal async Task AssertClosedBoundSessionSendAsync()
         {
             var record = BoundSessionSendFixture.Record(
-                "actor-a", 1, _node.RoutingId, 2, 3, 4, 5, null
+                "actor-a",
+                1,
+                _node.RoutingId,
+                2,
+                3,
+                4,
+                5,
+                null
             );
             _node.CloseSubmissions();
             var sync = _node.SendBoundSession(_rawRid, record, SampleStreamFrame);
@@ -77,6 +123,33 @@ public sealed partial class BoundSessionSendIngressTests
 
             Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, asyncFailure.Kind);
             Assert.Equal(SubmitResult.Terminated, sync);
+        }
+
+        internal async Task CloseMeshAfterSyncPushAdmissionAsync()
+        {
+            await Task.Factory.StartNew(
+                () =>
+                {
+                    var record = BoundSessionSendFixture.Record(
+                        "actor-a",
+                        1,
+                        _node.RoutingId,
+                        2,
+                        3,
+                        4,
+                        5,
+                        null
+                    );
+                    Assert.Equal(
+                        SubmitResult.Ok,
+                        _node.SendBoundSession(_rawRid, record, SampleStreamFrame)
+                    );
+                    _node.CloseSubmissions();
+                },
+                CancellationToken.None,
+                TaskCreationOptions.None,
+                _node._routedSubmitScheduler.ExclusiveScheduler
+            );
         }
 
         internal async Task AssertMixedSendOrderAsync()

@@ -3,9 +3,9 @@ using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
+using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Identifiers;
-using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Streams;
 
 namespace Zlink.Framework.UnitTests.Runtime;
@@ -41,7 +41,12 @@ public sealed partial class EntrySpotActorDispatchTests
                     node.RoutingId,
                     session,
                     ZLinkActorBoundSessionBindingToken.Canonical(
-                        node.RoutingId, 1, "session-owner", 1, session, 5
+                        node.RoutingId,
+                        1,
+                        "session-owner",
+                        1,
+                        session,
+                        5
                     ),
                     bindingGeneration: 5,
                     objectGeneration: actor.Generation,
@@ -64,7 +69,9 @@ public sealed partial class EntrySpotActorDispatchTests
                 await call.Async()
             );
             Assert.Equal(
-                hasBinding ? ZLinkFrameworkErrorKind.Unavailable : ZLinkFrameworkErrorKind.InvalidOperation,
+                hasBinding
+                    ? ZLinkFrameworkErrorKind.Unavailable
+                    : ZLinkFrameworkErrorKind.InvalidOperation,
                 failure.Kind
             );
 
@@ -330,7 +337,10 @@ public sealed partial class EntrySpotActorDispatchTests
                     break;
                 case "STREAM disconnect":
                     sessionRuntime.EnqueueDisconnected(
-                        new ZLinkStreamError(ZLinkStreamSessionError.TransportError, "peer disconnected")
+                        new ZLinkStreamError(
+                            ZLinkStreamSessionError.TransportError,
+                            "peer disconnected"
+                        )
                     );
                     break;
                 case "runtime stop":
@@ -362,12 +372,86 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Fact]
+    public async Task Pending_bound_push_and_reply_stop_before_transport_shutdown()
+    {
+        var node = new CapturingSpotNode { BoundSessionSendAccepted = false };
+        var (runtime, actor) = await CreateStartedRuntimeAsync(node);
+        Task stop = Task.CompletedTask;
+        try
+        {
+            var bound = CreateNativeBoundSession(runtime, actor);
+            var shutdown = runtime.ShutdownToken;
+            using ((await runtime.AdmitOperationAsync()).Enter())
+            {
+                var push = bound.Send(new ProbeRouteMessage("pending")).Async().AsTask();
+                var header = new ZlinkStreamHeader(
+                    ZlinkStreamMessageKind.Request,
+                    ZlinkStreamCodec.Json,
+                    ZlinkStreamHeaderFlags.HasRequestSeq,
+                    new ZlinkStreamRequestSeq(17),
+                    "pending",
+                    ZlinkStreamMetadata.Empty
+                );
+                var reply = ZLinkActorBoundSessionRelay
+                    .SendReplyAsync(
+                        runtime,
+                        actor.ActorId,
+                        actor,
+                        default,
+                        default,
+                        requestId: 19,
+                        flags: 0,
+                        replyCapability: null,
+                        isNoBind: false,
+                        requestHeader: header,
+                        reply: ZLinkActorReply.FromError(
+                            new ZLinkFrameworkException(
+                                ZLinkFrameworkErrorKind.Unavailable,
+                                "probe"
+                            )
+                        ),
+                        cancellationToken: CancellationToken.None
+                    )
+                    .AsTask();
+                Assert.True(
+                    SpinWait.SpinUntil(
+                        () => node.BoundSessionSendAttempts == 2,
+                        TimeSpan.FromSeconds(2)
+                    )
+                );
+
+                using (ExecutionContext.SuppressFlow())
+                    stop = Task.Run(() => runtime.StopAsync(CancellationToken.None).AsTask());
+
+                var pushFailure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                    push.WaitAsync(TimeSpan.FromSeconds(3))
+                );
+                var replyFailure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                    reply.WaitAsync(TimeSpan.FromSeconds(3))
+                );
+                Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, pushFailure.Kind);
+                Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, replyFailure.Kind);
+                Assert.False(shutdown.IsCancellationRequested);
+                Assert.Empty(node.BoundSessionReplies);
+                Assert.Equal(2, node.BoundSessionSendAttempts);
+            }
+            await stop.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task Native_reliable_only_binding_rejects_unreliable_push_without_drop()
     {
         var node = new CapturingSpotNode { BoundSessionSendAccepted = true };
         using var observer = new CapturingMessageFlowObserver();
         var (runtime, actor) = await CreateStartedRuntimeAsync(
-            node, observer, ZLinkDiagnosticsLevel.Errors
+            node,
+            observer,
+            ZLinkDiagnosticsLevel.Errors
         );
         try
         {
