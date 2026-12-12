@@ -395,6 +395,27 @@ test('a reliable STREAM submit that reaches Core does not fall back after NotFou
   assert.equal(nativeSubmit.mock.callCount(), 0);
 });
 
+test('a reliable native binding without a native node reports Unavailable without relaying', async t => {
+  const runtime = new framework.ZLinkStreamBindingRuntime();
+  const relay = t.mock.method(runtime, 'sendBoundSession', async () => ({
+    status: ZLinkSubmitStatus.Submitted
+  }));
+  const bound = new ZLinkNativeFallbackBoundSession({
+    runtime,
+    targetProvider: () => ({
+      actorRef: { ...actor, objectGeneration: actor.generation, bindingGeneration: expectedBindingGeneration }
+    }),
+    nativeActorNodeProvider: () => undefined,
+    actorId: actor.actorId
+  });
+
+  const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
+  await assert.rejects(bound.send({}).packetName('Push').submit(), {
+    kind: ZLinkFrameworkErrorKind.Unavailable
+  });
+  assert.equal(relay.mock.callCount(), 0);
+});
+
 test('same-node native binding without a Session delivery reports Unavailable', async t => {
   const descriptor = serviceNodeDescriptor(actor.nodeRid, { lifecycleGeneration: 2n });
   const { runtime } = rawMeshFixture({ descriptor });
