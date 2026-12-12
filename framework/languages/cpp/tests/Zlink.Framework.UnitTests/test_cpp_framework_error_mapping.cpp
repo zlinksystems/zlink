@@ -2,7 +2,7 @@
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/messaging/failure_origin_wire.hpp"
 #include <nlohmann/json.hpp>
-#include <service_wire_constants.hpp>
+#include "../support/reply_failure_fixture.hpp"
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -68,11 +68,7 @@ int main ()
             }
             const auto representative = mapper.target_failure_reply (target_kind);
             const auto expected = kind == target_kind ? code : representative->failure_code;
-            if (!sent
-                || !zlink::framework::runtime::protocol::valid_terminal_failure (
-                  sent->terminal_result,
-                  static_cast<zlink::framework::runtime::protocol::framework_error_code> (
-                    sent->failure_code))) {
+            if (!sent || !zlink::framework::test::valid_service_reply_failure (*sent)) {
                 std::cerr << "invalid terminal/failure combination\n";
                 ++failures;
             }
@@ -107,11 +103,11 @@ int main ()
             ++failures;
         }
     }
-    using namespace zlink::framework::runtime::protocol;
-    if (valid_terminal_failure (static_cast<std::uint32_t> (request_terminal_result::internalError),
-                                framework_error_code::actorAlreadyExists)
-        || valid_terminal_failure (static_cast<std::uint32_t> (request_terminal_result::conflict),
-                                   framework_error_code::none)) {
+    namespace pb = zlink::framework::service::v1;
+    using zlink::framework::test::valid_service_reply_failure;
+    if (valid_service_reply_failure (pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+                                     pb::FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS)
+        || valid_service_reply_failure (pb::REQUEST_TERMINAL_RESULT_CONFLICT)) {
         std::cerr << "malformed terminal/failure accepted\n";
         ++failures;
     }
