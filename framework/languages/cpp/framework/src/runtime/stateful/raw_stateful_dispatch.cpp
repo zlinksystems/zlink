@@ -286,7 +286,9 @@ accepted_record_authority_resolver_t make_store_authority_resolver (location_rep
                    query.source_node_routing_id, query.source_node_generation},
                   target_lease};
             }
-            catch (...) {
+            catch (const framework_exception_t &error) {
+                if (error.kind () == framework_error_kind_t::data_lost)
+                    throw;
                 co_return std::nullopt;
             }
         }
