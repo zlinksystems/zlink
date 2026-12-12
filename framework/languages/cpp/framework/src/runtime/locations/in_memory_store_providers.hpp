@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include "../../../../../../runtime/wire/generated/cpp/service_wire_constants.hpp"
+#include "service_wire_validator.generated.hpp"
 #include "runtime/execution/state_lane.hpp"
 #include "runtime/locations/location_repository.hpp"
 #include "runtime/locations/location_store_write.hpp"
-#include "../../../../../../runtime/wire/generated/cpp/service_wire_constants.hpp"
 
 #include <zlink/framework/contracts/locations/stores.hpp>
 
@@ -254,7 +255,7 @@ class in_memory_relocation_store_t final : public relocation_store_t
                                    std::chrono::milliseconds retention) override
     {
         validate_reference (reference);
-        if (payload.size () > 64u * 1024u * 1024u)
+        if (payload.size () > protocol::service_wire::BOUNDS.relocationChunkBytes)
             throw std::invalid_argument ("relocation blob exceeds 64 MiB");
         if (retention <= std::chrono::milliseconds::zero ())
             throw std::invalid_argument ("relocation retention must be positive");
@@ -339,7 +340,7 @@ class in_memory_relocation_store_t final : public relocation_store_t
     static void validate_reference (const blob_reference_t &reference)
     {
         if (reference.value.empty ()
-            || reference.value.size () > protocol::relocationReferenceBytes)
+            || reference.value.size () > protocol::service_wire::BOUNDS.relocationReferenceBytes)
             throw std::invalid_argument ("relocation reference must contain 1..4096 bytes");
     }
 

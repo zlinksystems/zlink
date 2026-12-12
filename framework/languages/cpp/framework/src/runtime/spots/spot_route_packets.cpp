@@ -9,7 +9,6 @@
 #include "runtime/streams/stream_runtime.hpp"
 
 #include <nlohmann/json.hpp>
-#include <service_wire_constants.hpp>
 #include <zlink/framework/detail/binary_text_codec.hpp>
 #include <zlink/framework/detail/base64.hpp>
 
@@ -157,7 +156,8 @@ void validate_handoff_backlog_json (const nlohmann::json &backlog)
         const auto metadata = item.find (packet_field::metadata);
         if (metadata == item.end ())
             continue;
-        if (!metadata->is_object () || metadata->size () > runtime::protocol::metadataBytes) {
+        if (!metadata->is_object ()
+            || metadata->size () > runtime::protocol::service_wire::BOUNDS.metadataBytes) {
             throw std::invalid_argument ("Actor handoff backlog metadata is invalid");
         }
         for (const auto &[key, value] : metadata->items ()) {
