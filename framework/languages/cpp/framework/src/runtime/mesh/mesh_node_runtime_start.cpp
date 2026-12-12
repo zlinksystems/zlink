@@ -70,7 +70,7 @@ task_t<void> mesh_node_runtime_t::start (
         spot_state->instance_spot_idle_timeout = instance_idle_timeout;
         const auto &snapshot = spot_state->snapshot;
         std::vector<runtime::mesh::service_stateful_capability_t> capabilities;
-        const auto record = [&] (service::v1::StatefulObjectKind kind, const std::string &type,
+        const auto record = [&] (::zlink::framework::service::v1::StatefulObjectKind kind, const std::string &type,
                                  factory_relocation_kind_t relocation) {
             const auto policy =
               relocation == factory_relocation_kind_t::preserve_state
@@ -82,7 +82,7 @@ task_t<void> mesh_node_runtime_t::start (
         };
         for (const auto &type : snapshot.actor_types) {
             const auto factory = spot_state->actor_factories.find (type);
-            record (service::v1::STATEFUL_OBJECT_KIND_ACTOR, type,
+            record (::zlink::framework::service::v1::STATEFUL_OBJECT_KIND_ACTOR, type,
                     factory == spot_state->actor_factories.end ()
                       ? factory_relocation_kind_t::disabled
                       : factory->second.relocation.kind);
@@ -93,8 +93,8 @@ task_t<void> mesh_node_runtime_t::start (
             const auto instance = std::ranges::find (snapshot.instance_spot_names, type)
                                   != snapshot.instance_spot_names.end ();
             const auto factory = spot_state->spot_factory_relocations.find (type);
-            record (instance ? service::v1::STATEFUL_OBJECT_KIND_INSTANCE_SPOT
-                             : service::v1::STATEFUL_OBJECT_KIND_USER_SPOT,
+            record (instance ? ::zlink::framework::service::v1::STATEFUL_OBJECT_KIND_INSTANCE_SPOT
+                             : ::zlink::framework::service::v1::STATEFUL_OBJECT_KIND_USER_SPOT,
                     type, factory == spot_state->spot_factory_relocations.end ()
                             ? factory_relocation_kind_t::disabled : factory->second.kind);
         }
