@@ -3549,7 +3549,7 @@ for (const shared of [false, true]) {
           const actor = runtime.createActor('local-actor').ref;
           if (kind === 'boundSessionClose')
             assert.equal(
-              (await runtime.bindSession('session', actor, 50, async () => true).promise)
+              (await runtime.bindSession('session', actor, 50, async () => zlink.SubmitResult.Ok).promise)
                 .terminalResult,
               RequestResult.Ok
             );

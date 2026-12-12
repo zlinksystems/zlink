@@ -558,7 +558,7 @@ for (const notConnected of [false, true]) {
         sessionRid,
         value,
         timeoutMs,
-        async () => true,
+        async () => SubmitResult.Ok,
         onBindingReplaced,
         actorAuthority
       );
@@ -4139,7 +4139,7 @@ test('production command 36 is sent by binding identity after owner lifecycle fi
     1000,
     () => {
       deliveries += 1;
-      return true;
+      return SubmitResult.Ok;
     },
     undefined
   ).promise;
@@ -4293,7 +4293,7 @@ test('M1 actorJoin actual command 36 reaches the current Session binding during 
         JSON.parse(Buffer.from(payloadFrame).toString('utf8'))
           .order
       );
-      return true;
+      return SubmitResult.Ok;
     },
     undefined
   ).promise;
@@ -4453,7 +4453,7 @@ test('command 36 refused as not current is traced with the closed flow vocabular
   let deliveries = 0;
   const bindingResult = await serviceRuntime.bindSession('session', serviceActor.ref, 1000, () => {
     deliveries += 1;
-    return true;
+    return SubmitResult.Ok;
   }).promise;
   assert.equal(bindingResult.terminalResult, RequestResult.Ok);
   const binding = serviceRuntime.sessionBindings('session')[0];
@@ -4463,9 +4463,9 @@ test('command 36 refused as not current is traced with the closed flow vocabular
   const rebound = await serviceRuntime.bindSession('replacement-session', serviceActor.ref, 1000, (rid) => {
     assert.equal(rid, 'replacement-session');
     if (localFailure !== undefined) throw localFailure;
-    if (refuseLocal) return false;
+    if (refuseLocal) return SubmitResult.NotFound;
     deliveries += 1;
-    return true;
+    return SubmitResult.Ok;
   }).promise;
   assert.equal(rebound.terminalResult, RequestResult.Ok);
   const replacement = serviceRuntime.sessionBindings('replacement-session')[0];
@@ -4572,7 +4572,7 @@ test('actual raw command 36 from an authenticated peer is admitted by the curren
     1000,
     () => {
       deliveries += 1;
-      return true;
+      return SubmitResult.Ok;
     },
     undefined
   ).promise;
@@ -4662,7 +4662,7 @@ test('source and target command 36 push reach the client before command 44', asy
         JSON.parse(Buffer.from(payloadFrame).toString('utf8'))
           .order
       );
-      return true;
+      return SubmitResult.Ok;
     },
     undefined
   ).promise;
@@ -6488,7 +6488,7 @@ test('bound-session replacement accepts an authenticated notice despite a stale 
     'session-rid',
     actor.ref,
     1000,
-    () => true,
+    () => SubmitResult.Ok,
     () => {
       replacements += 1;
     }
