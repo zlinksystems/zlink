@@ -5,6 +5,7 @@
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/location_repository.hpp"
 #include <nlohmann/json.hpp>
+#include "opaque_store_creation_fixture.hpp"
 #include "opaque_store_record_fixture.hpp"
 #include "spot_authority_fixture.hpp"
 
