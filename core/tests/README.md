@@ -239,7 +239,11 @@ RCVHWM을 기록한다. 공개 STREAM 모니터에서 RID별 수신 큐 점유�
 경로 수는 `per_route_unavailable`로 남긴다. 송신 측 수락 바이트는 읽기 재개 전후의
 상대 수신 바이트 합과 대조한다.
 
-- `sample`은 단계·주기별 RSS와 VmHWM(KiB), FD, READY 경로 수, 공개 QUIC 카운터를 기록한다. QUIC V9에서 설계 §2.13 제안식 `N × (64 KiB + 64 KiB + 21 KiB)`를 비교 기준으로 둔다. 서버 설정 예산은 `N × (QUIC 수신 창 + RCVHWM + SNDHWM + 21 KiB)`다. 제품 서버의 MsQuic 설정 핸들은 공개되지 않으므로 `quic_receive_window`에 [제품의 128 KiB 상수](../src/runtime/transports/udp/quic_listener.cpp#L28)를 복사했다는 표시를 남긴다.
+- `sample`은 단계·주기별 RSS와 VmHWM(KiB), FD, READY 경로 수, 공개 QUIC 카운터를 기록한다.
+  QUIC V9에서 설계 §2.13 제안식 `N × (64 KiB + 64 KiB + 21 KiB)`를 비교 기준으로 둔다.
+  서버 설정 예산은 `N × (QUIC 수신 창 + QUIC 수신 창 / 2 + RCVHWM + SNDHWM + 21 KiB)`다.
+  수신 창의 절반(128 KiB 창에서 64 KiB)은 MsQuic이 버퍼를 확장할 때 외부 참조가 남아 보류하는 이전 chunk의 예산이다.
+  제품 서버의 MsQuic 설정 핸들은 공개되지 않으므로 `quic_receive_window`에 [제품의 128 KiB 상수](../src/runtime/transports/udp/quic_listener.cpp#L28)를 복사했다는 표시를 남긴다.
 - `traffic`은 행에 표시된 프로세스의 송신 수락 바이트와 반대 방향의 수신 바이트를 기록한다. Core의 `eagain`과 `writable`은 제출 거절과 RID별 완료 건수다. `resume`은 재개 이후까지 집계한 송신 준비 건수다. QUIC 클라이언트의 `client_cap_stalls`와 `flow_blocked_us`는 각각 하니스 송신 제한과 공개 MsQuic 흐름 제어 대기 시간이다.
 - `lifetime`은 READY 성공 건수, 실패한 점검 수, 이벤트별 건수와 짝 불일치, 종료 시간(ms)을 기록한다. 조기 오류는 래퍼의 종료 코드와 stderr에서 확인한다.
 - 래퍼의 `.meta`에는 실행 시 HEAD와 `git status --porcelain`, 실행물에 삽입한 빌드 SHA와 빌드 시 변경 여부, 실행물 해시, CPU 집합과 실행 인자가 있다. `.csv` 첫 줄은 빌드 SHA다. `.stderr`와 `.pidstat`은 프로세스별로 기록한다.

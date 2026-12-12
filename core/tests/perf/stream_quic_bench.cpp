@@ -48,6 +48,9 @@ constexpr auto fill_timeout = 90s;
 constexpr uint64_t monitor_hwm_bytes = 64 * 1024 * 1024;
 // Core does not expose its listener's MsQuic configuration handle.
 constexpr uint64_t server_receive_window_copy = 128 * 1024;
+// On resize, MsQuic can retire the externally referenced previous chunk.
+// Budget half the receive window for it (msquic/src/core/recv_buffer.c:485-563).
+constexpr uint64_t server_retired_receive_chunk_bytes = server_receive_window_copy / 2;
 constexpr uint64_t quic_fixed_bytes = 21 * 1024;
 
 [[noreturn]] void fail (const char *what)
@@ -703,7 +706,8 @@ struct sampler
         const auto c = quic_counters (api);
         const uint64_t proposed = uint64_t (o.connections) * (65536 + 65536 + 21 * 1024);
         const uint64_t configured = uint64_t (o.connections)
-          * (server_receive_window_copy + o.rcvhwm + o.sndhwm + quic_fixed_bytes);
+          * (server_receive_window_copy + server_retired_receive_chunk_bytes
+             + o.rcvhwm + o.sndhwm + quic_fixed_bytes);
         std::printf ("sample,%d,%s,%llu,%zu,%zu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
                      cycle, phase, ull (elapsed_ms (start)), in_use, fd_count (),
                      ull (proc_kib ("/proc/self/smaps_rollup", "Rss:")),
