@@ -2,8 +2,7 @@
 
 #pragma once
 
-#include "testutil.hpp"
-#include "testutil_unity.hpp"
+#include "stream_quic_listener_fixture.hpp"
 
 #include <msquic.h>
 
@@ -206,30 +205,8 @@ void setUp ()
     stopped = false;
     connection_started = false;
     received_fin = false;
-    context = zlink_ctx_new ();
-    TEST_ASSERT_NOT_NULL (context);
-    server = zlink_socket (context, ZLINK_SOCKET_STREAM);
-    TEST_ASSERT_NOT_NULL (server);
-    const auto mode = ZLINK_STREAM_RECV_MODE_PACKET;
-    const int linger = 0;
-    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_stream_option (
-      server, ZLINK_STREAM_OPT_RECV_MODE, &mode, sizeof mode));
-    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (
-      server, ZLINK_OPT_LINGER, &linger, sizeof linger));
-    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (
-      server, ZLINK_OPT_RCVTIMEO, &wait_ms, sizeof wait_ms));
     certificates = make_tls_test_files ();
-    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (
-      server, ZLINK_OPT_TLS_CERT, certificates.server_cert.data (),
-      certificates.server_cert.size ()));
-    TEST_ASSERT_SUCCESS_ERRNO (zlink_set_option (
-      server, ZLINK_OPT_TLS_KEY, certificates.server_key.data (),
-      certificates.server_key.size ()));
-    zlink_socket_monitor_open_options_t monitor_options = {};
-    monitor_options.events =
-      ZLINK_EVENT_ACCEPTED | ZLINK_EVENT_CONNECTION_READY | ZLINK_EVENT_DISCONNECTED;
-    monitor = zlink_socket_monitor_open (server, &monitor_options);
-    TEST_ASSERT_NOT_NULL (monitor);
+    open_stream_quic_test_listener (context, server, monitor, certificates, wait_ms);
 
     TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_SUCCESS, MsQuicOpen2 (&api));
     const QUIC_REGISTRATION_CONFIG config = {

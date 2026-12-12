@@ -1,27 +1,43 @@
 #!/usr/bin/env bash
 set -euo pipefail
-if [[ $# -ne 3 ]]; then
-  echo "usage: $0 <nm> <client-archive> <client-shared-library>" >&2
+export LC_ALL=C
+if [[ $# -ne 4 ]]; then
+  echo "usage: $0 <nm> <client-archive> <client-shared-library> <openssl-libssl-archive>" >&2
   exit 2
 fi
 nm_tool=$1
 archive=$2
 shared_library=$3
-allowed='zlink_quic_client_create zlink_quic_client_destroy'
+openssl_ssl=$4
+allowed='zlink_quic_client_create zlink_quic_client_connect zlink_quic_client_close zlink_quic_client_destroy zlink_quic_client_poll zlink_quic_event_release'
 check_allowlist() {
   local artifact=$1
-  local names
-  local full_names
+  local names full_names openssl_names candidate
   if [[ "${artifact}" == *.so ]]; then
     names=$("${nm_tool}" -D -g --defined-only "${artifact}" | awk '$1 ~ /^[[:xdigit:]]+$/ && NF >= 3 { print $NF }' | sort -u)
   else
     names=$("${nm_tool}" -g --defined-only "${artifact}" | awk '$1 ~ /^[[:xdigit:]]+$/ && NF >= 3 { print $NF }' | sort -u)
   fi
   full_names=$("${nm_tool}" -A "${artifact}" | awk 'NF { print $NF }')
-  if grep -Eiq 'MsQuic|(^|[^[:alnum:]_])quic_' <<< "${full_names}"; then
-    echo "forbidden MsQuic/quic_ symbol found in ${artifact}" >&2
+  if grep -iq 'MsQuic' <<< "${full_names}" ||
+    grep -Eq '^(Quic|CxPlat)[A-Z]' <<< "${full_names}"; then
+    echo "forbidden MsQuic symbol found in ${artifact}" >&2
     return 1
   fi
+
+  # The shared module statically links libssl. Its QUIC TLS implementation
+  # defines local quic_* symbols, which must come from the pinned archive.
+  openssl_names=
+  if [[ "${artifact}" == *.so ]]; then
+    openssl_names=$("${nm_tool}" --defined-only --just-symbols "${openssl_ssl}")
+  fi
+  while IFS= read -r candidate; do
+    if ! grep -Fxq -- "${candidate}" <<< "${openssl_names}"; then
+      echo "unexpected QUIC symbol in ${artifact}: ${candidate}" >&2
+      return 1
+    fi
+  done < <(grep -Ei '^quic_' <<< "${full_names}" | sort -u)
+
   for required in $allowed; do
     grep -qx "${required}" <<< "${names}" || {
       echo "expected symbol missing from ${artifact}: ${required}" >&2

@@ -104,7 +104,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build
+          sudo apt-get install -y libssl-dev ninja-build
       - name: Resolve the static OpenSSL prefix
         shell: bash
         run: |
@@ -135,7 +135,19 @@ jobs:
         run: |
           cmake -S core/quic-client -B build-quic-client -G Ninja -DCMAKE_BUILD_TYPE=Release -DZLINK_CLIENT_OPENSSL_ROOT="${QUIC_OPENSSL_PREFIX}"
           cmake --build build-quic-client --parallel 4
-      - name: Run client lifecycle test and nm allowlist
+      - name: Run client ABI tests and nm allowlist
         run: |
-          ctest --test-dir build-quic-client --output-on-failure
-          core/quic-client/check-symbols.sh nm build-quic-client/libzlink_quic_client.a build-quic-client/libzlink_quic_client.so
+          ctest --test-dir build-quic-client --no-tests=error --output-on-failure
+          core/quic-client/check-symbols.sh nm build-quic-client/libzlink_quic_client.a \
+            build-quic-client/libzlink_quic_client.so "${QUIC_OPENSSL_PREFIX}/lib/libssl.a"
+      - name: Build S1 Core listener for client interop
+        run: |
+          cmake -S core -B build-quic-interop -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DENABLE_LTO=OFF -DZLINK_BUILD_TESTS=ON -DBUILD_TESTS=ON \
+            -DBUILD_BENCHMARKS=OFF -DWITH_DOCS=OFF -DWITH_UDP=OFF \
+            -DZLINK_WITH_QUIC_SERVER=ON -DZLINK_QUIC_OPENSSL_ROOT="${QUIC_OPENSSL_PREFIX}" \
+            -DZLINK_QUIC_TEST_CLIENT_LIBRARY="${PWD}/build-quic-client/libzlink_quic_client.so"
+          cmake --build build-quic-interop --parallel 4 --target test_zlink_quic_client_interop
+      - name: Run client interop against S1 Core
+        run: |
+          ctest --test-dir build-quic-interop --no-tests=error --output-on-failure -R '^test_zlink_quic_client_interop$'
