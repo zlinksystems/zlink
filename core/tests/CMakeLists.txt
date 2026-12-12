@@ -1430,6 +1430,23 @@ if(ZLINK_WITH_QUIC_SERVER)
   endforeach()
 endif()
 
+set(ZLINK_QUIC_TEST_CLIENT_LIBRARY "" CACHE FILEPATH
+  "Standalone QUIC client shared library for the Core interop test")
+if(ZLINK_WITH_QUIC_SERVER AND ZLINK_QUIC_TEST_CLIENT_LIBRARY)
+  add_executable(test_zlink_quic_client_interop
+    "${ZLINK_CORE_SOURCE_DIR}/quic-client/test_zlink_quic_client_interop.cpp"
+    "${ZLINK_MSQUIC_OBJECT}")
+  target_include_directories(test_zlink_quic_client_interop PRIVATE
+    "${ZLINK_CORE_SOURCE_DIR}/quic-client" "${CMAKE_CURRENT_SOURCE_DIR}/integration")
+  target_include_directories(test_zlink_quic_client_interop SYSTEM PRIVATE
+    "${ZLINK_CORE_SOURCE_DIR}/third_party/msquic/src/inc")
+  add_dependencies(test_zlink_quic_client_interop zlink-msquic-embedded)
+  target_link_libraries(test_zlink_quic_client_interop PRIVATE
+    testutil "${ZLINK_QUIC_TEST_CLIENT_LIBRARY}" ${ZLINK_MSQUIC_PLATFORM_LIBRARIES})
+  add_test(NAME test_zlink_quic_client_interop COMMAND test_zlink_quic_client_interop)
+  set_tests_properties(test_zlink_quic_client_interop PROPERTIES TIMEOUT 45)
+endif()
+
 # Applied last so that every deadline set above is scaled.
 include("${CMAKE_CURRENT_LIST_DIR}/scale_test_timeouts.cmake")
 

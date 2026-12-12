@@ -25,6 +25,7 @@ foreach(component SSL CRYPTO)
 endforeach()
 set(OPENSSL_ROOT_DIR "${ZLINK_CLIENT_OPENSSL_ROOT}")
 set(OPENSSL_USE_STATIC_LIBS TRUE)
+find_package(Threads REQUIRED)
 find_package(OpenSSL 3.5 REQUIRED COMPONENTS SSL Crypto)
 include("${CMAKE_CURRENT_SOURCE_DIR}/../builds/cmake/ngtcp2.cmake")
 zlink_add_ngtcp2_client()
@@ -35,7 +36,7 @@ target_compile_features(zlink_quic_client PRIVATE c_std_11)
 set_target_properties(zlink_quic_client PROPERTIES POSITION_INDEPENDENT_CODE ON)
 set(ZLINK_QUIC_CLIENT_LINK_DEPS
   ngtcp2_crypto_ossl_static ngtcp2_static
-  ZlinkClientOpenSSL::SSL ZlinkClientOpenSSL::CRYPTO)
+  ZlinkClientOpenSSL::SSL ZlinkClientOpenSSL::CRYPTO Threads::Threads ${CMAKE_DL_LIBS})
 target_link_libraries(zlink_quic_client PRIVATE ${ZLINK_QUIC_CLIENT_LINK_DEPS})
 
 # Linux standalone builds exercise the same shared-library form used by the
@@ -46,8 +47,13 @@ target_compile_features(zlink_quic_client_native PRIVATE c_std_11)
 set_target_properties(zlink_quic_client_native PROPERTIES
   OUTPUT_NAME zlink_quic_client POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(zlink_quic_client_native PRIVATE ${ZLINK_QUIC_CLIENT_LINK_DEPS})
+# Keep the static ngtcp2 and OpenSSL symbols private to the shared module.
+target_link_options(zlink_quic_client_native PRIVATE LINKER:--exclude-libs,ALL)
 
-add_executable(zlink_quic_client_test test_zlink_quic_client.c)
-target_link_libraries(zlink_quic_client_test PRIVATE zlink_quic_client_native)
+add_executable(zlink_quic_client_test test_zlink_quic_client.c zlink_quic_client.c)
+target_compile_features(zlink_quic_client_test PRIVATE c_std_11)
+target_compile_definitions(zlink_quic_client_test PRIVATE ZLINK_QUIC_CLIENT_TEST)
+target_link_libraries(zlink_quic_client_test PRIVATE ${ZLINK_QUIC_CLIENT_LINK_DEPS})
 enable_testing()
 add_test(NAME zlink_quic_client_lifecycle COMMAND zlink_quic_client_test)
+set_tests_properties(zlink_quic_client_lifecycle PROPERTIES TIMEOUT 15)
