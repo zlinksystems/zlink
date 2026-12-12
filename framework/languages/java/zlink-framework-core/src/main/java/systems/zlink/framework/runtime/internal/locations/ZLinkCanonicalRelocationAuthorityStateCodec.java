@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.internal.locations;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -16,7 +17,6 @@ import java.util.zip.CRC32C;
 public final class ZLinkCanonicalRelocationAuthorityStateCodec {
     private static final byte[] MAGIC = {0x5a, 0x4c, 0x41, 0x55};
     private static final byte[] EMPTY = {0, 0, 0, 0, 0};
-    private static final int MAX_AUTHORITY_ENVELOPE_BYTES = 1_048_576;
     private static final long MAX_ISSUED_AGGREGATE_GENERATION = Long.MAX_VALUE - 1;
 
     private ZLinkCanonicalRelocationAuthorityStateCodec() {}
@@ -195,7 +195,7 @@ public final class ZLinkCanonicalRelocationAuthorityStateCodec {
     }
 
     private static byte[] envelope(byte[] body) {
-        if (body.length + 15 > MAX_AUTHORITY_ENVELOPE_BYTES) throw invalid();
+        if (body.length + 15 > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES) throw invalid();
         ByteBuffer bytes = ByteBuffer.allocate(body.length + 15).order(ByteOrder.BIG_ENDIAN);
         bytes.put(MAGIC).put((byte) 1).putShort((short) 0).putInt(body.length).put(body);
         bytes.putInt((int) crc32c(bytes.array(), bytes.position()));
@@ -204,7 +204,7 @@ public final class ZLinkCanonicalRelocationAuthorityStateCodec {
 
     private static Slot slot(byte[] payload) {
         Objects.requireNonNull(payload, "payload");
-        if (payload.length > MAX_AUTHORITY_ENVELOPE_BYTES) {
+        if (payload.length > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES) {
             throw invalid();
         }
         Reader envelope = new Reader(payload);
@@ -328,7 +328,7 @@ public final class ZLinkCanonicalRelocationAuthorityStateCodec {
         long requestSize = recovery.u32Unsigned();
         long inboxSequence = recovery.nonzeroU64();
         long replayCursor = recovery.ordinalOrZero();
-        if (requestSize > MAX_AUTHORITY_ENVELOPE_BYTES
+        if (requestSize > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES
                 || Long.compareUnsigned(replayCursor, inboxSequence) > 0
                 || !recovery.end()) {
             throw invalid();

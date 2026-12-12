@@ -27,6 +27,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreVersionCondition;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteApplied;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteConflict;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.testsupport.ZLinkTestRedis;
 
 import java.io.IOException;
@@ -454,7 +455,10 @@ class ZLinkRedisOpaqueLocationStoreTest {
                                             List.of(
                                                     new ZLinkStorePut(
                                                             new ZLinkStoreKey("large"),
-                                                            new byte[1024 * 1024 + 1],
+                                                            new byte
+                                                                    [ZLinkLocationStoreLimits
+                                                                                    .MAXIMUM_VALUE_BYTES
+                                                                            + 1],
                                                             null))),
                                     () -> false));
             assertThrows(

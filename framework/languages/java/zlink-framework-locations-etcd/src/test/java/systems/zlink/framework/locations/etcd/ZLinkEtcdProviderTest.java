@@ -9,6 +9,7 @@ import io.grpc.Status;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.locationprovider.*;
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.locations.etcd.internal.proto.etcdserverpb.Rpc.*;
 
 import java.time.Duration;
@@ -515,7 +516,7 @@ class ZLinkEtcdProviderTest {
     void scanHonorsEncodedPageByteBoundAndCursorScope() throws Exception {
         try (var backend = new EtcdTestServer();
                 var store = new ZLinkEtcdLocationStore(backend.options())) {
-            byte[] payload = new byte[1024 * 1024];
+            byte[] payload = new byte[ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES];
             for (int i = 0; i < 5; i++) backend.record("p/" + i, payload, null);
             var first =
                     assertInstanceOf(
@@ -611,7 +612,10 @@ class ZLinkEtcdProviderTest {
             var tooLarge = new ArrayList<ZLinkStoreMutation>();
             for (int i = 0; i < 4; i++)
                 tooLarge.add(
-                        new ZLinkStorePut(new ZLinkStoreKey("k" + i), new byte[1048576], null));
+                        new ZLinkStorePut(
+                                new ZLinkStoreKey("k" + i),
+                                new byte[ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES],
+                                null));
             assertFailure(
                     IllegalArgumentException.class,
                     () ->
@@ -621,6 +625,40 @@ class ZLinkEtcdProviderTest {
                                             NEVER)));
             assertEquals(0, backend.txnCalls.get());
             assertEquals(0, backend.rangeCalls.get());
+        }
+    }
+
+    // Store-level only: this module has no dependency on the framework runtime, so the repository
+    // path (reserve with a 1 MiB request, read the pending creation, commit, record gone) is
+    // covered by ZLinkProviderCreationTerminalTest (one-MiB reservation) and
+    // ZLinkRedisProviderLocationRepositoryLiveTest.oneMiBCreationRequestAuthorityIsStoredAndCommitted.
+    // What only this store can show is that a maximum-size value and a second record are accepted
+    // together in one conditional batch.
+    @Test
+    void storesMaximumSizeValueTogetherWithAnotherRecordInOneBatch() throws Exception {
+        try (var backend = new EtcdTestServer();
+                var store = new ZLinkEtcdLocationStore(backend.options())) {
+            byte[] content = new byte[ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES];
+            for (int index = 0; index < content.length; index++) {
+                content[index] = (byte) (index * 31 + 7);
+            }
+            var otherKey = new ZLinkStoreKey("other-record");
+            var largeKey = new ZLinkStoreKey("maximum-size-record");
+            byte[] other = {1, 2, 3};
+            var batch =
+                    new ZLinkStoreWriteRequest(
+                            List.of(
+                                    new ZLinkStoreMissingCondition(otherKey),
+                                    new ZLinkStoreMissingCondition(largeKey)),
+                            List.of(
+                                    new ZLinkStorePut(otherKey, other, null),
+                                    new ZLinkStorePut(largeKey, content, null)));
+            assertInstanceOf(ZLinkStoreWriteApplied.class, await(store.write(batch, NEVER)));
+
+            assertArrayEquals(other, found(store, otherKey.value()).value().bytes());
+            var stored = found(store, largeKey.value()).value();
+            assertArrayEquals(content, stored.bytes());
+            assertNull(stored.expiresAt());
         }
     }
 

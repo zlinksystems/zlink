@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 
@@ -65,6 +66,14 @@ public interface ZLinkLocationRepository {
     CompletionStage<ZLinkOwnerLeaseClaimResult> claimOwnerLease(String ownerId, Duration leaseTtl);
 
     CompletionStage<ZLinkOwnerLeaseReadResult> readOwnerLease(String ownerId);
+
+    default CompletionStage<ZLinkOwnerLeaseReadResult> readOwnerLease(
+            String ownerId, ZLinkStoreCancellation cancellation) {
+        if (cancellation.isCancellationRequested()) {
+            return CompletableFuture.failedFuture(new CancellationException());
+        }
+        return readOwnerLease(ownerId);
+    }
 
     CompletionStage<ZLinkOwnerLeaseRenewResult> renewOwnerLease(
             ZLinkLocationOwnerToken token, Duration leaseTtl);
@@ -157,6 +166,9 @@ public interface ZLinkLocationRepository {
             ZLinkObjectReservation reservation,
             ZLinkCreationOperationTerminal terminal,
             ZLinkStoreCancellation cancellation);
+
+    CompletionStage<Optional<byte[]>> readCreationRequest(
+            String reservationId, ZLinkStoreCancellation cancellation);
 
     CompletionStage<ZLinkCreationTerminalReadResult> readCreationTerminal(
             ZLinkCreationOperationIdentity operation, ZLinkStoreCancellation cancellation);

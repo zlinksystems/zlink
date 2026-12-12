@@ -12,6 +12,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
@@ -45,6 +46,71 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
         this.authority =
                 new ZLinkProviderAuthorityRepository(
                         this.provider, this.descriptors, this.ownerLeaseWait);
+    }
+
+    public static void validateAuthorityRecord(
+            byte[] payload,
+            long objectGeneration,
+            long authorityOwnerGeneration,
+            ZLinkLocationOwnerToken owner,
+            ZLinkPlacementAllocation allocation,
+            ZLinkPendingObjectCreation pending,
+            ZLinkAuthorityRelocation relocation) {
+        ZLinkProviderAuthorityRepository.encode(
+                authorityRecord(
+                        payload,
+                        objectGeneration,
+                        authorityOwnerGeneration,
+                        owner,
+                        allocation,
+                        pending,
+                        relocation));
+    }
+
+    public static void validateMarkedAuthorityRecord(
+            byte[] payload,
+            long objectGeneration,
+            long authorityOwnerGeneration,
+            ZLinkLocationOwnerToken owner,
+            ZLinkPlacementAllocation allocation,
+            ZLinkAuthorityRelocation relocation,
+            String visibleVersion,
+            ZLinkAggregatePrepareRequest request,
+            int index,
+            long targetOwnerGeneration) {
+        var current =
+                authorityRecord(
+                        payload,
+                        objectGeneration,
+                        authorityOwnerGeneration,
+                        owner,
+                        allocation,
+                        null,
+                        relocation);
+        ZLinkProviderAuthorityRepository.encode(
+                ZLinkProviderAuthorityRepository.markAggregateParticipant(
+                        current, request, index, targetOwnerGeneration, visibleVersion));
+    }
+
+    private static ZLinkProviderAuthorityRepository.AuthorityRecord authorityRecord(
+            byte[] payload,
+            long objectGeneration,
+            long authorityOwnerGeneration,
+            ZLinkLocationOwnerToken owner,
+            ZLinkPlacementAllocation allocation,
+            ZLinkPendingObjectCreation pending,
+            ZLinkAuthorityRelocation relocation) {
+        return new ZLinkProviderAuthorityRepository.AuthorityRecord(
+                payload,
+                objectGeneration,
+                authorityOwnerGeneration,
+                owner.ownerId(),
+                owner.leaseGeneration(),
+                allocation,
+                Optional.ofNullable(pending),
+                null,
+                null,
+                relocation);
     }
 
     @Override
@@ -203,6 +269,14 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
     @Override
     public CompletionStage<ZLinkOwnerLeaseReadResult> readOwnerLease(String ownerId) {
         return observeStore(LocationOperation.READ, () -> owners.read(ownerId));
+    }
+
+    @Override
+    public CompletionStage<ZLinkOwnerLeaseReadResult> readOwnerLease(
+            String ownerId, ZLinkStoreCancellation cancellation) {
+        return observeStore(
+                LocationOperation.READ,
+                () -> owners.read(ownerId, ZLinkProviderAuthorityRepository.adapt(cancellation)));
     }
 
     @Override
@@ -367,6 +441,14 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
         return observeStore(
                 LocationOperation.COMPARE_EXCHANGE,
                 () -> authority.abort(reservation, terminal, cancellation));
+    }
+
+    @Override
+    public CompletionStage<Optional<byte[]>> readCreationRequest(
+            String reservationId, ZLinkStoreCancellation cancellation) {
+        return observeStore(
+                LocationOperation.READ,
+                () -> authority.readCreationRequest(reservationId, cancellation));
     }
 
     @Override
@@ -535,37 +617,38 @@ public final class ZLinkProviderLocationRepository implements ZLinkLocationRepos
         return authority;
     }
 
-    /** Classifies only SPI failures; record decoding remains outside this boundary. */
+    /** Checks SPI call admission and classifies provider failures before record decoding. */
     private record ProviderBoundary(ZLinkLocationStore delegate) implements ZLinkLocationStore {
         @Override
         public CompletionStage<ZLinkStoreReadResult> read(
                 ZLinkStoreKey key,
                 systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
-            return observe(() -> delegate.read(key, cancellation), cancellation);
+            return submit(() -> delegate.read(key, cancellation), cancellation, false);
         }
 
         @Override
         public CompletionStage<ZLinkStoreWriteResult> write(
                 ZLinkStoreWriteRequest request,
                 systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
-            if (cancellation.isCancellationRequested()) {
-                return CompletableFuture.failedFuture(
-                        new java.util.concurrent.CancellationException(
-                                "Location Store operation cancelled"));
-            }
-            return observe(() -> delegate.write(request, cancellation), cancellation);
+            return submit(() -> delegate.write(request, cancellation), cancellation, true);
         }
 
         @Override
         public CompletionStage<ZLinkStoreScanResult> scan(
                 ZLinkStoreScanRequest request,
                 systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
-            return observe(() -> delegate.scan(request, cancellation), cancellation);
+            return submit(() -> delegate.scan(request, cancellation), cancellation, false);
         }
 
-        private static <T> CompletionStage<T> observe(
+        private static <T> CompletionStage<T> submit(
                 java.util.function.Supplier<CompletionStage<T>> operation,
-                systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation) {
+                systems.zlink.framework.locationprovider.ZLinkStoreCancellation cancellation,
+                boolean write) {
+            if ((write || cancellation instanceof ZLinkStoreCancellation.Admission)
+                    && cancellation.isCancellationRequested()) {
+                return CompletableFuture.failedFuture(
+                        new CancellationException("Location Store operation cancelled"));
+            }
             try {
                 return operation
                         .get()

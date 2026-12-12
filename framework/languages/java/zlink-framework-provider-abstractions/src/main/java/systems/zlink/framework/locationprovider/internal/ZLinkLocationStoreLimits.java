@@ -13,6 +13,9 @@ import java.util.HashSet;
 
 /** Limits shared by Framework Location Store repositories and providers. */
 public final class ZLinkLocationStoreLimits {
+    /** Maximum bytes in one Location Store value. */
+    public static final int MAXIMUM_VALUE_BYTES = 1024 * 1024;
+
     /** Maximum unique keys referenced by one conditional Location Store batch. */
     public static final int MAXIMUM_BATCH_KEYS = 2048;
 

@@ -595,9 +595,7 @@ final class ZLinkRedisStoreRecordGoldenConformanceTest {
                             ZLinkPlacementObjectKind.ACTOR,
                             authorityContractKey,
                             stableType,
-                            "creation-root",
                             new byte[32],
-                            32,
                             targetDescriptorKey,
                             descriptorLifecycleGeneration,
                             owner.token(),
@@ -656,7 +654,6 @@ final class ZLinkRedisStoreRecordGoldenConformanceTest {
         JsonNode allocationNode = expectedRecord.path("allocation");
         JsonNode descriptorNode = allocationNode.path("descriptor");
         JsonNode capacityNode = allocationNode.path("capacity");
-        JsonNode pendingNode = expectedRecord.path("pendingCreation");
 
         String storePrefix = "goldenconf-authority-spot:" + UUID.randomUUID();
         try (var store =
@@ -704,9 +701,10 @@ final class ZLinkRedisStoreRecordGoldenConformanceTest {
                             ZLinkPlacementObjectKind.USER_SPOT,
                             authorityContractKey,
                             stableType,
-                            pendingNode.path("requestContentReference").asText(),
-                            HexFormat.of().parseHex(pendingNode.path("requestSha256").asText()),
-                            pendingNode.path("requestEncodedSize").asInt(),
+                            // Raw bytes covered by the golden pendingCreation digest and size.
+                            HexFormat.of()
+                                    .parseHex(
+                                            "7a6c696e6b2063726561746520726f6f6d3a312072657175657374fbffff"),
                             targetDescriptorKey,
                             descriptorLifecycleGeneration,
                             owner.token(),
@@ -737,7 +735,8 @@ final class ZLinkRedisStoreRecordGoldenConformanceTest {
                     "authorityOwnerGeneration", actual.path("authorityOwnerGeneration").asText());
             expected.put("ownerLeaseGeneration", Long.toString(owner.token().leaseGeneration()));
             ((ObjectNode) expected.path("pendingCreation"))
-                    .put("reservationId", reserved.reservation().reservationVersion());
+                    .put("reservationId", reserved.reservation().reservationVersion())
+                    .put("requestContentReference", "record-v1");
             // The fixture's authority-spot-normal vector pairs
             // allocation.state == "active" with a populated
             // pendingCreation to exercise the wire codec's field
@@ -810,9 +809,7 @@ final class ZLinkRedisStoreRecordGoldenConformanceTest {
                                                     ZLinkAuthorityKeyCodec.actor(
                                                             "creation-terminal-golden"),
                                                     "creation-terminal-actor",
-                                                    "creation-terminal-content",
-                                                    new byte[32],
-                                                    0,
+                                                    new byte[0],
                                                     descriptorKey,
                                                     1L,
                                                     owner.token(),

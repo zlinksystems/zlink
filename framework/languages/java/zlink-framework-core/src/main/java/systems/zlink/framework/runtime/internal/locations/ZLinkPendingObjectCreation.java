@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.internal.locations;
 
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
+
 import java.util.Objects;
 
 public record ZLinkPendingObjectCreation(
@@ -18,8 +20,11 @@ public record ZLinkPendingObjectCreation(
         if (requestSha256.length != 32) {
             throw new IllegalArgumentException("requestSha256 must contain exactly 32 bytes");
         }
-        if (requestEncodedSize < 0 || requestEncodedSize > 1024 * 1024) {
-            throw new IllegalArgumentException("requestEncodedSize must be in 0..1048576");
+        if (requestEncodedSize < 0
+                || requestEncodedSize > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES) {
+            throw new IllegalArgumentException(
+                    "requestEncodedSize must be in 0.."
+                            + ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES);
         }
     }
 

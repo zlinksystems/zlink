@@ -18,6 +18,7 @@ import systems.zlink.framework.runtime.internal.diagnostics.ZLinkDispatchMessage
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkFlowContext;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowOutcome;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget;
+import systems.zlink.framework.runtime.internal.locations.ZLinkObjectCreationDeadline;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag;
@@ -56,21 +57,26 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
 
     @SuppressWarnings({"rawtypes", "unchecked"})
     CompletionStage<ZLinkActorCreateResponse> notifyActorCreated(
-            ZLinkActor actor, ZLinkMessage createRequest, Object createContext) {
+            ZLinkActor actor,
+            ZLinkMessage createRequest,
+            Object createContext,
+            long deadlineUnixMs) {
         ZLinkEntrySpot rawEntrySpot = entrySpot;
+        Supplier<CompletionStage<ZLinkActorCreateResponse>> callback =
+                () ->
+                        ZLinkObjectCreationDeadline.runWithinDeadline(
+                                deadlineUnixMs,
+                                () ->
+                                        ZLinkObjectCreationDeadline.invokeApplication(
+                                                deadlineUnixMs,
+                                                () ->
+                                                        rawEntrySpot.onCreateActor(
+                                                                actor, createRequest)));
         if (createContext == context) {
-            return ZLinkHandlerStages.fromStageSupplier(
-                    () -> rawEntrySpot.onCreateActor(actor, createRequest));
+            return callback.get();
         }
         CompletableFuture<ZLinkActorCreateResponse> response = new CompletableFuture<>();
-        context.enqueueDispatch(
-                        () ->
-                                ZLinkHandlerStages.fromStageSupplier(
-                                                () ->
-                                                        (CompletionStage<ZLinkActorCreateResponse>)
-                                                                rawEntrySpot.onCreateActor(
-                                                                        actor, createRequest))
-                                        .thenAccept(response::complete))
+        context.enqueueDispatch(() -> callback.get().thenAccept(response::complete))
                 .whenComplete(
                         (ignored, error) -> {
                             if (error != null) {

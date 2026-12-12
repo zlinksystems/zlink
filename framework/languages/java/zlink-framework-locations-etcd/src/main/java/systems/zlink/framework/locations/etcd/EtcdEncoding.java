@@ -2,6 +2,8 @@ package systems.zlink.framework.locations.etcd;
 
 import com.google.protobuf.ByteString;
 
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
+
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
@@ -12,7 +14,6 @@ import java.util.concurrent.CompletionException;
 
 final class EtcdEncoding {
     static final long MAX_TIME = 9_223_372_036_854L;
-    static final int MAX_PAYLOAD = 1_048_576;
     static final int MAX_PAGE_BYTES = 4 * 1024 * 1024;
 
     record Metadata(boolean hasExpiry, long expiresAt, int payloadLength) {
@@ -90,7 +91,9 @@ final class EtcdEncoding {
 
     static ByteString metadata(boolean hasExpiry, long expiresAt, int payloadLength) {
         clock(expiresAt);
-        if ((!hasExpiry && expiresAt != 0) || payloadLength < 0 || payloadLength > MAX_PAYLOAD)
+        if ((!hasExpiry && expiresAt != 0)
+                || payloadLength < 0
+                || payloadLength > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES)
             throw new IllegalArgumentException("Invalid metadata.");
         return ByteString.copyFrom(
                 ByteBuffer.allocate(14)
@@ -109,8 +112,10 @@ final class EtcdEncoding {
         long expires = decodeClock(bytes.substring(2, 10));
         buffer.position(10);
         int length = buffer.getInt();
-        if (flags > 1 || (flags == 0 && expires != 0) || length < 0 || length > MAX_PAYLOAD)
-            throw failure();
+        if (flags > 1
+                || (flags == 0 && expires != 0)
+                || length < 0
+                || length > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES) throw failure();
         return new Metadata(flags == 1, expires, length);
     }
 

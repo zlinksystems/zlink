@@ -28,7 +28,6 @@ import java.util.concurrent.CompletionStage;
 /** Atomic opaque Store used by the built-in in-memory configuration. */
 public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationStore {
     private static final int MAXIMUM_KEY_BYTES = 1024;
-    private static final int MAXIMUM_VALUE_BYTES = 1024 * 1024;
     private static final int MAXIMUM_ACTIVE_SCANS = 4096;
     private static final long MAXIMUM_ENCODED_PAGE_BYTES = 4L * 1024 * 1024;
     private static final Duration SCAN_RETENTION = Duration.ofMinutes(1);
@@ -302,9 +301,12 @@ public final class ZLinkInMemoryProviderLocationStore implements ZLinkLocationSt
     }
 
     private static void requireValueSize(byte[] bytes) {
-        if (Objects.requireNonNull(bytes, "bytes").length > MAXIMUM_VALUE_BYTES) {
+        if (Objects.requireNonNull(bytes, "bytes").length
+                > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES) {
             throw new IllegalArgumentException(
-                    "value exceeds " + (MAXIMUM_VALUE_BYTES / (1024 * 1024)) + " MiB");
+                    "value exceeds "
+                            + (ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES / (1024 * 1024))
+                            + " MiB");
         }
     }
 

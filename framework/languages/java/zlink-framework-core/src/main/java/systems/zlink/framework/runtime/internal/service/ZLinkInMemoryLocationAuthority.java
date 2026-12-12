@@ -17,7 +17,6 @@ import java.util.function.Supplier;
  * opaque and never affect provider-side CAS decisions.
  */
 final class ZLinkInMemoryLocationAuthority {
-    private static final int MAX_PAYLOAD_BYTES = 1024 * 1024;
 
     // Rows, listener registration, and all generation counters are one C2
     // state group. Listener callbacks leave the lane after the transition.
@@ -80,9 +79,6 @@ final class ZLinkInMemoryLocationAuthority {
         }
 
         byte[] payload = Objects.requireNonNull(mutation.payload(), "payload");
-        if (payload.length > MAX_PAYLOAD_BYTES) {
-            throw new IllegalArgumentException("authority payload exceeds 1 MiB");
-        }
         long nextObject;
         long nextOwner;
         switch (mutation.kind()) {

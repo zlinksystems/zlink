@@ -18,7 +18,7 @@ import java.util.concurrent.ExecutionException;
 final class ZLinkActorCreationFailureMappingTest {
     @ParameterizedTest
     @CsvSource({
-        "UNAVAILABLE, 107, 21",
+        "UNAVAILABLE, 105, 13",
         "SHUTTING_DOWN, 103, 0",
         "DEADLINE_EXCEEDED, 105, 19",
         "REJECTED, 106, 15",
@@ -28,7 +28,7 @@ final class ZLinkActorCreationFailureMappingTest {
     void preservesTypedCause(ZLinkFrameworkErrorKind kind, int result, int code) {
         var cause = new ZLinkFrameworkException(kind, "creation failed");
         int[] terminal =
-                ZLinkRequestFailureMapping.actorCreation(
+                ZLinkRequestFailureMapping.outgoing(
                         new CompletionException(new ExecutionException(cause)));
         assertEquals(result, terminal[0]);
         assertEquals(code, terminal[1]);
@@ -47,15 +47,15 @@ final class ZLinkActorCreationFailureMappingTest {
                         (int) FRAMEWORK_ERROR_ROUTE_NOT_CONNECTED,
                         Map.of());
 
-        int[] terminal = ZLinkRequestFailureMapping.actorCreation(unavailable);
+        int[] terminal = ZLinkRequestFailureMapping.outgoing(unavailable);
         assertEquals(FRAMEWORK_ERROR_ROUTE_NOT_CONNECTED, terminal[1]);
     }
 
     @Test
-    void untypedCallbackFailureUsesActorCreateFailed() {
-        var cause = new IllegalStateException("callback failed");
-        int[] terminal = ZLinkRequestFailureMapping.actorCreation(new CompletionException(cause));
-        assertEquals(FRAMEWORK_ERROR_ACTOR_CREATE_FAILED, terminal[1]);
+    void untypedPreparationFailureUsesRequestFailed() {
+        var cause = new IllegalStateException("preparation failed");
+        int[] terminal = ZLinkRequestFailureMapping.outgoing(new CompletionException(cause));
+        assertEquals(FRAMEWORK_ERROR_REQUEST_FAILED, terminal[1]);
         assertEquals(
                 ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
                 ZLinkBackendRequestResult.fromWireTerminal(terminal[0])
