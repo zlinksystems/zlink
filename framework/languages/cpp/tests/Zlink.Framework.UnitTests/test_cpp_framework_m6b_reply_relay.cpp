@@ -9,6 +9,7 @@
 #include "../support/m6b_task.hpp"
 #include "../support/m6b_mesh_fixture.hpp"
 #include "../support/m6b_stateful_fixture.hpp"
+#include "../support/raw_relocation_replay_test_support.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
@@ -494,7 +495,8 @@ void verify_durable_reply_relay_single_winner ()
             const auto pumped =
               node.pump_one (mesh::service_liveness_registry_t::clock_t::now ()).result ().value ();
             assert (pumped != mesh::raw_mesh_pump_result_t::protocol_error);
-            const auto result = await_task (coordinator.pump_one ());
+            const auto result = await_task (
+              zlink::framework::tests::process_one_relocation_replay (node, coordinator));
             if (result != stateful::raw_relocation_replay_result_t::no_data)
                 return result;
         }

@@ -389,7 +389,6 @@ class raw_relocation_replay_coordinator_t
                                            const protocol::request_source_fence_t &exact_source);
     std::size_t pending_terminal_relays () const;
     std::size_t terminal_retained_bytes () const;
-    task_t<raw_relocation_replay_result_t> pump_one ();
     task_t<raw_relocation_replay_result_t> process (const mesh::service_mailbox_record_t &record);
 
   private:
@@ -443,7 +442,6 @@ class raw_relocation_replay_coordinator_t
                       std::uint64_t target_attempt_generation,
                       const protocol::relocation_object_t &object);
     void release_target_activity (const key_t &target) noexcept;
-    static std::string mailbox_owner (const std::vector<std::uint8_t> &rid);
     raw_relocation_replay_result_t process_data (const mesh::service_mailbox_record_t &record,
                                                  const protocol::relocation_data_t &data);
     task_t<raw_relocation_replay_result_t>
