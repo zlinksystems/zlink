@@ -20,8 +20,9 @@ send_relocation_data_task (std::shared_ptr<runtime::host::public_host_runtime_t>
 framework_exception_t configuration_error (std::string message);
 } // namespace mesh_node_runtime_internal
 
-host::actor_join_operation_result_t actor_join_typed_terminal (framework_error_kind_t kind,
-                                                               std::uint32_t cause_code = 0);
+host::actor_join_operation_result_t actor_join_typed_terminal (
+  framework_error_kind_t kind,
+  std::uint32_t cause_code = runtime::protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED);
 
 // actorJoin(28) receiver admission, extracted so unit tests can pin its
 // approval-only shape (spec 15 §4.2, spec 51 §9). Admission of a User Spot
