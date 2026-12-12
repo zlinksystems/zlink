@@ -108,13 +108,7 @@ int relocation_target_prewarm_publishes_store_confirmed_actor_and_session_fence_
     sends->store (0, std::memory_order_release);
     sent_node->clear ();
 
-    const protocol::actor_route_fence_t target_fence{"relocation-prewarm",
-                                                     7,
-                                                     route.route.target_node_routing_id,
-                                                     route.route.target_node_generation,
-                                                     route.route.target_authority_owner_generation,
-                                                     37};
-    if (!gateway.admit_session_relay (target, session_owner, session_rid, 23, 25, &target_fence)
+    if (!gateway.admit_session_relay (target, &session_owner, session_rid, 23, 25)
         || !gateway.prepare_session_relocation_target_route (route, 37)) {
         return 5;
     }

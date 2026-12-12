@@ -158,7 +158,7 @@ void verify_session_relocation_gateway_commit_is_atomic ()
     /* A later relocation can return the same Actor incarnation to its first
      * node. The physical Session and binding generation stay fixed while the
      * Actor authority, owner lease, and admitted high-water advance again. */
-    assert (gateway.admit_session_relay (target_ref, session_owner, session, 17, 20));
+    assert (gateway.admit_session_relay (target_ref, &session_owner, session, 17, 20));
     const stateful::stream_binding_t returned{
       target.connection,
       target.binding_generation,
