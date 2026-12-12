@@ -32,10 +32,12 @@
 #include <cstddef>
 #include <exception>
 #include <future>
+#include <iomanip>
 #include <iostream>
 #include <map>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <stop_token>
 #include <string>
 #include <string_view>
@@ -494,7 +496,23 @@ void verify_durable_reply_relay_single_winner ()
             const auto pumped =
               node.pump_one (mesh::service_liveness_registry_t::clock_t::now ()).result ().value ();
             assert (pumped != mesh::raw_mesh_pump_result_t::protocol_error);
-            const auto result = await_task (coordinator.pump_one ());
+            const auto local = node.topology ().local_descriptor ();
+            std::ostringstream owner_stream;
+            owner_stream << std::hex << std::setfill ('0');
+            for (const auto byte : local.node_routing_id)
+                owner_stream << std::setw (2) << static_cast<unsigned int> (byte);
+            auto claim = node.mailbox ().try_claim_owner (
+              mesh::service_mailbox_domain_t::infrastructure, owner_stream.str (), 1,
+              16u * 1024u * 1024u);
+            auto result = stateful::raw_relocation_replay_result_t::no_data;
+            if (claim) {
+                for (const auto &record : claim->records) {
+                    const auto processed = await_task (coordinator.process (*record));
+                    if (processed != stateful::raw_relocation_replay_result_t::no_data)
+                        result = processed;
+                }
+                assert (node.mailbox ().release (*claim));
+            }
             if (result != stateful::raw_relocation_replay_result_t::no_data)
                 return result;
         }
