@@ -388,6 +388,9 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
             if ("1".equals(System.getenv(FLAG))) {
                 ZLinkTelemetryTestFence.awaitIdle();
                 String log = Files.readString(output);
+                long scheduled = timestamp(log, "scheduledDeadlineNanos: ");
+                long terminal = timestamp(log, "terminalNanos: ");
+                assertTrue(scheduled <= terminal, log);
                 if (holdOwner)
                     assertTrue(ownerReleased <= timestamp(log, "ownerVisitNanos: "), log);
                 System.err.println(CALLER_MARKER + caller);
