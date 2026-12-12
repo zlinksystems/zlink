@@ -1,6 +1,7 @@
 import {
   ZlinkStreamControlPacket,
   decodeStreamWireActorBoundPayload,
+  decodeStreamWireActorGenerationPayload,
   decodeStreamWireActorUnboundPayload
 } from '@zlink-systems/stream-wire';
 import {
@@ -24,6 +25,7 @@ import {
 
 const ACTOR_BOUND = ZlinkStreamControlPacket.ActorBound;
 const ACTOR_UNBOUND = ZlinkStreamControlPacket.ActorUnbound;
+const ACTOR_GENERATION = ZlinkStreamControlPacket.ActorGeneration;
 export const zlinkStreamActorBinding = Symbol('zlink.stream.actorBinding');
 
 interface ActorConnector {
@@ -47,6 +49,11 @@ interface ActorConnector {
 
 export class DefaultZlinkStreamActor implements ZlinkStreamActor {
   private bound = true;
+  /**
+   * The slot's binding generation, only from `$zlink.actor.generation` (spec 32 §5.6); the
+   * connector never makes one up. It is unset between `$zlink.actor.bound` and that control.
+   */
+  bindingGeneration: number | undefined;
 
   constructor(
     private readonly connector: ActorConnector,
@@ -135,7 +142,28 @@ export class ZlinkStreamActors {
       this.unbind(payload, signal);
       return true;
     }
+    if (name === ACTOR_GENERATION) {
+      this.setBindingGeneration(payload);
+      return true;
+    }
     return false;
+  }
+
+  /** The bound Actor of a slot, or undefined; unlike {@link resolve} it never throws. */
+  findSlot(slot: number): DefaultZlinkStreamActor | undefined {
+    return this.bySlot.get(slot);
+  }
+
+  private setBindingGeneration(payload: Uint8Array): void {
+    let decoded: ReturnType<typeof decodeStreamWireActorGenerationPayload>;
+    try {
+      decoded = decodeStreamWireActorGenerationPayload(payload);
+    } catch (cause) {
+      throw invalidControl('Actor generation control payload is invalid.');
+    }
+    const actor = this.bySlot.get(decoded.slot);
+    if (actor === undefined) throw invalidControl(`Actor slot '${decoded.slot}' is not bound.`);
+    actor.bindingGeneration = decoded.generation;
   }
 
   resolve(slot: number): DefaultZlinkStreamActor {

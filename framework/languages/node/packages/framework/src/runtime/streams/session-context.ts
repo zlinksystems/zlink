@@ -52,13 +52,17 @@ import {
 } from './session-calls';
 import { ZLinkSessionLocalActorBindings } from './session-local-actors';
 import { SessionConnectTokens, type ConnectTokenVerification } from './connect-token-verification';
+import type { ZLinkManagedStream } from './managed-stream';
+import type { ZLinkStreamFrameMessageFactory } from './stream-frame-factory';
 
 export interface ZLinkSessionContextStream extends ZLinkStream {
   readonly shutdownTransportClosed?: boolean;
   isShutdownForced?(): boolean;
-  captureBoundSessionSubmission?(actorId: string): (payload: Message) => Promise<ZLinkSubmitResult>;
+  captureBoundSessionSubmission?: ZLinkManagedStream['captureBoundSessionSubmission'];
+  captureBoundActorSubmission?: ZLinkManagedStream['captureBoundActorSubmission'];
   writeRaw(payload: Message, flags?: number): boolean;
-  submitRaw(payload: Message, unreliableChannel?: number): Promise<ZLinkSubmitResult>;
+  submitRaw(payload: Message): Promise<ZLinkSubmitResult>;
+  submitUnreliableFrame: ZLinkManagedStream['submitUnreliableFrame'];
   enqueueActorBound?(actorSlot: number, actorId: string, generation: number): Promise<void>;
   enqueueActorUnbound?(actorSlot: number): Promise<void>;
 }
@@ -67,6 +71,7 @@ interface ZLinkSessionContextRuntime {
   cleanup(context: DefaultZLinkSessionContext): Promise<void>;
   createTextMessage(payload: string): Message;
   createBinaryMessage(payload: Uint8Array): Message;
+  createJsonSendFrame: ZLinkStreamFrameMessageFactory['createJsonSendFrame'];
   createJsonFrameMessage(
     kind: ZLinkStreamMessageKind,
     packetName: string,
@@ -289,6 +294,10 @@ export class DefaultZLinkSessionContext implements ZLinkSessionContext {
 
   createBinaryMessage(payload: Uint8Array): Message {
     return this.runtime.createBinaryMessage(payload);
+  }
+
+  createJsonSendFrame(packetName: string, metadata: ReadonlyMap<string, string>, payload: unknown) {
+    return this.runtime.createJsonSendFrame(packetName, metadata, payload);
   }
 
   createJsonFrameMessage(

@@ -5,7 +5,7 @@ import {
   ZlinkStreamException
 } from '../../../Contracts';
 import { ZlinkStreamHeaderFlags } from '../../../Contracts/ZlinkStreamEnums';
-import type { ZlinkStreamHeader } from '../../../Contracts/ZlinkStreamModels';
+import type { ZlinkStreamHeader } from '../ZlinkStreamHeaderCodec';
 import { lz4PickleUncompressed, lz4UnpicklePayload } from '@zlink-systems/stream-wire';
 import { connectorError } from '../../ZlinkStreamSupport';
 

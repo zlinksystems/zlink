@@ -1,4 +1,8 @@
-import { ZLINK_STREAM_FRAME_PREFIX_BYTES } from '@zlink-systems/stream-wire';
+import {
+  encodeStreamWireFrame,
+  encodeStreamWireHeader,
+  ZLINK_STREAM_FRAME_PREFIX_BYTES
+} from '@zlink-systems/stream-wire';
 import type { ZLinkTelemetryLease } from '../diagnostics/message-flow-delivery';
 import { isRelocationDebugEnabled, relocationDebug, relocationDebugTerminal } from '../diagnostics';
 import {
@@ -16,6 +20,7 @@ import type {
 import {
   ZLinkSubmitStatus,
   classifySubmitResult,
+  submittedResult,
   type ZLinkSubmitResult
 } from '../messaging/submission-result';
 import type { Message } from '../../contracts/Common/Message';
@@ -29,6 +34,8 @@ import type {
 } from '../backend/contracts';
 import {
   RequestResult,
+  SubmitResult,
+  ZLinkBackendResultError,
   isBackendNotConnectedError,
   isZLinkBackendResultError
 } from '../backend/runtime-values';
@@ -50,8 +57,10 @@ import {
   encodeActorGenerationFrame,
   encodeActorUnboundFrame,
   encodeSessionClosingFrame,
+  type ZLinkUnencodedStreamFrame,
   streamControlFrame,
-  ZLinkStreamCloseReasonCode
+  ZLinkStreamCloseReasonCode,
+  ZLinkStreamMessageKind
 } from './protocol';
 import type { ZLinkActorSessionAuthorityFence } from './actor-session-binding-registry';
 
@@ -80,11 +89,55 @@ interface ZLinkManagedActorBinding {
   readonly route?: ZLinkNativeSessionRoute;
 }
 
+/** How a STREAM connection carries unreliable sends (stream-connector spec §5.1). */
+export enum ZLinkStreamRoute {
+  /** UDP or QUIC: a `Send` header and the Core unreliable prefix. */
+  Datagram = 1,
+  /**
+   * TCP, TLS, WS, WSS, IPC or INPROC: an `Unreliable` (kind 6) header in Core's queue. An INPROC
+   * peer has no Core unreliable queue, so Core answers its sends with NotSupported.
+   */
+  ByteStream = 2
+}
+
+/**
+ * The route of a connection from the local endpoint Core reports in ConnectionReady. Core names
+ * every STREAM transport by that scheme; any other value is an error, not a default.
+ */
+export function streamRouteFromLocalEndpoint(localEndpoint: string | undefined): ZLinkStreamRoute {
+  const separator = localEndpoint?.indexOf('://') ?? -1;
+  switch (separator > 0 ? localEndpoint!.slice(0, separator) : undefined) {
+    case 'udp':
+    case 'quic':
+      return ZLinkStreamRoute.Datagram;
+    case 'tcp':
+    case 'tls':
+    case 'ws':
+    case 'wss':
+    case 'ipc':
+    case 'inproc':
+      return ZLinkStreamRoute.ByteStream;
+    default:
+      throw new Error(
+        `STREAM connection local endpoint '${localEndpoint}' names no known transport.`
+      );
+  }
+}
+
+export interface ZLinkBoundSessionSlot {
+  readonly actorSlot?: number;
+  readonly context: {
+    udpBindingGenerationForSlot(slot: number | undefined): number | undefined;
+  };
+}
+
 export class ZLinkManagedStream implements ZLinkStream {
   shutdownSignal?: AbortSignal;
   private currentLocalAddr: string | undefined;
   private currentRemoteAddr: string | undefined;
   private transportClosed = false;
+  private currentRoute: ZLinkStreamRoute | undefined;
+  private routeWaiters: Array<(route: ZLinkStreamRoute | undefined) => void> = [];
   private readonly nativeActorBindings = new Map<string, ZLinkManagedActorBinding>();
 
   constructor(
@@ -142,6 +195,31 @@ export class ZLinkManagedStream implements ZLinkStream {
     return this.currentRemoteAddr;
   }
 
+  /**
+   * How this connection carries unreliable sends. Core reports the transport in ConnectionReady
+   * and `updateAddresses` sets the route from it once. A send before that is a bug, not a case
+   * with a default route (spec 32 §5.1: there is no send whose path is unknown).
+   */
+  get route(): ZLinkStreamRoute {
+    if (this.currentRoute === undefined) {
+      throw new Error(
+        'STREAM unreliable send before Core reported the connection; its route is not known.'
+      );
+    }
+    return this.currentRoute;
+  }
+
+  get knownRoute(): ZLinkStreamRoute | undefined {
+    return this.currentRoute;
+  }
+
+  /** Resolves when the route is known, or `undefined` when the transport closed first. */
+  routeKnown(): Promise<ZLinkStreamRoute | undefined> {
+    if (this.currentRoute !== undefined) return Promise.resolve(this.currentRoute);
+    if (this.transportClosed) return Promise.resolve(undefined);
+    return new Promise((resolve) => this.routeWaiters.push(resolve));
+  }
+
   write(payload: ZLinkMessage, flags?: ZLinkBackendSendFlags): boolean {
     if (this.isShutdownForced()) return false;
     const message = encodeFrameworkPayloadMessage(payload, this.messageSerializers);
@@ -157,15 +235,14 @@ export class ZLinkManagedStream implements ZLinkStream {
     return this.socket.send(this.backendRoutingId(), payload, flags ?? 0);
   }
 
-  captureBoundSessionSubmission(
+  captureBoundSessionSubmission(actorId: string): (payload: Message) => Promise<ZLinkSubmitResult> {
+    return this.captureBoundActorSubmission(actorId, (payload) => this.submitRaw(payload));
+  }
+
+  captureBoundActorSubmission<T>(
     actorId: string,
-    unreliableChannel?: number,
-    generation?: number
-  ): (payload: Message) => Promise<ZLinkSubmitResult> {
-    const submit = (payload: Message) =>
-      unreliableChannel === undefined || generation === undefined
-        ? this.submitRaw(payload)
-        : this.submitUnreliable(payload, unreliableChannel, generation);
+    submit: (payload: T) => Promise<ZLinkSubmitResult>
+  ): (payload: T) => Promise<ZLinkSubmitResult> {
     if (this.isShutdownForced()) return submit;
     const enqueue = this.boundActorEgress(actorId);
     if (enqueue === undefined) return submit;
@@ -174,47 +251,92 @@ export class ZLinkManagedStream implements ZLinkStream {
       : (payload) => enqueue(() => submit(payload));
   }
 
+  /** Submits from the caller's Session egress turn without entering the FIFO again. */
+  private submitBoundSessionInTurn(
+    frame: ZLinkUnencodedStreamFrame,
+    channel: number,
+    slot: ZLinkBoundSessionSlot
+  ): false | undefined {
+    const generation = slot.context.udpBindingGenerationForSlot(slot.actorSlot);
+    if (generation === undefined) return false;
+    this.submitUnreliable(frame, channel, generation, slot.actorSlot);
+    return undefined;
+  }
+
   private boundActorEgress(actorId: string) {
     const native = this.nativeActorBindings.get(actorId);
     if (native?.route === undefined || native.binding === undefined) return undefined;
     return native.route.service.captureSubmission(native.binding) ?? null;
   }
 
-  submitRaw(payload: Message, unreliableChannel?: number): Promise<ZLinkSubmitResult> {
-    if (unreliableChannel !== undefined)
-      return this.submitUnreliable(payload, unreliableChannel, 0);
+  submitRaw(payload: Message): Promise<ZLinkSubmitResult> {
     if (this.isShutdownForced()) return Promise.resolve({ status: ZLinkSubmitStatus.Shutdown });
     return submitStreamRaw(this.socket, this.backendSessionRoutingId, payload);
   }
 
-  private async submitUnreliable(
-    payload: Message,
+  async submitUnreliableFrame(
+    frame: ZLinkUnencodedStreamFrame,
     channel: number,
-    generation: number
+    slot?: ZLinkBoundSessionSlot
   ): Promise<ZLinkSubmitResult> {
-    if (this.isShutdownForced()) return { status: ZLinkSubmitStatus.Shutdown };
-    if (this.socket.sendUnreliable !== undefined) {
-      const frame = payload.data();
-      const headerLength = new DataView(frame.buffer, frame.byteOffset, frame.byteLength).getUint16(
-        0
-      );
-      try {
-        if (
-          this.socket.sendUnreliable(
-            this.backendRoutingId(),
-            channel,
-            generation,
-            headerLength,
-            frame.subarray(ZLINK_STREAM_FRAME_PREFIX_BYTES)
-          )
-        ) {
-          return { status: ZLinkSubmitStatus.Submitted };
-        }
-      } catch (error) {
-        return classifyStreamSubmitError(error);
+    try {
+      if (slot === undefined) {
+        this.submitUnreliable(frame, channel, 0, undefined);
+      } else if (this.submitBoundSessionInTurn(frame, channel, slot) === false) {
+        return { status: ZLinkSubmitStatus.TargetNotFound };
       }
+      return submittedResult;
+    } catch (error) {
+      return classifyStreamSubmitError(error);
     }
-    return submitStreamRaw(this.socket, this.backendSessionRoutingId, payload);
+  }
+
+  /**
+   * The single place an unreliable send picks its path from the connection's route: a datagram
+   * route keeps the `Send` header and the Core prefix carries channel and generation, a
+   * byte-stream route sends the `Unreliable` (kind 6) form in Core's per-connection queue.
+   * Core's NotSupported (INPROC) is a failure, not a reliable send.
+   */
+  private submitUnreliable(
+    source: ZLinkUnencodedStreamFrame,
+    channel: number,
+    generation: number,
+    actorSlot: number | undefined
+  ): void {
+    if (this.isShutdownForced())
+      throw new ZLinkBackendResultError('submit', SubmitResult.Terminated);
+    const byteStream = this.route === ZLinkStreamRoute.ByteStream;
+    const { header, payload } = source;
+    let encodedHeader: Uint8Array;
+    try {
+      if (header.kind !== ZLinkStreamMessageKind.Send || header.requestSeq !== undefined) {
+        throw new Error('An unreliable STREAM packet must be a Send.');
+      }
+      encodedHeader = encodeStreamWireHeader({
+        ...header,
+        actorSlot,
+        kind: byteStream ? ZLinkStreamMessageKind.Unreliable : ZLinkStreamMessageKind.Send,
+        channel: byteStream ? channel : undefined,
+        bindingGeneration: byteStream ? generation : undefined
+      });
+    } catch (error) {
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.InvalidOperation,
+        error instanceof Error ? error.message : String(error),
+        error
+      );
+    }
+    const frame = encodeStreamWireFrame(encodedHeader, payload);
+    if (
+      !this.socket.sendUnreliable(
+        this.backendRoutingId(),
+        channel,
+        generation,
+        encodedHeader.length,
+        frame.subarray(ZLINK_STREAM_FRAME_PREFIX_BYTES)
+      )
+    )
+      throw new ZLinkBackendResultError('submit', SubmitResult.NotSupported);
   }
 
   async submitBoundActor(actorId: string, parts: readonly Message[]): Promise<ZLinkSubmitResult> {
@@ -554,15 +676,33 @@ export class ZLinkManagedStream implements ZLinkStream {
     return this.socket.sendBoundActor(this.backendRoutingId(), actorId, parts, flags ?? 0);
   }
 
+  /**
+   * Records the addresses Core reports when the connection is ready and sets `route` from the
+   * local endpoint's transport, once. An endpoint without a known transport, or a later report
+   * with another transport, throws here.
+   */
   updateAddresses(localAddr: string | undefined, remoteAddr: string | undefined): void {
+    const route = streamRouteFromLocalEndpoint(localAddr);
+    if (this.currentRoute !== undefined && this.currentRoute !== route) {
+      throw new Error(
+        `STREAM connection ${this.sessionId} reported a different transport in '${localAddr}'.`
+      );
+    }
     this.currentLocalAddr = localAddr;
     this.currentRemoteAddr = remoteAddr;
+    this.currentRoute = route;
+    const waiters = this.routeWaiters;
+    this.routeWaiters = [];
+    for (const resolve of waiters) resolve(route);
   }
 
   /** @internal Marks transport teardown before asynchronous lifecycle cleanup begins. */
   markTransportClosed(): void {
     if (this.transportClosed) return;
     this.transportClosed = true;
+    const waiters = this.routeWaiters;
+    this.routeWaiters = [];
+    for (const resolve of waiters) resolve(undefined);
     this.onTransportClosed?.();
   }
 

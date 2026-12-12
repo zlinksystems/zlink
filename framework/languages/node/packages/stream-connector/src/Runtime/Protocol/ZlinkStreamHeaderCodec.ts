@@ -6,7 +6,6 @@ import {
   ZlinkStreamMetadataMap
 } from '../../Contracts';
 import { ZlinkStreamHeaderFlags } from '../../Contracts/ZlinkStreamEnums';
-import type { ZlinkStreamHeader } from '../../Contracts/ZlinkStreamModels';
 import { decodeStreamWireHeader, encodeStreamWireHeader } from '@zlink-systems/stream-wire';
 import { connectorError } from '../ZlinkStreamSupport';
 import { validateName } from './ZlinkStreamPacketNameValidator';
@@ -16,6 +15,20 @@ import {
   ADMISSION_POSITION,
   ADMISSION_TICKET
 } from './ZlinkStreamAdmissionQueue';
+
+export interface ZlinkStreamHeader {
+  readonly kind: ZlinkStreamMessageKind;
+  readonly codec: ZlinkStreamCodec;
+  readonly flags: ZlinkStreamHeaderFlags;
+  readonly requestSeq?: bigint;
+  readonly name: string;
+  readonly metadata: ZlinkStreamMetadata;
+  readonly correlationId?: string;
+  readonly actorSlot?: number;
+  /** `Unreliable` (kind 6) only. */
+  readonly channel?: number;
+  readonly bindingGeneration?: number;
+}
 
 export class ZlinkStreamHeaderCodec {
   static encodeRetryHeader(firstRequestHeader: Uint8Array, requestSeq: bigint): Uint8Array {
@@ -47,7 +60,9 @@ export class ZlinkStreamHeaderCodec {
         name: header.name,
         metadata: header.metadata.values,
         correlationId: header.correlationId,
-        actorSlot: header.actorSlot
+        actorSlot: header.actorSlot,
+        channel: header.channel,
+        bindingGeneration: header.bindingGeneration
       });
     } catch (cause) {
       throw connectorError(
@@ -74,7 +89,9 @@ export class ZlinkStreamHeaderCodec {
         name: wire.name,
         metadata,
         correlationId: wire.correlationId,
-        actorSlot: wire.actorSlot
+        actorSlot: wire.actorSlot,
+        channel: wire.channel,
+        bindingGeneration: wire.bindingGeneration
       };
       if (!isReplyKind(decoded.kind)) {
         validateName(
@@ -112,7 +129,8 @@ export function buildHeader(
   compress: boolean,
   requestSeq: bigint | undefined,
   correlationId?: string,
-  actorSlot?: number
+  actorSlot?: number,
+  unreliable?: ZlinkStreamUnreliableFields
 ): ZlinkStreamHeader {
   let flags = ZlinkStreamHeaderFlags.None;
   if (requestSeq !== undefined) {
@@ -136,8 +154,16 @@ export function buildHeader(
     name,
     metadata,
     correlationId,
-    actorSlot
+    actorSlot,
+    channel: unreliable?.channel,
+    bindingGeneration: unreliable?.bindingGeneration
   };
+}
+
+/** Channel and binding generation of an `Unreliable` (kind 6) header (spec 32 §4.2). */
+export interface ZlinkStreamUnreliableFields {
+  readonly channel: number;
+  readonly bindingGeneration: number;
 }
 
 function validateHeaderSemantics(header: ZlinkStreamHeader): void {
