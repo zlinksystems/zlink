@@ -295,9 +295,7 @@ public sealed class ChannelOutboundTerminalTests
             {
                 await using var context = Systems.Zlink.Zlink.CreateContext();
                 await using var dealer = context.CreateDealerSocket();
-                using var completionPoller = Systems.Zlink.Zlink.CreatePoller();
-                var completionEvents = new PollEvent[1];
-                completionPoller.Add(dealer, PollEventFlags.PollCompletion, 1);
+                using var completions = new TestCompletionPollerDriver(dealer);
                 dealer.SetRoutingId(RoutingId.From("mal-client"));
                 dealer.Connect(endpoint);
 
@@ -322,8 +320,9 @@ public sealed class ChannelOutboundTerminalTests
                             .Timeout(TimeSpan.FromSeconds(5))
                             .Async(CancellationToken.None)
                             .Reply;
-                        completionPoller.Wait(completionEvents, TimeSpan.FromSeconds(5));
-                        ZLinkMessageParts.DisposeAll(await admission);
+                        ZLinkMessageParts.DisposeAll(
+                            await admission.WaitAsync(TimeSpan.FromSeconds(5))
+                        );
                         break;
                     }
                     catch (ZlinkSubmitException)

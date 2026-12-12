@@ -307,8 +307,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
         private const string ActorType = "actor-type";
         private readonly IContext _sourceContext;
         private readonly IDealerSocket _source;
-        private readonly IPoller _sourcePoller;
-        private readonly PollEvent[] _sourceEvents = new PollEvent[1];
+        private readonly TestCompletionPollerDriver _sourceCompletions;
         private readonly ServiceProvider _services;
         private readonly RoutingId _sourceRid;
         private readonly RoutingId _targetRid;
@@ -330,8 +329,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
         {
             _sourceContext = sourceContext;
             _source = source;
-            _sourcePoller = Systems.Zlink.Zlink.CreatePoller();
-            _sourcePoller.Add(_source, PollEventFlags.PollCompletion, 1);
+            _sourceCompletions = new TestCompletionPollerDriver(_source);
             _services = services;
             Runtime = runtime;
             _sourceRid = sourceRid;
@@ -584,8 +582,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
                 .Timeout(TimeSpan.FromSeconds(2))
                 .Async(CancellationToken.None)
                 .Reply;
-            Assert.Equal(1, _sourcePoller.Wait(_sourceEvents, TimeSpan.FromSeconds(2)));
-            return await replyTask;
+            return await replyTask.WaitAsync(TimeSpan.FromSeconds(2));
         }
 
         internal async Task AssertDiscardedAsync(byte[] head)
@@ -599,8 +596,9 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
                 .Timeout(TimeSpan.FromMilliseconds(20))
                 .Async(CancellationToken.None)
                 .Reply;
-            Assert.Equal(1, _sourcePoller.Wait(_sourceEvents, TimeSpan.FromSeconds(2)));
-            var failure = await Assert.ThrowsAsync<ZlinkRequestException>(() => pending);
+            var failure = await Assert.ThrowsAsync<ZlinkRequestException>(() =>
+                pending.WaitAsync(TimeSpan.FromSeconds(2))
+            );
             Assert.Equal(ZlinkRequestException.ErrorCode.TimedOut, failure.Result);
             AssertTerminal(
                 await SendAsync(CreateRequest(), head.Concat(new byte[] { 0xff }).ToArray()),
@@ -625,7 +623,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
 
         public async ValueTask DisposeAsync()
         {
-            _sourcePoller.Dispose();
+            _sourceCompletions.Dispose();
             await _source.DisposeAsync();
             await _sourceContext.DisposeAsync();
             await Runtime.StopAsync(CancellationToken.None);
