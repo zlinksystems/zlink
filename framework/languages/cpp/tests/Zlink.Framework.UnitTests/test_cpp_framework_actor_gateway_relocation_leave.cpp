@@ -132,10 +132,15 @@ int malformed_actor_left_does_not_abort_its_infrastructure_batch ()
     auto truncated = frame;
     truncated.pop_back ();
     auto &transport = receiver->transport ();
-    if (!transport.send_actor_left (rid, std::move (truncated)).result ().value ()
+    const auto domain = mesh::service_mailbox_domain_t::infrastructure;
+    if (transport.send_actor_left (rid, truncated).result ().value ()
+        || transport.mailbox ().pending_messages (domain) != 0)
+        return 1;
+    // Inject one malformed original at the batch boundary to exercise dispatch isolation.
+    if (!transport.mailbox ().try_enqueue (mesh::service_mailbox_record_t::from_parts (
+          "actor-left-batch", domain, {zlink::message_t::from (truncated)}, rid, std::nullopt, 1))
         || !transport.send_actor_left (rid, std::move (frame)).result ().value ())
         return 1;
-    const auto domain = mesh::service_mailbox_domain_t::infrastructure;
     if (transport.mailbox ().pending_messages (domain) != 2)
         return 2;
     bool application_dispatched = false;
