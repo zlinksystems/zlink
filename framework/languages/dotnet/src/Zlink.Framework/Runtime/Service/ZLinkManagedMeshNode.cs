@@ -7356,7 +7356,15 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             ObserveInvalidServiceRecord(sourceRid, wire);
             if (TryClaimIngressSource(sourceRid, received.RouteGeneration,
                 wire?.CommandCase ?? WireCommand.None, out _))
+            {
                 RejectProtocolRecord(received, sourceRid, wire is null ? 0 : RequestCorrelation(wire));
+                if (received.MessageType == ReceivedMessageType.Raw
+                    && received.Parts.Count == 1
+                    && wire?.Hello is { } hello
+                    && hello.WireMajor != ServiceWireValidator.CONSTANTS.wireMajor
+                    && _peerAdmissionSealed?.Invoke() != true)
+                    SubmitAdmissionRejection(received.Send(), Pb.RejectReason.ProtocolVersionUnsupported);
+            }
             return false;
         }
 
@@ -10188,6 +10196,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             ZLinkFrameworkDebugLog.SpotDiscovery(
                 $"mesh_peer_admission_rejected local={_routingId} peer={sourceRid} reason=mesh_mismatch expected={_meshName} actual={admission.MeshName}"
             );
+            SubmitAdmissionRejection(admissionResponse, Pb.RejectReason.TopologyMismatch);
             Publish(MeshMonitorEventKind.PeerRejected, peerRid: sourceRid);
             return;
         }
@@ -10277,6 +10286,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 ZLinkFrameworkDebugLog.SpotDiscovery(
                     $"mesh_peer_admission_rejected local={_routingId} peer={sourceRid} reason=route_mismatch expected_endpoint={(hasExpectedRoute ? expectedRoute.Endpoint : matchedIntent?.Endpoint ?? peer.Admission?.AdvertisedEndpoint ?? admission.AdvertisedEndpoint)} actual_endpoint={admission.AdvertisedEndpoint} expected_lifecycle={(hasExpectedRoute ? expectedRoute.LifecycleGeneration : 0)} actual_lifecycle={admission.LifecycleGeneration}"
                 );
+                SubmitAdmissionRejection(admissionResponse, Pb.RejectReason.IdentityMismatch);
                 Publish(MeshMonitorEventKind.PeerRejected, peerRid: sourceRid);
                 return;
             }
@@ -10358,6 +10368,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     $"mesh_peer_admission_rejected local={_routingId} peer={sourceRid} reason=guard decision={decision} command={command}"
                 );
                 Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceRid);
+                SubmitAdmissionRejection(admissionResponse, Pb.RejectReason.InvalidDescriptor);
                 Publish(MeshMonitorEventKind.PeerRejected, peerRid: sourceRid);
                 return;
             }
@@ -13529,6 +13540,17 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             return;
         }
         RunState(() => SendAdmissionCore(peer, command));
+    }
+
+    private void SubmitAdmissionRejection(SendOperation? response, Pb.RejectReason reason)
+    {
+        if (response is null)
+            return;
+        _ = TrySendExactControlAsync(
+            response,
+            ZLinkServiceWireCodec.EncodeRouteReject(reason),
+            _stop?.Token ?? CancellationToken.None
+        );
     }
 
     // The Admit answers the Hello on the physical source pair that delivered it, in the
