@@ -270,9 +270,10 @@ Actor가 session에 보내는 push는 `boundSessionSend(36)` record로 session o
 전달한다. Session owner는 [§8.1](#81-seal-held-message와-route-전환)의 Session-owned binding 검증을
 통과한 push만 실제 STREAM connection에 제출한다. Source node·authority generation은
 transport와 Actor owner 경계에서 각각 확인한다. 제출하는 frame에는 그 binding의 Actor slot을 싣는다.
-`unreliable`(`0x10`) push의 application payload에는 STREAM frame이 정확히 하나 있어야 한다 — 비신뢰 제출은
-비신뢰 메시지 하나(UDP에서는 datagram 하나)에 STREAM header 하나와 payload 하나를 담기 때문이다([Stream connector](../../stream-connector/32-stream-connector.ko.md)).
-frame이 하나가 아니거나 그 frame의 header에 payload compressed flag가 서 있으면(비신뢰 송신은 압축하지 않는다, [Stream connector §5.1](../../stream-connector/32-stream-connector.ko.md#51-message-kind)) 그 record는 protocol error다([Wire protocol](../02-channel-transport/06-wire-protocol.ko.md)).
+Push의 application payload에는 신뢰·`unreliable`(`0x10`) 모두 STREAM frame이 정확히 하나 있어야 한다. 공개 bound Session push API는
+메시지 하나만 받으므로 push 하나가 frame 하나이고, 비신뢰 제출은 비신뢰 메시지 하나(UDP에서는 datagram 하나)에 STREAM header 하나와
+payload 하나를 담는다([Stream connector](../../stream-connector/32-stream-connector.ko.md)).
+frame이 하나가 아니거나, `unreliable` push의 frame header에 payload compressed flag가 서 있으면(비신뢰 송신은 압축하지 않는다, [Stream connector §5.1](../../stream-connector/32-stream-connector.ko.md#51-message-kind)) 그 record는 protocol error다([Wire protocol](../02-channel-transport/06-wire-protocol.ko.md)).
 `unreliable` push를 비신뢰로 보낼 경로가 없으면 제출에서 `InvalidOperation`으로 거부한다. Native Session binding이 아닌 binding(Spot 경유)이 그렇고, native binding이라도 로컬 직접 송신·원격 relay 어느 쪽으로도 보낼 수 없어 신뢰 송신만 남는 경우도 같다. 신뢰 push로 바꿔 보내지 않고, 보낸 것이 없고 호출자가 오류를 받으므로 drop도 기록하지 않는다.
 
 **Binding의 완료와 그 인지는 해석의 여지가 없는 두 선형화점으로 정의한다. push의
