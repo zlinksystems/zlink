@@ -61,14 +61,14 @@ namespace
 {
 constexpr std::string_view authority_domain = "authority";
 
-std::uint64_t decode_authority_generation (const nlohmann::json &record, const char *field)
+template <class Generation>
+Generation decode_authority_generation (const nlohmann::json &record, const char *field)
 {
     const auto &text = record.at (field).get_ref<const std::string &> ();
-    std::uint64_t generation = 0;
+    Generation generation = 0;
     const auto *end = text.data () + text.size ();
     const auto parsed = std::from_chars (text.data (), end, generation);
-    if (parsed.ec != std::errc{} || parsed.ptr != end || text.front () == '0'
-        || generation > static_cast<std::uint64_t> (std::numeric_limits<std::int64_t>::max ()))
+    if (parsed.ec != std::errc{} || parsed.ptr != end || generation <= 0 || text.front () == '0')
         throw std::invalid_argument (std::string ("invalid authority generation: ") + field);
     return generation;
 }
@@ -2940,7 +2940,8 @@ provider_location_repository_t::decode_allocation (const json_t &value,
             value.at (location_record_fields::stableType).get<std::string> (),
             decode_target_descriptor (
               descriptor, owner,
-              decode_authority_generation (value, location_record_fields::descriptorLifecycleGeneration)),
+              decode_authority_generation<std::uint64_t> (
+                value, location_record_fields::descriptorLifecycleGeneration)),
             decode_bundle (value.at (location_record_fields::capacity))};
 }
 
@@ -3009,14 +3010,15 @@ provider_location_repository_t::decode_authority (const json_t &value,
 {
     const location_owner_token_t owner{
       value.at (location_record_fields::ownerId).get<std::string> (),
-      static_cast<std::int64_t> (
-        decode_authority_generation (value, location_record_fields::ownerLeaseGeneration))};
+      decode_authority_generation<std::int64_t> (value, location_record_fields::ownerLeaseGeneration)};
     if (owner.owner_id.empty ())
         throw std::invalid_argument ("authority ownerId is empty");
     return {std::move (provider_version),
             base64_decode (value.at (location_record_fields::payload).get<std::string> ()),
-            decode_authority_generation (value, location_record_fields::objectGeneration),
-            decode_authority_generation (value, location_record_fields::authorityOwnerGeneration),
+            static_cast<std::uint64_t> (
+              decode_authority_generation<std::int64_t> (value, location_record_fields::objectGeneration)),
+            static_cast<std::uint64_t> (decode_authority_generation<std::int64_t> (
+              value, location_record_fields::authorityOwnerGeneration)),
             owner,
             store_now,
             decode_allocation (value.at (location_record_fields::allocation), owner),
