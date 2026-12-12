@@ -1401,10 +1401,17 @@ task_t<stateful_error_t> raw_stateful_dispatch_t::stage_relocated (
     turn.accepted_owner.reset ();
     protocol::frozen_record_t frozen;
     try {
-        if (!turn.frozen_record)
-            turn.frozen_record = turn.application_record
-              ? protocol::freeze_saved_record (*turn.application_record)
-              : protocol::decode_saved_record (turn.payload);
+        if (!turn.frozen_record) {
+            if (turn.application_record) {
+                auto captured = protocol::freeze_saved_record (*turn.application_record);
+                if (const auto error = protocol::service_wire::validate (captured.record))
+                    throw protocol::service_wire_validation_error_t (error->rule,
+                                                                     error->field.view ());
+                turn.frozen_record = std::move (captured);
+            } else {
+                turn.frozen_record = protocol::decode_saved_record (turn.payload);
+            }
+        }
         turn.application_record.reset ();
         turn.payload.clear ();
         frozen = protocol::project_saved_record_header (turn.frozen_record->record);
