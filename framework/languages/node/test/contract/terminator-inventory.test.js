@@ -36,7 +36,8 @@ const packageFilters = {
       'framework-codec-msgpack',
       'framework-codec-protobuf',
       'framework-locations-etcd',
-      'framework-locations-redis'
+      'framework-locations-redis',
+      'stream-wire'
     ],
     namePrefix: 'ZLink',
     nameSuffix: 'Call'
@@ -118,6 +119,17 @@ test('Node.js manifest terminator names and intentional absences match §16', ()
   }
 });
 
+test('Node.js published packages match the scanned inventory', () => {
+  const packages = path.join(workspace, 'packages');
+  const published = fs.readdirSync(packages)
+    .filter((directory) => fs.existsSync(path.join(packages, directory, 'package.json')))
+    .filter((directory) => readJson(path.join(packages, directory, 'package.json')).private !== true)
+    .sort();
+  const scanned = ['framework', ...Object.values(packageFilters).flatMap((filter) => filter.packages)].sort();
+  assert.deepEqual(nodeInventory.publishedPackages, scanned, 'Node.js manifest package list differs from scan');
+  assert.deepEqual(scanned, published, 'Node.js published package list differs from scan');
+});
+
 test('Node.js public call types and terminators match the manifest', () => {
   assertSurface('framework', nodeInventory, callTypeFilter, emptyTerminatorTypes, {});
 });
@@ -169,7 +181,8 @@ function assertSurface(directory, inventory, filter, emptyTypes, alternateCallba
       );
     }
     if (terminators.size === 0) emptyRows.add(row.type);
-    expected.set(row.type, { methods: new Set([...terminators, ...otherMethods]), callbacks: callbackMethods });
+    expected.set(row.type, { methods: new Set([...terminators, ...otherMethods]), callbacks: callbackMethods,
+      overloadCounts: row.overloadCounts ?? {} });
   }
   assert.deepEqual(emptyRows, emptyTypes, `${directory} call types with empty terminators`);
   assert.deepEqual(callbacks, alternateCallbacks, `${directory} callback names outside §16`);
@@ -188,16 +201,22 @@ function assertSurface(directory, inventory, filter, emptyTypes, alternateCallba
     }
     const methods = new Set();
     const actualCallbacks = new Set();
+    const overloadCounts = {};
     for (const [method, signatures] of instance) {
-      for (const signature of signatures) {
-        if (signature === 'callback' && directory !== 'framework') actualCallbacks.add(method);
+      for (const signature of signatures.keys()) {
+        if (signature === 'callback') actualCallbacks.add(method);
         else if (signature !== 'fluent') methods.add(method);
         else if (sectionNames.has(method)) {
           differences.push(`${name}.${method}: §16 terminator returns a call builder`);
         }
       }
+      if (sectionNames.has(method) || actualCallbacks.has(method)) {
+        const regular = signatures.get('terminal') ?? 0;
+        const callback = signatures.get('callback') ?? 0;
+        if (regular > 1 || callback > 1) overloadCounts[method] = { regular, callback };
+      }
     }
-    callTypes.set(name, { methods, callbacks: actualCallbacks });
+    callTypes.set(name, { methods, callbacks: actualCallbacks, overloadCounts });
   }
 
   if (!allowEmpty) {
@@ -208,6 +227,14 @@ function assertSurface(directory, inventory, filter, emptyTypes, alternateCallba
     if (!recorded) {
       differences.push(`${name}: public call type is missing from ${manifestPath}`);
       continue;
+    }
+    for (const method of new Set([...Object.keys(recorded.overloadCounts), ...Object.keys(actual.overloadCounts)])) {
+      const expectedCount = recorded.overloadCounts[method];
+      const actualCount = actual.overloadCounts[method];
+      if (expectedCount?.regular !== actualCount?.regular ||
+          expectedCount?.callback !== actualCount?.callback) {
+        differences.push(`${name}.${method}: overload counts public ${JSON.stringify(actualCount)}, manifest ${JSON.stringify(expectedCount)}`);
+      }
     }
     for (const field of ['methods', 'callbacks']) {
       for (const method of recorded[field]) {
@@ -380,7 +407,8 @@ function collectMethods(checker, memberType, callType, methods) {
     }
     const signatures = checker.getTypeOfSymbol(member).getCallSignatures();
     if (signatures.length === 0) continue;
-    const outcomes = methods.get(member.name) ?? new Set();
+    const outcomes = methods.get(member.name) ?? new Map();
+    const counts = new Map();
     for (const signature of signatures) {
       const returnType = checker.getReturnTypeOfSignature(signature);
       const declaringNode = signature.getDeclaration()?.parent;
@@ -400,7 +428,12 @@ function collectMethods(checker, memberType, callType, methods) {
         signature.getParameters().some((parameter) =>
           checker.getTypeOfSymbol(parameter).getCallSignatures().length > 0
         );
-      outcomes.add(returnsBuilder ? 'fluent' : callback ? 'callback' : 'terminal');
+      const kind = returnsBuilder ? 'fluent' : callback ? 'callback' : 'terminal';
+      counts.set(kind, (counts.get(kind) ?? 0) + 1);
+    }
+    // A generic type may be reached again with different type arguments.
+    for (const [kind, count] of counts) {
+      outcomes.set(kind, Math.max(count, outcomes.get(kind) ?? 0));
     }
     methods.set(member.name, outcomes);
   }

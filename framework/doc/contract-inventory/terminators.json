@@ -344,6 +344,17 @@
       ]
     },
     "Node.js": {
+      "publishedPackages": [
+        "framework",
+        "framework-codec-msgpack",
+        "framework-codec-protobuf",
+        "framework-locations-etcd",
+        "framework-locations-redis",
+        "http-client",
+        "nestjs",
+        "stream-connector",
+        "stream-wire"
+      ],
       "terminators": {
         "async": "submit",
         "blocking": null,
@@ -391,6 +402,7 @@
         },
         {
           "type": "ZLinkActorRequestCall",
+          "overloadCounts": {"submit": {"regular": 2, "callback": 0}, "yield": {"regular": 2, "callback": 0}},
           "source": "framework/languages/node/packages/framework/src/contracts/Actors/ZLinkActorClient.ts:14",
           "terminators": ["submit", "yield"]
         },
@@ -406,6 +418,7 @@
         },
         {
           "type": "ZLinkChannelRequestCall",
+          "overloadCounts": {"submit": {"regular": 2, "callback": 0}, "yield": {"regular": 2, "callback": 0}},
           "source": "framework/languages/node/packages/framework/src/contracts/Channels/Calls.ts:18",
           "terminators": ["submit", "yield"]
         },
@@ -421,6 +434,7 @@
         },
         {
           "type": "ZLinkRequestCall",
+          "overloadCounts": {"submit": {"regular": 2, "callback": 0}},
           "source": "framework/languages/node/packages/framework/src/contracts/Channels/Calls.ts:10",
           "terminators": ["submit"]
         },
@@ -457,6 +471,7 @@
         },
         {
           "type": "ZLinkSpotRequestCall",
+          "overloadCounts": {"submit": {"regular": 2, "callback": 0}, "yield": {"regular": 2, "callback": 0}},
           "source": "framework/languages/node/packages/framework/src/contracts/Spots/Contracts.ts:111",
           "terminators": ["submit", "yield"]
         },
@@ -824,6 +839,7 @@
             },
             {
               "type": "ZlinkStreamRequestCall",
+              "overloadCounts": {"submit": {"regular": 2, "callback": 0}, "submitCallback": {"regular": 0, "callback": 2}},
               "source": "framework/languages/node/packages/stream-connector/src/Contracts/Calls/ZlinkStreamCalls.ts:16",
               "terminators": ["submit"],
               "otherMethods": ["submitEncoded"],
@@ -1143,7 +1159,13 @@
         },
         "Node.js": {
           "callTypeFilter": {
-            "packages": ["framework-codec-msgpack", "framework-codec-protobuf", "framework-locations-etcd", "framework-locations-redis"],
+            "packages": [
+              "framework-codec-msgpack",
+              "framework-codec-protobuf",
+              "framework-locations-etcd",
+              "framework-locations-redis",
+              "stream-wire"
+            ],
             "namePrefix": "ZLink",
             "nameSuffix": "Call"
           },
