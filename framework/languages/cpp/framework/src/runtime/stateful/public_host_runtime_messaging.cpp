@@ -1630,7 +1630,7 @@ public_host_runtime_t::decode_operation_completion (const pending_operation_t &o
             try {
                 if (payload.application) {
                     parts = protocol::decode_application_parts (*payload.application);
-                } else {
+                } else if (!payload.frame.value ().is_empty () || !payload.reply_status ()) {
                     parts = protocol::decode_service_multipart (std::move (payload.frame.value ()));
                 }
             }

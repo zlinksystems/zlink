@@ -2320,9 +2320,6 @@ static reply_header_t decode_application_service_reply (command request, std::ui
     const auto &reply = record.reply ();
     if (reply.correlation () != correlation)
         throw service_wire_error_t ("request reply correlation does not match");
-    if (reply.terminal_result () == pb::REQUEST_TERMINAL_RESULT_OK
-        && !reply.has_payload_descriptor () && request != command::instanceSpot)
-        throw service_wire_error_t ("successful request reply requires a payload");
     if (descriptor && reply.has_payload_descriptor ())
         *descriptor = {reply.payload_descriptor ().packet_name (), reply.payload_descriptor ().content_type ()};
     return read_reply_status (reply);

@@ -414,6 +414,16 @@ int main (int argc, char **argv)
     const auto golden_empty_tail_reply = from_hex ("a201080807100122024200");
     assert (protocol::encode_route_mesh_reply (command, {7, 0, 0}) == golden_empty_tail_reply);
     assert (golden_empty_tail_reply.size () == 11);
+    // zlink-wire golden/protobuf-operation-boundaries-v2.json, boundary-runtime-predicate-accept.
+    const auto golden_reply_without_payload = from_hex ("a201080801100122024200");
+    for (const auto request : {protocol::command::nodeRequest, protocol::command::channelRequest}) {
+        std::pair<std::string, std::string> descriptor;
+        const auto decoded = protocol::decode_route_mesh_reply (
+          request, 1, golden_reply_without_payload, 1, std::nullopt, &descriptor);
+        assert (decoded.correlation == 1);
+        assert (decoded.terminal_result == 0 && decoded.failure_code == 0);
+        assert (descriptor.first.empty () && descriptor.second.empty ());
+    }
     const auto golden_failure_reply = from_hex ("a2010a08081067180f22024200");
     assert (protocol::encode_route_mesh_reply (command, {8, 102, 14}) == golden_failure_reply);
 

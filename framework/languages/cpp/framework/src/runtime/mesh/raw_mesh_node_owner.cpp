@@ -855,6 +855,8 @@ void raw_mesh_node_owner_t::observe_request (
         if (reply.terminal_result != 0) {
             deliver (foundation::operation_terminal_t::transport_failed, reply,
                      request_metric_terminal (reply));
+        } else if (parts.size () == 1) {
+            deliver (foundation::operation_terminal_t::completed, reply);
         } else {
             auto body = std::move (parts[1]);
             if (stateful) {
