@@ -1,3 +1,4 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Spots;
@@ -26,8 +27,8 @@ internal sealed class ZLinkActorSessionRegistry(
     > _receivedSourceMembershipNotices = new(ReferenceEqualityComparer.Instance);
 
     internal sealed record SourceMembershipNotice(
-        ServiceWireCodec.ActorRef ActorRef,
-        ServiceWireCodec.SpotMembership PreviousMembership,
+        (string ActorId, ulong ObjectGeneration) ActorRef,
+        (string SpotId, ulong ObjectGeneration) PreviousMembership,
         ulong PreviousAuthorityOwnerGeneration,
         RoutingId TargetNodeRid,
         ulong TargetNodeGeneration,
@@ -44,8 +45,8 @@ internal sealed class ZLinkActorSessionRegistry(
     internal readonly record struct SourceMembershipKey(
         RoutingId Sender,
         ulong Generation,
-        ServiceWireCodec.ActorRef Actor,
-        ServiceWireCodec.SpotMembership PreviousMembership
+        (string ActorId, ulong ObjectGeneration) Actor,
+        (string SpotId, ulong ObjectGeneration) PreviousMembership
     );
 
     internal readonly record struct SourceMembershipReceipt(
@@ -129,19 +130,19 @@ internal sealed class ZLinkActorSessionRegistry(
     )> ReceiveSourceMembershipNoticeAsync(
         RoutingId sender,
         ulong senderGeneration,
-        ServiceWireCodec.ActorLeft29 command
+        Pb.ActorLeft command
     ) =>
         _lane.RunAsync<(bool, SourceMembershipNotice?)>(() =>
         {
             var key = new SourceMembershipKey(
                 sender,
                 senderGeneration,
-                command.Actor,
-                command.PreviousMembership
+                (command.ActorId, command.ActorObjectGeneration),
+                (command.PreviousMembershipSpotId, command.PreviousMembershipSpotObjectGeneration)
             );
             if (
                 !_matchableSourceMembershipNotices.TryGetValue(key, out var entry)
-                || command.CurrentAuthorityOwnerGeneration.Value
+                || command.CurrentAuthorityOwnerGeneration
                     <= entry.Notice.PreviousAuthorityOwnerGeneration
             )
                 return (false, null);
@@ -155,7 +156,7 @@ internal sealed class ZLinkActorSessionRegistry(
                 receipt.TrySetResult(
                     new(
                         key,
-                        command.CurrentAuthorityOwnerGeneration.Value,
+                        command.CurrentAuthorityOwnerGeneration,
                         (timeProvider ?? TimeProvider.System).GetElapsedTime(0)
                     )
                 );
@@ -265,7 +266,7 @@ internal sealed class ZLinkActorSessionRegistry(
             RemoveSourceMembershipNotice(expected);
             var key = expected.Notice.Key;
             handoffDiagnostic?.Invoke(
-                $"source_leave_expired actor={key.Actor.ActorId.Value} sender={key.Sender} generation={key.Generation}"
+                $"source_leave_expired actor={key.Actor.ActorId} sender={key.Sender} generation={key.Generation}"
             );
         });
 

@@ -5607,12 +5607,12 @@ internal sealed class CanonicalRelocationTransportProbe
 
     internal Func<ZLinkManagedMeshNode, Task>? BeforeSourceLeaveSubmission { get; set; }
     internal bool DuplicateSourceLeave { get; init; }
-    internal Action<ServiceWireCodec.ActorLeft29>? InterceptSourceLeave { get; init; }
+    internal Action<Pb.ActorLeft>? InterceptSourceLeave { get; init; }
 
     internal async ValueTask SendSourceLeaveAsync(
         ZLinkBackendSpotNodeWrapper transport,
         RoutingId sourceNodeRid,
-        ServiceWireCodec.ActorLeft29 command,
+        Pb.ActorLeft command,
         CancellationToken cancellationToken
     )
     {
@@ -5729,7 +5729,7 @@ internal sealed class CanonicalRelocationTransportProbe
         public bool TrySubmitSourceMembershipLeave(
             RoutingId sender,
             ulong senderGeneration,
-            ServiceWireCodec.ActorLeft29 command
+            Pb.ActorLeft command
         ) => inner.TrySubmitSourceMembershipLeave(sender, senderGeneration, command);
 
         public ValueTask<Func<ValueTask>?> ClaimJoinPreparationAsync(
@@ -6055,7 +6055,7 @@ internal class ProbedBackendSpotNode : DispatchProxy
             return _probe.SendSourceLeaveAsync(
                 (ZLinkBackendSpotNodeWrapper)_target,
                 (RoutingId)args[0]!,
-                (ServiceWireCodec.ActorLeft29)args[1]!,
+                (Pb.ActorLeft)args[1]!,
                 (CancellationToken)args[2]!
             );
 

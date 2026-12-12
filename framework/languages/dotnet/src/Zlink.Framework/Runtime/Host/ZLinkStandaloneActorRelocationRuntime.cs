@@ -731,7 +731,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     && arrived.Key == membership.Notice.Key
                     && arrived.Key.Sender == target.Rid
                     && arrived.Key.Generation == target.LifecycleGeneration
-                    && arrived.Key.Actor.ObjectGeneration.Value == source.ObjectGeneration
+                    && arrived.Key.Actor.ObjectGeneration == source.ObjectGeneration
                     && arrived.AuthorityOwnerGeneration > source.AuthorityOwnerGeneration
                     && (
                         arrived.ArrivedAt <= missingAt
@@ -2264,7 +2264,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     envelope.AggregateId.ToString("N"),
                     frames
                 );
-            ServiceWireCodec.SpotMembership? previousMembership = null;
+            (string SpotId, ulong ObjectGeneration)? previousMembership = null;
             if (remoteJoinRequest is not null)
             {
                 if (
@@ -2274,11 +2274,8 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     )
                 )
                     throw DataLost("Standalone Actor Join source membership is unavailable.");
-                previousMembership = new(
-                    new(
-                        new(sourceMembership.CurrentSpotId),
-                        new(sourceMembership.CurrentSpotGeneration)
-                    )
+                previousMembership = (
+                    sourceMembership.CurrentSpotId, sourceMembership.CurrentSpotGeneration
                 );
             }
             var stage = new TargetStage(
@@ -3470,7 +3467,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         ZLinkActorAuthorityPayload targetAuthority,
         IReadOnlyList<ZLinkActorHandoffFrame> acceptedFrames,
         ulong targetAuthorityOwnerGeneration,
-        ServiceWireCodec.SpotMembership? previousMembership,
+        (string SpotId, ulong ObjectGeneration)? previousMembership,
         ZLinkSpotActivation? targetActivation,
         ZLinkRemoteActorJoinRequest? remoteJoinRequest,
         ZLinkActorRelocationRecoveryRecord? remoteJoinRecovery,
@@ -3489,7 +3486,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         internal ZLinkRelocationEnvelope Envelope { get; } = envelope;
         internal ZLinkRelocationParticipantEnvelope Participant => Envelope.Participants[0];
         internal ZLinkActorRuntimeState ActorState { get; } = actorState;
-        internal ServiceWireCodec.SpotMembership? PreviousMembership { get; } = previousMembership;
+        internal (string SpotId, ulong ObjectGeneration)? PreviousMembership { get; } = previousMembership;
         internal ZLinkSpotActivation? TargetActivation { get; } = targetActivation;
         internal ZLinkRemoteActorJoinRequest? RemoteJoinRequest { get; } = remoteJoinRequest;
         internal ZLinkActorRelocationRecoveryRecord? RemoteJoinRecovery { get; } =

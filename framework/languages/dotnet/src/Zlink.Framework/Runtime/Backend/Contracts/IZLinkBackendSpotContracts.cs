@@ -497,7 +497,7 @@ internal interface IZLinkBackendCanonicalRelocation
 
     ValueTask SendCanonicalActorLeftAsync(
         RoutingId targetNodeRid,
-        ServiceWireCodec.ActorLeft29 command,
+        Pb.ActorLeft command,
         CancellationToken cancellationToken
     );
 

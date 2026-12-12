@@ -1,3 +1,4 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Locations;
@@ -299,7 +300,7 @@ public sealed class JoinCallbackSendTests
         trace.ReleaseSourceLeave.SetResult();
         trace.ReleaseTargetLifecycle.SetResult();
 
-        var commandSent = new TaskCompletionSource<ServiceWireCodec.ActorLeft29>(
+        var commandSent = new TaskCompletionSource<Pb.ActorLeft>(
             TaskCreationOptions.RunContinuationsAsynchronously
         );
         var transport = new CanonicalRelocationTransportProbe(trace)
@@ -453,7 +454,7 @@ public sealed class JoinCallbackSendTests
 
                 var command = await commandSent.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 Assert.True(
-                    command.CurrentAuthorityOwnerGeneration.Value
+                    command.CurrentAuthorityOwnerGeneration
                         > original.Snapshot.AuthorityOwnerGeneration
                 );
                 if (notice == "late")
@@ -467,31 +468,23 @@ public sealed class JoinCallbackSendTests
                 var sender =
                     notice == "sender" ? RoutingId.From("unrelated-node") : target.LocalNodeRid;
                 var generation = notice == "lifecycle" ? targetGeneration + 1 : targetGeneration;
-                command = notice switch
+                command = command.Clone();
+                switch (notice)
                 {
-                    "actor" => command with
-                    {
-                        Actor = command.Actor with { ActorId = new("other") },
-                    },
-                    "object" => command with
-                    {
-                        Actor = command.Actor with
-                        {
-                            ObjectGeneration = new(command.Actor.ObjectGeneration.Value + 1),
-                        },
-                    },
-                    "membership" => command with
-                    {
-                        PreviousMembership = new(new(new("other"), new(1))),
-                    },
-                    "owner" => command with
-                    {
-                        CurrentAuthorityOwnerGeneration = new(
-                            original.Snapshot.AuthorityOwnerGeneration
-                        ),
-                    },
-                    _ => command,
-                };
+                    case "actor":
+                        command.ActorId = "other";
+                        break;
+                    case "object":
+                        command.ActorObjectGeneration++;
+                        break;
+                    case "membership":
+                        command.PreviousMembershipSpotId = "other";
+                        command.PreviousMembershipSpotObjectGeneration = 1;
+                        break;
+                    case "owner":
+                        command.CurrentAuthorityOwnerGeneration = original.Snapshot.AuthorityOwnerGeneration;
+                        break;
+                }
                 if (notice != "lost")
                 {
                     await sessions.SubmitSourceMembershipLeaveAsync(sender, generation, command);

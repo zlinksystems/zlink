@@ -1972,7 +1972,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
     public async ValueTask SendCanonicalActorLeftAsync(
         RoutingId targetNodeRid,
-        ServiceWireCodec.ActorLeft29 command,
+        Pb.ActorLeft command,
         CancellationToken cancellationToken
     )
     {
@@ -7143,7 +7143,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         {
             var target = _canonicalRelocationTarget;
             if (target is null || !target.TrySubmitSourceMembershipLeave(
-                sourceRid, sourceGeneration, ZLinkServiceWireCodec.ProjectActorLeft(actorLeft)))
+                sourceRid, sourceGeneration, actorLeft))
                 Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceRid);
             return true;
         }

@@ -369,7 +369,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
 
     public ValueTask SendCanonicalActorLeftAsync(
         RoutingId targetNodeRid,
-        ServiceWireCodec.ActorLeft29 command,
+        Pb.ActorLeft command,
         CancellationToken cancellationToken
     ) => _node.SendCanonicalActorLeftAsync(targetNodeRid, command, cancellationToken);
 
