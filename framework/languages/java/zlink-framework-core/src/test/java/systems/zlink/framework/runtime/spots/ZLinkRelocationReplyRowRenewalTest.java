@@ -3,10 +3,15 @@ package systems.zlink.framework.runtime.spots;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
+import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locationprovider.ZLinkStorePut;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
@@ -15,12 +20,16 @@ import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinator;
+import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
@@ -109,6 +118,69 @@ final class ZLinkRelocationReplyRowRenewalTest {
             assertArrayEquals(unreadable, after.bytes());
             assertEquals(before.expiresAt(), after.expiresAt());
             assertEquals(before.version(), after.version());
+        }
+    }
+
+    @Test
+    void writerRenewsReadablePendingRowButUndecodableReplyIsNotDelivered() throws Exception {
+        var relocationId = new UUID(1, 2);
+        var source = new ZLinkRelocationReplyRow.Source("source", 1, "61", 1);
+        var operation = "00000000000000000000000000000001";
+        var key = ZLinkRelocationReplyRow.key(relocationId, source, operation);
+        var store = new ZLinkInMemoryProviderLocationStore();
+        try (var host = ZLinkFrameworkRuntimeTestAccess.start(options(store))) {
+            var location = ZLinkFrameworkRuntimeTestAccess.locationRuntime(host);
+            var retire = (ZLinkUserSpotRetireRuntime) ZLinkFrameworkRuntimeTestAccess.spotRetire(host);
+            var writer = location.currentOwnerToken();
+            // The reply field contains valid base64 for one byte, which cannot hold a frame count.
+            byte[] row = ("""
+                    {"formatVersion":"1","objectKey":"zla1:s:4:room","operationId":"%s","relocationId":"%s",
+                    "reply":"AA==","replyRouteId":"1",
+                    "source":{"leaseGeneration":"1","nodeGeneration":"1","nodeRid":"61","ownerId":"source"},
+                    "state":"pending","writer":{"leaseGeneration":"%s","ownerId":"%s"}}
+                    """).replace("\n", "").formatted(
+                            operation, relocationId, Long.toUnsignedString(writer.leaseGeneration()),
+                            writer.ownerId()).getBytes(StandardCharsets.UTF_8);
+            store.write(new ZLinkStoreWriteRequest(List.of(),
+                            List.of(new ZLinkStorePut(key, row, Duration.ofHours(1)))),
+                    () -> false).toCompletableFuture().join();
+            var before = assertInstanceOf(ZLinkStoreReadFound.class,
+                    store.read(key, () -> false).toCompletableFuture().join()).value();
+
+            retire.stateMachines.getFirst().registerReplyRetention(relocationId, writer);
+            retire.renewReplyRows(before.storeNow()).toCompletableFuture().join();
+
+            var renewed = assertInstanceOf(ZLinkStoreReadFound.class,
+                    store.read(key, () -> false).toCompletableFuture().join()).value();
+            assertArrayEquals(row, renewed.bytes());
+            assertNotEquals(before.version(), renewed.version());
+            assertTrue(renewed.expiresAt().isAfter(before.expiresAt()));
+            var pending = ZLinkRelocationReplyRow.decode(key, renewed.bytes());
+            assertEquals(ZLinkRelocationReplyRow.State.PENDING, pending.state());
+
+            var relays = new AtomicInteger();
+            var peer = ZLinkUserSpotRetireTargetFixture.recoveryNode(
+                    new ZLinkServiceM6BWireCodec(), List.of(), relays,
+                    new java.util.ArrayList<>(), new java.util.ArrayList<>(), new java.util.ArrayList<>());
+            ZLinkLocationRepository repository = new ZLinkUserSpotRetireTargetFixture.AuthorityState().proxy();
+            var endpoint = new ZLinkUserSpotRetireTargetEndpoint(
+                    RoutingId.from("target"), 1, new ZLinkAggregateRelocationCoordinator(repository),
+                    new ZLinkUserSpotAggregateStagingOwner(
+                            new ZLinkUserSpotRetireTargetFixture.FakeStagingBackend()),
+                    ignored -> ZLinkUserSpotRetireTargetFixture.TestSpot.class, null, null,
+                    Duration.ofSeconds(1), ignored -> CompletableFuture.completedFuture(null),
+                    null, ZLinkSpotRetireControl.client(peer), repository, null);
+            var send = ZLinkUserSpotRetireTargetEndpoint.class.getDeclaredMethod(
+                    "sendStored", ZLinkRelocationReplyRow.class);
+            send.setAccessible(true);
+            var failure = assertThrows(InvocationTargetException.class, () -> send.invoke(endpoint, pending));
+            assertEquals(ZLinkFrameworkErrorKind.DATA_LOST,
+                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+            assertEquals(0, relays.get());
+            var retained = assertInstanceOf(ZLinkStoreReadFound.class,
+                    store.read(key, () -> false).toCompletableFuture().join()).value();
+            assertEquals(renewed.version(), retained.version());
+            assertArrayEquals(row, retained.bytes());
         }
     }
 
