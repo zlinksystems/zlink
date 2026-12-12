@@ -1,11 +1,17 @@
 package systems.zlink.framework.runtime.binding;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
+
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import com.google.protobuf.ByteString;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -27,11 +33,14 @@ import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
+import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
+import zlink.framework.service.v1.ServiceWireV1;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.time.Duration;
 import java.util.List;
@@ -87,7 +96,7 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                                         route,
                                         "room",
                                         null,
-                                        new byte[0],
+                                        MetadataFrame.getDefaultInstance(),
                                         List.of(packet, body),
                                         timeout,
                                         admission),
@@ -152,7 +161,7 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                                     pair.instanceRoute("stale"),
                                     "missing",
                                     null,
-                                    new byte[0],
+                                    MetadataFrame.getDefaultInstance(),
                                     List.of(packet, body),
                                     Duration.ofSeconds(2),
                                     null));
@@ -169,12 +178,8 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
             assertEquals(ownerRefusal ? 1 : 0, invalidations.get());
             assertEquals(
                     ownerRefusal
-                            ? (int)
-                                    systems.zlink.framework.runtime.protocol.ServiceWireConstants
-                                            .FRAMEWORK_ERROR_SPOT_MOVING
-                            : (int)
-                                    systems.zlink.framework.runtime.protocol.ServiceWireConstants
-                                            .FRAMEWORK_ERROR_ROUTE_NOT_CONNECTED,
+                            ? FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE
+                            : FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE,
                     systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping
                             .causeCode(error));
         }
@@ -204,7 +209,7 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                                                 route,
                                                 "absent",
                                                 null,
-                                                new byte[0],
+                                                MetadataFrame.getDefaultInstance(),
                                                 List.of(packet, body),
                                                 Duration.ofSeconds(2),
                                                 null)
@@ -212,7 +217,7 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                                                 route,
                                                 "absent",
                                                 null,
-                                                new byte[0],
+                                                MetadataFrame.getDefaultInstance(),
                                                 List.of(packet, body));
                         if (request || local) {
                             var failure =
@@ -261,6 +266,7 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
             var route = pair.instanceRoute("recovered-request-missing");
             try (Message packet = Message.from("Packet");
                     Message body = Message.from("body")) {
+                var payload = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(List.of(packet, body));
                 var envelope =
                         new systems.zlink.framework.runtime.internal.service
                                 .ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope(
@@ -278,9 +284,9 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                                 1,
                                 1L,
                                 System.currentTimeMillis() + 2000,
-                                new byte[0],
-                                new ZLinkServiceM6AWireCodec()
-                                        .encodeFrameworkMultipartFrame(List.of(packet, body)));
+                                ServiceWireV1.MetadataFrame.getDefaultInstance(),
+                                payload.descriptor(),
+                                ByteString.copyFrom(payload.payloadForCodec()));
                 assertThrows(
                         java.util.concurrent.ExecutionException.class,
                         () ->
@@ -321,7 +327,7 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                                                         pair.instanceRoute("ready-disconnect"),
                                                         "unmaterialized",
                                                         null,
-                                                        new byte[0],
+                                                        MetadataFrame.getDefaultInstance(),
                                                         List.of(packet, body),
                                                         Duration.ofMillis(250),
                                                         null)
@@ -336,7 +342,7 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                                                         route,
                                                         "unmaterialized",
                                                         null,
-                                                        new byte[0],
+                                                        MetadataFrame.getDefaultInstance(),
                                                         List.of(packet, body),
                                                         Duration.ofMillis(250),
                                                         null)
@@ -394,6 +400,7 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                             });
             try (Message packet = Message.from("Packet");
                     Message body = Message.from("body")) {
+                var payload = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(List.of(packet, body));
                 var envelope =
                         new systems.zlink.framework.runtime.internal.service
                                 .ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope(
@@ -411,9 +418,9 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                                 replyRouteId,
                                 replyRouteId,
                                 System.currentTimeMillis() + 5000,
-                                new byte[0],
-                                new ZLinkServiceM6AWireCodec()
-                                        .encodeFrameworkMultipartFrame(List.of(packet, body)));
+                                ServiceWireV1.MetadataFrame.getDefaultInstance(),
+                                payload.descriptor(),
+                                ByteString.copyFrom(payload.payloadForCodec()));
                 pair.target
                         .recoverInstanceActivation(envelope, route)
                         .toCompletableFuture()
@@ -454,7 +461,7 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                                                         route,
                                                         "missing",
                                                         null,
-                                                        new byte[0],
+                                                        MetadataFrame.getDefaultInstance(),
                                                         List.of(packet, body),
                                                         Duration.ofSeconds(2),
                                                         null)
@@ -501,7 +508,7 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                 try (Message packet = Message.from("Packet");
                         Message body = Message.from("body")) {
                     pair.source
-                            .sendInstanceSpot(route, type, null, new byte[0], List.of(packet, body))
+                            .sendInstanceSpot(route, type, null, MetadataFrame.getDefaultInstance(), List.of(packet, body))
                             .toCompletableFuture()
                             .get(2, TimeUnit.SECONDS);
                 }
@@ -518,12 +525,10 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
         RecordingSink sink = new RecordingSink();
         try (var metrics = ZLinkRuntimeMetrics.install(sink);
                 Pair pair = new Pair()) {
-            var wire = new ZLinkServiceM6AWireCodec();
-            var stateful = new ZLinkServiceM6BWireCodec();
             byte[] invalidPayload = {0};
-            pair.send(List.of(wire.encodeNodeSendHeader(0), invalidPayload));
+            pair.send(List.of(ZLinkRouteMeshApplicationWire.node(null, MetadataFrame.getDefaultInstance()).toByteArray(), invalidPayload));
             sink.expectDrop("node", "decode_error");
-            pair.send(List.of(wire.encodeChannelSendHeader("orders", 0), invalidPayload));
+            pair.send(List.of(ZLinkRouteMeshApplicationWire.channel(com.google.protobuf.ByteString.copyFromUtf8("orders"), null).toByteArray(), invalidPayload));
             sink.expectDrop("channel", "decode_error");
             var fence =
                     new ZLinkServiceM6BWireCodec.SpotRouteFence(
@@ -535,8 +540,9 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                             1);
             pair.send(
                     List.of(
-                            stateful.encodeSpotHeader(
-                                    false, 0, null, 1, 1, 0, "source-spot", fence),
+                            ZLinkRouteMeshApplicationWire.spot(
+                                    new ZLinkServiceM6BWireCodec.SpotMessage(
+                                            false, null, 1, 1, 0, "source-spot", fence)).toByteArray(),
                             invalidPayload));
             sink.expectDrop("spot", "decode_error");
             assertTrue(sink.events.isEmpty());
@@ -548,30 +554,31 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
         RecordingSink sink = new RecordingSink();
         try (var metrics = ZLinkRuntimeMetrics.install(sink);
                 Pair pair = new Pair()) {
-            var wire = new ZLinkServiceM6AWireCodec();
             // The request's terminal reply is a deterministic receive barrier.
             List<byte[]> reply =
                     pair.port()
                             .request(
                                     pair.router(),
                                     pair.target.routingId(),
-                                    List.of(wire.encodeNodeRequestHeader(41, 0), new byte[] {0}),
+                                    List.of(ZLinkRouteMeshApplicationWire.node(41L, MetadataFrame.getDefaultInstance()).toByteArray(), new byte[] {0}),
                                     Duration.ofSeconds(2),
                                     null)
                             .toCompletableFuture()
                             .get(2, TimeUnit.SECONDS);
-            assertEquals(104, wire.decodeReplyHeader(reply.getFirst()).terminalResult());
-            var multicast = new ZLinkServiceM6BWireCodec();
+            assertEquals(104, ZLinkServiceM6AWireCodec.replyStatus(
+                    ZLinkServiceM6AWireCodec.readReply(java.nio.ByteBuffer.wrap(reply.getFirst()), 1, -1,
+                            zlink.framework.service.v1.ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST_VALUE,
+                            41)).terminalResult());
             pair.send(
                     List.of(
-                            multicast.encodeLogicalMulticastHeader(
-                                    0, "orders", "topic", "source-spot"),
+                            ZLinkRouteMeshApplicationWire.multicast(
+                                    "orders", "topic", "source-spot", MetadataFrame.getDefaultInstance()).toByteArray(),
                             new byte[] {0}));
             pair.port()
                     .request(
                             pair.router(),
                             pair.target.routingId(),
-                            List.of(wire.encodeNodeRequestHeader(42, 0), new byte[] {0}),
+                            List.of(ZLinkRouteMeshApplicationWire.node(42L, MetadataFrame.getDefaultInstance()).toByteArray(), new byte[] {0}),
                             Duration.ofSeconds(2),
                             null)
                     .toCompletableFuture()
@@ -599,7 +606,7 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                 spots.registerInstanceSpotAuthority("unregistered", route);
                 pair.source
                         .sendInstanceSpot(
-                                route, "unregistered", null, new byte[0], List.of(packet, body))
+                                route, "unregistered", null, MetadataFrame.getDefaultInstance(), List.of(packet, body))
                         .toCompletableFuture()
                         .get(2, TimeUnit.SECONDS);
                 sink.expectDrop("instance_spot", "no_handler");
@@ -609,7 +616,7 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                 var route = pair.instanceRoute("full");
                 spots.registerInstanceSpotAuthority("full", route);
                 pair.source
-                        .sendInstanceSpot(route, "full", null, new byte[0], List.of(packet, body))
+                        .sendInstanceSpot(route, "full", null, MetadataFrame.getDefaultInstance(), List.of(packet, body))
                         .toCompletableFuture()
                         .get(2, TimeUnit.SECONDS);
                 sink.expectDrop("instance_spot", "no_handler");
@@ -645,7 +652,7 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                     var route = pair.instanceRoute(type);
                     spots.registerInstanceSpotAuthority(type, route);
                     pair.source
-                            .sendInstanceSpot(route, type, null, new byte[0], List.of(packet, body))
+                            .sendInstanceSpot(route, type, null, MetadataFrame.getDefaultInstance(), List.of(packet, body))
                             .toCompletableFuture()
                             .get(2, TimeUnit.SECONDS);
                 }
@@ -670,14 +677,51 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
     }
 
     @Test
+    void generatedNodeSendDispatchesRawApplicationPayload() throws Exception {
+        var delivered = new CompletableFuture<java.util.List<byte[]>>();
+        var head = zlink.framework.service.v1.ServiceWireV1.ServiceRecord.newBuilder()
+                .setNodeSend(zlink.framework.service.v1.ServiceWireV1.NodeSend.newBuilder()
+                        .setPayloadDescriptor(
+                                zlink.framework.service.v1.ServiceWireV1.PayloadDescriptor.newBuilder()
+                                        .setPacketName("Packet")
+                                        .setContentType("application/json")))
+                .build();
+        byte[] payload = "{}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        org.junit.jupiter.api.Assertions.assertNull(ZLinkServiceM6AWireCodec.recordViolation(
+                head, 2, payload.length,
+                systems.zlink.framework.runtime.internal.service.ServiceWireValidator.NO_CONTEXT));
+        try (Pair pair = new Pair()) {
+            pair.target.setApplicationReceiver(
+                    new systems.zlink.framework.runtime.internal.backend.ZLinkMeshApplicationReceiver() {
+                        @Override
+                        public void accept(
+                                systems.zlink.framework.runtime.internal.backend.ZLinkMeshDispatchRecord record) {
+                            try (record) {
+                                delivered.complete(
+                                        record.parts().stream().map(Message::toByteArray).toList());
+                            }
+                        }
+
+                        @Override
+                        public CompletableFuture<Integer> submitLocalNodeSend(
+                                RoutingId source, MetadataFrame metadata, List<Message> parts) {
+                            throw new AssertionError("Expected remote Node dispatch");
+                        }
+                    });
+            pair.send(List.of(head.toByteArray(), payload));
+            var parts = delivered.get(2, TimeUnit.SECONDS);
+            org.junit.jupiter.api.Assertions.assertArrayEquals("Packet".getBytes(java.nio.charset.StandardCharsets.UTF_8), parts.get(0));
+            org.junit.jupiter.api.Assertions.assertArrayEquals(payload, parts.get(1));
+        }
+    }
+
+    @Test
     void instanceAdmissionFenceFailureCountsStaleTargetOnce() throws Exception {
         RecordingSink sink = new RecordingSink();
         try (var metrics = ZLinkRuntimeMetrics.install(sink);
                 Pair pair = new Pair()) {
-            var stateful = new ZLinkServiceM6BWireCodec();
             var stale =
                     new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
-                            0,
                             pair.instanceRoute("stale"),
                             true,
                             pair.source.lifecycleGeneration() + 1,
@@ -689,11 +733,8 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                             null);
             try (Message packet = Message.from("Packet");
                     Message body = Message.from("body")) {
-                pair.send(
-                        List.of(
-                                stateful.encodeInstanceSpotHeader(stale),
-                                new ZLinkServiceM6AWireCodec()
-                                        .encodeFrameworkMultipartFrame(List.of(packet, body))));
+                pair.send(ZLinkRouteMeshApplicationWire.bytes(
+                        ZLinkRouteMeshApplicationWire.instance(stale, MetadataFrame.getDefaultInstance()), List.of(packet, body)));
             }
             sink.expectDrop("instance_spot", "stale_target");
             assertTrue(sink.events.isEmpty());
@@ -739,15 +780,15 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                                     descriptor,
                                     "connection",
                                     preparing
-                                            ? ServiceWireConstants.COMMAND_HELLO
-                                            : ServiceWireConstants.COMMAND_UPDATE));
+                                            ? ServiceRecord.HELLO_FIELD_NUMBER
+                                            : ServiceRecord.UPDATE_FIELD_NUMBER));
                 }
                 try (Message packet = Message.from("Packet");
                         Message body = Message.from("body")) {
                     assertThrows(
                             Exception.class,
                             () ->
-                                    node.sendChannel("orders", new byte[0], List.of(packet, body))
+                                    node.sendChannel("orders", MetadataFrame.getDefaultInstance(), List.of(packet, body))
                                             .toCompletableFuture()
                                             .get());
                     sink.expectSelection(reason);
@@ -759,7 +800,7 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                             () ->
                                     node.requestChannel(
                                                     "orders",
-                                                    new byte[0],
+                                                    MetadataFrame.getDefaultInstance(),
                                                     List.of(packet, body),
                                                     Duration.ofSeconds(2),
                                                     null,

@@ -19,6 +19,8 @@ import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartV
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -109,8 +111,8 @@ final class ZLinkChannelCallRuntimeTest {
                 Optional.empty(),
                 Optional.empty(),
                 Optional.empty(),
-                new byte[0],
-                new byte[0],
+                MetadataFrame.getDefaultInstance(),
+                null,
                 List.of(),
                 null,
                 () -> {},

@@ -57,11 +57,11 @@ public final class ZLinkEnvelopePartViewAllocationTest {
                 try (Message referenceHeader = Message.from(expectedHeader);
                         Message referenceBody = Message.from(new byte[size]);
                         Message reference =
-                                ZLinkServiceM6AWireCodec.encodeFrameworkMultipartMessage(
+                                ZLinkServiceM6AWireCodec.encodeMultipartPayload(
                                         List.of(referenceHeader, referenceBody))) {
                     var parts = ZLinkChannelEnvelope.encode(header, Message.from(new byte[size]));
                     try (Message actual =
-                            ZLinkServiceM6AWireCodec.encodeFrameworkMultipartMessage(parts)) {
+                            ZLinkServiceM6AWireCodec.encodeMultipartPayload(parts)) {
                         assertArrayEquals(reference.toByteArray(), actual.toByteArray());
                         byte[] actualHeader = new byte[expectedHeader.length];
                         ZLinkFrameworkMultipartView.buffer(parts, 0).get(actualHeader);
@@ -78,14 +78,14 @@ public final class ZLinkEnvelopePartViewAllocationTest {
     void headerReadsAndMaterializationKeepTheSameWireBytes() {
         Message body = Message.from(BODY);
         var parts = ZLinkChannelEnvelope.encode(HEADER, body);
-        try (Message before = ZLinkServiceM6AWireCodec.encodeFrameworkMultipartMessage(parts)) {
+        try (Message before = ZLinkServiceM6AWireCodec.encodeMultipartPayload(parts)) {
             ByteBuffer first = ZLinkFrameworkMultipartView.buffer(parts, 0);
             ByteBuffer second = ZLinkFrameworkMultipartView.buffer(parts, 0);
             first.position(first.limit());
             assertEquals(0, second.position());
             Message header = parts.getFirst();
             assertSame(header, parts.getFirst());
-            try (Message after = ZLinkServiceM6AWireCodec.encodeFrameworkMultipartMessage(parts)) {
+            try (Message after = ZLinkServiceM6AWireCodec.encodeMultipartPayload(parts)) {
                 assertArrayEquals(before.toByteArray(), after.toByteArray());
             }
         } finally {
@@ -224,7 +224,7 @@ public final class ZLinkEnvelopePartViewAllocationTest {
 
     private static void sendFrame() {
         var parts = ZLinkChannelEnvelope.encode(HEADER, Message.from(BODY));
-        try (Message frame = ZLinkServiceM6AWireCodec.encodeFrameworkMultipartMessage(parts)) {
+        try (Message frame = ZLinkServiceM6AWireCodec.encodeMultipartPayload(parts)) {
             observed = frame;
             assertTrue(frame.size() > BODY.length);
         } finally {

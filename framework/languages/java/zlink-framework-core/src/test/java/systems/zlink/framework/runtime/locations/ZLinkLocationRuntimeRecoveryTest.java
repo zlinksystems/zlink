@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.locations;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -29,7 +30,6 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseReadRes
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseReleaseResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseRenewStale;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
 
 import java.time.Duration;
@@ -1439,7 +1439,7 @@ final class ZLinkLocationRuntimeRecoveryTest {
         assertArrayEquals(
                 new int[] {
                     RequestResult.TERMINATED.value(),
-                    (int) ServiceWireConstants.FRAMEWORK_ERROR_NONE
+                    FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE
                 },
                 ZLinkRequestFailureMapping.outgoing(new CompletionException(closed)));
     }

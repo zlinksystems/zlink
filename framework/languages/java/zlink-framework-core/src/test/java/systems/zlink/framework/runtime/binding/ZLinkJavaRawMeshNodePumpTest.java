@@ -1,5 +1,9 @@
 package systems.zlink.framework.runtime.binding;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
+
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
+import systems.zlink.framework.runtime.internal.service.ZLinkControlWireTestDecoder;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -50,12 +54,16 @@ import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobCont
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
+import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
+import zlink.framework.service.v1.ServiceWireV1;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
+import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -151,7 +159,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
                             java.util.Map.of())) {
                 for (int command :
                         new int[] {
-                            ServiceWireConstants.COMMAND_HELLO, ServiceWireConstants.COMMAND_ADMIT
+                            ServiceRecord.HELLO_FIELD_NUMBER, ServiceRecord.ADMIT_FIELD_NUMBER
                         }) {
                     peerPort.send(peer, localRid, List.of(codec.encodeAdmission(command, remote)))
                             .toCompletableFuture()
@@ -171,30 +179,29 @@ final class ZLinkJavaRawMeshNodePumpTest {
                                     peerRid,
                                     pending.getFirst().routeGeneration(),
                                     CompletableFuture.completedFuture(null),
-                                    codec.encodeAdmission(
-                                            ServiceWireConstants.COMMAND_HELLO, localHello)));
+                                    localHello));
                     installClaims(
                             node,
                             () -> {
                                 var inbound = pending.pollFirst();
                                 if (inbound == null) return null;
-                                return node.claimRecordForTest(inbound);
+                                return claimInbound(node, inbound);
                             });
                     drain(node);
                     assertTrue(pending.isEmpty());
                     for (int command :
                             new int[] {
-                                ServiceWireConstants.COMMAND_ADMIT,
-                                ServiceWireConstants.COMMAND_UPDATE
+                                ServiceRecord.ADMIT_FIELD_NUMBER,
+                                ServiceRecord.UPDATE_FIELD_NUMBER
                             }) {
                         assertTrue(peerPort.waitForReadable(peer, Duration.ofSeconds(5)));
                         try (var response = peerPort.receive(peer)) {
                             assertNotNull(response);
                             var head = response.frames().getFirst();
-                            assertEquals(command, codec.decodeHeader(head).command());
+                            assertEquals(command, ZLinkJavaRawMeshNodeTesting.observedCommand(head));
                             assertEquals(
-                                    command == ServiceWireConstants.COMMAND_ADMIT ? 1 : 2,
-                                    codec.decodeAdmission(head, command, localRid)
+                                    command == ServiceRecord.ADMIT_FIELD_NUMBER ? 1 : 2,
+                                    ZLinkControlWireTestDecoder.decodeAdmission(codec, head, command, localRid)
                                             .descriptorRevision());
                         }
                     }
@@ -369,7 +376,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
                 var fixture = new RotationRequests(failure)) {
             var expiredRid = RoutingId.from("rotation-expired");
             fixture.topology.admit(
-                    admissionDescriptor(expiredRid, 1), "1", ServiceWireConstants.COMMAND_ADMIT);
+                    admissionDescriptor(expiredRid, 1), "1", ServiceRecord.ADMIT_FIELD_NUMBER);
             fixture.node.livenessForTest().admit(expiredRid, "1", 0L);
             fixture.now.set(TimeUnit.SECONDS.toNanos(16));
             var first = fixture.request(1);
@@ -392,7 +399,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
                 var fixture = new RotationRequests(failure, false)) {
             var expiredRid = RoutingId.from("rotation-expired");
             fixture.topology.admit(
-                    admissionDescriptor(expiredRid, 1), "1", ServiceWireConstants.COMMAND_ADMIT);
+                    admissionDescriptor(expiredRid, 1), "1", ServiceRecord.ADMIT_FIELD_NUMBER);
             fixture.node.livenessForTest().admit(expiredRid, "1", 0L);
             fixture.now.set(TimeUnit.SECONDS.toNanos(16));
             fixture.start();
@@ -428,10 +435,10 @@ final class ZLinkJavaRawMeshNodePumpTest {
     @ParameterizedTest
     @ValueSource(
             ints = {
-                ServiceWireConstants.COMMAND_NODE_REQUEST,
-                ServiceWireConstants.COMMAND_CHANNEL_REQUEST,
-                ServiceWireConstants.COMMAND_SPOT_REQUEST,
-                ServiceWireConstants.COMMAND_ACTOR_REQUEST
+                ServiceRecord.NODE_REQUEST_FIELD_NUMBER,
+                ServiceRecord.CHANNEL_REQUEST_FIELD_NUMBER,
+                ServiceRecord.SPOT_REQUEST_FIELD_NUMBER,
+                ServiceRecord.ACTOR_REQUEST_FIELD_NUMBER
             })
     void inboundClaimFailureKeepsItsClassificationAndSiblingOrder(int command) throws Exception {
         try (var fixture = new RotationRequests()) {
@@ -449,7 +456,8 @@ final class ZLinkJavaRawMeshNodePumpTest {
                     "A, B and C must be claimed before the next state-lane turn");
             fixture.assertReply(a, 1);
             fixture.assertReply(c, 3);
-            var terminal = fixture.codec.decodeReplyHeader(b.get(5, TimeUnit.SECONDS).getFirst());
+            var frames = b.get(5, TimeUnit.SECONDS);
+            var terminal = RotationRequests.decodeReplyStatus(frames, 2);
             int[] expected = ZLinkRequestFailureMapping.outgoing(new NumberFormatException());
             assertEquals(2, terminal.correlation());
             assertEquals(expected[0], terminal.terminalResult());
@@ -477,14 +485,11 @@ final class ZLinkJavaRawMeshNodePumpTest {
                                 });
                 var fixture = new RotationRequests()) {
             var a = fixture.request(1);
-            byte[] malformed = fixture.codec.encodeChannelSendHeader("orders", 0);
-            fixture.sourcePort
-                    .send(
-                            fixture.source,
-                            fixture.targetRid,
-                            List.of(java.util.Arrays.copyOf(malformed, malformed.length - 1)))
-                    .toCompletableFuture()
-                    .get(5, TimeUnit.SECONDS);
+            var malformed = ServiceWireV1.ServiceRecord.newBuilder()
+                    .setChannelSend(ServiceWireV1.ChannelSend.newBuilder()
+                            .setPayloadDescriptor(ZLinkServiceM6AWireCodec.multipartDescriptor()))
+                    .build();
+            fixture.sendMalformed(malformed);
             var c = fixture.request(3);
             fixture.start();
             fixture.reply(1);
@@ -524,14 +529,11 @@ final class ZLinkJavaRawMeshNodePumpTest {
                                     }
                                 });
                 var fixture = new RotationRequests()) {
-            byte[] malformed = fixture.codec.encodeNodeRequestHeader(2, 0);
-            fixture.sourcePort
-                    .send(
-                            fixture.source,
-                            fixture.targetRid,
-                            List.of(java.util.Arrays.copyOf(malformed, malformed.length - 1)))
-                    .toCompletableFuture()
-                    .get(5, TimeUnit.SECONDS);
+            var malformed = ServiceWireV1.ServiceRecord.newBuilder()
+                    .setNodeRequest(ServiceWireV1.NodeRequest.newBuilder()
+                            .setPayloadDescriptor(ZLinkServiceM6AWireCodec.multipartDescriptor()))
+                    .build();
+            fixture.sendMalformed(malformed);
             var sibling = fixture.request(3);
             fixture.start();
             fixture.reply(3);
@@ -569,7 +571,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
                 fixture.assertReply(a, 1);
                 fixture.assertReply(c, 3);
                 var terminal =
-                        fixture.codec.decodeReplyHeader(b.get(5, TimeUnit.SECONDS).getFirst());
+                        RotationRequests.decodeReplyStatus(List.of(b.get(5, TimeUnit.SECONDS).getFirst()), 2);
                 int[] expected = ZLinkRequestFailureMapping.outgoing(failure);
                 assertEquals(2, terminal.correlation());
                 assertEquals(expected[0], terminal.terminalResult());
@@ -861,7 +863,6 @@ final class ZLinkJavaRawMeshNodePumpTest {
         final RoutingId targetRid = RoutingId.from("rotation-target");
         final RouterSocket source = sourcePort.openRouter(sourceRid);
         final RouterSocket target;
-        final ZLinkServiceM6AWireCodec codec = new ZLinkServiceM6AWireCodec();
         final ZLinkApplicationJobQueue queue =
                 new ZLinkApplicationJobQueue(
                         ZLinkApplicationJobQueueProfile.BALANCED,
@@ -946,7 +947,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
             topology.admit(
                     admissionDescriptor(sourceRid, 1),
                     sourceConnection,
-                    ServiceWireConstants.COMMAND_ADMIT);
+                    ServiceRecord.ADMIT_FIELD_NUMBER);
             node.setApplicationJobQueue(queue);
             node.setApplicationReceiver(receiver(this::enqueue));
         }
@@ -958,42 +959,31 @@ final class ZLinkJavaRawMeshNodePumpTest {
         }
 
         CompletableFuture<List<byte[]>> request(long correlation) throws Exception {
-            return request(correlation, ServiceWireConstants.COMMAND_NODE_REQUEST);
+            return request(correlation, ServiceRecord.NODE_REQUEST_FIELD_NUMBER);
         }
 
         CompletableFuture<List<byte[]>> request(long correlation, int command) throws Exception {
-            var stateful = new ZLinkServiceM6BWireCodec();
-            byte[] header =
+            var header =
                     switch (command) {
-                        case ServiceWireConstants.COMMAND_NODE_REQUEST ->
-                                codec.encodeNodeRequestHeader(correlation, 0);
-                        case ServiceWireConstants.COMMAND_CHANNEL_REQUEST ->
-                                codec.encodeChannelRequestHeader(correlation, "rotation", 0);
-                        case ServiceWireConstants.COMMAND_SPOT_REQUEST ->
-                                stateful.encodeSpotHeader(
-                                        true,
-                                        0,
-                                        correlation,
-                                        0,
-                                        correlation,
-                                        0,
-                                        "source-spot",
-                                        new ZLinkServiceM6BWireCodec.SpotRouteFence(
-                                                "target-spot", 1, targetRid, 1, 1, 1));
-                        case ServiceWireConstants.COMMAND_ACTOR_REQUEST ->
-                                stateful.encodeActorHeader(
-                                        true,
-                                        0,
-                                        correlation,
-                                        0,
-                                        correlation,
-                                        0,
-                                        null,
-                                        new ZLinkServiceM6BWireCodec.ActorRouteFence(
-                                                new ZLinkBackendActorRef(targetRid, "actor", 1),
-                                                1,
-                                                1,
-                                                1));
+                        case ServiceRecord.NODE_REQUEST_FIELD_NUMBER ->
+                                ZLinkRouteMeshApplicationWire.node(correlation, MetadataFrame.getDefaultInstance());
+                        case ServiceRecord.CHANNEL_REQUEST_FIELD_NUMBER ->
+                                ZLinkRouteMeshApplicationWire.channel(com.google.protobuf.ByteString.copyFromUtf8("rotation"), correlation);
+                        case ServiceRecord.SPOT_REQUEST_FIELD_NUMBER ->
+                                ZLinkRouteMeshApplicationWire.spot(
+                                        new ZLinkServiceM6BWireCodec.SpotMessage(
+                                                true, correlation, 0, correlation, 0,
+                                                "source-spot",
+                                                new ZLinkServiceM6BWireCodec.SpotRouteFence(
+                                                        "target-spot", 1, targetRid, 1, 1, 1)));
+                        case ServiceRecord.ACTOR_REQUEST_FIELD_NUMBER ->
+                                ZLinkRouteMeshApplicationWire.actor(
+                                        new ZLinkServiceM6BWireCodec.ActorMessage(
+                                                true, correlation, 0, correlation, 0, null,
+                                                new ZLinkServiceM6BWireCodec.ActorRouteFence(
+                                                        new ZLinkBackendActorRef(targetRid, "actor", 1),
+                                                        1, 1, 1)),
+                                        MetadataFrame.getDefaultInstance());
                         default -> throw new IllegalArgumentException("not a request command");
                     };
             var admitted = new CompletableFuture<Void>();
@@ -1004,11 +994,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
                                 .request(
                                         source,
                                         targetRid,
-                                        List.of(
-                                                header,
-                                                ZLinkServiceM6AWireCodec
-                                                        .encodeFrameworkMultipartFrame(
-                                                                List.of(packet))),
+                                        ZLinkRouteMeshApplicationWire.bytes(header, List.of(packet)),
                                         Duration.ofSeconds(10),
                                         admitted)
                                 .toCompletableFuture();
@@ -1017,6 +1003,15 @@ final class ZLinkJavaRawMeshNodePumpTest {
             CompletableFuture.anyOf(admitted, result).get(5, TimeUnit.SECONDS);
             assertTrue(admitted.isDone(), "native request must be admitted");
             return result;
+        }
+
+        void sendMalformed(ServiceWireV1.ServiceRecord head) throws Exception {
+            try (var packet = Message.from("packet")) {
+                byte[] payload = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(List.of(packet)).payload();
+                sourcePort.send(source, targetRid, List.of(head.toByteArray(), payload))
+                        .toCompletableFuture()
+                        .get(5, TimeUnit.SECONDS);
+            }
         }
 
         void install() {
@@ -1043,36 +1038,35 @@ final class ZLinkJavaRawMeshNodePumpTest {
                                         .join();
                             }
                         }
-                        byte[] head = inbound.frames().getFirst();
-                        var stateful = new ZLinkServiceM6BWireCodec();
-                        Long correlation =
-                                switch (codec.decodeHeader(head).command()) {
-                                    case ServiceWireConstants.COMMAND_NODE_REQUEST ->
-                                            codec.decodeNodeRequestHeader(head);
-                                    case ServiceWireConstants.COMMAND_CHANNEL_REQUEST ->
-                                            codec.decodeChannelRequestHeader(head).correlation();
-                                    case ServiceWireConstants.COMMAND_SPOT_REQUEST ->
-                                            stateful.decodeSpotHeader(head).correlation();
-                                    case ServiceWireConstants.COMMAND_ACTOR_REQUEST ->
-                                            stateful.decodeActorHeader(head).correlation();
-                                    default -> null;
-                                };
-                        boolean fail = correlation != null && correlation == failClaimCorrelation;
+                        boolean fail = false;
+                        if (failClaimCorrelation != 0L) {
+                            var record = ZLinkServiceM6AWireCodec.parseRecord(
+                                    ByteBuffer.wrap(inbound.frames().getFirst()));
+                            long correlation =
+                                    switch (record.getCommandCase()) {
+                                        case NODE_REQUEST -> record.getNodeRequest().getCorrelation();
+                                        case CHANNEL_REQUEST -> record.getChannelRequest().getCorrelation();
+                                        case SPOT_REQUEST -> record.getSpotRequest().getCorrelation();
+                                        case ACTOR_REQUEST -> record.getActorRequest().getCorrelation();
+                                        default -> 0;
+                                    };
+                            fail = correlation == failClaimCorrelation;
+                        }
                         if (fail) {
                             failedInbound = inbound;
                             topology.admit(
                                     admissionDescriptor(sourceRid, 1),
                                     "invalid-hex",
-                                    ServiceWireConstants.COMMAND_ADMIT);
+                                    ServiceRecord.ADMIT_FIELD_NUMBER);
                         }
                         try {
-                            return node.claimRecordForTest(inbound);
+                            return claimInbound(node, inbound);
                         } finally {
                             if (fail)
                                 topology.admit(
                                         admissionDescriptor(sourceRid, 1),
                                         sourceConnection,
-                                        ServiceWireConstants.COMMAND_ADMIT);
+                                        ServiceRecord.ADMIT_FIELD_NUMBER);
                         }
                     });
         }
@@ -1093,21 +1087,28 @@ final class ZLinkJavaRawMeshNodePumpTest {
             }
         }
 
+        private static ZLinkServiceM6AWireCodec.Reply decodeReplyStatus(List<byte[]> frames, long correlation) {
+            var reply = ZLinkServiceM6AWireCodec.readReply(ByteBuffer.wrap(frames.getFirst()),
+                    frames.size(), frames.size() == 2 ? frames.get(1).length : -1,
+                    ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST_VALUE,
+                    correlation);
+            return ZLinkServiceM6AWireCodec.replyStatus(reply);
+        }
+
         void assertReply(CompletableFuture<List<byte[]>> result, long correlation)
                 throws Exception {
             sourcePort.waitForReadable(source, Duration.ofMillis(100));
             var frames = result.get(5, TimeUnit.SECONDS);
-            var reply = codec.decodeReplyHeader(frames.getFirst());
+            var body = ZLinkServiceM6AWireCodec.readReply(ByteBuffer.wrap(frames.getFirst()),
+                    frames.size(), frames.get(1).length,
+                    ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST_VALUE, correlation);
+            var reply = ZLinkServiceM6AWireCodec.replyStatus(body);
             assertEquals(correlation, reply.correlation());
             assertEquals(0, reply.terminalResult());
-            assertEquals(0, reply.failureCode());
-            var parts =
-                    ZLinkServiceM6AWireCodec.decodeFrameworkMultipartFrame(
-                            java.nio.ByteBuffer.wrap(frames.get(1)));
-            try {
-                assertEquals("reply-" + correlation, parts.getFirst().toUtf8String());
-            } finally {
-                Message.closeAll(parts);
+            assertEquals(FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE, reply.failureCode());
+            try (var decodedParts = ZLinkRouteMeshApplicationWire.parts(
+                    body.getPayloadDescriptor(), ByteBuffer.wrap(frames.get(1)))) {
+                assertEquals("reply-" + correlation, decodedParts.getFirst().toUtf8String());
             }
         }
 
@@ -1210,7 +1211,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
 
             @Override
             public CompletionStage<Integer> submitLocalNodeSend(
-                    RoutingId rid, byte[] metadata, List<Message> parts) {
+                    RoutingId rid, MetadataFrame metadata, List<Message> parts) {
                 throw new AssertionError("remote request fixture");
             }
         };
@@ -1228,20 +1229,43 @@ final class ZLinkJavaRawMeshNodePumpTest {
     }
 
     private static Object admissionRecord(Runnable publication, List<Received> owned) {
-        var received =
-                new Received(
-                        RoutingId.from("rotation-source"),
-                        new Message[] {Message.from(new byte[] {1})});
-        owned.add(received);
-        var inbound =
-                new ZLinkJavaRawServicePort.Inbound(
-                        RoutingId.from("rotation-source"), null, received);
-        return ZLinkJavaRawMeshNode.claimedRecordForTest(
-                inbound,
-                java.util.Optional.empty(),
-                new byte[] {1},
-                new ZLinkServiceM6AWireCodec.Header(ServiceWireConstants.COMMAND_HELLO, 0),
-                publication);
+        var source = RoutingId.from("rotation-source");
+        var wire = new ZLinkServiceM6AWireCodec();
+        var descriptor = admissionDescriptor(source, 1);
+        byte[] head = wire.encodeAdmission(
+                zlink.framework.service.v1.ServiceWireV1.ServiceRecord.CommandCase.HELLO.getNumber(), descriptor);
+        var ownedRecord = new Received(source, new Message[] {Message.from(head)});
+        owned.add(ownedRecord);
+        var inbound = new ZLinkJavaRawServicePort.Inbound(source, null, ownedRecord);
+        var record = ZLinkJavaRawMeshNodeTesting.record(head);
+        // These pump tests script publication after commit.
+        try {
+            var claimed = Class.forName(ZLinkJavaRawMeshNode.class.getName() + "$ClaimedRecord");
+            var constructor = claimed.getDeclaredConstructors()[0];
+            constructor.setAccessible(true);
+            return constructor.newInstance(inbound, null, 0L, record.getCommandCase(),
+                    record, publication, null);
+        } catch (ReflectiveOperationException failure) {
+            throw new AssertionError(failure);
+        }
+    }
+
+    private static Object claimInbound(
+            ZLinkJavaRawMeshNode node, ZLinkJavaRawServicePort.Inbound inbound) {
+        return node.port.inStateLane(() -> {
+            try {
+                var claim = ZLinkJavaRawMeshNode.class.getDeclaredMethod(
+                        "claimRecord", ZLinkJavaRawServicePort.Inbound.class);
+                claim.setAccessible(true);
+                return claim.invoke(node, inbound);
+            } catch (java.lang.reflect.InvocationTargetException failure) {
+                if (failure.getCause() instanceof RuntimeException runtime) throw runtime;
+                if (failure.getCause() instanceof Error error) throw error;
+                throw new AssertionError(failure.getCause());
+            } catch (ReflectiveOperationException failure) {
+                throw new AssertionError(failure);
+            }
+        });
     }
 
     private static void installClaims(
@@ -1405,10 +1429,8 @@ final class ZLinkJavaRawMeshNodePumpTest {
                                         try (var probe = peerPort.receive(peer)) {
                                             assertNotNull(probe);
                                             assertEquals(
-                                                    ServiceWireConstants.COMMAND_LIVENESS_PROBE,
-                                                    new ZLinkServiceM6AWireCodec()
-                                                            .decodeHeader(probe.frames().getFirst())
-                                                            .command());
+                                                    ServiceRecord.LIVENESS_PROBE_FIELD_NUMBER,
+                                                    ZLinkJavaRawMeshNodeTesting.observedCommand(probe.frames().getFirst()));
                                         }
                                         dispatches.incrementAndGet();
                                         throw endRotation;
@@ -1476,7 +1498,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
                                 var inbound =
                                         new ZLinkJavaRawServicePort.Inbound(
                                                 RoutingId.from("claim-source"), null, received);
-                                return node.claimRecordForTest(inbound);
+                                return claimInbound(node, inbound);
                             });
             node.drainIngressBatchForTest(null);
             assertEquals(ZLinkJavaRawMeshNode.ingressBatchLimit(), claims.get());
@@ -1525,7 +1547,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
 
                         @Override
                         public CompletionStage<Integer> submitLocalNodeSend(
-                                RoutingId sourceNodeRid, byte[] metadata, List<Message> parts) {
+                                RoutingId sourceNodeRid, MetadataFrame metadata, List<Message> parts) {
                             throw new AssertionError("remote request fixture");
                         }
                     });
@@ -1566,7 +1588,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
                         var reply =
                                 source.requestNode(
                                         targetRid,
-                                        null,
+                                        MetadataFrame.getDefaultInstance(),
                                         List.of(packet, payload),
                                         Duration.ofSeconds(5),
                                         null,

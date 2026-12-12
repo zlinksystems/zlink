@@ -2,7 +2,6 @@ package systems.zlink.framework.runtime.internal.service;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.transport.ZLinkEndpointNotation;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
 import java.util.Comparator;
 import java.util.List;
@@ -31,7 +30,7 @@ public record ZLinkServiceNodeDescriptor(
      * revision string. Other runtimes reject v12-only descriptors before publishing a RouteMesh
      * peer.
      */
-    public static final String REQUIRED_CAPABILITY = ServiceWireConstants.REQUIRED_CAPABILITY;
+    public static final String REQUIRED_CAPABILITY = ServiceWireValidator.CONSTANTS.requiredCapability;
 
     /**
      * Shared admission identity of the plaintext ROUTER transport. The MeshNode socket exposes no

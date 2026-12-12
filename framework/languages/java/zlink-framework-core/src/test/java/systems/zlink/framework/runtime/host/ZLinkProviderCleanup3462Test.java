@@ -115,6 +115,12 @@ final class ZLinkProviderCleanup3462Test {
         }
     }
 
+    private static byte[] payload(
+            ZLinkLocationOwnerToken owner, RoutingId rid, ZLinkActorAuthorityPayloadCodec.State state) {
+        return new ZLinkActorAuthorityPayloadCodec().encode(state, "player", owner.ownerId(),
+                owner.ownerId(), 1, 1, owner.ownerId(), owner.leaseGeneration(), "mesh", rid, 7);
+    }
+
     private static void sweep(boolean active) throws Exception {
         ZLinkLocationRepository store =
                 new ZLinkProviderLocationRepository(
@@ -155,7 +161,7 @@ final class ZLinkProviderCleanup3462Test {
                                                     new ZLinkMeshNodeDescriptorKey("mesh", rid),
                                                     7,
                                                     token,
-                                                    new byte[] {1},
+                                                    payload(token, rid, ZLinkActorAuthorityPayloadCodec.State.CREATING),
                                                     ZLinkPlacementCapacityBundle.actor(1)),
                                             () -> false)
                                     .toCompletableFuture()
@@ -163,7 +169,9 @@ final class ZLinkProviderCleanup3462Test {
             if (active)
                 assertEquals(
                         ZLinkObjectCommitResult.COMMITTED,
-                        store.commit(reserved.reservation(), new byte[] {2}, () -> false)
+                        store.commit(reserved.reservation(),
+                                        payload(token, rid, ZLinkActorAuthorityPayloadCodec.State.READY),
+                                        () -> false)
                                 .toCompletableFuture()
                                 .get());
         }

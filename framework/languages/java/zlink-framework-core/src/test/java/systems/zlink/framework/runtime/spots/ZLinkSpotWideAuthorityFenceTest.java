@@ -1,5 +1,9 @@
 package systems.zlink.framework.runtime.spots;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
@@ -42,12 +46,11 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocati
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocationState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
-import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
 import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
 
 import java.nio.charset.StandardCharsets;
@@ -105,7 +108,7 @@ final class ZLinkSpotWideAuthorityFenceTest {
         var id = UUID.randomUUID();
         store.seedRepresentativeCapture(id);
         assertEquals(
-                ServiceWireConstants.COMMAND_RELOCATION_READY,
+                ServiceRecord.RELOCATION_READY_FIELD_NUMBER,
                 prepare(store, id, SOURCE_OWNER, LEASE, SPOT_BASELINE));
         assertEquals(
                 MEMBER_BASELINE,
@@ -125,7 +128,7 @@ final class ZLinkSpotWideAuthorityFenceTest {
         int reply = prepare(store, id, SOURCE_OWNER, LEASE, SPOT_BASELINE);
         assertEquals(SOURCE_OWNER, store.rows.get(ACTOR).ownerId());
         assertEquals(SOURCE_OWNER, store.rows.get(SPOT).ownerId());
-        assertEquals(ServiceWireConstants.COMMAND_RELOCATION_FAILED, reply);
+        assertEquals(ServiceRecord.RELOCATION_FAILED_FIELD_NUMBER, reply);
     }
 
     @Test
@@ -137,7 +140,7 @@ final class ZLinkSpotWideAuthorityFenceTest {
 
         int reply = prepare(store, id, SOURCE_OWNER, LEASE, SPOT_BASELINE);
 
-        assertEquals(ServiceWireConstants.COMMAND_RELOCATION_FAILED, reply);
+        assertEquals(ServiceRecord.RELOCATION_FAILED_FIELD_NUMBER, reply);
         assertNull(store.prepared);
         assertEquals(SOURCE_OWNER, store.rows.get(ACTOR).ownerId());
         assertEquals(SOURCE_OWNER, store.rows.get(SPOT).ownerId());
@@ -156,7 +159,7 @@ final class ZLinkSpotWideAuthorityFenceTest {
                         change.equals("owner") ? "other-owner" : SOURCE_OWNER,
                         change.equals("lease") ? LEASE + 1 : LEASE,
                         change.equals("baseline") ? "other-baseline" : SPOT_BASELINE);
-        assertEquals(ServiceWireConstants.COMMAND_RELOCATION_FAILED, reply);
+        assertEquals(ServiceRecord.RELOCATION_FAILED_FIELD_NUMBER, reply);
         assertNull(store.prepared);
         assertEquals(SOURCE_OWNER, store.rows.get(ACTOR).ownerId());
         assertEquals(SOURCE_OWNER, store.rows.get(SPOT).ownerId());
@@ -184,7 +187,7 @@ final class ZLinkSpotWideAuthorityFenceTest {
                             @Override
                             public ZLinkTargetRelocationReplies prepareCompletions(
                                     ZLinkSpotRetireControl.StageRequest request,
-                                    List<byte[]> verifiedBatch,
+                                    List<WireRecord> verifiedBatch,
                                     java.util.function.Consumer<Runnable> resubmit) {
                                 throw new AssertionError("PREPARE alone cannot reserve replies");
                             }
@@ -202,33 +205,17 @@ final class ZLinkSpotWideAuthorityFenceTest {
                                 return CompletableFuture.completedFuture(null);
                             }
                         });
-        byte[] root =
-                ServiceWirePilotCodec.encodeRelocationEnvelopeV1(
-                        new ServiceWirePilotCodec.RelocationEnvelopeV1(
-                                id.getMostSignificantBits(),
-                                id.getLeastSignificantBits(),
-                                new ServiceWirePilotCodec.RelocationUserSpotIdentity(
-                                        "room", OBJECT_GENERATION, OWNER_GENERATION),
-                                1,
-                                List.of(
-                                        new ServiceWirePilotCodec.RelocationApplicationState(
-                                                1, false, new byte[0]),
-                                        new ServiceWirePilotCodec.RelocationApplicationState(
-                                                2, false, new byte[0])),
-                                List.of(),
-                                List.of(),
-                                List.of(),
-                                List.of()));
+        var object = new ZLinkCanonicalRelocationProtocol.ObjectFence(
+                ZLinkPlacementObjectKind.USER_SPOT, "room", "", OBJECT_GENERATION, OWNER_GENERATION);
+        var writer = new ZLinkServiceRelocationEnvelopeCodec.Writer(
+                ZLinkCanonicalRelocationProtocol.generatedId(id),
+                ZLinkCanonicalRelocationProtocol.generatedObject(object), 1);
+        writer.writeApplicationState(1, false, new byte[0]);
+        writer.writeApplicationState(2, false, new byte[0]);
+        byte[] root = writer.finish();
         var coordinator =
                 new ZLinkCanonicalRelocationProtocol.Coordinator(
                         owner, lease, SOURCE, NODE_GENERATION, baseline);
-        var object =
-                new ZLinkCanonicalRelocationProtocol.ObjectFence(
-                        ZLinkPlacementObjectKind.USER_SPOT.value(),
-                        "room",
-                        "",
-                        OBJECT_GENERATION,
-                        OWNER_GENERATION);
         var prepare =
                 new ZLinkCanonicalRelocationProtocol.Prepare(
                         id,
@@ -243,16 +230,12 @@ final class ZLinkSpotWideAuthorityFenceTest {
                         1,
                         Instant.parse("2100-01-01T00:00:00Z").toEpochMilli());
         var reply =
-                runtime.apply(
-                                SOURCE,
-                                1L,
-                                ServiceWireConstants.COMMAND_RELOCATION_PREPARE,
-                                ZLinkCanonicalRelocationProtocol.encodePrepare(prepare))
+                ZLinkCanonicalRelocationProtocolTest.applyControl(runtime, SOURCE, 1L,
+                                ServiceRecord.RELOCATION_PREPARE_FIELD_NUMBER,
+                                ZLinkCanonicalRelocationProtocolTest.encodePrepare(prepare))
                         .toCompletableFuture();
-        runtime.apply(
-                        SOURCE,
-                        ServiceWireConstants.COMMAND_RELOCATION_STATE,
-                        ZLinkCanonicalRelocationProtocol.encodeState(
+        ZLinkCanonicalRelocationProtocolTest.applyControl(runtime, SOURCE, ServiceRecord.RELOCATION_STATE_FIELD_NUMBER,
+                        ZLinkCanonicalRelocationProtocolTest.encodeState(
                                 new ZLinkCanonicalRelocationProtocol.State(
                                         id,
                                         1,
@@ -263,7 +246,10 @@ final class ZLinkSpotWideAuthorityFenceTest {
                                         root)))
                 .toCompletableFuture()
                 .join();
-        return Byte.toUnsignedInt(reply.get(5, TimeUnit.SECONDS)[3]);
+        return zlink.framework.service.v1.ServiceWireV1.ServiceRecord
+                .parseFrom(reply.get(5, TimeUnit.SECONDS))
+                .getCommandCase()
+                .getNumber();
     }
 
     private static final class AuthorityFixture extends ZLinkLocationStoreTestAdapter
@@ -322,7 +308,7 @@ final class ZLinkSpotWideAuthorityFenceTest {
                 String type,
                 ZLinkPlacementCapacityBundle capacity,
                 byte[] payload) {
-            return new ZLinkAuthoritySnapshot(
+            return authoritySnapshot(
                     version,
                     payload,
                     OBJECT_GENERATION,
@@ -437,7 +423,7 @@ final class ZLinkSpotWideAuthorityFenceTest {
             var version = "version-" + writes.size();
             writes.add(key + ":" + (relocation == null ? "steady" : relocation.phase()));
             var after =
-                    new ZLinkAuthoritySnapshot(
+                    authoritySnapshot(
                             version,
                             put.payload(),
                             before.objectGeneration(),

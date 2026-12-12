@@ -235,7 +235,6 @@ final class ZLinkRequestPreparedIngressTest {
                             null,
                             null,
                             "application/x-request-test",
-                            new byte[0],
                             0,
                             0,
                             0,

@@ -819,6 +819,7 @@ final class ZLinkInMemoryAggregateCapacityTest {
     private static ZLinkAuthoritySnapshot createActive(
             ZLinkInMemoryAuthorityStore store, String key, ZLinkLocationOwnerToken owner)
             throws Exception {
+        String actorId = ZLinkAuthorityKeyCodec.actorId(key);
         var reserved =
                 assertInstanceOf(
                                 ZLinkObjectReserved.class,
@@ -833,7 +834,9 @@ final class ZLinkInMemoryAggregateCapacityTest {
                                                         SOURCE_DESCRIPTOR,
                                                         7,
                                                         owner,
-                                                        new byte[] {1},
+                                                        sourceActorPayload(
+                                                                owner, actorId,
+                                                                ZLinkActorAuthorityPayloadCodec.State.CREATING),
                                                         ZLinkPlacementCapacityBundle.actor(1)),
                                                 () -> false)
                                         .toCompletableFuture()
@@ -848,7 +851,9 @@ final class ZLinkInMemoryAggregateCapacityTest {
                         .state());
         assertEquals(
                 ZLinkObjectCommitResult.COMMITTED,
-                store.commit(reserved, new byte[] {1}, () -> false).toCompletableFuture().get());
+                store.commit(reserved, sourceActorPayload(
+                                owner, actorId, ZLinkActorAuthorityPayloadCodec.State.READY), () -> false)
+                        .toCompletableFuture().get());
         assertEquals(0, store.pendingCapacity(SOURCE_DESCRIPTOR, 7));
         assertEquals(1, store.activeCapacity(SOURCE_DESCRIPTOR, 7));
         return assertInstanceOf(
@@ -857,16 +862,21 @@ final class ZLinkInMemoryAggregateCapacityTest {
     }
 
     private static byte[] sourceActorPayload(Fixture fixture, String actorId) {
+        return sourceActorPayload(fixture.source, actorId, ZLinkActorAuthorityPayloadCodec.State.READY);
+    }
+
+    private static byte[] sourceActorPayload(
+            ZLinkLocationOwnerToken source, String actorId, ZLinkActorAuthorityPayloadCodec.State state) {
         return new ZLinkActorAuthorityPayloadCodec()
                 .encode(
-                        ZLinkActorAuthorityPayloadCodec.State.READY,
+                        state,
                         "player",
                         actorId,
                         "room-a",
                         3,
                         1,
-                        fixture.source.ownerId(),
-                        fixture.source.leaseGeneration(),
+                        source.ownerId(),
+                        source.leaseGeneration(),
                         "mesh",
                         SOURCE_DESCRIPTOR.rid(),
                         7);

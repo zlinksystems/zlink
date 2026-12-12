@@ -18,6 +18,8 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescript
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.lang.reflect.Proxy;
 import java.util.List;
 import java.util.Map;
@@ -106,7 +108,7 @@ final class ZLinkJavaRawMeshNodeLocalSubmissionTest {
                                     "v1",
                                     System.currentTimeMillis() + 10_000),
                             null,
-                            null,
+                            MetadataFrame.getDefaultInstance(),
                             List.of(packet, body),
                             node.operationRegistry(),
                             operation,

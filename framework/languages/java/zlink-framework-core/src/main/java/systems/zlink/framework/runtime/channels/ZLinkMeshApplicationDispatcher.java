@@ -44,6 +44,8 @@ import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorReply;
 import systems.zlink.framework.runtime.messaging.ZLinkPacketNames;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.nio.ByteBuffer;
 import java.time.Instant;
 import java.util.HashMap;
@@ -289,18 +291,9 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
                     ZLinkChannelEnvelope.decodeDispatchPacket(record.parts(), envelope)
                             .packetName();
             String contentType = envelope.contentType();
-            Map<String, String> metadata;
-            try {
-                metadata =
-                        !envelope.metadata().isEmpty()
-                                ? envelope.metadata()
-                                : ZLinkApplicationMetadata.decode(
-                                        record.receive().applicationMetadata());
-            } catch (IllegalArgumentException error) {
-                recordDrop(record, ZLinkDispatchErrorReason.PAYLOAD_DECODE_FAILED);
-                reject(record, error.getMessage(), claim);
-                return;
-            }
+            Map<String, String> metadata = !envelope.metadata().isEmpty()
+                    ? envelope.metadata()
+                    : ZLinkApplicationMetadata.values(record.applicationMetadata());
             switch (kind) {
                 case NODE_SEND, CHANNEL_SEND ->
                         dispatchSend(record, namespace, packetName, metadata, contentType, claim);
@@ -326,7 +319,7 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
 
     @Override
     public CompletionStage<Integer> submitLocalNodeSend(
-            RoutingId sourceNodeRid, byte[] metadataBytes, List<Message> parts) {
+            RoutingId sourceNodeRid, MetadataFrame metadataBytes, List<Message> parts) {
         Namespace namespace = namespaces.get(NODE_NAMESPACE);
         if (namespace == null || parts.size() < 2) {
             return CompletableFuture.completedFuture(ZLinkOneWayCalls.TARGET_NOT_FOUND);
@@ -355,7 +348,7 @@ public final class ZLinkMeshApplicationDispatcher implements ZLinkMeshApplicatio
             Map<String, String> metadata =
                     !envelope.metadata().isEmpty()
                             ? envelope.metadata()
-                            : ZLinkApplicationMetadata.decode(metadataBytes);
+                            : ZLinkApplicationMetadata.values(metadataBytes);
             String contentType = envelope.contentType();
             Message ownedPayload = payload;
             CompletableFuture<ZLinkApplicationJobQueue.Permit> acquisition =

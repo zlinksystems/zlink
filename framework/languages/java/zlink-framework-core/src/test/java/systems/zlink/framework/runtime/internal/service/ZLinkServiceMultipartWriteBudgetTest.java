@@ -9,7 +9,6 @@ import com.sun.management.ThreadMXBean;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.messaging.Message;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.testutil.PerCallAllocation;
 
 import java.lang.management.ManagementFactory;
@@ -26,9 +25,9 @@ public final class ZLinkServiceMultipartWriteBudgetTest {
     private static final int ROUNDTRIPS = 1000;
     private static final int WARMUP_ROUNDTRIPS = 20000;
     // JDK 25, -Xbatch -XX:-DoEscapeAnalysis, fresh native parts per frame:
-    // 1000 request/reply pairs allocate 2,384,000 B with copyTo versus 2,896,000 B
-    // with source views. 2,500,000 B allows 116,000 B of headroom but rejects the
-    // 512,000 B regression. Payload comparison allocations are outside this budget.
+    // 1000 request/reply pairs allocate 1,952,000 B with copyTo versus 2,720,000 B
+    // with source views. The 2,500,000 B budget rejects the source-view writer.
+    // Payload comparison allocations are outside this budget.
     private static final long MAX_ALLOCATED_BYTES = 2500000;
 
     @Test
@@ -78,7 +77,7 @@ public final class ZLinkServiceMultipartWriteBudgetTest {
         byte[] header = new byte[] {1, 2, 3};
         byte[] body = new byte[1024];
         for (int i = 0; i < body.length; i++) body[i] = (byte) i;
-        byte[] expected = expectedFrame(header, body);
+        byte[] expected = expectedPayload(header, body);
         writeRoundtrips(header, body, WARMUP_ROUNDTRIPS);
         int[] frames = new int[1];
         long allocated =
@@ -95,7 +94,7 @@ public final class ZLinkServiceMultipartWriteBudgetTest {
                 try (Message first = Message.from(header);
                         Message second = Message.from(body);
                         Message frame =
-                                ZLinkServiceM6AWireCodec.encodeFrameworkMultipartMessage(
+                                ZLinkServiceM6AWireCodec.encodeMultipartPayload(
                                         List.of(first, second))) {
                     assertArrayEquals(expected, frame.toByteArray());
                     assertArrayEquals(header, first.toByteArray());
@@ -122,7 +121,7 @@ public final class ZLinkServiceMultipartWriteBudgetTest {
                 try (Message first = Message.from(header);
                         Message second = Message.from(body);
                         Message frame =
-                                ZLinkServiceM6AWireCodec.encodeFrameworkMultipartMessage(
+                                ZLinkServiceM6AWireCodec.encodeMultipartPayload(
                                         List.of(first, second))) {
                     frames++;
                 }
@@ -131,20 +130,14 @@ public final class ZLinkServiceMultipartWriteBudgetTest {
         return frames;
     }
 
-    private static byte[] expectedFrame(byte[] header, byte[] body) {
+    private static byte[] expectedPayload(byte[] header, byte[] body) {
         // Build multipart bytes independently of the part writer.
-        // The existing golden test pins the complete application frame.
-        return new ZLinkServiceM6AWireCodec()
-                .encodeApplicationPayload(
-                        new ZLinkServiceM6AWireCodec.ApplicationPayload(
-                                ServiceWireConstants.FRAMEWORK_MULTIPART_PACKET_NAME,
-                                ServiceWireConstants.FRAMEWORK_MULTIPART_CONTENT_TYPE,
-                                ByteBuffer.allocate(3 * Integer.BYTES + header.length + body.length)
-                                        .putInt(2)
-                                        .putInt(header.length)
-                                        .put(header)
-                                        .putInt(body.length)
-                                        .put(body)
-                                        .array()));
+        return ByteBuffer.allocate(3 * Integer.BYTES + header.length + body.length)
+                .putInt(2)
+                .putInt(header.length)
+                .put(header)
+                .putInt(body.length)
+                .put(body)
+                .array();
     }
 }

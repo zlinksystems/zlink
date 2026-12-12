@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.binding;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
+import static systems.zlink.framework.runtime.internal.service.ZLinkServiceReplyValidationFixture.validTerminalFailure;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -11,7 +13,6 @@ import systems.zlink.contracts.sockets.RequestResult;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
 /**
  * Pins the relocation-forward relay failure classification (spec 32-framework-error-model:83-92 +
@@ -21,7 +22,17 @@ import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 final class ZLinkJavaRawMeshNodeRelayFailurePairTest {
     @Test
     void everyCppIncomingAliasRetainsItsGeneralMeaning() {
-        int[] codes = {4, 8, 9, 12, 18, 20, 21, 33, 34};
+        int[] codes = {
+            FRAMEWORK_ERROR_CODE_ACTOR_TYPE_MISMATCH_VALUE,
+            FRAMEWORK_ERROR_CODE_ACTOR_SESSION_NOT_BOUND_VALUE,
+            FRAMEWORK_ERROR_CODE_HANDLER_NOT_FOUND_VALUE,
+            FRAMEWORK_ERROR_CODE_PAYLOAD_DECODE_FAILED_VALUE,
+            FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL_VALUE,
+            FRAMEWORK_ERROR_CODE_WORKER_FAILED_VALUE,
+            FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE,
+            FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE,
+            FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE
+        };
         ZLinkFrameworkErrorKind[] kinds = {
             ZLinkFrameworkErrorKind.TYPE_MISMATCH,
             ZLinkFrameworkErrorKind.INVALID_OPERATION,
@@ -52,15 +63,24 @@ final class ZLinkJavaRawMeshNodeRelayFailurePairTest {
             ZLinkFrameworkErrorKind.INTERNAL_FAILURE
         };
         int[][] cppPairs = {
-            {102, 14}, {107, 3}, {107, 7}, {106, 15}, {105, 13}, {105, 19}, {103, 0}, {104, 16},
-            {111, 0}, {105, 35}, {105, 17}
+            {102, FRAMEWORK_ERROR_CODE_REQUEST_TARGET_NOT_FOUND_VALUE},
+            {107, FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS_VALUE},
+            {107, FRAMEWORK_ERROR_CODE_SPOT_TYPE_MISMATCH_VALUE},
+            {106, FRAMEWORK_ERROR_CODE_REQUEST_REJECTED_VALUE},
+            {105, FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE},
+            {105, FRAMEWORK_ERROR_CODE_WORKER_TIMED_OUT_VALUE},
+            {103, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE},
+            {104, FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR_VALUE},
+            {111, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE},
+            {105, FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST_VALUE},
+            {105, FRAMEWORK_ERROR_CODE_REQUEST_FAILED_VALUE}
         };
         for (int i = 0; i < kinds.length; i++) {
             int[] actual =
                     ZLinkJavaRawMeshNode.relayedFailurePair(
                             new ZLinkFrameworkException(kinds[i], "cpp representative"));
             assertArrayEquals(cppPairs[i], actual, kinds[i].name());
-            assertTrue(ServiceWireConstants.validTerminalFailure(actual[0], actual[1]));
+            assertTrue(validTerminalFailure(actual[0], actual[1]));
             assertEquals(
                     kinds[i],
                     ZLinkBackendRequestResult.fromWireTerminal(actual[0])
@@ -69,7 +89,7 @@ final class ZLinkJavaRawMeshNodeRelayFailurePairTest {
         }
         assertEquals(ZLinkFrameworkErrorKind.values().length - 1, kinds.length);
         assertArrayEquals(
-                new int[] {105, 17},
+                new int[] {105, FRAMEWORK_ERROR_CODE_REQUEST_FAILED_VALUE},
                 ZLinkJavaRawMeshNode.relayedFailurePair(
                         new ZLinkFrameworkException(
                                 ZLinkFrameworkErrorKind.NOT_CONFIGURED, "fallback")));
@@ -82,9 +102,9 @@ final class ZLinkJavaRawMeshNodeRelayFailurePairTest {
                         new ZLinkFrameworkException(
                                 ZLinkFrameworkErrorKind.UNAVAILABLE, "unavailable"));
         assertArrayEquals(
-                new int[] {105, (int) ServiceWireConstants.FRAMEWORK_ERROR_ROUTE_NOT_CONNECTED},
+                new int[] {105, FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE},
                 pair);
-        assertTrue(ServiceWireConstants.validTerminalFailure(pair[0], pair[1]));
+        assertTrue(validTerminalFailure(pair[0], pair[1]));
         assertEquals(
                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                 ZLinkBackendRequestResult.INTERNAL_ERROR.toFrameworkErrorKind(pair[1]));
@@ -93,39 +113,41 @@ final class ZLinkJavaRawMeshNodeRelayFailurePairTest {
     @Test
     void relayedReplyTerminalPairIsPreservedUnchanged() {
         assertArrayEquals(
-                new int[] {106, 18},
+                new int[] {106, FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL_VALUE},
                 ZLinkJavaRawMeshNode.relayedFailurePair(
-                        new ZLinkJavaRawMeshNode.ZLinkRelayedReplyTerminalException(106, 18)));
+                        new ZLinkJavaRawMeshNode.ZLinkRelayedReplyTerminalException(
+                                106, FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL_VALUE)));
         assertArrayEquals(
-                new int[] {107, 33},
+                new int[] {107, FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE},
                 ZLinkJavaRawMeshNode.relayedFailurePair(
-                        new ZLinkJavaRawMeshNode.ZLinkRelayedReplyTerminalException(107, 33)));
+                        new ZLinkJavaRawMeshNode.ZLinkRelayedReplyTerminalException(
+                                107, FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE)));
     }
 
     @Test
     void transportAndMalformedFailuresRelaySchemaValidPairs() {
         //  A boundary transport terminal relays its value with none.
         assertArrayEquals(
-                new int[] {101, 0},
+                new int[] {101, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE},
                 ZLinkJavaRawMeshNode.relayedFailurePair(
                         new ZlinkRequestException(RequestResult.TIMED_OUT)));
         //  A typed transport terminal cannot carry none, so it falls back to
         //  the generic internalError+requestFailed pair.
         assertArrayEquals(
-                new int[] {105, 17},
+                new int[] {105, FRAMEWORK_ERROR_CODE_REQUEST_FAILED_VALUE},
                 ZLinkJavaRawMeshNode.relayedFailurePair(
                         new ZlinkRequestException(RequestResult.NOT_FOUND)));
         //  A malformed forwarded reply relays
         //  protocolError+requestProtocolError (a bare 104+0 would itself
         //  violate the schema integrity rule).
         assertArrayEquals(
-                new int[] {104, 16},
+                new int[] {104, FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR_VALUE},
                 ZLinkJavaRawMeshNode.relayedFailurePair(
                         new IllegalArgumentException("malformed forwarded reply")));
         //  Anything else is an unexpressible Framework failure
         //  (spec 32:119-120).
         assertArrayEquals(
-                new int[] {105, 17},
+                new int[] {105, FRAMEWORK_ERROR_CODE_REQUEST_FAILED_VALUE},
                 ZLinkJavaRawMeshNode.relayedFailurePair(
                         new IllegalStateException("unexpected relay failure")));
     }
@@ -133,13 +155,13 @@ final class ZLinkJavaRawMeshNodeRelayFailurePairTest {
     @Test
     void actorDispatchUnavailableAndRejectionKeepTheirFrameworkKinds() {
         assertArrayEquals(
-                new int[] {105, 13},
+                new int[] {105, FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE},
                 ZLinkJavaRawMeshNode.relayedFailurePair(
                         new ZLinkFrameworkException(
                                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                                 "actor placement unavailable")));
         assertArrayEquals(
-                new int[] {106, 15},
+                new int[] {106, FRAMEWORK_ERROR_CODE_REQUEST_REJECTED_VALUE},
                 ZLinkJavaRawMeshNode.relayedFailurePair(
                         new ZLinkFrameworkException(
                                 ZLinkFrameworkErrorKind.REJECTED,
@@ -149,21 +171,21 @@ final class ZLinkJavaRawMeshNodeRelayFailurePairTest {
     @Test
     void canonicalActorJoinKeepsStoreFailureTerminalKinds() {
         assertArrayEquals(
-                new int[] {102, 14},
+                new int[] {102, FRAMEWORK_ERROR_CODE_REQUEST_TARGET_NOT_FOUND_VALUE},
                 ZLinkJavaRawMeshNode.relayedFailurePair(
                         new ZLinkFrameworkException(ZLinkFrameworkErrorKind.NOT_FOUND, "missing")));
         assertArrayEquals(
-                new int[] {104, 16},
+                new int[] {104, FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR_VALUE},
                 ZLinkJavaRawMeshNode.relayedFailurePair(
                         new ZLinkFrameworkException(
                                 ZLinkFrameworkErrorKind.PROTOCOL_ERROR, "fence")));
         assertArrayEquals(
-                new int[] {107, 7},
+                new int[] {107, FRAMEWORK_ERROR_CODE_SPOT_TYPE_MISMATCH_VALUE},
                 ZLinkJavaRawMeshNode.relayedFailurePair(
                         new ZLinkFrameworkException(
                                 ZLinkFrameworkErrorKind.TYPE_MISMATCH, "type")));
         assertArrayEquals(
-                new int[] {106, 15},
+                new int[] {106, FRAMEWORK_ERROR_CODE_REQUEST_REJECTED_VALUE},
                 ZLinkJavaRawMeshNode.relayedFailurePair(
                         new ZLinkFrameworkException(ZLinkFrameworkErrorKind.REJECTED, "rejected")));
     }
@@ -175,13 +197,19 @@ final class ZLinkJavaRawMeshNodeRelayFailurePairTest {
                         .receivedFailure(
                                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                                 "stale",
-                                21,
+                                FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE,
                                 java.util.Map.of());
-        assertArrayEquals(new int[] {107, 21}, ZLinkJavaRawMeshNode.relayedFailurePair(mapping));
+        assertArrayEquals(
+                new int[] {107, FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE},
+                ZLinkJavaRawMeshNode.relayedFailurePair(mapping));
         var origin =
                 systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin.framework(
-                        ZLinkFrameworkErrorKind.INVALID_OPERATION, "binding", 8);
-        assertArrayEquals(new int[] {102, 8}, ZLinkJavaRawMeshNode.relayedFailurePair(origin));
+                        ZLinkFrameworkErrorKind.INVALID_OPERATION,
+                        "binding",
+                        FRAMEWORK_ERROR_CODE_ACTOR_SESSION_NOT_BOUND_VALUE);
+        assertArrayEquals(
+                new int[] {102, FRAMEWORK_ERROR_CODE_ACTOR_SESSION_NOT_BOUND_VALUE},
+                ZLinkJavaRawMeshNode.relayedFailurePair(origin));
     }
 
     @Test
@@ -191,17 +219,21 @@ final class ZLinkJavaRawMeshNodeRelayFailurePairTest {
                         .receivedFailure(
                                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                                 "stale",
-                                21,
+                                FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE,
                                 java.util.Map.of());
         var sameKind =
                 new ZLinkFrameworkException(
                         ZLinkFrameworkErrorKind.UNAVAILABLE,
                         "wrapped",
                         new java.util.concurrent.CompletionException(received));
-        assertArrayEquals(new int[] {107, 21}, ZLinkJavaRawMeshNode.relayedFailurePair(sameKind));
+        assertArrayEquals(
+                new int[] {107, FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE},
+                ZLinkJavaRawMeshNode.relayedFailurePair(sameKind));
         var otherKind =
                 new ZLinkFrameworkException(ZLinkFrameworkErrorKind.NOT_FOUND, "wrapped", received);
-        assertArrayEquals(new int[] {102, 14}, ZLinkJavaRawMeshNode.relayedFailurePair(otherKind));
+        assertArrayEquals(
+                new int[] {102, FRAMEWORK_ERROR_CODE_REQUEST_TARGET_NOT_FOUND_VALUE},
+                ZLinkJavaRawMeshNode.relayedFailurePair(otherKind));
     }
 
     @Test
@@ -211,25 +243,29 @@ final class ZLinkJavaRawMeshNodeRelayFailurePairTest {
                         .receivedFailure(
                                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                                 "stale",
-                                21,
+                                FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE,
                                 java.util.Map.of());
         var outer =
                 systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping
                         .receivedFailure(
                                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                                 "wrapped",
-                                0,
+                                FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
                                 java.util.Map.of(),
                                 inner);
-        assertArrayEquals(new int[] {107, 21}, ZLinkJavaRawMeshNode.relayedFailurePair(outer));
+        assertArrayEquals(
+                new int[] {107, FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE},
+                ZLinkJavaRawMeshNode.relayedFailurePair(outer));
         var otherKind =
                 systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping
                         .receivedFailure(
                                 ZLinkFrameworkErrorKind.NOT_FOUND,
                                 "wrapped",
-                                0,
+                                FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
                                 java.util.Map.of(),
                                 inner);
-        assertArrayEquals(new int[] {102, 14}, ZLinkJavaRawMeshNode.relayedFailurePair(otherKind));
+        assertArrayEquals(
+                new int[] {102, FRAMEWORK_ERROR_CODE_REQUEST_TARGET_NOT_FOUND_VALUE},
+                ZLinkJavaRawMeshNode.relayedFailurePair(otherKind));
     }
 }

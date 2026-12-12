@@ -1,5 +1,8 @@
 package systems.zlink.framework.runtime.spots;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -53,7 +56,7 @@ import java.util.function.Supplier;
 final class ZLinkUserSpotRetireTargetFixture {
     private ZLinkUserSpotRetireTargetFixture() {}
 
-    static byte[] acceptedSpotRequest(String spotId, int value) {
+    static WireRecord acceptedSpotRequest(String spotId, int value) {
         return ZLinkAcceptedJournalTestRecords.spot(
                 "source",
                 spotId,
@@ -91,7 +94,7 @@ final class ZLinkUserSpotRetireTargetFixture {
                         (proxy, method, arguments) -> {
                             if (method.getName().equals("sendSessionRelocationRoute")) {
                                 var command =
-                                        wire.decodeSessionRelocationRoute((byte[]) arguments[1]);
+                                        (ZLinkServiceM6BWireCodec.SessionRelocationRoute) arguments[1];
                                 operations.add("command44");
                                 return CompletableFuture.completedFuture(null);
                             }
@@ -99,21 +102,21 @@ final class ZLinkUserSpotRetireTargetFixture {
                                 relayDestinations.add((RoutingId) arguments[0]);
                                 var expected = (RequestSourceFence) arguments[1];
                                 relayExpectedSources.add(expected);
-                                var relay = relocationWire.decodeReplyRelay((byte[]) arguments[2]);
+                                var reply = (ZLinkServiceRelocationWireCodec.StoredReply) arguments[2];
+                                var relay = reply.relay();
                                 relayAttempts.add(relay.targetAttemptGeneration());
                                 int status =
                                         relays.incrementAndGet() == 1
                                                 ? ReplyRelayAck.TERMINAL_RECEIVED
                                                 : ReplyRelayAck.ALREADY_TERMINAL;
                                 return CompletableFuture.completedFuture(
-                                        relocationWire.encodeReplyRelayAck(
-                                                new ReplyRelayAck(
+                                        new ReplyRelayAck(
                                                         relay.relocation(),
                                                         relay.coordinator(),
                                                         relay.operation(),
                                                         relay.replyRouteId(),
                                                         expected,
-                                                        status)));
+                                                        status));
                             }
                             if (method.getDeclaringClass() == Object.class) {
                                 return method.invoke(proxy, arguments);
@@ -168,7 +171,7 @@ final class ZLinkUserSpotRetireTargetFixture {
                                 : spot.orElseThrow().stableType();
                 rows.put(
                         participant.authorityKey(),
-                        new ZLinkAuthoritySnapshot(
+                        authoritySnapshot(
                                 participant.expectedStoreVersion(),
                                 payload,
                                 participant.objectGeneration(),
@@ -286,7 +289,7 @@ final class ZLinkUserSpotRetireTargetFixture {
                 boolean actor = participant.authorityKey().contains(":a:");
                 rows.put(
                         participant.authorityKey(),
-                        new ZLinkAuthoritySnapshot(
+                        authoritySnapshot(
                                 "version-2",
                                 participant.authorityPayload(),
                                 actor ? 4 : 3,
@@ -378,7 +381,7 @@ final class ZLinkUserSpotRetireTargetFixture {
                                         : current));
             }
             ZLinkAuthoritySnapshot stored =
-                    new ZLinkAuthoritySnapshot(
+                    authoritySnapshot(
                             "cas-" + key + "-" + current.storeVersion(),
                             put.payload(),
                             current.objectGeneration(),
@@ -546,7 +549,7 @@ final class ZLinkUserSpotRetireTargetFixture {
                 PreparedSpot preparedSpot,
                 List<QueuedTurn> dispatches,
                 String laneId,
-                Supplier<byte[]> record,
+                Supplier<WireRecord> record,
                 long recordSizeHint,
                 Supplier<CompletionStage<Void>> turn,
                 CompletableFuture<Void> admission) {

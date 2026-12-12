@@ -11,6 +11,8 @@ import systems.zlink.framework.runtime.internal.backend.*;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.List;
@@ -56,7 +58,7 @@ final class ZLinkNodeOperationOwnerTest {
                                                         idA,
                                                         nodeA,
                                                         TARGET,
-                                                        new byte[0],
+                                                        MetadataFrame.getDefaultInstance(),
                                                         List.of(),
                                                         TIMEOUT,
                                                         new CompletableFuture<>(),
@@ -72,7 +74,7 @@ final class ZLinkNodeOperationOwnerTest {
                                 idB,
                                 nodeB,
                                 TARGET,
-                                new byte[0],
+                                MetadataFrame.getDefaultInstance(),
                                 List.of(),
                                 TIMEOUT,
                                 new CompletableFuture<>(),
@@ -115,7 +117,7 @@ final class ZLinkNodeOperationOwnerTest {
                             id,
                             node,
                             TARGET,
-                            new byte[0],
+                            MetadataFrame.getDefaultInstance(),
                             List.of(),
                             TIMEOUT,
                             new CompletableFuture<>(),

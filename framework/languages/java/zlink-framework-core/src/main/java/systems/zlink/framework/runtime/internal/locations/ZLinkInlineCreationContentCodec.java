@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.internal.locations;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.Base64;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 
 /**
  * Single owner of the {@code requestContentReference} grammar.
@@ -20,6 +21,20 @@ public final class ZLinkInlineCreationContentCodec {
 
     public static String encode(byte[] payload) {
         return PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(payload);
+    }
+
+    public static ZLinkServiceM6AWireCodec.ApplicationPayload decodeApplication(
+            String authorityKey, ZLinkPendingObjectCreation pending) {
+        try {
+            byte[] stored =
+                    decode(
+                            pending.requestContentReference(),
+                            pending.requestSha256(),
+                            pending.requestEncodedSize());
+            return ZLinkServiceM6AWireCodec.decodeApplicationPayload(stored);
+        } catch (IllegalArgumentException invalid) {
+            throw ZLinkAuthoritySnapshot.unreadable(authorityKey, invalid);
+        }
     }
 
     /**

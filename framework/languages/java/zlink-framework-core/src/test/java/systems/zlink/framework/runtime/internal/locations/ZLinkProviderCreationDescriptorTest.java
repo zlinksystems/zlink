@@ -105,7 +105,7 @@ final class ZLinkProviderCreationDescriptorTest {
         fixture.provider.beforeNextWrite = ignored -> republish(fixture, 9L, null);
         assertEquals(
                 ZLinkObjectCommitResult.STALE,
-                await(fixture.repository.commit(fixture.reservation, new byte[] {9}, () -> false)));
+                await(fixture.repository.commit(fixture.reservation, fixture.readyPayload(), () -> false)));
         assertEquals(1, fixture.provider.writes.size());
         var authority =
                 assertInstanceOf(
@@ -173,7 +173,7 @@ final class ZLinkProviderCreationDescriptorTest {
                             ZLinkObjectCommitResult.COMMITTED,
                             await(
                                     fixture.repository.commit(
-                                            fixture.reservation, new byte[] {9}, () -> false)));
+                                            fixture.reservation, fixture.readyPayload(), () -> false)));
             case "Abort" ->
                     assertEquals(
                             ZLinkObjectAbortResult.ABORTED,

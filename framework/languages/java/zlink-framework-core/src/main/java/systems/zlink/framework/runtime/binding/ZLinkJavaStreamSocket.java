@@ -495,7 +495,8 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
         return submitOwnedStreamFrameAsync(routingId, actorSlot, frame);
     }
 
-    CompletionStage<Void> sendBoundSessionPushAsync(
+    @Override
+    public CompletionStage<Void> sendBoundSessionPushAsync(
             RoutingId rid, int actorSlot, List<Message> parts, int channel, int udpGeneration) {
         if (channel < 0 || !udpEnabled) {
             return sendBoundSessionPushAsync(rid, actorSlot, parts);

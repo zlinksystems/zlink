@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.google.protobuf.ByteString;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
@@ -14,6 +15,8 @@ import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.service.*;
 import systems.zlink.framework.runtime.locations.*;
 import systems.zlink.framework.runtime.spots.ZLinkSpotRuntimeTestAccess;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.time.Duration;
 import java.util.*;
@@ -68,6 +71,8 @@ final class StoredInstanceActivationTest {
                             .join()
                             .items()
                             .get(0);
+            var application = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(List.of(part));
+            var metadata = ServiceWireV1.MetadataFrame.getDefaultInstance();
             var envelope =
                     new ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope(
                             "spot",
@@ -85,9 +90,11 @@ final class StoredInstanceActivationTest {
                             null,
                             System.currentTimeMillis() + 5000,
                             field.equals("metadataBytes")
-                                    ? new byte[] {1, 1, 1, 107, 0, 1, 118}
-                                    : new byte[0],
-                            ZLinkServiceM6AWireCodec.encodeFrameworkMultipartFrame(List.of(part)));
+                                    ? ServiceWireV1.MetadataFrame.newBuilder().addItems(
+                                            ServiceWireV1.MetadataEntry.newBuilder().setKey("k").setValue("v")).build()
+                                    : metadata,
+                            application.descriptor(),
+                            ByteString.copyFrom(application.payloadForCodec()));
             var stored =
                     new ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope(
                             envelope.targetSpotId(),
@@ -107,11 +114,13 @@ final class StoredInstanceActivationTest {
                                     + (field.equals("deadline") || field.equals("operation")
                                             ? 1
                                             : 0),
-                            field.startsWith("metadata")
-                                    ? new byte[] {1, 0}
-                                    : envelope.metadataFrame(),
-                            envelope.applicationPayloadFrame());
-            byte[] root = new ZLinkInstanceActivationRecoveryCodec().encode(stored);
+                            field.equals("metadataBytes")
+                                    ? metadata
+                                    : envelope.metadata(),
+                            envelope.payloadDescriptor(),
+                            envelope.payload());
+            byte[] encoded = new ZLinkInstanceActivationRecoveryCodec().encode(stored);
+            byte[] root = field.equals("metadata") ? withEmptyMetadataField(encoded) : encoded;
             var receipt =
                     recovery.put(root, Duration.ofMinutes(1), () -> false)
                             .toCompletableFuture()
@@ -208,7 +217,9 @@ final class StoredInstanceActivationTest {
                                 ExecutionException.class,
                                 () -> result.toCompletableFuture().get(5, TimeUnit.SECONDS));
                 assertEquals(
-                        ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
+                        field.equals("metadata")
+                                ? ZLinkFrameworkErrorKind.DATA_LOST
+                                : ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
                         assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
             }
             var after =
@@ -233,4 +244,20 @@ final class StoredInstanceActivationTest {
                             .payload());
         }
     }
+
+    private static byte[] withEmptyMetadataField(byte[] encoded) throws Exception {
+        var body = ServiceWireV1.InstanceActivationRecoveryV2.parser().parseFrom(
+                encoded, ServiceWireValidator.DURABLE_BODY_OFFSET,
+                encoded.length - ServiceWireValidator.DURABLE_OVERHEAD);
+        byte[] invalidBody = body.toBuilder()
+                .setMetadata(ServiceWireV1.MetadataFrame.getDefaultInstance())
+                .build()
+                .toByteArray();
+        byte[] invalid = new byte[invalidBody.length + ServiceWireValidator.DURABLE_OVERHEAD];
+        assertNull(ServiceWireValidator.sealDurable(
+                ServiceWireValidator.DURABLE.InstanceActivationRecoveryV2,
+                invalidBody, 0, invalidBody.length, invalid, 0));
+        return invalid;
+    }
+
 }

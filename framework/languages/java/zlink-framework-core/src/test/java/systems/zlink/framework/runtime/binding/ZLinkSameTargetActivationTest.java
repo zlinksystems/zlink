@@ -17,6 +17,8 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResu
 import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
@@ -207,7 +209,6 @@ final class ZLinkSameTargetActivationTest {
             for (long operation = 1; operation <= 3; operation++) {
                 var header =
                         new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
-                                0,
                                 new ZLinkServiceM6BWireCodec.InstanceColdActivation(
                                         targetRid, 1, "spot", "fifo", "room", "1", Long.MAX_VALUE),
                                 true,
@@ -222,7 +223,7 @@ final class ZLinkSameTargetActivationTest {
                         target.enqueueRemoteInstanceSpot(
                                 targetRid,
                                 header,
-                                new byte[0],
+                                MetadataFrame.getDefaultInstance(),
                                 List.of(Message.from(new byte[] {1})),
                                 null,
                                 reply -> reply.forEach(Message::close),

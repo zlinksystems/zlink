@@ -1,5 +1,8 @@
 package systems.zlink.framework.runtime.binding;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
+import zlink.framework.service.v1.ServiceWireV1;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.AfterAll;
@@ -30,8 +33,9 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceLivenessRegi
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -292,7 +296,7 @@ final class ZLinkJavaOwnerDescriptorWaitTest {
                                     fixture.source
                                             .requestCanonicalRelocationPrepare(
                                                     fixture.target.routingId(),
-                                                    prepareCommand(),
+                                                    ZLinkJavaRawMeshNodeTesting.record(prepareCommand()).getRelocationPrepare(),
                                                     timeout,
                                                     null,
                                                     fixture.target.lifecycleGeneration())
@@ -309,7 +313,7 @@ final class ZLinkJavaOwnerDescriptorWaitTest {
                                                                     5,
                                                                     fixture.target
                                                                             .lifecycleGeneration(),
-                                                                    null,
+                                                                    MetadataFrame.getDefaultInstance(),
                                                                     List.of(payload),
                                                                     fixture.source
                                                                             .operationRegistry(),
@@ -385,7 +389,7 @@ final class ZLinkJavaOwnerDescriptorWaitTest {
                                                             "version"),
                                                     "instance",
                                                     "source-spot",
-                                                    null,
+                                                    MetadataFrame.getDefaultInstance(),
                                                     List.of(payload),
                                                     timeout,
                                                     null)
@@ -424,13 +428,14 @@ final class ZLinkJavaOwnerDescriptorWaitTest {
     }
 
     private static byte[] prepareCommand() throws Exception {
-        var file = ZLinkWireFiles.golden("relocation-control-v1.json");
+        var file = ZLinkWireFiles.golden("relocation-control-v2.json");
         for (var entry :
                 new com.fasterxml.jackson.databind.ObjectMapper()
                         .readTree(java.nio.file.Files.readString(file))
                         .path("canonical")) {
-            if (entry.path("command").asInt() == 40)
-                return java.util.HexFormat.of().parseHex(entry.path("hex").asText());
+            byte[] head = java.util.HexFormat.of().parseHex(entry.path("framesHex").get(0).asText());
+            if (ServiceWireV1.ServiceRecord.parseFrom(head).hasRelocationPrepare())
+                return head;
         }
         throw new IllegalStateException("PREPARE golden missing");
     }
@@ -451,7 +456,7 @@ final class ZLinkJavaOwnerDescriptorWaitTest {
                                     "target-spot",
                                     5,
                                     fixture.target.lifecycleGeneration(),
-                                    null,
+                                    MetadataFrame.getDefaultInstance(),
                                     List.of(payload))
                             .toCompletableFuture();
             var failure =
@@ -527,7 +532,7 @@ final class ZLinkJavaOwnerDescriptorWaitTest {
                                     "target-spot",
                                     5,
                                     authorityGeneration,
-                                    null,
+                                    MetadataFrame.getDefaultInstance(),
                                     List.of(payload));
                         }
                         case "bound-actor" -> {
@@ -664,7 +669,7 @@ final class ZLinkJavaOwnerDescriptorWaitTest {
                                             new ZLinkInternalMeshNode.PeerAuthorityFence(
                                                     rid, generation, "source-owner", 1))));
             target.setCanonicalActorJoinHandler(
-                    (peer, request) -> {
+                    (peer, request, payload) -> {
                         received.incrementAndGet();
                         return CompletableFuture.completedFuture(
                                 new ZLinkInternalMeshNode.CanonicalActorJoinResponse(
@@ -732,7 +737,7 @@ final class ZLinkJavaOwnerDescriptorWaitTest {
                                 assertEquals(
                                         ZLinkServiceTopologyRegistry.AdmissionResult.ADMITTED,
                                         topology.admit(
-                                                old, "1", ServiceWireConstants.COMMAND_ADMIT));
+                                                old, "1", ServiceRecord.ADMIT_FIELD_NUMBER));
                                 assertTrue(topology.isReady(target.routingId()));
                                 source.publishPeerObservation();
                                 return null;

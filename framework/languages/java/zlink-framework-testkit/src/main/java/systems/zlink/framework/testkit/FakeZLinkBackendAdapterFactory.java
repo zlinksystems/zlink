@@ -7,7 +7,6 @@ import systems.zlink.contracts.eventing.MonitorEventType;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.SendFlags;
 import systems.zlink.framework.monitoring.ZLinkMeshPeerSnapshot;
-import systems.zlink.framework.runtime.actors.ZLinkActorSpotRoutePackets;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorBindOperation;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorJoinRequest;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorJoinResult;
@@ -67,6 +66,8 @@ import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 import systems.zlink.framework.testkit.internal.ActorTransferTokenFixture;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -96,7 +97,7 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
     private Message nextActorJoinReply;
     private List<Message> nextSpotRequestReplyParts;
     private volatile Consumer<String> spotReplyObserver = ignored -> {};
-    private volatile byte[] lastApplicationMetadata = new byte[0];
+    private volatile MetadataFrame lastApplicationMetadata = MetadataFrame.getDefaultInstance();
 
     private record FakeActorJoinReply(int resultCode, List<Message> parts) {}
 
@@ -106,12 +107,16 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         }
     }
 
+    /**
+     * Returns the protobuf-serialized MetadataFrame captured from the most recent application
+     * call that carries metadata. An empty frame serializes as an empty byte array.
+     */
     public byte[] lastApplicationMetadata() {
-        return lastApplicationMetadata.clone();
+        return lastApplicationMetadata.toByteArray();
     }
 
-    private void captureApplicationMetadata(byte[] metadata) {
-        lastApplicationMetadata = metadata == null ? new byte[0] : metadata.clone();
+    private void captureApplicationMetadata(MetadataFrame metadata) {
+        lastApplicationMetadata = metadata;
     }
 
     public void nextActorJoinReply(Message reply) {
@@ -256,9 +261,13 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         dispatchSpotRoute(packetName, payload, new byte[0]);
     }
 
+    /**
+     * @param metadata protobuf-serialized MetadataFrame bytes, or an empty array or null
+     *     for absent application metadata
+     */
     public void dispatchSpotRoute(String packetName, String payload, byte[] metadata) {
         FakeSpot spot = firstUserSpot();
-        spot.enqueueRoute(packetName, payload, Optional.empty(), metadata);
+        spot.enqueueRoute(packetName, payload, Optional.empty(), parseMetadata(metadata));
         spot.dispatchRouteReadable();
     }
 
@@ -266,10 +275,14 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         dispatchSpotRequest(packetName, payload, requestSeq, new byte[0]);
     }
 
+    /**
+     * @param metadata protobuf-serialized MetadataFrame bytes, or an empty array or null
+     *     for absent application metadata
+     */
     public void dispatchSpotRequest(
             String packetName, String payload, long requestSeq, byte[] metadata) {
         FakeSpot spot = firstUserSpot();
-        spot.enqueueRoute(packetName, payload, Optional.of(requestSeq), metadata);
+        spot.enqueueRoute(packetName, payload, Optional.of(requestSeq), parseMetadata(metadata));
         spot.dispatchRouteReadable();
     }
 
@@ -291,11 +304,24 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         dispatchSpotSubscription(topic, packetName, payload, new byte[0]);
     }
 
+    /**
+     * @param metadata protobuf-serialized MetadataFrame bytes, or an empty array or null
+     *     for absent application metadata
+     */
     public void dispatchSpotSubscription(
             String topic, String packetName, String payload, byte[] metadata) {
         FakeSpot spot = firstUserSpot();
-        spot.enqueueSubscription(topic, packetName, payload, metadata);
+        spot.enqueueSubscription(topic, packetName, payload, parseMetadata(metadata));
         spot.dispatchSubscribeReadable();
+    }
+
+    private static MetadataFrame parseMetadata(byte[] metadata) {
+        if (metadata == null || metadata.length == 0) return MetadataFrame.getDefaultInstance();
+        try {
+            return MetadataFrame.parseFrom(metadata);
+        } catch (java.io.IOException malformed) {
+            throw new IllegalArgumentException("invalid application metadata", malformed);
+        }
     }
 
     public void dispatchMeshNodeSend(String packetName, String jsonPayload) {
@@ -327,7 +353,6 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
                                         null,
                                         channelName,
                                         null,
-                                        new byte[0],
                                         0,
                                         0,
                                         0,
@@ -597,7 +622,7 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
                                 route,
                         String stableType,
                         String sourceSpotId,
-                        byte[] metadata,
+                        MetadataFrame metadata,
                         java.util.List<systems.zlink.contracts.messaging.Message> parts,
                         ZLinkServiceOperationRegistry operationOwner,
                         ZLinkServiceOperationRegistry.Operation<?> operation,
@@ -937,56 +962,6 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
                 Duration timeout,
                 CompletableFuture<Void> requestAdmission) {
             record("request." + routingId + "." + firstPart(parts));
-            if (isRoutedActorJoinRequest(parts)) {
-                ZLinkActorSpotRoutePackets.TransferRequest request =
-                        ZLinkActorSpotRoutePackets.decodeTransferRequest(parts.get(1));
-                List<Message> routeReply;
-                Message joinedPayload = jsonStringMessage("joined");
-                Message rejectedPayload = Message.from(new byte[0]);
-                Message joinReply = null;
-                List<Message> joinReplyParts = null;
-                try {
-                    boolean accepted = !request.actorId().contains("reject");
-                    if (request.admission()) {
-                        joinReplyParts =
-                                ZLinkActorSpotRoutePackets.encodeAdmissionReply(
-                                        accepted,
-                                        accepted ? "fake-spot" : null,
-                                        accepted ? 1L : 0L,
-                                        accepted ? request.coreMembershipEpoch() + 1 : 0L,
-                                        0L,
-                                        accepted ? joinedPayload : rejectedPayload);
-                        routeReply = joinReplyParts.stream().map(Message::from).toList();
-                    } else {
-                        joinReply =
-                                ZLinkActorSpotRoutePackets.encodeJoinReply(
-                                        true,
-                                        new ZLinkBackendActorRef(
-                                                routingId,
-                                                request.actorId(),
-                                                request.actorGeneration()),
-                                        rejectedPayload);
-                        routeReply = List.of(Message.from(joinReply));
-                    }
-                } finally {
-                    if (joinReply != null) {
-                        joinReply.close();
-                    }
-                    if (joinReplyParts != null) {
-                        joinReplyParts.forEach(Message::close);
-                    }
-                    joinedPayload.close();
-                    rejectedPayload.close();
-                }
-                return requestReply(
-                        CompletableFuture.completedFuture(
-                                new ZLinkBackendReceived(
-                                        Optional.empty(),
-                                        Optional.empty(),
-                                        Optional.empty(),
-                                        routeReply)),
-                        requestAdmission);
-            }
             Message reply = jsonStringMessage("reply");
             try {
                 return requestReply(
@@ -1075,7 +1050,7 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         @Override
         public CompletionStage<ZLinkBackendReceived> requestToNode(
                 RoutingId target,
-                byte[] metadata,
+                MetadataFrame metadata,
                 List<Message> parts,
                 Duration timeout,
                 systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry
@@ -1092,7 +1067,7 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         @Override
         public CompletionStage<ZLinkBackendReceived> requestToChannel(
                 String target,
-                byte[] metadata,
+                MetadataFrame metadata,
                 List<Message> parts,
                 Duration timeout,
                 systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry
@@ -1180,7 +1155,7 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         public void publish(
                 String channelName,
                 String topic,
-                byte[] metadata,
+                MetadataFrame metadata,
                 List<Message> parts,
                 SendFlags flags) {
             owner.captureApplicationMetadata(metadata);
@@ -1457,51 +1432,6 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
                             + targetSpotId
                             + "."
                             + firstPart(parts));
-            if (isRoutedActorJoinRequest(parts)) {
-                ZLinkActorSpotRoutePackets.TransferRequest request =
-                        ZLinkActorSpotRoutePackets.decodeTransferRequest(parts.get(1));
-                Message joinedPayload = jsonStringMessage("joined");
-                Message rejectedPayload = Message.from(new byte[0]);
-                Message joinReply = null;
-                List<Message> joinReplyParts = null;
-                try {
-                    boolean accepted = !request.actorId().contains("reject");
-                    if (request.admission()) {
-                        joinReplyParts =
-                                ZLinkActorSpotRoutePackets.encodeAdmissionReply(
-                                        accepted,
-                                        accepted ? targetSpotId : null,
-                                        accepted ? 1L : 0L,
-                                        accepted ? request.coreMembershipEpoch() + 1 : 0L,
-                                        0L,
-                                        accepted ? joinedPayload : rejectedPayload);
-                        return requestReply(
-                                CompletableFuture.completedFuture(
-                                        joinReplyParts.stream().map(Message::from).toList()),
-                                requestAdmission);
-                    }
-                    joinReply =
-                            ZLinkActorSpotRoutePackets.encodeJoinReply(
-                                    true,
-                                    new ZLinkBackendActorRef(
-                                            targetNodeRid,
-                                            request.actorId(),
-                                            request.actorGeneration()),
-                                    rejectedPayload);
-                    return requestReply(
-                            CompletableFuture.completedFuture(List.of(Message.from(joinReply))),
-                            requestAdmission);
-                } finally {
-                    if (joinReply != null) {
-                        joinReply.close();
-                    }
-                    if (joinReplyParts != null) {
-                        joinReplyParts.forEach(Message::close);
-                    }
-                    joinedPayload.close();
-                    rejectedPayload.close();
-                }
-            }
             Message reply = jsonStringMessage("reply");
             try {
                 return requestReply(
@@ -1589,11 +1519,11 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         }
 
         void enqueueRoute(String packetName, String payload, Optional<Long> requestSeq) {
-            enqueueRoute(packetName, payload, requestSeq, new byte[0]);
+            enqueueRoute(packetName, payload, requestSeq, MetadataFrame.getDefaultInstance());
         }
 
         void enqueueRoute(
-                String packetName, String payload, Optional<Long> requestSeq, byte[] metadata) {
+                String packetName, String payload, Optional<Long> requestSeq, MetadataFrame metadata) {
             routes.add(
                     new ZLinkBackendReceived(
                             ZLinkBackendRequestResult.OK,
@@ -1623,10 +1553,10 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         }
 
         void enqueueSubscription(String topic, String packetName, String payload) {
-            enqueueSubscription(topic, packetName, payload, new byte[0]);
+            enqueueSubscription(topic, packetName, payload, MetadataFrame.getDefaultInstance());
         }
 
-        void enqueueSubscription(String topic, String packetName, String payload, byte[] metadata) {
+        void enqueueSubscription(String topic, String packetName, String payload, MetadataFrame metadata) {
             subscriptions.add(
                     new ZLinkBackendTopicMessage(
                             Optional.of(RoutingId.from("publisher")),
@@ -1730,7 +1660,7 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         public boolean publish(
                 String channelName,
                 String topic,
-                byte[] metadata,
+                MetadataFrame metadata,
                 List<Message> parts,
                 SendFlags flags) {
             owner.captureApplicationMetadata(metadata);
@@ -1741,7 +1671,7 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         public CompletionStage<Void> publishAsync(
                 String channelName,
                 String topic,
-                byte[] metadata,
+                MetadataFrame metadata,
                 List<Message> parts,
                 SendFlags flags) {
             owner.captureApplicationMetadata(metadata);
@@ -1765,7 +1695,7 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
                 String spotId,
                 long spotGeneration,
                 long targetNodeGeneration,
-                byte[] metadata,
+                MetadataFrame metadata,
                 List<Message> parts) {
             owner.captureApplicationMetadata(metadata);
             return sendToSpot(targetNodeRid, spotId, spotGeneration, targetNodeGeneration, parts);
@@ -1777,7 +1707,7 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
                 String spotId,
                 long spotGeneration,
                 long targetNodeGeneration,
-                byte[] metadata,
+                MetadataFrame metadata,
                 List<Message> parts,
                 ZLinkServiceOperationRegistry operations,
                 ZLinkServiceOperationRegistry.Operation<?> operation,
@@ -2092,11 +2022,6 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
 
     private static String firstPart(List<Message> parts) {
         return parts.isEmpty() ? "" : parts.get(0).toUtf8String();
-    }
-
-    private static boolean isRoutedActorJoinRequest(List<Message> parts) {
-        return parts.size() >= 2
-                && ZLinkActorSpotRoutePackets.JOIN_SPOT_PACKET_NAME.equals(firstPart(parts));
     }
 
     private static List<Message> copyMessages(List<Message> parts) {

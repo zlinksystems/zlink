@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
@@ -11,7 +12,6 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
 import java.time.Duration;
 import java.util.List;
@@ -117,7 +117,7 @@ final class ZLinkJavaRawMeshNodeAdmissionSourceTest {
                                         localRid,
                                         List.of(
                                                 wire.encodeAdmission(
-                                                        ServiceWireConstants.COMMAND_HELLO, peer)))
+                                                        ServiceRecord.HELLO_FIELD_NUMBER, peer)))
                                 .toCompletableFuture()
                                 .get(1, TimeUnit.SECONDS);
                         long helloDeadline = System.nanoTime() + ioDeadline.toNanos();
@@ -137,8 +137,8 @@ final class ZLinkJavaRawMeshNodeAdmissionSourceTest {
                                 assertEquals(peerRid, inbound.source());
                                 assertEquals(generation, inbound.routeGeneration());
                                 assertEquals(
-                                        ServiceWireConstants.COMMAND_HELLO,
-                                        wire.decodeHeader(inbound.frames().getFirst()).command());
+                                        ServiceRecord.HELLO_FIELD_NUMBER,
+                                        ZLinkJavaRawMeshNodeTesting.observedCommand(inbound.frames().getFirst()));
                             } catch (Throwable failure) {
                                 inbound.close();
                                 throw failure;
@@ -159,9 +159,10 @@ final class ZLinkJavaRawMeshNodeAdmissionSourceTest {
                                 assertEquals(localRid, rejection.source());
                                 assertEquals(1, rejection.frames().size());
                                 assertEquals(
-                                        ServiceWireConstants.COMMAND_REJECT,
-                                        wire.decodeHeader(rejection.frames().getFirst()).command());
-                                wire.decodeReject(rejection.frames().getFirst());
+                                        ServiceRecord.REJECT_FIELD_NUMBER,
+                                        ZLinkJavaRawMeshNodeTesting.observedCommand(rejection.frames().getFirst()));
+                                var reject = ZLinkJavaRawMeshNodeTesting.record(rejection.frames().getFirst());
+                                ZLinkServiceM6AWireCodec.validateRecord(reject, 1, -1);
                                 break;
                             }
                         }

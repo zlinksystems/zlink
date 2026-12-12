@@ -3,8 +3,13 @@ package systems.zlink.framework.runtime.messaging;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.google.protobuf.InvalidProtocolBufferException;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -21,18 +26,19 @@ final class ZLinkApplicationMetadataTest {
 
         source.put("trace-id", "mutated");
 
-        Map<String, String> decoded = ZLinkApplicationMetadata.decode(metadata.encode());
+        Map<String, String> decoded = ZLinkApplicationMetadata.values(metadata.frame());
         assertEquals(Map.of("trace-id", "last", "tenant", "blue"), decoded);
+        Assertions.assertSame(metadata.frame(), metadata.frame());
         assertThrows(UnsupportedOperationException.class, () -> decoded.put("late", "value"));
     }
 
     @Test
     void emptyEncodingIsReusableAndImmutableByConstruction() {
-        byte[] first = ZLinkApplicationMetadata.empty().encode();
-        byte[] second = ZLinkApplicationMetadata.empty().encode();
+        var first = ZLinkApplicationMetadata.empty().frame();
+        var second = ZLinkApplicationMetadata.empty().frame();
 
-        assertEquals(0, first.length);
-        assertEquals(0, second.length);
+        assertEquals(0, first.getItemsCount());
+        assertEquals(0, second.getItemsCount());
         Assertions.assertSame(first, second);
     }
 
@@ -43,12 +49,15 @@ final class ZLinkApplicationMetadataTest {
                 () -> ZLinkApplicationMetadata.empty().with("", "value"));
         assertThrows(
                 IllegalArgumentException.class,
-                () -> ZLinkApplicationMetadata.copyOf(Map.of("key", "x".repeat(1024))).encode());
+                () -> ZLinkServiceM6AWireCodec.validateRecord(
+                        ZLinkRouteMeshApplicationWire.node(null,
+                                ZLinkApplicationMetadata.copyOf(Map.of("key", "x".repeat(1024))).frame()),
+                        2, 1));
         assertThrows(
-                IllegalArgumentException.class,
-                () -> ZLinkApplicationMetadata.decode(new byte[] {1, 1, 1, 'k', 0, 1}));
+                InvalidProtocolBufferException.class,
+                () -> MetadataFrame.parseFrom(new byte[] {0x0a, 0x03, 0x0a, 0x01}));
         assertThrows(
-                IllegalArgumentException.class,
-                () -> ZLinkApplicationMetadata.decode(new byte[] {1, 0, 1}));
+                InvalidProtocolBufferException.class,
+                () -> MetadataFrame.parseFrom(new byte[] {0x0a, 0x03, 0x0a, 0x01, 'k', 0x00}));
     }
 }

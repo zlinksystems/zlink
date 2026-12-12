@@ -122,7 +122,11 @@ final class ZLinkOwnerTokenReleaseWaitTest {
                                 new ZLinkMeshNodeDescriptorKey(target.meshName(), target.rid()),
                                 target.lifecycleGeneration(),
                                 token(target),
-                                new byte[] {1},
+                                new ZLinkActorAuthorityPayloadCodec().encode(
+                                        ZLinkActorAuthorityPayloadCodec.State.CREATING, "player", id,
+                                        target.entrySpotId().orElseThrow(), 1, 1, target.ownerId(),
+                                        target.leaseGeneration(), target.meshName(), target.rid(),
+                                        target.lifecycleGeneration()),
                                 ZLinkPlacementCapacityBundle.actor(1)),
                         () -> false)
                 .toCompletableFuture()

@@ -16,6 +16,8 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendTopicMessage
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalAsyncSpotDispatchHandler;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.util.List;
 import java.util.Objects;
 import java.util.Queue;
@@ -114,14 +116,14 @@ final class ZLinkJavaRawSpot implements ZLinkBackendSpot {
 
     @Override
     public boolean publish(String channelName, String topic, List<Message> parts, SendFlags flags) {
-        return owner.publish(this, channelName, topic, new byte[0], parts);
+        return owner.publish(this, channelName, topic, MetadataFrame.getDefaultInstance(), parts);
     }
 
     @Override
     public boolean publish(
             String channelName,
             String topic,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             SendFlags flags) {
         return owner.publish(this, channelName, topic, metadata, parts);
@@ -130,14 +132,14 @@ final class ZLinkJavaRawSpot implements ZLinkBackendSpot {
     @Override
     public CompletionStage<Void> publishAsync(
             String channelName, String topic, List<Message> parts, SendFlags flags) {
-        return owner.publishAsync(this, channelName, topic, new byte[0], parts);
+        return owner.publishAsync(this, channelName, topic, MetadataFrame.getDefaultInstance(), parts);
     }
 
     @Override
     public CompletionStage<Void> publishAsync(
             String channelName,
             String topic,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             SendFlags flags) {
         return owner.publishAsync(this, channelName, topic, metadata, parts);
@@ -156,7 +158,7 @@ final class ZLinkJavaRawSpot implements ZLinkBackendSpot {
                 spotId,
                 spotGeneration,
                 targetNodeGeneration,
-                new byte[0],
+                MetadataFrame.getDefaultInstance(),
                 parts);
     }
 
@@ -166,7 +168,7 @@ final class ZLinkJavaRawSpot implements ZLinkBackendSpot {
             String spotId,
             long spotGeneration,
             long targetNodeGeneration,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts) {
         return owner.sendToSpot(
                 this, targetNodeRid, spotId, spotGeneration, targetNodeGeneration, metadata, parts);
@@ -178,7 +180,7 @@ final class ZLinkJavaRawSpot implements ZLinkBackendSpot {
             String spotId,
             long spotGeneration,
             long targetNodeGeneration,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             ZLinkServiceOperationRegistry operations,
             ZLinkServiceOperationRegistry.Operation<?> operation,

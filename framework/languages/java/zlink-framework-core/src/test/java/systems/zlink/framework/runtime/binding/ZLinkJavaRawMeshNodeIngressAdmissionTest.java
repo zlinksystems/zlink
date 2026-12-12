@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.params.ParameterizedTest;
@@ -11,7 +12,6 @@ import systems.zlink.contracts.messaging.Received;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
 import java.util.List;
 
@@ -38,11 +38,11 @@ final class ZLinkJavaRawMeshNodeIngressAdmissionTest {
             topology.admit(
                     descriptor(rid, 1),
                     admittedRoute ? "0" : "1",
-                    ServiceWireConstants.COMMAND_HELLO);
+                    ServiceRecord.HELLO_FIELD_NUMBER);
             var update =
                     new ZLinkServiceM6AWireCodec()
                             .encodeAdmission(
-                                    ServiceWireConstants.COMMAND_UPDATE, descriptor(rid, 2));
+                                    ServiceRecord.UPDATE_FIELD_NUMBER, descriptor(rid, 2));
             node.dispatch(
                     new ZLinkJavaRawServicePort.Inbound(
                             rid, null, List.of(update), new Received()));
@@ -55,7 +55,7 @@ final class ZLinkJavaRawMeshNodeIngressAdmissionTest {
     }
 
     @ParameterizedTest
-    @ValueSource(ints = {ServiceWireConstants.COMMAND_HELLO, ServiceWireConstants.COMMAND_ADMIT})
+    @ValueSource(ints = {ServiceRecord.HELLO_FIELD_NUMBER, ServiceRecord.ADMIT_FIELD_NUMBER})
     void endedRouteHandshakeCannotRestoreAdmission(int command) throws Exception {
         var rid = RoutingId.from("ingress-peer");
         var local = descriptor(RoutingId.from("ingress-local"), 1);

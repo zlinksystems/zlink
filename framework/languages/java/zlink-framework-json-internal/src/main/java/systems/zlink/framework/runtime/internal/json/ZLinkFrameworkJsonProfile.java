@@ -66,6 +66,7 @@ import java.util.Map;
 
 /** Owns the framework-json-v1 mapper decisions shared by JVM transports. */
 public final class ZLinkFrameworkJsonProfile {
+    // 06-wire-protocol.ko.md:412–418
     public static final String CONTENT_TYPE = "application/json";
     private static final String KOTLIN_METADATA_CLASS_NAME = "kotlin.Metadata";
     private static final String ZLINK_JSON_OPTIONAL_ANNOTATION_CLASS_NAME =

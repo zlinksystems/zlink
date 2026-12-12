@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.actors;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -62,6 +64,8 @@ import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
@@ -1418,7 +1422,7 @@ final class ZLinkActorClientRuntimeTest {
 
     private static ZLinkAuthoritySnapshot actorSnapshot(String actorId, long generation) {
         var codec = new systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec();
-        return new ZLinkAuthoritySnapshot(
+        return authoritySnapshot(
                 "v1",
                 codec.encode(
                         systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec
@@ -1574,7 +1578,7 @@ final class ZLinkActorClientRuntimeTest {
                         systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived>
                 requestToNode(
                         systems.zlink.contracts.core.RoutingId targetNodeRid,
-                        byte[] metadata,
+                        MetadataFrame metadata,
                         java.util.List<systems.zlink.contracts.messaging.Message> parts,
                         java.time.Duration timeout,
                         systems.zlink.framework.runtime.internal.service
@@ -1594,7 +1598,7 @@ final class ZLinkActorClientRuntimeTest {
                         systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived>
                 requestToChannel(
                         String channelName,
-                        byte[] metadata,
+                        MetadataFrame metadata,
                         java.util.List<systems.zlink.contracts.messaging.Message> parts,
                         java.time.Duration timeout,
                         systems.zlink.framework.runtime.internal.service

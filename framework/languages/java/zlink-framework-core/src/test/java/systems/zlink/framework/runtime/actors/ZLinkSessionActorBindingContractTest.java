@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.actors;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -39,7 +41,6 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityMissing;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
-import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
@@ -87,7 +88,7 @@ final class ZLinkSessionActorBindingContractTest {
         var lookup = new CompletableFuture<ZLinkAuthorityReadResult>();
         var codec = new ZLinkActorAuthorityPayloadCodec();
         var snapshot =
-                new ZLinkAuthoritySnapshot(
+                authoritySnapshot(
                         "v1",
                         codec.encode(
                                 ZLinkActorAuthorityPayloadCodec.State.READY,
@@ -203,7 +204,7 @@ final class ZLinkSessionActorBindingContractTest {
             String scenario, ZLinkFrameworkErrorKind expected) {
         var codec = new ZLinkActorAuthorityPayloadCodec();
         var snapshot =
-                new ZLinkAuthoritySnapshot(
+                authoritySnapshot(
                         "v1",
                         codec.encode(
                                 ZLinkActorAuthorityPayloadCodec.State.READY,

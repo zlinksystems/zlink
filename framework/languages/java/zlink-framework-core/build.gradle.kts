@@ -74,11 +74,11 @@ val zlinkWireDir = rootProject.extra["zlinkWireDir"] as File
 
 sourceSets {
     val main by getting {
-        java.srcDir(File(zlinkWireDir, "generated/jvm"))
+        java.srcDir(File(zlinkWireDir, "generated/validators/java"))
         resources.srcDir(prepareUdpIssuerResources)
         proto {
             srcDir(File(zlinkWireDir, "schema"))
-            include("channel-header-v1.proto")
+            include("channel-header-v1.proto", "service-wire-v1.proto")
         }
     }
     test {
@@ -88,6 +88,12 @@ sourceSets {
     named("integrationTest") {
         compileClasspath += sourceSets.test.get().output
     }
+}
+
+tasks.named<Test>("test") {
+    // Tests compile against the unshaded protobuf API. The self dependency
+    // through test fixtures also contributes the published shadow artifact.
+    classpath = sourceSets.main.get().output + classpath
 }
 
 val verifyPublicContractModuleBoundary by tasks.registering {

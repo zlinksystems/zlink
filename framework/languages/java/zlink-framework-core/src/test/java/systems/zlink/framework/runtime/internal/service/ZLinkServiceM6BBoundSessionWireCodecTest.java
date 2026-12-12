@@ -1,5 +1,9 @@
 package systems.zlink.framework.runtime.internal.service;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
+
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -10,8 +14,12 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
+import zlink.framework.service.v1.ServiceWireV1;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
+import java.nio.ByteBuffer;
 import java.util.Arrays;
 
 final class ZLinkServiceM6BBoundSessionWireCodecTest {
@@ -19,7 +27,9 @@ final class ZLinkServiceM6BBoundSessionWireCodecTest {
 
     @Test
     void bindReplyRequiresAcceptedBindingTailAndRejectsMissingTail() {
-        var accepted = new ZLinkServiceM6BWireCodec.BoundSessionBindReply(7, 0, 0, 9, 41);
+        var accepted =
+                new ZLinkServiceM6BWireCodec.BoundSessionBindReply(
+                        7, 0, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE, 9, 41);
         assertEquals(
                 accepted,
                 codec.decodeBoundSessionBindReply(
@@ -28,8 +38,12 @@ final class ZLinkServiceM6BBoundSessionWireCodecTest {
                 ZLinkServiceWireException.class,
                 () ->
                         codec.decodeBoundSessionBindReply(
-                                new ZLinkServiceM6AWireCodec().encodeReplyHeader(7, 0, 0), true));
-        var stale = new ZLinkServiceM6BWireCodec.BoundSessionBindReply(7, 105, 13, 0, 0);
+                                ZLinkServiceM6AWireCodec.encodeGenericReply(
+                                        7, 0, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE),
+                                true));
+        var stale =
+                new ZLinkServiceM6BWireCodec.BoundSessionBindReply(
+                        7, 105, FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE, 0, 0);
         assertEquals(
                 stale,
                 codec.decodeBoundSessionBindReply(
@@ -41,36 +55,27 @@ final class ZLinkServiceM6BBoundSessionWireCodecTest {
         var spotRoute =
                 new ZLinkServiceM6BWireCodec.SpotRouteFence(
                         "room", 2, RoutingId.from("target"), 3, 4, 5);
-        byte[] spot = codec.encodeSpotHeader(true, 0, 7L, 11, 12, 0, "source", spotRoute);
-        byte[] actor = codec.encodeActorHeader(true, 0, 7L, 11, 12, 0, null, route());
-
-        assertEquals(
-                codec.encodeSpotHeader(false, 0, null, 11, 12, 0, "source", spotRoute).length
-                        + Long.BYTES,
-                spot.length);
-        assertEquals(
-                codec.encodeActorHeader(false, 0, null, 11, 12, 0, null, route()).length
-                        + Long.BYTES,
-                actor.length);
-        assertEquals(0, codec.decodeSpotHeader(spot).messageFollowHopCount());
-        assertEquals(0, codec.decodeActorHeader(actor).messageFollowHopCount());
+        var spot = spot(7L, 11, 12, 0, spotRoute);
+        var actor = actor(7L, 11, 12, 0, route(), null);
+        int correlationBytes = com.google.protobuf.CodedOutputStream.computeUInt64Size(1, 7);
+        assertEquals(spot(null, 11, 12, 0, spotRoute).getSerializedSize() + correlationBytes,
+                spot.getSerializedSize());
+        assertEquals(actor(null, 11, 12, 0, route(), null).getSerializedSize() + correlationBytes,
+                actor.getSerializedSize());
+        assertEquals(0, ZLinkRouteMeshApplicationWire.spot(spot).messageFollowHopCount());
+        assertEquals(0, ZLinkRouteMeshApplicationWire.actor(actor).messageFollowHopCount());
     }
 
     @Test
     void spotAndActorHeadersPreserveOperationAndForwardingFence() {
-        var spotRoute =
-                new ZLinkServiceM6BWireCodec.SpotRouteFence(
-                        "room", 2, RoutingId.from("target"), 3, 4, 5);
-        var spot =
-                codec.decodeSpotHeader(
-                        codec.encodeSpotHeader(true, 0, 7L, 11, 12, 3, "source", spotRoute));
+        var spotRoute = new ZLinkServiceM6BWireCodec.SpotRouteFence(
+                "room", 2, RoutingId.from("target"), 3, 4, 5);
+        var spot = ZLinkRouteMeshApplicationWire.spot(spot(7L, 11, 12, 3, spotRoute));
         assertEquals(11, spot.operationHigh());
         assertEquals(12, spot.operationLow());
         assertEquals(3, spot.messageFollowHopCount());
 
-        var actor =
-                codec.decodeActorHeader(
-                        codec.encodeActorHeader(false, 0, null, 21, 22, 4, null, route()));
+        var actor = ZLinkRouteMeshApplicationWire.actor(actor(null, 21, 22, 4, route(), null));
         assertEquals(21, actor.operationHigh());
         assertEquals(22, actor.operationLow());
         assertEquals(4, actor.messageFollowHopCount());
@@ -79,58 +84,38 @@ final class ZLinkServiceM6BBoundSessionWireCodecTest {
     @Test
     void highBitCorrelationRoundTripsAcrossSpotActorAndBoundSessionHeaders() {
         long highBit = Long.MIN_VALUE;
-        var spotRoute =
-                new ZLinkServiceM6BWireCodec.SpotRouteFence(
-                        "room", 2, RoutingId.from("target"), highBit, 4, 5);
-        assertEquals(
-                highBit,
-                codec.decodeSpotHeader(
-                                codec.encodeSpotHeader(
-                                        true, 0, highBit, highBit, 12, 0, "source", spotRoute))
-                        .correlation());
-        assertEquals(
-                highBit,
-                codec.decodeSpotHeader(
-                                codec.encodeSpotHeader(
-                                        true, 0, highBit, highBit, 12, 0, "source", spotRoute))
-                        .operationHigh());
-        assertEquals(
-                highBit,
-                codec.decodeActorHeader(
-                                codec.encodeActorHeader(
-                                        true,
-                                        0,
-                                        highBit,
-                                        highBit,
-                                        22,
-                                        0,
-                                        null,
-                                        new ZLinkServiceM6BWireCodec.ActorRouteFence(
-                                                new ZLinkBackendActorRef(
-                                                        RoutingId.from("target"), "actor", 2),
-                                                highBit,
-                                                4,
-                                                5)))
-                        .correlation());
+        var spotRoute = new ZLinkServiceM6BWireCodec.SpotRouteFence(
+                "room", 2, RoutingId.from("target"), highBit, 4, 5);
+        var spot = spot(highBit, highBit, 12, 0, spotRoute);
+        assertEquals(highBit, ZLinkRouteMeshApplicationWire.spot(spot).correlation());
+        assertEquals(highBit, ZLinkRouteMeshApplicationWire.spot(spot).operationHigh());
+        assertThrows(ZLinkServiceWireException.class, () -> ZLinkServiceM6AWireCodec.validateRecord(spot, 2, 4));
+        var actorRoute = new ZLinkServiceM6BWireCodec.ActorRouteFence(
+                new ZLinkBackendActorRef(RoutingId.from("target"), "actor", 2), highBit, 4, 5);
+        var actor = actor(highBit, highBit, 22, 0, actorRoute, null);
+        assertEquals(highBit, ZLinkRouteMeshApplicationWire.actor(actor).correlation());
+        assertThrows(ZLinkServiceWireException.class, () -> ZLinkServiceM6AWireCodec.validateRecord(actor, 2, 4));
         var bind =
                 new ZLinkServiceM6BWireCodec.BoundSessionBind(
-                        highBit, route(), RoutingId.from("session"), true, 23);
+                        Long.MAX_VALUE, route(), RoutingId.from("session"), true, 23);
         assertEquals(
-                bind, codec.decodeBoundSessionBindHeader(codec.encodeBoundSessionBindHeader(bind)));
+                bind, ZLinkControlWireTestDecoder.decodeBoundSessionBindHeader(codec, codec.encodeBoundSessionBindHeader(bind)));
+        var overbound = new ZLinkServiceM6BWireCodec.BoundSessionBind(
+                highBit, route(), RoutingId.from("session"), true, 23);
+        assertThrows(ZLinkServiceWireException.class, () -> codec.encodeBoundSessionBindHeader(overbound));
     }
 
     @Test
     void command36RoundTripsTheCompleteActorAndBindingFence() {
         var route = route();
-        byte[] encoded = codec.encodeBoundSessionSendHeader(route, 19);
-        var decoded = codec.decodeBoundSessionSendHeader(encoded);
-
+        var encoded = ZLinkRouteMeshApplicationWire.boundSession(route, 19, -1);
+        ZLinkServiceM6AWireCodec.validateRecord(encoded, 2, 4);
+        var parsed = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(encoded.toByteArray()));
+        var decoded = ZLinkRouteMeshApplicationWire.boundSession(parsed.getBoundSessionSend());
         assertEquals(route, decoded.actor());
         assertEquals(19, decoded.expectedBindingGeneration());
-        assertArrayEquals(
-                encoded,
-                codec.encodeBoundSessionSendHeader(
-                        decoded.actor(), decoded.expectedBindingGeneration()));
+        assertArrayEquals(encoded.toByteArray(), ZLinkRouteMeshApplicationWire.boundSession(
+                decoded.actor(), decoded.expectedBindingGeneration(), decoded.channel()).toByteArray());
     }
 
     @Test
@@ -143,9 +128,9 @@ final class ZLinkServiceM6BBoundSessionWireCodecTest {
                         8, route(), RoutingId.from("session"), false, 23);
 
         var decodedActive =
-                codec.decodeBoundSessionBindHeader(codec.encodeBoundSessionBindHeader(active));
+                ZLinkControlWireTestDecoder.decodeBoundSessionBindHeader(codec, codec.encodeBoundSessionBindHeader(active));
         var decodedTombstone =
-                codec.decodeBoundSessionBindHeader(codec.encodeBoundSessionBindHeader(tombstone));
+                ZLinkControlWireTestDecoder.decodeBoundSessionBindHeader(codec, codec.encodeBoundSessionBindHeader(tombstone));
 
         assertTrue(decodedActive.active());
         assertFalse(decodedTombstone.active());
@@ -173,67 +158,39 @@ final class ZLinkServiceM6BBoundSessionWireCodecTest {
 
         byte[] encoded = codec.encodeBoundSessionReplaced(replacement);
         assertEquals(
-                ServiceWireConstants.COMMAND_BOUND_SESSION_REPLACED,
-                Byte.toUnsignedInt(encoded[3]));
-        assertEquals(replacement, codec.decodeBoundSessionReplaced(encoded));
+                ServiceRecord.BOUND_SESSION_REPLACED_FIELD_NUMBER,
+                ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(encoded)).getCommandCase().getNumber());
+        assertEquals(replacement, ZLinkControlWireTestDecoder.decodeBoundSessionReplaced(codec, encoded));
         assertArrayEquals(
                 encoded,
-                codec.encodeBoundSessionReplaced(codec.decodeBoundSessionReplaced(encoded)));
+                codec.encodeBoundSessionReplaced(ZLinkControlWireTestDecoder.decodeBoundSessionReplaced(codec, encoded)));
 
-        byte[] zeroOwnerGeneration = encoded.clone();
-        int retiredOwnerGeneration =
-                5
-                        + (1 + "actor-a".length())
-                        + Long.BYTES
-                        + (1 + "actor-owner".length())
-                        + Long.BYTES * 3
-                        + (1 + "session-owner".length());
-        zeroOwnerGeneration[retiredOwnerGeneration + 1] = 0;
-        zeroOwnerGeneration[retiredOwnerGeneration + 2] = 0;
-        zeroOwnerGeneration[retiredOwnerGeneration + 3] = 0;
-        zeroOwnerGeneration[retiredOwnerGeneration + 4] = 0;
-        zeroOwnerGeneration[retiredOwnerGeneration + 5] = 0;
-        zeroOwnerGeneration[retiredOwnerGeneration + 6] = 0;
-        zeroOwnerGeneration[retiredOwnerGeneration + 7] = 0;
+        var zeroOwnerGeneration = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(encoded)).toBuilder();
+        zeroOwnerGeneration.getBoundSessionReplacedBuilder().getRetiredSessionBuilder()
+                .setSessionOwnerNodeGeneration(0);
         assertThrows(
                 ZLinkServiceWireException.class,
-                () -> codec.decodeBoundSessionReplaced(zeroOwnerGeneration));
+                () -> ZLinkControlWireTestDecoder.decodeBoundSessionReplaced(codec, zeroOwnerGeneration.build().toByteArray()));
 
         byte[] trailing = Arrays.copyOf(encoded, encoded.length + 1);
         assertThrows(
-                ZLinkServiceWireException.class, () -> codec.decodeBoundSessionReplaced(trailing));
+                ZLinkServiceWireException.class, () -> ZLinkControlWireTestDecoder.decodeBoundSessionReplaced(codec, trailing));
     }
 
     @Test
-    void boundActorTailRequiresPairedFlagsAndRejectsMalformedFrames() {
-        int flags =
-                ServiceWireConstants.FLAG_BOUND_SESSION
-                        | systems.zlink.framework.runtime.protocol.ServiceWireConstants
-                                .FLAG_SOURCE_SPOT_ID;
+    void boundActorTailRequiresCompleteFieldsAndRejectsMalformedFrames() {
         var tail = new ZLinkServiceM6BWireCodec.BoundSessionTail(RoutingId.from("session"), 3, 4);
-        byte[] actor = codec.encodeActorHeader(false, flags, null, 1, 2, 0, null, route(), tail);
-        assertEquals(tail, codec.decodeActorHeader(actor).boundSession());
+        var actor = actor(null, 1, 2, 0, route(), tail);
+        assertEquals(tail, ZLinkRouteMeshApplicationWire.actor(actor).boundSession());
+        var incomplete = actor.toBuilder();
+        incomplete.getActorSendBuilder().getBoundSessionTailBuilder().clearSourceSessionRid();
+        assertThrows(ZLinkServiceWireException.class,
+                () -> ZLinkServiceM6AWireCodec.validateRecord(incomplete.build(), 2, 4));
 
-        assertThrows(
-                ZLinkServiceWireException.class,
-                () ->
-                        codec.encodeActorHeader(
-                                false,
-                                systems.zlink.framework.runtime.protocol.ServiceWireConstants
-                                        .FLAG_BOUND_SESSION,
-                                null,
-                                1,
-                                2,
-                                0,
-                                null,
-                                route(),
-                                tail));
-
-        byte[] invalidFlags = codec.encodeBoundSessionSendHeader(route(), 1);
-        invalidFlags[4] = 1;
-        assertThrows(
-                ZLinkServiceWireException.class,
-                () -> codec.decodeBoundSessionSendHeader(invalidFlags));
+        var invalidChannel = ZLinkRouteMeshApplicationWire.boundSession(route(), 1, -1).toBuilder();
+        invalidChannel.getBoundSessionSendBuilder().setChannel(256);
+        assertThrows(ZLinkServiceWireException.class,
+                () -> ZLinkServiceM6AWireCodec.validateRecord(invalidChannel.build(), 2, 4));
 
         byte[] truncated =
                 codec.encodeBoundSessionBindHeader(
@@ -242,20 +199,31 @@ final class ZLinkServiceM6BBoundSessionWireCodecTest {
         assertThrows(
                 ZLinkServiceWireException.class,
                 () ->
-                        codec.decodeBoundSessionBindHeader(
+                        ZLinkControlWireTestDecoder.decodeBoundSessionBindHeader(codec,
                                 Arrays.copyOf(truncated, truncated.length - 1)));
 
         byte[] trailing = Arrays.copyOf(truncated, truncated.length + 1);
         assertThrows(
                 ZLinkServiceWireException.class,
-                () -> codec.decodeBoundSessionBindHeader(trailing));
+                () -> ZLinkControlWireTestDecoder.decodeBoundSessionBindHeader(codec, trailing));
 
-        byte[] badUnionLength = truncated.clone();
-        int lengthOffset = badUnionLength.length - Long.BYTES - 2;
-        badUnionLength[lengthOffset + 1] = 7;
+        var missingBindingCase = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(truncated)).toBuilder();
+        missingBindingCase.getBoundSessionBindBuilder().getBindingBuilder().clearSelectedCase();
         assertThrows(
                 ZLinkServiceWireException.class,
-                () -> codec.decodeBoundSessionBindHeader(badUnionLength));
+                () -> ZLinkControlWireTestDecoder.decodeBoundSessionBindHeader(codec, missingBindingCase.build().toByteArray()));
+    }
+
+    private static ServiceWireV1.ServiceRecord spot(Long correlation, long high, long low, int hop,
+            ZLinkServiceM6BWireCodec.SpotRouteFence route) {
+        return ZLinkRouteMeshApplicationWire.spot(new ZLinkServiceM6BWireCodec.SpotMessage(
+                correlation != null, correlation, high, low, hop, "source", route));
+    }
+
+    private static ServiceWireV1.ServiceRecord actor(Long correlation, long high, long low, int hop,
+            ZLinkServiceM6BWireCodec.ActorRouteFence route, ZLinkServiceM6BWireCodec.BoundSessionTail tail) {
+        return ZLinkRouteMeshApplicationWire.actor(new ZLinkServiceM6BWireCodec.ActorMessage(
+                correlation != null, correlation, high, low, hop, null, route, tail), MetadataFrame.getDefaultInstance());
     }
 
     private static ZLinkServiceM6BWireCodec.ActorRouteFence route() {

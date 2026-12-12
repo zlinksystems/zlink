@@ -17,6 +17,8 @@ import systems.zlink.framework.runtime.internal.binding.spot.RecordKind;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.mesh.MeshNodeRegistration.RouterSocketConfig;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
@@ -68,7 +70,7 @@ final class ZLinkJavaRawMeshNodeLargePayloadTest {
                         source.spotNode()
                                 .requestToNode(
                                         targetRid,
-                                        null,
+                                        MetadataFrame.getDefaultInstance(),
                                         List.of(packet, payload),
                                         Duration.ofSeconds(5),
                                         null,

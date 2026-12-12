@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
 import systems.zlink.contracts.core.Context;
@@ -8,11 +9,10 @@ import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 
@@ -46,7 +46,7 @@ public final class ZLinkRelocationRawSessionFixture implements AutoCloseable {
                 assertEquals(peerRid, inbound.source());
             }
             var topology = new ZLinkServiceTopologyRegistry(descriptor(localRid, 17));
-            topology.admit(descriptor(peerRid, 31), "ready", ServiceWireConstants.COMMAND_ADMIT);
+            topology.admit(descriptor(peerRid, 31), "ready", ServiceRecord.ADMIT_FIELD_NUMBER);
             node =
                     ZLinkJavaRawMeshNodeTesting.create(
                             "mesh",
@@ -71,10 +71,14 @@ public final class ZLinkRelocationRawSessionFixture implements AutoCloseable {
         assertTrue(peerPort.waitForReadable(peer, Duration.ofSeconds(1)));
         try (var inbound = peerPort.receiveNow(peer)) {
             assertNotNull(inbound);
-            assertEquals(2, inbound.frames().size());
-            var sent =
-                    new ZLinkServiceM6BWireCodec()
-                            .decodeBoundSessionSendHeader(inbound.frames().getFirst());
+            var frames = inbound.frames();
+            assertEquals(2, frames.size());
+            var payload = ByteBuffer.wrap(frames.getLast());
+            var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(frames.getFirst()));
+            ZLinkServiceM6AWireCodec.validateRecord(record, frames.size(), payload.remaining());
+            assertTrue(record.hasBoundSessionSend());
+            var body = record.getBoundSessionSend();
+            var sent = ZLinkRouteMeshApplicationWire.boundSession(body);
             assertEquals("actor-a", sent.actor().actor().actorId());
             assertEquals(RoutingId.from("target-node"), sent.actor().actor().nodeRid());
             assertEquals(4, sent.actor().actor().generation());
@@ -82,9 +86,7 @@ public final class ZLinkRelocationRawSessionFixture implements AutoCloseable {
             assertEquals(8, sent.actor().authorityOwnerGeneration());
             assertEquals(23, sent.actor().ownerLeaseGeneration());
             assertEquals(33, sent.expectedBindingGeneration());
-            var parts =
-                    ZLinkServiceM6AWireCodec.decodeFrameworkMultipartFrame(
-                            ByteBuffer.wrap(inbound.frames().getLast()));
+            var parts = ZLinkRouteMeshApplicationWire.parts(body.getPayloadDescriptor(), payload);
             try {
                 assertEquals(1, parts.size());
                 var frame =

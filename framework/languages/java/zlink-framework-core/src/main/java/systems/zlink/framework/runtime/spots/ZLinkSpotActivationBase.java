@@ -46,7 +46,7 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                         record.spotId(),
                         record.requestSequence(),
                         record.applicationMetadata(),
-                        new byte[0],
+                        null,
                         parts,
                         values -> {
                             try {
@@ -648,7 +648,7 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
         }
         CompletionStage<Optional<LocalActorReply>> dispatched =
                 packet.handoffArrivalIndex() == null
-                        ? packet.acceptedJournalRecord().length == 0
+                        ? packet.acceptedJournalRecord() == null
                                 ? host.dispatchLocalSessionActor(
                                         packet.actorRef(),
                                         packet.header(),
@@ -755,20 +755,10 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
             var publishHeader = packet.header();
             String contentType =
                     publishHeader != null ? publishHeader.contentType() : received.contentType();
-            Map<String, String> metadata;
-            try {
-                metadata =
-                        publishHeader != null && !publishHeader.metadata().isEmpty()
-                                ? publishHeader.metadata()
-                                : ZLinkApplicationMetadata.decode(received.applicationMetadata());
-            } catch (IllegalArgumentException error) {
-                host.reportSpotSubscriptionDropped(
-                        received.topic(),
-                        null,
-                        context.spotId(),
-                        ZLinkDispatchErrorReason.INVALID_FRAME);
-                return CompletableFuture.completedFuture(null);
-            }
+            Map<String, String> metadata =
+                    publishHeader != null && !publishHeader.metadata().isEmpty()
+                            ? publishHeader.metadata()
+                            : ZLinkApplicationMetadata.values(received.applicationMetadata());
             CompletionStage<Void> tail = CompletableFuture.completedFuture(null);
             List<SpotSubscriptionHandlerRegistration> matchingHandlers =
                     context

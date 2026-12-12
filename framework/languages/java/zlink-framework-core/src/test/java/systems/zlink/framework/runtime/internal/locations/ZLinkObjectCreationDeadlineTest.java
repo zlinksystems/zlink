@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.actors;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.RepeatedTest;
+import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
@@ -21,6 +22,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
+import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.binding.ZLinkJavaDurableRequest;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
@@ -31,7 +33,9 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.Ac
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeState;
 import systems.zlink.framework.runtime.internal.locations.*;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.ReservationFence;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
+import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
@@ -40,6 +44,7 @@ import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 
 import java.lang.reflect.Proxy;
+import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -49,6 +54,67 @@ import java.util.concurrent.atomic.AtomicLong;
 final class ZLinkObjectCreationDeadlineTest {
     private static final RoutingId NODE = RoutingId.from("local-node");
     private static final String ACTOR = "late-actor";
+
+    @Test
+    void malformedStoredCreationContentFailsWithoutMutatingTheReservation() throws Exception {
+        var repository = new ZLinkProviderLocationRepository(new ZLinkInMemoryProviderLocationStore());
+        await(repository.claimOwnerLease("owner", Duration.ofHours(1)));
+        var descriptor = ActorPlacementFixture.descriptor(NODE, 100);
+        await(repository.updateMeshNode(descriptor, ZLinkLocationWriteIntent.NEW_CLAIM));
+        var key = ZLinkAuthorityKeyCodec.actor(ACTOR);
+        var creating = new ZLinkActorAuthorityPayloadCodec().encode(
+                ZLinkActorAuthorityPayloadCodec.State.CREATING, "player", ACTOR,
+                descriptor.entrySpotId().orElseThrow(), 1, 1, "owner", 1, "mesh", NODE, 1);
+        // The reference, length and digest agree. The decoded byte cannot hold an application.
+        var reservation = assertInstanceOf(
+                        ZLinkObjectReserved.class,
+                        await(repository.reserve(
+                                new ZLinkObjectReservationRequest(
+                                        ZLinkPlacementObjectKind.ACTOR, key, "player", "inline-v1:AA",
+                                        MessageDigest.getInstance("SHA-256").digest(new byte[] {0}),
+                                        1, new ZLinkMeshNodeDescriptorKey("mesh", NODE), 1,
+                                        new ZLinkLocationOwnerToken("owner", 1), creating,
+                                        ZLinkPlacementCapacityBundle.actor(1)),
+                                () -> false)))
+                .reservation();
+        var before = assertInstanceOf(
+                ZLinkAuthoritySnapshot.class, await(repository.read(key, () -> false)));
+        var mesh = new LocalActorCreateTransport();
+        var serializer = new ZLinkJsonMessageSerializer();
+        var actors = new ZLinkActorRuntime(
+                spotNode(), Map.of("player", PlayerFactory.class), Duration.ofSeconds(30), serializer);
+        actors.setMeshName("mesh");
+        try (var registry = new ZLinkServiceOperationRegistry(
+                        new IllegalStateException("closed"),
+                        () -> new TimeoutException("service operation timed out"));
+                var discovery = new ZLinkStoreLocationResolvers(
+                        ZLinkRegisteredLocationStores.fromUnified(repository),
+                        new ZLinkLocationOptions())) {
+            var coordinator = new ZLinkActorCreationCoordinator(
+                    "mesh", mesh.node, registry, repository, discovery, actors, serializer,
+                    new ZLinkActivationAdmission(1), stableType -> true);
+            var fence = new ReservationFence(
+                    reservation.reservationVersion(), reservation.storeVersion(),
+                    reservation.objectGeneration(), reservation.authorityOwnerGeneration(),
+                    NODE, 1, "owner", 1, 1);
+            var intent = new ActorCreateIntent(
+                    ACTOR, "player", fence, 1, 2, System.currentTimeMillis() + 30_000);
+            var request = new ActorCreateRequest(NODE, 1, 1, 2, intent);
+            var failure = assertThrows(
+                    ExecutionException.class, () -> await(coordinator.create(request)));
+            assertEquals(ZLinkFrameworkErrorKind.DATA_LOST,
+                    assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+            var after = assertInstanceOf(
+                    ZLinkAuthoritySnapshot.class, await(repository.read(key, () -> false)));
+            assertEquals(before.storeVersion(), after.storeVersion());
+            assertEquals("inline-v1:AA", after.pendingCreation().orElseThrow().requestContentReference());
+            assertInstanceOf(ZLinkCreationTerminalMissing.class,
+                    await(repository.readCreationTerminal(
+                            new ZLinkCreationOperationIdentity(NODE, 1, 1, 2), () -> false)));
+        } finally {
+            await(actors.closeAsync());
+        }
+    }
 
     @RepeatedTest(20)
     void lateSuccessfulCreationDoesNotChangeCallerDeadlineResult() throws Exception {
@@ -261,6 +327,9 @@ final class ZLinkObjectCreationDeadlineTest {
                                                     ActorPlacementFixture.status(
                                                             NODE, MeshNodeState.READY, 1);
                                             case "peers" -> List.of();
+                                            case "actorCreateFailure" ->
+                                                    java.lang.reflect.InvocationHandler.invokeDefault(
+                                                            proxy, method, args);
                                             case "requestActorCreate" -> {
                                                 assertEquals(NODE, args[0]);
                                                 var intent = (ActorCreateIntent) args[1];

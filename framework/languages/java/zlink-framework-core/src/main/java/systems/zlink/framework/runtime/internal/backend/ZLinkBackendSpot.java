@@ -5,6 +5,8 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.SendFlags;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -52,10 +54,10 @@ public interface ZLinkBackendSpot extends ZLinkBackendObject {
     default boolean publish(
             String channelName,
             String topic,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             SendFlags flags) {
-        if (metadata == null || metadata.length == 0) {
+        if (metadata.getItemsCount() == 0) {
             return publish(channelName, topic, parts, flags);
         }
         throw new UnsupportedOperationException("Spot publish metadata is unavailable");
@@ -64,10 +66,10 @@ public interface ZLinkBackendSpot extends ZLinkBackendObject {
     default CompletionStage<Void> publishAsync(
             String channelName,
             String topic,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             SendFlags flags) {
-        if (metadata == null || metadata.length == 0) {
+        if (metadata.getItemsCount() == 0) {
             return publishAsync(channelName, topic, parts, flags);
         }
         throw new UnsupportedOperationException("Spot publish metadata is unavailable");
@@ -85,9 +87,9 @@ public interface ZLinkBackendSpot extends ZLinkBackendObject {
             String spotId,
             long spotGeneration,
             long targetNodeGeneration,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts) {
-        if (metadata == null || metadata.length == 0) {
+        if (metadata.getItemsCount() == 0) {
             return sendToSpot(targetNodeRid, spotId, spotGeneration, targetNodeGeneration, parts);
         }
         throw new UnsupportedOperationException("Spot send metadata is unavailable");
@@ -105,7 +107,7 @@ public interface ZLinkBackendSpot extends ZLinkBackendObject {
             String spotId,
             long spotGeneration,
             long targetNodeGeneration,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             ZLinkServiceOperationRegistry operations,
             ZLinkServiceOperationRegistry.Operation<?> operation,

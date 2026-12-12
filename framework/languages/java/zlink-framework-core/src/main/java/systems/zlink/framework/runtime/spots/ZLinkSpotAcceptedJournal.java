@@ -1,30 +1,33 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 final class ZLinkSpotAcceptedJournal {
     private ZLinkSpotAcceptedJournal() {}
 
-    static byte[] encode(ZLinkBackendReceived received) {
-        byte[] canonical = received.acceptedJournalRecord();
-        if (canonical.length == 0) {
+    static WireRecord encode(ZLinkBackendReceived received) {
+        WireRecord canonical = received.acceptedJournalRecord();
+        if (canonical == null) {
             throw new IllegalStateException(
                     "canonical accepted Spot journal record is unavailable");
         }
         return canonical;
     }
 
-    static Record decode(byte[] encoded) {
+    static Record decode(WireRecord encoded) {
         if (ZLinkServiceFrozenRecordCodec.isCanonical(encoded)) {
             var decoded = ZLinkServiceFrozenRecordCodec.decodeSpot(encoded);
             return new Record(
@@ -43,12 +46,12 @@ final class ZLinkSpotAcceptedJournal {
                     decoded.objectGeneration());
         }
         throw new IllegalArgumentException(
-                "accepted Spot journal record is not canonical service-wire-v1");
+                "accepted Spot journal record is not canonical relocation wire");
     }
 
     private static List<byte[]> decodeApplicationParts(
             String packetName, String contentType, byte[] payload) {
-        if (!ServiceWireConstants.FRAMEWORK_MULTIPART_PACKET_NAME.equals(packetName)) {
+        if (!ZLinkServiceM6AWireCodec.multipartDescriptor().getPacketName().equals(packetName)) {
             return List.of(packetName.getBytes(StandardCharsets.UTF_8), payload);
         }
         List<Message> parts =
@@ -67,7 +70,7 @@ final class ZLinkSpotAcceptedJournal {
             Optional<RoutingId> routingId,
             Optional<String> spotId,
             Optional<Long> requestSequence,
-            byte[] applicationMetadata,
+            MetadataFrame applicationMetadata,
             List<byte[]> parts,
             long operationHigh,
             long operationLow,
@@ -89,13 +92,8 @@ final class ZLinkSpotAcceptedJournal {
                     || objectGeneration <= 0) {
                 throw new IllegalArgumentException("accepted Spot source fence is invalid");
             }
-            applicationMetadata = applicationMetadata.clone();
+            applicationMetadata = Objects.requireNonNull(applicationMetadata, "applicationMetadata");
             parts = parts.stream().map(byte[]::clone).toList();
-        }
-
-        @Override
-        public byte[] applicationMetadata() {
-            return applicationMetadata.clone();
         }
 
         @Override

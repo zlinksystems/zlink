@@ -60,6 +60,8 @@ import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
 import systems.zlink.framework.runtime.messaging.ZLinkStringMessageSerializer;
 import systems.zlink.framework.spots.ZLinkSpotKind;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -1216,7 +1218,7 @@ final class ZLinkChannelRuntimeTest {
             backend.spotNode.metadataObserved.orTimeout(1, TimeUnit.SECONDS).join();
             assertEquals(
                     Map.of("trace-id", "node"),
-                    ZLinkApplicationMetadata.decode(backend.spotNode.lastMetadata));
+                    ZLinkApplicationMetadata.values(backend.spotNode.lastMetadata));
 
             Map<String, String> source = new LinkedHashMap<>(Map.of("tenant", "blue"));
             TestReply reply =
@@ -1229,9 +1231,7 @@ final class ZLinkChannelRuntimeTest {
             source.put("tenant", "mutated");
 
             assertEquals("reply", reply.value());
-            assertEquals(
-                    Map.of("tenant", "green"),
-                    ZLinkApplicationMetadata.decode(backend.spotNode.lastMetadata));
+            assertEquals(Map.of("tenant", "green"), backend.spotNode.lastChannelMetadata);
         }
     }
 
@@ -2659,7 +2659,7 @@ final class ZLinkChannelRuntimeTest {
                 Duration timeout,
                 Runnable receiveAdmission,
                 CompletableFuture<Void> requestAdmission) {
-            if (!ZLinkClientServerServiceWire.isControlFrame(parts.get(0).toByteArray())) {
+            if (parts.size() != 1) {
                 return ZLinkTestAdmissionFactory.acceptedRequest(
                         CompletableFuture.completedFuture(
                                         new ZLinkBackendReceived(
@@ -2674,6 +2674,8 @@ final class ZLinkChannelRuntimeTest {
                                         }),
                         requestAdmission);
             }
+            assertInstanceOf(ZLinkClientServerServiceWire.Hello.class,
+                    ZLinkClientServerServiceWire.decode(parts));
             admissionRequests++;
             Message response =
                     Message.from(
@@ -3237,7 +3239,8 @@ final class ZLinkChannelRuntimeTest {
             implements ZLinkInternalSpotNode, ZLinkTestAdmissionFactory.Backend {
         private final FakeSpotRouteBridge bridge;
         private final FakeSpot entrySpot = new FakeSpot();
-        private volatile byte[] lastMetadata = new byte[0];
+        private volatile MetadataFrame lastMetadata = MetadataFrame.getDefaultInstance();
+        private volatile Map<String, String> lastChannelMetadata = Map.of();
         private final CompletableFuture<Void> metadataObserved = new CompletableFuture<>();
         private int requestAttempts;
         private int channelClassifications;
@@ -3308,7 +3311,7 @@ final class ZLinkChannelRuntimeTest {
 
         @Override
         public Optional<CompletionStage<Integer>> submitLocalNodeSend(
-                RoutingId sourceNodeRid, byte[] metadata, List<Message> parts) {
+                RoutingId sourceNodeRid, MetadataFrame metadata, List<Message> parts) {
             localNodeAttempts++;
             Integer status = localNodeStatuses.isEmpty() ? 0 : localNodeStatuses.removeFirst();
             return Optional.of(CompletableFuture.completedFuture(status));
@@ -3326,15 +3329,15 @@ final class ZLinkChannelRuntimeTest {
 
         @Override
         public CompletionStage<Void> sendToNode(
-                RoutingId targetNodeRid, byte[] metadata, List<Message> parts) {
-            lastMetadata = metadata.clone();
+                RoutingId targetNodeRid, MetadataFrame metadata, List<Message> parts) {
+            lastMetadata = metadata;
             metadataObserved.complete(null);
             return CompletableFuture.completedFuture(null);
         }
 
         public CompletionStage<ZLinkBackendReceived> requestToNode(
                 RoutingId targetNodeRid,
-                byte[] metadata,
+                MetadataFrame metadata,
                 List<Message> parts,
                 Duration timeout,
                 ZLinkServiceOperationRegistry operations,
@@ -3347,7 +3350,7 @@ final class ZLinkChannelRuntimeTest {
                         CompletableFuture.failedFuture(new CompletionException(submissionFailure)),
                         requestAdmission);
             }
-            lastMetadata = metadata.clone();
+            lastMetadata = metadata;
             return ZLinkTestAdmissionFactory.acceptedRequest(
                     CompletableFuture.completedFuture(
                             new ZLinkBackendReceived(
@@ -3360,14 +3363,14 @@ final class ZLinkChannelRuntimeTest {
 
         @Override
         public CompletionStage<Void> sendToChannel(
-                String channelName, byte[] metadata, List<Message> parts) {
-            lastMetadata = metadata.clone();
+                String channelName, MetadataFrame metadata, List<Message> parts) {
+            lastChannelMetadata = ZLinkChannelEnvelope.decodeHeader(parts.getFirst().dataBuffer(), false).metadata();
             return CompletableFuture.completedFuture(null);
         }
 
         public CompletionStage<ZLinkBackendReceived> requestToChannel(
                 String channelName,
-                byte[] metadata,
+                MetadataFrame metadata,
                 List<Message> parts,
                 Duration timeout,
                 systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry
@@ -3397,7 +3400,7 @@ final class ZLinkChannelRuntimeTest {
                                 new ZlinkSubmitException(requestFailureResult, 2)),
                         requestAdmission);
             }
-            lastMetadata = metadata.clone();
+            lastChannelMetadata = ZLinkChannelEnvelope.decodeHeader(parts.getFirst().dataBuffer(), false).metadata();
             return ZLinkTestAdmissionFactory.acceptedRequest(
                     CompletableFuture.completedFuture(
                             new ZLinkBackendReceived(
@@ -3583,7 +3586,7 @@ final class ZLinkChannelRuntimeTest {
                 String spotId,
                 long spotGeneration,
                 long targetNodeGeneration,
-                byte[] metadata,
+                MetadataFrame metadata,
                 List<Message> parts,
                 ZLinkServiceOperationRegistry operations,
                 ZLinkServiceOperationRegistry.Operation<?> operation,

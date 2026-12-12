@@ -18,8 +18,6 @@ import systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRequestProgress;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceWireCodec;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceWireFrame;
 
 import java.time.Duration;
 import java.util.AbstractList;
@@ -260,15 +258,6 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
             Message.closeAll(messages);
             throw failure;
         }
-    }
-
-    CompletionStage<Void> sendService(
-            RouterSocket router, RoutingId target, int command, int flags, List<byte[]> frames) {
-        return send(
-                router,
-                target,
-                new ZLinkServiceWireCodec()
-                        .encode(new ZLinkServiceWireFrame(command, flags, frames)));
     }
 
     CompletionStage<List<byte[]>> request(
@@ -845,14 +834,18 @@ final class ZLinkJavaRawServicePort implements AutoCloseable {
             return frames;
         }
 
-        int commandByte() {
-            if (frames.isEmpty()) return -1;
-            if (frames == this) {
-                var head = received.parts().getFirst();
-                return head.size() > 3 ? Byte.toUnsignedInt(head.readByte(3)) : -1;
-            }
-            var head = frames.getFirst();
-            return head != null && head.length > 3 ? Byte.toUnsignedInt(head[3]) : -1;
+        long payloadFrameSize() {
+            return frames.size() == 2 ? received.parts().get(1).size() : -1;
+        }
+
+        java.nio.ByteBuffer payloadBuffer() {
+            return frames == this ? received.parts().get(1).dataBuffer()
+                    : java.nio.ByteBuffer.wrap(frames.get(1));
+        }
+
+        Message retainPayload() {
+            return frames == this ? received.parts().get(1).copy()
+                    : Message.from(frames.get(1));
         }
 
         Received received() {

@@ -1,5 +1,8 @@
 package systems.zlink.framework.runtime.binding;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
+import zlink.framework.service.v1.ServiceWireV1;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -20,7 +23,6 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescript
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistryTesting;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.lang.reflect.Proxy;
@@ -41,24 +43,24 @@ final class ZLinkJavaCanonicalPrepareCompletionTest {
     @Test
     void localAdmissionDoesNotWaitForReadyAndUsesTheFinalRegistryReceiver() throws Exception {
         try (var fixture = new Fixture()) {
-            var physical = new CompletableFuture<byte[]>();
+            var physical = new CompletableFuture<ServiceWireV1.ServiceRecord>();
             fixture.node.setCanonicalRelocationControlHandler(
-                    (source, sequence, command) -> {
+                    ZLinkJavaRawMeshNodeTesting.prepareHandler((source, sequence, command) -> {
                         assertEquals(1, fixture.operations.pendingCount());
                         return physical;
-                    });
+                    }));
             var admitted = new CompletableFuture<Void>();
             var reply =
                     fixture.node
                             .requestCanonicalRelocationPrepare(
-                                    LOCAL, command(40), Duration.ofSeconds(2), admitted, 1)
+                                    LOCAL, ZLinkJavaRawMeshNodeTesting.record(command(40)).getRelocationPrepare(), Duration.ofSeconds(2), admitted, 1)
                             .toCompletableFuture();
             assertTrue(admitted.isDone(), "physical acceptance must precede READY");
             admitted.get(1, TimeUnit.SECONDS);
             assertFalse(reply.isDone());
             assertSame(reply, fixture.pendingReceiver());
-            physical.complete(command(30));
-            assertArrayEquals(command(30), reply.get(1, TimeUnit.SECONDS));
+            physical.complete(ZLinkJavaRawMeshNodeTesting.record(command(30)));
+            assertArrayEquals(command(30), reply.get(1, TimeUnit.SECONDS).toByteArray());
             assertEquals(0, fixture.operations.pendingCount());
         }
     }
@@ -67,12 +69,12 @@ final class ZLinkJavaCanonicalPrepareCompletionTest {
     void localPendingPrepareUsesTheRequestOwnerDeadline() throws Exception {
         try (var fixture = new Fixture()) {
             fixture.node.setCanonicalRelocationControlHandler(
-                    (source, sequence, command) -> new CompletableFuture<>());
+                    ZLinkJavaRawMeshNodeTesting.prepareHandler((source, sequence, command) -> new CompletableFuture<>()));
             var admitted = new CompletableFuture<Void>();
             var reply =
                     fixture.node
                             .requestCanonicalRelocationPrepare(
-                                    LOCAL, command(40), Duration.ofMillis(20), admitted, 1)
+                                    LOCAL, ZLinkJavaRawMeshNodeTesting.record(command(40)).getRelocationPrepare(), Duration.ofMillis(20), admitted, 1)
                             .toCompletableFuture();
             admitted.get(1, TimeUnit.SECONDS);
             var failure =
@@ -92,7 +94,7 @@ final class ZLinkJavaCanonicalPrepareCompletionTest {
             var reply =
                     fixture.node
                             .requestCanonicalRelocationPrepare(
-                                    REMOTE, command(40), Duration.ofSeconds(2), admitted, 1)
+                                    REMOTE, ZLinkJavaRawMeshNodeTesting.record(command(40)).getRelocationPrepare(), Duration.ofSeconds(2), admitted, 1)
                             .toCompletableFuture();
             reply.whenComplete(
                     (value, failure) -> {
@@ -107,7 +109,7 @@ final class ZLinkJavaCanonicalPrepareCompletionTest {
             assertEquals(1, fixture.operations.pendingCount());
             var payload = Message.from(command(30));
             fixture.physicalReply.complete(List.of(payload));
-            assertArrayEquals(command(30), reply.get(1, TimeUnit.SECONDS));
+            assertArrayEquals(command(30), reply.get(1, TimeUnit.SECONDS).toByteArray());
             assertTrue(payload.empty());
             assertEquals(0, fixture.operations.pendingCount());
         }
@@ -125,7 +127,7 @@ final class ZLinkJavaCanonicalPrepareCompletionTest {
             var reply =
                     fixture.node
                             .requestCanonicalRelocationPrepare(
-                                    REMOTE, command(40), Duration.ofMillis(20), admitted, 1)
+                                    REMOTE, ZLinkJavaRawMeshNodeTesting.record(command(40)).getRelocationPrepare(), Duration.ofMillis(20), admitted, 1)
                             .toCompletableFuture();
             var failure =
                     assertThrows(ExecutionException.class, () -> reply.get(1, TimeUnit.SECONDS));
@@ -211,7 +213,7 @@ final class ZLinkJavaCanonicalPrepareCompletionTest {
             topology = new ZLinkServiceTopologyRegistry(descriptor(LOCAL), port.stateLane());
             if (remote) {
                 port.openRouter(LOCAL);
-                topology.admit(descriptor(REMOTE), "1", ServiceWireConstants.COMMAND_ADMIT);
+                topology.admit(descriptor(REMOTE), "1", ServiceRecord.ADMIT_FIELD_NUMBER);
             }
             node =
                     ZLinkJavaRawMeshNodeTesting.create(
@@ -258,10 +260,11 @@ final class ZLinkJavaCanonicalPrepareCompletionTest {
     }
 
     private static byte[] command(int command) throws Exception {
-        var file = ZLinkWireFiles.golden("relocation-control-v1.json");
+        var file = ZLinkWireFiles.golden("relocation-control-v2.json");
         for (var entry : new ObjectMapper().readTree(Files.readString(file)).path("canonical")) {
-            if (entry.path("command").asInt() == command)
-                return HexFormat.of().parseHex(entry.path("hex").asText());
+            byte[] head = HexFormat.of().parseHex(entry.path("framesHex").get(0).asText());
+            if (ServiceWireV1.ServiceRecord.parseFrom(head).getCommandCase().getNumber() == command)
+                return head;
         }
         throw new IllegalStateException("canonical relocation command was not found: " + command);
     }

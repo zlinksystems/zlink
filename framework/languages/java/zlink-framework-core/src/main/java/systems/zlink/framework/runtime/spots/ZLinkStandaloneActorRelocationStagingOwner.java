@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.actors.ZLinkRelocationCancellation;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
@@ -14,6 +15,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec.Envelope;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 
 import java.util.ArrayList;
@@ -71,7 +73,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
      * Restores the Actor as this MeshNode's relocation target. The Restore holds one activation
      * admission until the Actor is published (target commit) or discarded (MeshNode §5.1).
      */
-    CompletionStage<Staged> stage(Request request, byte[] root) {
+    CompletionStage<Staged> stage(Request request, Envelope root) {
         Objects.requireNonNull(request, "request");
         var decoded =
                 ZLinkCanonicalActorRelocationEnvelope.decode(
@@ -120,7 +122,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
 
     DurableBacklog closeDurableBacklog(
             Staged staged,
-            byte[] finalRoot,
+            Envelope finalRoot,
             ZLinkUserSpotAggregateStagingOwner.JournalReplayer replayer) {
         requireActive(staged);
         Objects.requireNonNull(replayer, "replayer");
@@ -187,7 +189,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
 
     boolean acceptIngress(
             Staged staged,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure) {
         return acceptIngress(staged, () -> acceptedJournalRecord, reply, failure, null);
@@ -195,7 +197,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
 
     boolean acceptIngress(
             Staged staged,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure,
             CompletableFuture<Boolean> confirmation) {
@@ -234,7 +236,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
                 });
     }
 
-    CompletionStage<Void> stageRelayedRecord(Staged staged, byte[] frozenRecord) {
+    CompletionStage<Void> stageRelayedRecord(Staged staged, WireRecord frozenRecord) {
         requireActive(staged);
         IllegalStateException closed =
                 inStateLane(
@@ -501,7 +503,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
                         });
     }
 
-    DirectJoinReplay closeDirectJoinIngress(Staged staged, byte[] finalRoot) {
+    DirectJoinReplay closeDirectJoinIngress(Staged staged, Envelope finalRoot) {
         requireActive(staged);
         var decoded =
                 ZLinkCanonicalActorRelocationEnvelope.decode(
@@ -653,7 +655,7 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
             var left = initial.journal().get(index);
             var right = decoded.journal().get(index);
             if (left.sequence() != right.sequence()
-                    || !Arrays.equals(left.payload(), right.payload())) {
+                    || !Objects.equals(left.payload(), right.payload())) {
                 throw new IllegalArgumentException(
                         "authority-selected Actor journal changed its prefix");
             }
@@ -964,17 +966,12 @@ final class ZLinkStandaloneActorRelocationStagingOwner {
     }
 
     private record PendingIngress(
-            byte[] record,
+            WireRecord record,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure,
             CompletableFuture<Boolean> confirmation) {
         private PendingIngress {
-            record = Objects.requireNonNull(record, "record").clone();
-        }
-
-        @Override
-        public byte[] record() {
-            return record.clone();
+            Objects.requireNonNull(record, "record");
         }
     }
 

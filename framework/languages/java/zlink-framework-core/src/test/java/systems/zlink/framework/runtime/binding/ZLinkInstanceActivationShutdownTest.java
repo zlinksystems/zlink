@@ -11,6 +11,8 @@ import systems.zlink.framework.runtime.internal.backend.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
 import systems.zlink.framework.runtime.internal.service.*;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.util.List;
 import java.util.concurrent.*;
 
@@ -81,7 +83,6 @@ final class ZLinkInstanceActivationShutdownTest {
                     });
             var header =
                     new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
-                            0,
                             new ZLinkServiceM6BWireCodec.InstanceColdActivation(
                                     node.routingId(),
                                     node.lifecycleGeneration(),
@@ -102,7 +103,7 @@ final class ZLinkInstanceActivationShutdownTest {
                     spots.enqueueRemoteInstanceSpot(
                             node.routingId(),
                             header,
-                            new byte[0],
+                            MetadataFrame.getDefaultInstance(),
                             List.of(Message.from("first")),
                             "application/json",
                             ignored -> {},

@@ -1,5 +1,10 @@
 package systems.zlink.framework.runtime.internal.service;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL_VALUE;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -10,6 +15,8 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 
+import java.nio.ByteBuffer;
+import java.util.List;
 import java.util.Arrays;
 
 final class ZLinkServiceM6BUserSpotWireCodecTest {
@@ -31,10 +38,10 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
 
         byte[] encoded = codec.encodeUserSpotCreateHeader(command);
 
-        assertEquals(command, codec.decodeUserSpotCreateHeader(encoded));
+        assertEquals(command, ZLinkControlWireTestDecoder.decodeUserSpotCreateHeader(codec, encoded));
         assertArrayEquals(
                 encoded,
-                codec.encodeUserSpotCreateHeader(codec.decodeUserSpotCreateHeader(encoded)));
+                codec.encodeUserSpotCreateHeader(ZLinkControlWireTestDecoder.decodeUserSpotCreateHeader(codec, encoded)));
     }
 
     @Test
@@ -52,9 +59,9 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
 
         byte[] encoded = codec.encodeUserSpotCloseHeader(command);
 
-        assertEquals(command, codec.decodeUserSpotCloseHeader(encoded));
+        assertEquals(command, ZLinkControlWireTestDecoder.decodeUserSpotCloseHeader(codec, encoded));
         assertArrayEquals(
-                encoded, codec.encodeUserSpotCloseHeader(codec.decodeUserSpotCloseHeader(encoded)));
+                encoded, codec.encodeUserSpotCloseHeader(ZLinkControlWireTestDecoder.decodeUserSpotCloseHeader(codec, encoded)));
     }
 
     @Test
@@ -73,7 +80,7 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
                         1);
         var create =
                 new ZLinkServiceM6BWireCodec.UserSpotCreate(
-                        highBit,
+                        Long.MAX_VALUE,
                         highBit,
                         13,
                         RoutingId.from("source"),
@@ -83,10 +90,10 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
                         reservation,
                         1_900_000_000_000L);
         assertEquals(
-                create, codec.decodeUserSpotCreateHeader(codec.encodeUserSpotCreateHeader(create)));
+                create, ZLinkControlWireTestDecoder.decodeUserSpotCreateHeader(codec, codec.encodeUserSpotCreateHeader(create)));
         var close =
                 new ZLinkServiceM6BWireCodec.UserSpotClose(
-                        highBit,
+                        Long.MAX_VALUE,
                         highBit,
                         23,
                         RoutingId.from("source"),
@@ -95,12 +102,29 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
                                 "room", 25, RoutingId.from("target"), highBit, 27, "store-28"),
                         1_900_000_000_100L);
         assertEquals(
-                close, codec.decodeUserSpotCloseHeader(codec.encodeUserSpotCloseHeader(close)));
+                close, ZLinkControlWireTestDecoder.decodeUserSpotCloseHeader(codec, codec.encodeUserSpotCloseHeader(close)));
         assertEquals(
-                highBit,
+                Long.MAX_VALUE,
                 codec.decodeUserSpotCreateReply(
-                                codec.encodeUserSpotCreateReply(highBit, 107, 33, null))
+                                List.of(
+                                        codec.encodeUserSpotCreateReply(
+                                                Long.MAX_VALUE,
+                                                107,
+                                                FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE,
+                                                null)))
                         .correlation());
+        var createWire = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(codec.encodeUserSpotCreateHeader(create)))
+                .toBuilder();
+        createWire.getUserSpotCreateBuilder().setCorrelation(highBit);
+        assertThrows(ZLinkServiceWireException.class,
+                () -> ZLinkControlWireTestDecoder.decodeUserSpotCreateHeader(codec, createWire.build().toByteArray()));
+        var closeWire = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(codec.encodeUserSpotCloseHeader(close)))
+                .toBuilder();
+        closeWire.getUserSpotCloseBuilder().setCorrelation(highBit);
+        assertThrows(ZLinkServiceWireException.class,
+                () -> ZLinkControlWireTestDecoder.decodeUserSpotCloseHeader(codec, closeWire.build().toByteArray()));
+        assertThrows(ZLinkServiceWireException.class,
+                () -> codec.encodeUserSpotCreateReply(highBit, 107, FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE, null));
     }
 
     @Test
@@ -109,26 +133,39 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
                 new ZLinkServiceM6BWireCodec.UserSpotCreateTerminal(
                         ZLinkServiceM6BWireCodec.UserSpotCreateResult.CREATED, "room", 31);
         var createReply =
-                codec.decodeUserSpotCreateReply(codec.encodeUserSpotCreateReply(30, 0, 0, created));
+                codec.decodeUserSpotCreateReply(
+                        List.of(
+                                codec.encodeUserSpotCreateReply(
+                                        30, 0, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE, created)));
         var closeTrue =
-                codec.decodeUserSpotCloseReply(codec.encodeUserSpotCloseReply(32, 0, 0, true));
+                codec.decodeUserSpotCloseReply(
+                        codec.encodeUserSpotCloseReply(
+                                32, 0, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE, true));
         var closeFalse =
-                codec.decodeUserSpotCloseReply(codec.encodeUserSpotCloseReply(33, 0, 0, false));
+                codec.decodeUserSpotCloseReply(
+                        codec.encodeUserSpotCloseReply(
+                                33, 0, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE, false));
         var failed =
-                codec.decodeUserSpotCreateReply(codec.encodeUserSpotCreateReply(34, 107, 33, null));
+                codec.decodeUserSpotCreateReply(
+                        List.of(
+                                codec.encodeUserSpotCreateReply(
+                                        34,
+                                        107,
+                                        FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE,
+                                        null)));
 
         assertEquals(created, createReply.success());
         assertTrue(closeTrue.closed());
         assertFalse(closeFalse.closed());
         assertEquals(107, failed.terminalResult());
-        assertEquals(33, failed.failureCode());
+        assertEquals(FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE, failed.failureCode());
         assertEquals(null, failed.success());
         assertThrows(
                 ZLinkServiceWireException.class,
-                () -> codec.encodeUserSpotCreateReply(1, 0, 0, null));
+                () -> codec.encodeUserSpotCreateReply(1, 0, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE, null));
         assertThrows(
                 ZLinkServiceWireException.class,
-                () -> codec.encodeUserSpotCloseReply(1, 107, 33, true));
+                () -> codec.encodeUserSpotCloseReply(1, 107, FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE, true));
     }
 
     @Test
@@ -159,17 +196,16 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
 
         assertThrows(
                 ZLinkServiceWireException.class,
-                () -> codec.decodeUserSpotCreateHeader(Arrays.copyOf(create, create.length - 1)));
+                () -> ZLinkControlWireTestDecoder.decodeUserSpotCreateHeader(codec, Arrays.copyOf(create, create.length - 1)));
         assertThrows(
                 ZLinkServiceWireException.class,
-                () -> codec.decodeUserSpotCloseHeader(Arrays.copyOf(close, close.length - 1)));
+                () -> ZLinkControlWireTestDecoder.decodeUserSpotCloseHeader(codec, Arrays.copyOf(close, close.length - 1)));
 
-        byte[] wrongVersion = close.clone();
-        int versionOffset = 5 + 8 + 8 + 8 + 1 + "source".length() + 8;
-        wrongVersion[versionOffset] = 2;
+        var missingTarget = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(close)).toBuilder();
+        missingTarget.getUserSpotCloseBuilder().clearTarget();
         assertThrows(
                 ZLinkServiceWireException.class,
-                () -> codec.decodeUserSpotCloseHeader(wrongVersion));
+                () -> ZLinkControlWireTestDecoder.decodeUserSpotCloseHeader(codec, missingTarget.build().toByteArray()));
     }
 
     @Test
@@ -185,7 +221,7 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
         ZLinkServiceWireException failure =
                 assertThrows(
                         ZLinkServiceWireException.class,
-                        () -> codec.decodeUserSpotCreateReply(new byte[] {1}));
+                        () -> codec.decodeUserSpotCreateReply(List.of(new byte[] {1})));
         assertTrue(failure instanceof IllegalArgumentException);
     }
 
@@ -196,40 +232,28 @@ final class ZLinkServiceM6BUserSpotWireCodecTest {
         //  exact schema terminal and unknown codes are rejected before
         //  dispatch. The former loose typed-vs-boundary grouping accepted
         //  mismatches like 102+18 and 104+3.
-        codec.encodeUserSpotCreateReply(1, 106, 18, null);
-        codec.encodeUserSpotCreateReply(2, 107, 3, null);
-        codec.encodeUserSpotCreateReply(3, 104, 16, null);
-        codec.encodeUserSpotCreateReply(4, 108, 0, null);
+        codec.encodeUserSpotCreateReply(1, 106, FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL_VALUE, null);
+        codec.encodeUserSpotCreateReply(2, 107, FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS_VALUE, null);
+        codec.encodeUserSpotCreateReply(3, 104, FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR_VALUE, null);
+        codec.encodeUserSpotCreateReply(4, 108, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE, null);
         assertThrows(
                 ZLinkServiceWireException.class,
-                () -> codec.encodeUserSpotCreateReply(5, 102, 18, null));
+                () -> codec.encodeUserSpotCreateReply(5, 102, FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL_VALUE, null));
         assertThrows(
                 ZLinkServiceWireException.class,
-                () -> codec.encodeUserSpotCreateReply(6, 104, 3, null));
+                () -> codec.encodeUserSpotCreateReply(6, 104, FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS_VALUE, null));
         assertThrows(
                 ZLinkServiceWireException.class,
-                () -> codec.encodeUserSpotCreateReply(7, 105, 23, null));
+                () -> codec.encodeUserSpotCreateReply(7, 105, Integer.MAX_VALUE, null));
         assertThrows(
                 ZLinkServiceWireException.class,
                 () -> codec.encodeUserSpotCreateReply(8, 106, 99, null));
 
-        //  The decode side shares the same predicate: patch the failure-code
-        //  byte of a legal failed reply (107+33 vs 107+34 differ only there)
-        //  into the mismatched pair 107+18.
-        byte[] legal = codec.encodeUserSpotCreateReply(9, 107, 33, null);
-        byte[] sibling = codec.encodeUserSpotCreateReply(9, 107, 34, null);
-        int failureOffset = -1;
-        for (int index = 0; index < legal.length; index++) {
-            if (legal[index] != sibling[index]) {
-                failureOffset = index;
-                break;
-            }
-        }
-        assertTrue(failureOffset >= 0);
-        byte[] mismatched = legal.clone();
-        mismatched[failureOffset] = 18;
-        assertThrows(
-                ZLinkServiceWireException.class, () -> codec.decodeUserSpotCreateReply(mismatched));
+        byte[] legal = codec.encodeUserSpotCreateReply(9, 107, FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE, null);
+        var mismatched = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(legal)).toBuilder();
+        mismatched.getReplyBuilder().setFailureCodeValue(FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL_VALUE);
+        assertThrows(ZLinkServiceWireException.class,
+                () -> codec.decodeUserSpotCreateReply(List.of(mismatched.build().toByteArray())));
     }
 
     private static ZLinkServiceM6BWireCodec.ReservationFence reservation() {

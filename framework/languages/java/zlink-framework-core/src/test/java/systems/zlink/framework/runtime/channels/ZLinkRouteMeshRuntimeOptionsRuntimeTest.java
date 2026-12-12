@@ -14,6 +14,8 @@ import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeStatus;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerEntry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -70,7 +72,7 @@ final class ZLinkRouteMeshRuntimeOptionsRuntimeTest {
                                 route,
                         String stableType,
                         String sourceSpotId,
-                        byte[] metadata,
+                        MetadataFrame metadata,
                         java.util.List<systems.zlink.contracts.messaging.Message> parts,
                         ZLinkServiceOperationRegistry operationOwner,
                         ZLinkServiceOperationRegistry.Operation<?> operation,

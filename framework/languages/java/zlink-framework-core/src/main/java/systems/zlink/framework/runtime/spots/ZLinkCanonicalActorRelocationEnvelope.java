@@ -2,9 +2,9 @@ package systems.zlink.framework.runtime.spots;
 
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
-import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
-import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -13,7 +13,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
-/** Projects one independent Actor onto relocation-envelope-v1. */
+/** Projects one independent Actor onto relocation-envelope-v2. */
 public final class ZLinkCanonicalActorRelocationEnvelope {
     static final long PARTICIPANT_ID = 1;
 
@@ -69,7 +69,7 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
             byte[] state,
             List<ZLinkSerialExecutionQueue.QueuedRecord> journal,
             byte[] timerEnvelope,
-            byte[] actorJoinRecovery) {
+            ZLinkServiceFrozenRecordCodec.WireRecord actorJoinRecovery) {
         return encode(
                 relocationId,
                 actorId,
@@ -93,8 +93,8 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
             byte[] state,
             List<ZLinkSerialExecutionQueue.QueuedRecord> journal,
             byte[] timerEnvelope,
-            byte[] actorJoinRecovery) {
-        return encode(
+            ZLinkServiceFrozenRecordCodec.WireRecord actorJoinRecovery) {
+        return encodePayload(
                 relocationId,
                 actorId,
                 objectGeneration,
@@ -105,10 +105,10 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
                 journal,
                 timerEnvelope,
                 actorJoinRecovery,
-                List.of());
+                List.of()).bytes();
     }
 
-    static byte[] encode(
+    static ZLinkServiceRelocationEnvelopeCodec.StreamPayload encodePayload(
             UUID relocationId,
             String actorId,
             long objectGeneration,
@@ -118,8 +118,8 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
             byte[] state,
             List<ZLinkSerialExecutionQueue.QueuedRecord> journal,
             byte[] timerEnvelope,
-            byte[] actorJoinRecovery,
-            List<ServiceWirePilotCodec.RelocationSessionBinding> bindings) {
+            ZLinkServiceFrozenRecordCodec.WireRecord actorJoinRecovery,
+            List<ServiceWireV1.RelocationSessionBinding> bindings) {
         Objects.requireNonNull(relocationId, "relocationId");
         Objects.requireNonNull(actorId, "actorId");
         byte[] applicationState = Objects.requireNonNull(state, "state").clone();
@@ -137,11 +137,6 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
                 new ArrayList<>(ZLinkSpotTimerRelocationEnvelope.canonicalize(timerEnvelope));
         timers.sort(Comparator.comparing(ZLinkSpotTimerRelocationEnvelope.CanonicalTimer::name));
         boolean hasActorJoinRecovery = actorJoinRecovery != null;
-        byte[] recovery = hasActorJoinRecovery ? actorJoinRecovery.clone() : null;
-        if (hasActorJoinRecovery && !ZLinkActorJoinRecoveryCodec.isRecoverySavedWork(recovery)) {
-            throw new IllegalArgumentException(
-                    "Actor Join recovery saved work is not canonical ZLJR");
-        }
         long acceptedBoundary = records.isEmpty() ? 0 : records.getLast().sequence();
         long actorJoinRecoverySequence = 0;
         if (hasActorJoinRecovery) {
@@ -156,80 +151,44 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
             }
         }
 
-        List<ServiceWirePilotCodec.RelocationSavedWork> work = new ArrayList<>();
-        for (var record : records) {
-            if (systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec
-                    .isCanonical(record.payload())) {
-                work.add(
-                        new ServiceWirePilotCodec.RelocationSavedWork(
-                                PARTICIPANT_ID, record.sequence(), record.payload()));
-            }
-        }
-        if (hasActorJoinRecovery) {
-            work.add(
-                    new ServiceWirePilotCodec.RelocationSavedWork(
-                            PARTICIPANT_ID, actorJoinRecoverySequence, recovery));
-        }
-        var registrations =
-                timers.stream()
-                        .map(
-                                timer ->
-                                        new ServiceWirePilotCodec.RelocationTimerRegistration(
-                                                PARTICIPANT_ID,
-                                                timer.name(),
-                                                timer.handlerType(),
-                                                timer.periodMilliseconds(),
-                                                timer.overrunPolicy(),
-                                                timer.maxCatchUpTicks(),
-                                                timer.stopOnUnhandledException(),
-                                                timer.lastCompletedDeliveryIndex(),
-                                                timer.lastCompletedScheduledIndex(),
-                                                timer.nextScheduledAtUnixMilliseconds()))
-                        .toList();
-        var pending =
-                pendingTimers.stream()
-                        .map(
-                                value -> {
-                                    var timer = value.timer();
-                                    var tick = timer.pending();
-                                    return new ServiceWirePilotCodec.RelocationPendingTimerTick(
-                                            PARTICIPANT_ID,
-                                            value.sequence(),
-                                            timer.name(),
-                                            tick.deliveryIndex(),
-                                            tick.scheduledIndex(),
-                                            tick.scheduledAtUnixMilliseconds(),
-                                            tick.skippedTicks());
-                                })
-                        .toList();
         try {
-            return ZLinkServiceRelocationEnvelopeCodec.encode(
-                    new ServiceWirePilotCodec.RelocationEnvelopeV1(
-                            relocationId.getMostSignificantBits(),
-                            relocationId.getLeastSignificantBits(),
-                            new ServiceWirePilotCodec.RelocationActorIdentity(
-                                    actorId, objectGeneration, expectedAuthorityOwnerGeneration),
-                            applicationVersion,
-                            List.of(
-                                    new ServiceWirePilotCodec.RelocationApplicationState(
-                                            PARTICIPANT_ID,
-                                            restoreSnapshot,
-                                            restoreSnapshot ? applicationState : new byte[0])),
-                            work,
-                            registrations,
-                            pending,
-                            bindings));
+            var object = new ZLinkCanonicalRelocationProtocol.ObjectFence(
+                    ZLinkPlacementObjectKind.ACTOR, actorId, "",
+                    objectGeneration, expectedAuthorityOwnerGeneration);
+            var writer = new ZLinkServiceRelocationEnvelopeCodec.Writer(
+                    ZLinkCanonicalRelocationProtocol.generatedId(relocationId),
+                    ZLinkCanonicalRelocationProtocol.generatedObject(object), applicationVersion);
+            writer.writeApplicationState(PARTICIPANT_ID, restoreSnapshot, applicationState);
+            for (var record : records) {
+                writer.writeJournal(PARTICIPANT_ID, record.sequence(), record.payload());
+            }
+            if (hasActorJoinRecovery) {
+                writer.writeSavedWork(PARTICIPANT_ID, actorJoinRecoverySequence, actorJoinRecovery);
+            }
+            for (var timer : timers) {
+                ZLinkSpotTimerRelocationEnvelope.writeRegistration(writer, PARTICIPANT_ID, timer);
+            }
+            for (var pending : pendingTimers) {
+                ZLinkSpotTimerRelocationEnvelope.writePendingTick(
+                        writer, PARTICIPANT_ID, pending.sequence(), pending.timer());
+            }
+            for (var binding : bindings) {
+                writer.writeSessionBinding(binding);
+            }
+            return writer.finishPayload();
         } catch (IOException failure) {
             throw new IllegalArgumentException("canonical Actor relocation envelope", failure);
         }
     }
 
     static Decoded decode(
-            byte[] encoded, UUID relocationId, String actorId, boolean restoreSnapshot) {
-        var root = ZLinkServiceRelocationEnvelopeCodec.decode(encoded);
+            ZLinkServiceRelocationEnvelopeCodec.Envelope root,
+            UUID relocationId,
+            String actorId,
+            boolean restoreSnapshot) {
         if (root.relocationHigh() != relocationId.getMostSignificantBits()
                 || root.relocationLow() != relocationId.getLeastSignificantBits()
-                || root.object().kind() != ZLinkPlacementObjectKind.ACTOR.value()
+                || root.object().objectKind() != ZLinkPlacementObjectKind.ACTOR
                 || !root.object().objectId().equals(actorId)
                 || root.applicationStates().size() != 1) {
             throw new IllegalArgumentException(
@@ -240,11 +199,7 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
             throw new IllegalArgumentException("canonical Actor relocation state policy differs");
         }
         List<ZLinkSerialExecutionQueue.QueuedRecord> journal =
-                root.savedWork().stream()
-                        .filter(
-                                value ->
-                                        !ZLinkActorJoinRecoveryCodec.isRecoverySavedWork(
-                                                value.frozenRecord()))
+                root.journal()
                         .map(
                                 value -> {
                                     if (value.participantId() != PARTICIPANT_ID) {

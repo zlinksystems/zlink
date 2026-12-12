@@ -1,12 +1,13 @@
 package systems.zlink.framework.runtime.spots;
 
+import com.google.protobuf.ByteString;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.time.Instant;
 import java.util.Objects;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.function.Supplier;
 
@@ -40,68 +41,20 @@ final class ZLinkCanonicalRelocationTransitionOwner
     }
 
     @Override
-    public CompletionStage<byte[]> claimPrepare(
-            RoutingId source, Long requestSequence, byte[] encoded, Instant arrivedAt) {
-        return stateMachine.claimPrepare(source, requestSequence, encoded, arrivedAt);
+    public CompletionStage<ServiceWireV1.ServiceRecord> claimPrepare(
+            RoutingId source, Long requestSequence,
+            ServiceWireV1.RelocationPrepare prepare, Instant arrivedAt) {
+        return stateMachine.claimPrepare(source, requestSequence, prepare, arrivedAt);
     }
 
     @Override
-    public CompletionStage<byte[]> handle(
-            RoutingId transportSource, Long requestSequence, byte[] encoded) {
-        Objects.requireNonNull(transportSource, "transportSource");
-        byte[] record = Objects.requireNonNull(encoded, "encoded").clone();
-        int command = command(record);
-        try {
-            return Objects.requireNonNull(
-                    stateMachine.apply(transportSource, requestSequence, command, record),
-                    "canonical relocation state machine returned null");
-        } catch (RuntimeException failure) {
-            return CompletableFuture.failedFuture(failure);
-        }
+    public CompletionStage<Void> handleRecord(
+            RoutingId source, ServiceWireV1.ServiceRecord record, byte[] payload,
+            ByteString frozenFieldBytes) {
+        return stateMachine.applyRecord(source, record, payload, frozenFieldBytes);
     }
 
-    CompletionStage<byte[]> handle(RoutingId transportSource, byte[] encoded) {
-        return handle(transportSource, null, encoded);
-    }
-
-    /**
-     * Rejects every transition until a production coordinator owns the corresponding decoded state.
-     */
-    static StateMachine unavailable() {
-        return (source, requestSequence, command, encoded) ->
-                CompletableFuture.failedFuture(
-                        new IllegalStateException(
-                                "canonical relocation command "
-                                        + command
-                                        + " has no production state owner"));
-    }
-
-    private static int command(byte[] record) {
-        if (record.length < 5
-                || Byte.toUnsignedInt(record[0]) != ServiceWireConstants.MAGIC_0
-                || Byte.toUnsignedInt(record[1]) != ServiceWireConstants.MAGIC_1
-                || Byte.toUnsignedInt(record[2]) != ServiceWireConstants.WIRE_MAJOR) {
-            throw new IllegalArgumentException("canonical relocation prefix is invalid");
-        }
-        int command = Byte.toUnsignedInt(record[3]);
-        boolean known =
-                command == ServiceWireConstants.COMMAND_RELOCATION_READY
-                        || command == ServiceWireConstants.COMMAND_RELOCATION_FAILED
-                        || command == ServiceWireConstants.COMMAND_RELOCATION_DATA
-                        || command == ServiceWireConstants.COMMAND_RELOCATION_PREPARE
-                        || command == ServiceWireConstants.COMMAND_RELOCATION_CUTOVER
-                        || command == ServiceWireConstants.COMMAND_RELOCATION_STATE;
-        if (!known) {
-            throw new IllegalArgumentException("canonical relocation command is invalid");
-        }
-        return command;
-    }
-
-    @FunctionalInterface
     interface StateMachine {
-        CompletionStage<byte[]> apply(
-                RoutingId transportSource, Long requestSequence, int command, byte[] encoded);
-
         default <T> T receiveCanonicalRecord(Supplier<T> receive) {
             return receive.get();
         }
@@ -110,13 +63,12 @@ final class ZLinkCanonicalRelocationTransitionOwner
             return null;
         }
 
-        default CompletionStage<byte[]> claimPrepare(
-                RoutingId source, Long requestSequence, byte[] encoded, Instant arrivedAt) {
-            return apply(
-                    source,
-                    requestSequence,
-                    ServiceWireConstants.COMMAND_RELOCATION_PREPARE,
-                    encoded);
-        }
+        CompletionStage<Void> applyRecord(
+                RoutingId source, ServiceWireV1.ServiceRecord record, byte[] payload,
+                ByteString frozenFieldBytes);
+
+        CompletionStage<ServiceWireV1.ServiceRecord> claimPrepare(
+                RoutingId source, Long requestSequence,
+                ServiceWireV1.RelocationPrepare prepare, Instant arrivedAt);
     }
 }

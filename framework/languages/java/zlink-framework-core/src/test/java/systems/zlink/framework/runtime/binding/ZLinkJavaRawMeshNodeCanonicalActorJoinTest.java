@@ -1,8 +1,12 @@
 package systems.zlink.framework.runtime.binding;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
+import static systems.zlink.framework.runtime.internal.service.ZLinkServiceReplyValidationFixture.validTerminalFailure;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -16,10 +20,11 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
-import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -34,6 +39,18 @@ import java.util.logging.LogRecord;
 import java.util.logging.Logger;
 
 final class ZLinkJavaRawMeshNodeCanonicalActorJoinTest {
+    @Test
+    void malformedActorJoinTransferReportsProtocolError() {
+        var invalid = ServiceWireV1.ServiceRecord.newBuilder()
+                .setActorJoin(ServiceWireV1.ActorJoin.newBuilder().setCorrelation(42))
+                .build();
+        var failure = assertThrows(IllegalArgumentException.class,
+                () -> ZLinkServiceM6AWireCodec.validateRecord(invalid, 2, 0));
+        int[] terminal = ZLinkJavaRawMeshNode.relayedFailurePair(failure);
+        assertEquals(ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
+                ZLinkBackendRequestResult.fromWireTerminal(terminal[0]).toFrameworkErrorKind(terminal[1]));
+    }
+
     @Test
     void localActorLeftReportsAllCleanupFailuresOnceWithoutResubmission() {
         AtomicReference<Throwable> reportedFailure = new AtomicReference<>();
@@ -115,7 +132,8 @@ final class ZLinkJavaRawMeshNodeCanonicalActorJoinTest {
         String endpoint = "inproc://jvm-canonical-actor-join-" + System.nanoTime();
         RoutingId sourceRid = RoutingId.from("jvm-canonical-source");
         RoutingId targetRid = RoutingId.from("jvm-canonical-target");
-        AtomicReference<ServiceWirePilotCodec.ActorJoin28> received = new AtomicReference<>();
+        AtomicReference<ServiceWireV1.ActorJoin> received = new AtomicReference<>();
+        AtomicReference<byte[]> body = new AtomicReference<>();
         try (var context = Zlink.createContext();
                 var source = new ZLinkJavaRawMeshNode(context, "mesh");
                 var target = new ZLinkJavaRawMeshNode(context, "mesh")) {
@@ -132,9 +150,10 @@ final class ZLinkJavaRawMeshNodeCanonicalActorJoinTest {
                                                     new ZLinkInternalMeshNode.PeerAuthorityFence(
                                                             rid, generation, "source-owner", 1L))));
             target.setCanonicalActorJoinHandler(
-                    (sourcePeer, join) -> {
+                    (sourcePeer, join, payload) -> {
                         assertEquals(sourceRid, sourcePeer);
                         received.set(join);
+                        body.set(payload);
                         return CompletableFuture.completedFuture(
                                 new ZLinkInternalMeshNode.CanonicalActorJoinResponse(
                                         true,
@@ -179,7 +198,7 @@ final class ZLinkJavaRawMeshNodeCanonicalActorJoinTest {
                     reply.receiveChunkLimitBytes(),
                     "receiver owns the canonical admission reply chunk limit");
             assertEquals(
-                    withReply ? ServiceWireConstants.FRAMEWORK_MULTIPART_CONTENT_TYPE : null,
+                    withReply ? "application/x-zlink-multipart" : null,
                     reply.replyContentType());
             if (withReply) {
                 assertEquals("target-reply", reply.applicationReply().getFirst().toUtf8String());
@@ -187,15 +206,15 @@ final class ZLinkJavaRawMeshNodeCanonicalActorJoinTest {
                 assertTrue(reply.applicationReply().isEmpty());
             }
             reply.applicationReply().forEach(Message::close);
-            ServiceWirePilotCodec.ActorJoin28 join = received.get();
-            assertEquals(entry, join.entry());
-            assertEquals("actor-a", join.actor().id());
-            assertEquals(source.lifecycleGeneration(), join.actor().targetNodeGeneration());
-            assertEquals("target-room", join.targetSpot().id());
-            assertEquals(target.lifecycleGeneration(), join.targetSpot().targetNodeGeneration());
+            ServiceWireV1.ActorJoin join = received.get();
+            assertEquals(entry, join.getEntry());
+            assertEquals("actor-a", join.getActor().getActorId());
+            assertEquals(source.lifecycleGeneration(), join.getActor().getTargetNodeGeneration());
+            assertEquals("target-room", join.getTargetSpot().getSpotId());
+            assertEquals(target.lifecycleGeneration(), join.getTargetSpot().getTargetNodeGeneration());
             assertEquals(
                     "{\"transferId\":\"canonical-text\"}",
-                    new String(join.payload().payload(), StandardCharsets.UTF_8));
+                    new String(body.get(), StandardCharsets.UTF_8));
         }
     }
 
@@ -204,7 +223,7 @@ final class ZLinkJavaRawMeshNodeCanonicalActorJoinTest {
         String endpoint = "inproc://jvm-canonical-actor-join-fence-" + System.nanoTime();
         RoutingId sourceRid = RoutingId.from("jvm-canonical-fence-source");
         RoutingId targetRid = RoutingId.from("jvm-canonical-fence-target");
-        AtomicReference<ServiceWirePilotCodec.ActorJoin28> received = new AtomicReference<>();
+        AtomicReference<ServiceWireV1.ActorJoin> received = new AtomicReference<>();
         try (var context = Zlink.createContext();
                 var source = new ZLinkJavaRawMeshNode(context, "mesh");
                 var target = new ZLinkJavaRawMeshNode(context, "mesh")) {
@@ -221,7 +240,7 @@ final class ZLinkJavaRawMeshNodeCanonicalActorJoinTest {
                                                     new ZLinkInternalMeshNode.PeerAuthorityFence(
                                                             rid, generation, "source-owner", 1L))));
             target.setCanonicalActorJoinHandler(
-                    (sourcePeer, join) -> {
+                    (sourcePeer, join, payload) -> {
                         received.set(join);
                         return CompletableFuture.completedFuture(
                                 new ZLinkInternalMeshNode.CanonicalActorJoinResponse(
@@ -257,9 +276,9 @@ final class ZLinkJavaRawMeshNodeCanonicalActorJoinTest {
                             .get(1, TimeUnit.SECONDS);
 
             assertFalse(reply.accepted(), "the receiving owner returns its own admission result");
-            ServiceWirePilotCodec.ActorJoin28 join = received.get();
-            assertEquals(10L, join.targetSpot().expectedAuthorityOwnerGeneration());
-            assertEquals(12L, join.targetSpot().expectedOwnerLeaseGeneration());
+            ServiceWireV1.ActorJoin join = received.get();
+            assertEquals(10L, join.getTargetSpot().getExpectedAuthorityOwnerGeneration());
+            assertEquals(12L, join.getTargetSpot().getExpectedOwnerLeaseGeneration());
         }
     }
 
@@ -283,7 +302,7 @@ final class ZLinkJavaRawMeshNodeCanonicalActorJoinTest {
                 String endpoint = "inproc://entry-replacement-" + System.nanoTime();
                 replacement.setBind(endpoint);
                 replacement.setCanonicalActorJoinHandler(
-                        (peer, request) -> {
+                        (peer, request, payload) -> {
                             submissions.incrementAndGet();
                             return CompletableFuture.completedFuture(
                                     new ZLinkInternalMeshNode.CanonicalActorJoinResponse(
@@ -336,13 +355,13 @@ final class ZLinkJavaRawMeshNodeCanonicalActorJoinTest {
     void supersededActorJoinMapsToInvalidOperation() {
         // Error model §2.1 sends InvalidOperation without a cause as invalidState/none.
         assertArrayEquals(
-                new int[] {111, 0},
+                new int[] {111, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE},
                 ZLinkJavaRawMeshNode.relayedFailurePair(
                         new ZLinkFrameworkException(
                                 ZLinkFrameworkErrorKind.INVALID_OPERATION,
                                 "attempt was superseded")));
         assertArrayEquals(
-                new int[] {105, 13},
+                new int[] {105, FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE},
                 ZLinkJavaRawMeshNode.relayedFailurePair(
                         new ZLinkFrameworkException(
                                 ZLinkFrameworkErrorKind.UNAVAILABLE,
@@ -351,15 +370,15 @@ final class ZLinkJavaRawMeshNodeCanonicalActorJoinTest {
                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                 systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult
                         .INTERNAL_ERROR
-                        .toFrameworkErrorKind(13));
+                        .toFrameworkErrorKind(FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE));
         int[] unrelatedInvalidOperation =
                 ZLinkJavaRawMeshNode.relayedFailurePair(
                         new ZLinkFrameworkException(
                                 ZLinkFrameworkErrorKind.INVALID_OPERATION,
                                 "an unrelated invalid operation"));
-        assertArrayEquals(new int[] {111, 0}, unrelatedInvalidOperation);
+        assertArrayEquals(new int[] {111, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE}, unrelatedInvalidOperation);
         assertTrue(
-                ServiceWireConstants.validTerminalFailure(
+                validTerminalFailure(
                         unrelatedInvalidOperation[0], unrelatedInvalidOperation[1]));
         assertEquals(
                 ZLinkFrameworkErrorKind.INVALID_OPERATION,

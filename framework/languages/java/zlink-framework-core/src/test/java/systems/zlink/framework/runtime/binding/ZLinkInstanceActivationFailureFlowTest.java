@@ -20,6 +20,8 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResu
 import systems.zlink.framework.runtime.internal.service.*;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.logging.*;
@@ -123,7 +125,7 @@ final class ZLinkInstanceActivationFailureFlowTest {
             try (var envelope = ZLinkChannelEnvelope.encodeHeader(header);
                     var body = Message.from("{}")) {
                 source.submitInstanceSpotSend(
-                                route, "room", null, new byte[0], List.of(envelope, body))
+                                route, "room", null, MetadataFrame.getDefaultInstance(), List.of(envelope, body))
                         .toCompletableFuture()
                         .get(5, TimeUnit.SECONDS);
             }

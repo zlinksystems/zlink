@@ -1,8 +1,13 @@
 package systems.zlink.framework.runtime.internal.backend;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRequestProgress;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -19,10 +24,10 @@ public class ZLinkBackendReceived implements AutoCloseable {
     private final Optional<RoutingId> routingId;
     private final Optional<String> spotId;
     private final Optional<Long> requestSeq;
-    private final byte[] applicationMetadata;
-    private final Supplier<byte[]> acceptedJournalRecordSupplier;
+    private final MetadataFrame applicationMetadata;
+    private volatile Supplier<WireRecord> acceptedJournalRecordSupplier;
     private final int acceptedJournalRecordSizeHint;
-    private volatile byte[] acceptedJournalRecord;
+    private volatile WireRecord acceptedJournalRecord;
     private final List<Message> parts;
     private final Consumer<List<Message>> reply;
     private final Runnable closeAction;
@@ -52,8 +57,8 @@ public class ZLinkBackendReceived implements AutoCloseable {
             Optional<RoutingId> routingId,
             Optional<String> spotId,
             Optional<Long> requestSeq,
-            byte[] applicationMetadata,
-            byte[] acceptedJournalRecord,
+            MetadataFrame applicationMetadata,
+            WireRecord acceptedJournalRecord,
             List<Message> parts,
             Consumer<List<Message>> reply,
             Runnable closeAction,
@@ -77,8 +82,8 @@ public class ZLinkBackendReceived implements AutoCloseable {
             Optional<RoutingId> routingId,
             Optional<String> spotId,
             Optional<Long> requestSeq,
-            byte[] applicationMetadata,
-            byte[] acceptedJournalRecord,
+            MetadataFrame applicationMetadata,
+            WireRecord acceptedJournalRecord,
             List<Message> parts,
             Consumer<List<Message>> reply,
             Runnable closeAction,
@@ -86,20 +91,19 @@ public class ZLinkBackendReceived implements AutoCloseable {
             Clock clock) {
         this(
                 result,
-                0,
+                FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
                 routingId,
                 spotId,
                 requestSeq,
                 applicationMetadata,
-                () -> acceptedJournalRecord == null ? new byte[0] : acceptedJournalRecord,
-                acceptedJournalRecord == null ? 0 : acceptedJournalRecord.length,
+                null,
+                acceptedJournalRecord == null ? 0 : acceptedJournalRecord.size(),
                 parts,
                 reply,
                 closeAction,
                 contentType,
                 Objects.requireNonNull(clock, "clock").instant());
-        this.acceptedJournalRecord =
-                acceptedJournalRecord == null ? new byte[0] : acceptedJournalRecord;
+        this.acceptedJournalRecord = acceptedJournalRecord;
     }
 
     protected ZLinkBackendReceived(
@@ -108,8 +112,8 @@ public class ZLinkBackendReceived implements AutoCloseable {
             Optional<RoutingId> routingId,
             Optional<String> spotId,
             Optional<Long> requestSeq,
-            byte[] applicationMetadata,
-            Supplier<byte[]> acceptedJournalRecordSupplier,
+            MetadataFrame applicationMetadata,
+            Supplier<WireRecord> acceptedJournalRecordSupplier,
             int acceptedJournalRecordSizeHint,
             List<Message> parts,
             Consumer<List<Message>> reply,
@@ -118,15 +122,13 @@ public class ZLinkBackendReceived implements AutoCloseable {
             Instant receivedAt) {
         this.receivedAt = Objects.requireNonNull(receivedAt, "receivedAt");
         this.result = result == null ? ZLinkBackendRequestResult.OK : result;
-        this.failureCode = Math.max(0, failureCode);
+        this.failureCode = Math.max(FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE, failureCode);
         this.routingId = routingId == null ? Optional.empty() : routingId;
         this.spotId = spotId == null ? Optional.empty() : spotId;
         this.requestSeq = requestSeq == null ? Optional.empty() : requestSeq;
         this.applicationMetadata =
-                applicationMetadata == null ? new byte[0] : applicationMetadata.clone();
-        this.acceptedJournalRecordSupplier =
-                Objects.requireNonNull(
-                        acceptedJournalRecordSupplier, "acceptedJournalRecordSupplier");
+                Objects.requireNonNull(applicationMetadata, "applicationMetadata");
+        this.acceptedJournalRecordSupplier = acceptedJournalRecordSupplier;
         this.acceptedJournalRecordSizeHint = Math.max(0, acceptedJournalRecordSizeHint);
         this.parts = Objects.requireNonNull(parts, "parts");
         this.reply = reply;
@@ -139,8 +141,8 @@ public class ZLinkBackendReceived implements AutoCloseable {
             Optional<RoutingId> routingId,
             Optional<String> spotId,
             Optional<Long> requestSeq,
-            byte[] applicationMetadata,
-            Supplier<byte[]> acceptedJournalRecord,
+            MetadataFrame applicationMetadata,
+            Supplier<WireRecord> acceptedJournalRecord,
             int acceptedJournalRecordSizeHint,
             List<Message> parts,
             Consumer<List<Message>> reply,
@@ -148,7 +150,7 @@ public class ZLinkBackendReceived implements AutoCloseable {
             String contentType) {
         return new ZLinkBackendReceived(
                 result,
-                0,
+                FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
                 routingId,
                 spotId,
                 requestSeq,
@@ -216,12 +218,13 @@ public class ZLinkBackendReceived implements AutoCloseable {
     }
 
     public int applicationMetadataSize() {
-        return applicationMetadata.length;
+        return applicationMetadata.getSerializedSize();
     }
 
     public int acceptedJournalRecordSize() {
-        byte[] materialized = acceptedJournalRecord;
-        return materialized == null ? acceptedJournalRecordSizeHint : materialized.length;
+        if (acceptedJournalRecordSupplier != null) return acceptedJournalRecordSizeHint;
+        var materialized = acceptedJournalRecord;
+        return materialized == null ? 0 : materialized.size();
     }
 
     /** Backward-compatible constructor without an inbound content type. */
@@ -230,8 +233,8 @@ public class ZLinkBackendReceived implements AutoCloseable {
             Optional<RoutingId> routingId,
             Optional<String> spotId,
             Optional<Long> requestSeq,
-            byte[] applicationMetadata,
-            byte[] acceptedJournalRecord,
+            MetadataFrame applicationMetadata,
+            WireRecord acceptedJournalRecord,
             List<Message> parts,
             Consumer<List<Message>> reply,
             Runnable closeAction) {
@@ -253,7 +256,7 @@ public class ZLinkBackendReceived implements AutoCloseable {
             Optional<RoutingId> routingId,
             Optional<String> spotId,
             Optional<Long> requestSeq,
-            byte[] applicationMetadata,
+            MetadataFrame applicationMetadata,
             List<Message> parts,
             Consumer<List<Message>> reply,
             Runnable closeAction) {
@@ -263,7 +266,7 @@ public class ZLinkBackendReceived implements AutoCloseable {
                 spotId,
                 requestSeq,
                 applicationMetadata,
-                new byte[0],
+                null,
                 parts,
                 reply,
                 closeAction,
@@ -283,8 +286,8 @@ public class ZLinkBackendReceived implements AutoCloseable {
                 routingId,
                 spotId,
                 requestSeq,
-                new byte[0],
-                new byte[0],
+                MetadataFrame.getDefaultInstance(),
+                null,
                 parts,
                 reply,
                 closeAction,
@@ -301,8 +304,8 @@ public class ZLinkBackendReceived implements AutoCloseable {
                 routingId,
                 spotId,
                 requestSeq,
-                new byte[0],
-                new byte[0],
+                MetadataFrame.getDefaultInstance(),
+                null,
                 parts,
                 null,
                 () -> {},
@@ -320,8 +323,8 @@ public class ZLinkBackendReceived implements AutoCloseable {
                 routingId,
                 spotId,
                 requestSeq,
-                new byte[0],
-                new byte[0],
+                MetadataFrame.getDefaultInstance(),
+                null,
                 parts,
                 reply,
                 () -> {},
@@ -340,8 +343,8 @@ public class ZLinkBackendReceived implements AutoCloseable {
                 routingId,
                 spotId,
                 requestSeq,
-                new byte[0],
-                new byte[0],
+                MetadataFrame.getDefaultInstance(),
+                null,
                 parts,
                 reply,
                 closeAction,
@@ -359,8 +362,8 @@ public class ZLinkBackendReceived implements AutoCloseable {
                 routingId,
                 spotId,
                 requestSeq,
-                new byte[0],
-                new byte[0],
+                MetadataFrame.getDefaultInstance(),
+                null,
                 parts,
                 null,
                 () -> {},
@@ -381,8 +384,8 @@ public class ZLinkBackendReceived implements AutoCloseable {
                 routingId,
                 spotId,
                 requestSeq,
-                new byte[0],
-                () -> new byte[0],
+                MetadataFrame.getDefaultInstance(),
+                null,
                 0,
                 parts,
                 null,
@@ -391,21 +394,17 @@ public class ZLinkBackendReceived implements AutoCloseable {
                 Clock.systemUTC().instant());
     }
 
-    public byte[] applicationMetadata() {
+    public MetadataFrame applicationMetadata() {
         return applicationMetadata;
     }
 
-    public byte[] acceptedJournalRecord() {
-        byte[] materialized = acceptedJournalRecord;
-        if (materialized != null) {
-            return materialized;
-        }
+    public WireRecord acceptedJournalRecord() {
+        if (acceptedJournalRecordSupplier == null) return acceptedJournalRecord;
         synchronized (this) {
-            if (acceptedJournalRecord == null) {
-                acceptedJournalRecord =
-                        Objects.requireNonNull(
-                                acceptedJournalRecordSupplier.get(),
-                                "accepted journal supplier returned null");
+            var supplier = acceptedJournalRecordSupplier;
+            if (supplier != null) {
+                acceptedJournalRecord = supplier.get();
+                acceptedJournalRecordSupplier = null;
             }
             return acceptedJournalRecord;
         }

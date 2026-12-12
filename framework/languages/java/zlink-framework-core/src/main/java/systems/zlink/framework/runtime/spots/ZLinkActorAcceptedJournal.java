@@ -1,9 +1,9 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
@@ -17,16 +17,16 @@ import java.util.Optional;
 final class ZLinkActorAcceptedJournal {
     private ZLinkActorAcceptedJournal() {}
 
-    static byte[] encode(
-            String actorId, ZLinkStreamHeader header, Message payload, byte[] canonical) {
-        if (canonical == null || canonical.length == 0) {
+    static WireRecord encode(
+            String actorId, ZLinkStreamHeader header, Message payload, WireRecord canonical) {
+        if (canonical == null) {
             throw new IllegalStateException(
                     "canonical accepted Actor journal record is unavailable");
         }
-        return canonical.clone();
+        return canonical;
     }
 
-    static Record decode(byte[] encoded) {
+    static Record decode(WireRecord encoded) {
         if (systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec
                 .isCanonical(encoded)) {
             var decoded =
@@ -57,7 +57,7 @@ final class ZLinkActorAcceptedJournal {
                     decoded.messageFollowHopCount());
         }
         throw new IllegalArgumentException(
-                "accepted Actor journal record is not canonical service-wire-v1");
+                "accepted Actor journal record is not canonical relocation wire");
     }
 
     private static DecodedApplication decodeApplication(
@@ -67,7 +67,7 @@ final class ZLinkActorAcceptedJournal {
             Optional<Long> replyRouteId,
             Map<String, String> metadata) {
         boolean request = replyRouteId.isPresent();
-        if (!ServiceWireConstants.FRAMEWORK_MULTIPART_PACKET_NAME.equals(packetName)) {
+        if (!ZLinkServiceM6AWireCodec.multipartDescriptor().getPacketName().equals(packetName)) {
             return new DecodedApplication(
                     new ZLinkStreamHeader(
                             request ? ZLinkStreamMessageKind.REQUEST : ZLinkStreamMessageKind.SEND,

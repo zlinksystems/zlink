@@ -1151,12 +1151,12 @@ public final class ZLinkChannelRuntime
             ZLinkChannelSocketRegistry.AdmissionFence fence,
             ZLinkBackendReceived reply) {
         try (reply) {
-            if (reply.result() != ZLinkBackendRequestResult.OK || reply.parts().size() != 1) {
+            if (reply.result() != ZLinkBackendRequestResult.OK) {
                 sockets.restartClientServerAdmission(connectionId, fence);
                 return;
             }
             ZLinkClientServerServiceWire.Control control =
-                    ZLinkClientServerServiceWire.decode(reply.parts().get(0).toByteArray());
+                    ZLinkClientServerServiceWire.decode(reply.parts());
             if (!(control instanceof ZLinkClientServerServiceWire.Admit admit)
                     || !admit.admission().channelName().equals(channelName)
                     || !admit.admission()
@@ -1736,14 +1736,16 @@ public final class ZLinkChannelRuntime
         receiveLoops.startRequest(
                 router,
                 received -> {
+                    var applicationHeader = messageDispatcher.tryRequestHeader(received);
                     if (sockets.tryHandleClientServerControl(
-                            channelName, router, received, serverPeers)) {
+                            channelName, router, received, serverPeers, applicationHeader != null)) {
                         return;
                     }
                     if (routeDispatcher.dispatchBridgePacket(channelName, received)) {
                         received.close();
                     } else {
-                        messageDispatcher.dispatchRequest(channelName, router, received);
+                        messageDispatcher.dispatchRequest(
+                                channelName, router, received, applicationHeader);
                     }
                 },
                 error ->

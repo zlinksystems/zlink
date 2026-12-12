@@ -201,7 +201,7 @@ final class ZLinkNativeBoundSessionRuntime implements ZLinkSessionBoundSession {
         if (spotNode.hasRemoteActorBoundSessionRoute(actorRef)) {
             CompletionStage<Void> submission;
             try {
-                submission = spotNode.sendRemoteActorBoundSession(actorRef, List.of(frame));
+                submission = spotNode.sendRemoteActorBoundSession(actorRef, List.of(frame), channel);
             } catch (RuntimeException failure) {
                 Message.closeAll(List.of(frame));
                 return CompletableFuture.failedFuture(failure);

@@ -36,7 +36,7 @@ final class ZLinkJavaConnectionObserverTest {
         try (var fixture = new ZLinkJavaOwnerDescriptorWaitTest.Fixture();
                 var listener = fixture.context.createRouterSocket()) {
             fixture.target.setCanonicalActorJoinHandler(
-                    (peer, request) -> {
+                    (peer, request, payload) -> {
                         fixture.received.incrementAndGet();
                         targetEntered.complete(null);
                         return targetResponse;

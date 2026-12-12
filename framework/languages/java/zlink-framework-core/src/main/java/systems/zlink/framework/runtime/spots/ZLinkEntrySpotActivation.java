@@ -1,7 +1,5 @@
 package systems.zlink.framework.runtime.spots;
 
-import static systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.BINARY_CONTENT_TYPE;
-
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.SendFlags;
@@ -26,6 +24,7 @@ import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -271,23 +270,15 @@ final class EntrySpotActivation extends SpotActivationBase<DefaultEntrySpotConte
 
     CompletionStage<ZLinkSpotActorJoinResult> admitCanonicalActorJoin(
             ZLinkActorSpotRoutePackets.TransferRequest request,
-            RoutingId sourcePeerRid,
-            systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec.ActorJoin28
-                    canonicalJoin) {
+            ServiceWireV1.ActorJoin canonicalJoin,
+            byte[] payload) {
         return host.actorAdmissions()
                 .prepareCanonicalRoutedActor(
                         request,
-                        null,
-                        sourcePeerRid,
                         backendSpot.spotId(),
                         entrySpot,
                         canonicalJoin,
-                        canonicalJoin.payload() == null
-                                ? BINARY_CONTENT_TYPE
-                                : canonicalJoin.payload().contentType(),
-                        canonicalJoin.payload() == null
-                                ? new byte[0]
-                                : canonicalJoin.payload().payload(),
+                        payload,
                         host::actorJoinPreparationTime,
                         actor -> host.notifySpotActorLifecycle(entrySpot, actor, true),
                         actorId ->

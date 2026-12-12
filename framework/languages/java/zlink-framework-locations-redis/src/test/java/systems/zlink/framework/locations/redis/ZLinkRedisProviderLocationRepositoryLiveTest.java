@@ -42,6 +42,9 @@ import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.spots.ZLinkSpotKind;
 import systems.zlink.framework.testsupport.ZLinkTestRedis;
 
+import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
+import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
+
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -369,7 +372,8 @@ final class ZLinkRedisProviderLocationRepositoryLiveTest {
                     store.reserve(second, () -> false).toCompletableFuture().get());
             assertEquals(
                     ZLinkObjectCommitResult.COMMITTED,
-                    store.commit(reservation, new byte[] {2}, () -> false)
+                    store.commit(reservation, actorPayload(first.authorityKey(), descriptor, owner,
+                                    "player", ZLinkActorAuthorityPayloadCodec.State.READY), () -> false)
                             .toCompletableFuture()
                             .get());
             assertInstanceOf(
@@ -671,24 +675,16 @@ final class ZLinkRedisProviderLocationRepositoryLiveTest {
                 new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                 descriptor.lifecycleGeneration(),
                 owner,
-                new byte[] {1},
+                new ZLinkServiceAuthorityPayloadCodec().encodeUser(
+                        ZLinkServiceAuthorityPayloadCodec.State.CREATING, "room",
+                        ZLinkAuthorityKeyCodec.decode(key).id(), owner.ownerId(), owner.leaseGeneration(),
+                        descriptor.meshName(), descriptor.rid(), descriptor.lifecycleGeneration()),
                 ZLinkPlacementCapacityBundle.spot(ZLinkPlacementObjectKind.USER_SPOT, "room", 1));
     }
 
     private static ZLinkObjectReservationRequest actorRequest(
             String key, ZLinkMeshNodeDescriptor descriptor, ZLinkLocationOwnerToken owner) {
-        return new ZLinkObjectReservationRequest(
-                ZLinkPlacementObjectKind.ACTOR,
-                key,
-                "player",
-                "creation-root",
-                new byte[32],
-                32,
-                new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
-                descriptor.lifecycleGeneration(),
-                owner,
-                new byte[] {1},
-                ZLinkPlacementCapacityBundle.actor(1));
+        return reservationRequest(key, descriptor, owner, "player");
     }
 
     private static LiveRepository liveRepository(String label) {
@@ -724,8 +720,18 @@ final class ZLinkRedisProviderLocationRepositoryLiveTest {
                 new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                 descriptor.lifecycleGeneration(),
                 owner,
-                new byte[] {1},
+                actorPayload(authorityKey, descriptor, owner, stableType,
+                        ZLinkActorAuthorityPayloadCodec.State.CREATING),
                 ZLinkPlacementCapacityBundle.actor(1));
+    }
+
+    private static byte[] actorPayload(String key, ZLinkMeshNodeDescriptor descriptor,
+            ZLinkLocationOwnerToken owner, String type, ZLinkActorAuthorityPayloadCodec.State state) {
+        return new ZLinkActorAuthorityPayloadCodec().encode(
+                state, type, ZLinkAuthorityKeyCodec.decode(key).id(),
+                descriptor.entrySpotId().orElse("entry"), 1, ZLinkSpotKind.ENTRY.value(),
+                owner.ownerId(), owner.leaseGeneration(), descriptor.meshName(), descriptor.rid(),
+                descriptor.lifecycleGeneration());
     }
 
     private static ZLinkMeshNodeDescriptor descriptor(

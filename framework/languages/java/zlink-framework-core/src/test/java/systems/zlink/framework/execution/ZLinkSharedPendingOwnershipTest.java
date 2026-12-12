@@ -1,5 +1,6 @@
 package systems.zlink.framework.execution;
 
+import static systems.zlink.framework.execution.ZLinkSerialExecutionQueueTestAccess.fixtureRecord;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
@@ -170,13 +171,11 @@ final class ZLinkSharedPendingOwnershipTest {
                                                                             new ZLinkSerialExecutionQueue
                                                                                     .QueuedRecord(
                                                                                     1,
-                                                                                    new byte[] {1}),
+                                                                                    fixtureRecord(new byte[] {1})),
                                                                             new ZLinkSerialExecutionQueue
                                                                                     .QueuedRecord(
                                                                                     2,
-                                                                                    new byte[] {
-                                                                                        2
-                                                                                    })),
+                                                                                    fixtureRecord(new byte[] {2}))),
                                                                     (record, terminal) ->
                                                                             () ->
                                                                                     CompletableFuture
@@ -205,7 +204,7 @@ final class ZLinkSharedPendingOwnershipTest {
                                             try (var scope =
                                                     ZLinkApplicationJobContext.enter(held)) {
                                                 actor.enqueueRelocatable(
-                                                        new byte[] {3},
+                                                        fixtureRecord(new byte[] {3}),
                                                         () ->
                                                                 CompletableFuture.completedFuture(
                                                                         null),
@@ -304,7 +303,7 @@ final class ZLinkSharedPendingOwnershipTest {
                                     actor.applicationPendingSnapshot().isEmpty());
                             try (var scope = ZLinkApplicationJobContext.enter(held)) {
                                 actor.enqueueRelocatable(
-                                        new byte[] {2},
+                                        fixtureRecord(new byte[] {2}),
                                         () -> CompletableFuture.completedFuture(null),
                                         () -> {},
                                         null);
@@ -337,7 +336,7 @@ final class ZLinkSharedPendingOwnershipTest {
                                                                 List.of(
                                                                         new ZLinkSerialExecutionQueue
                                                                                 .QueuedRecord(
-                                                                                1, new byte[] {1})),
+                                                                                1, fixtureRecord(new byte[] {1}))),
                                                                 (record, terminal) ->
                                                                         () -> {
                                                                             if (change

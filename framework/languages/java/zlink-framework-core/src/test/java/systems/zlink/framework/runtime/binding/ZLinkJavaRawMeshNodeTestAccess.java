@@ -2,12 +2,15 @@ package systems.zlink.framework.runtime.binding;
 
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.InstanceSpotFollow;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.SpotRouteFence;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationIds;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.time.Duration;
 import java.util.List;
@@ -28,7 +31,7 @@ public final class ZLinkJavaRawMeshNodeTestAccess {
             ZLinkServiceM6BWireCodec.InstanceRoute route,
             String stableType,
             String sourceSpotId,
-            byte[] metadata,
+            MetadataFrame metadata,
             List<Message> parts,
             Duration timeout,
             CompletableFuture<Void> requestAdmission) {
@@ -59,7 +62,7 @@ public final class ZLinkJavaRawMeshNodeTestAccess {
                     ZLinkServiceM6BWireCodec.InstanceRoute route,
                     String stableType,
                     String sourceSpotId,
-                    byte[] metadata,
+                    MetadataFrame metadata,
                     List<Message> parts,
                     Duration timeout) {
         var owner = operationRegistry(node);
@@ -86,12 +89,12 @@ public final class ZLinkJavaRawMeshNodeTestAccess {
 
     public static List<byte[]> instanceSpotFollowFrames(
             InstanceSpotFollow original, SpotRouteFence target, List<Message> parts) {
-        return new ZLinkServiceM6BWireCodec()
-                .encodeInstanceSpotFollow(
-                        original,
-                        target,
-                        new byte[0],
-                        ZLinkServiceM6AWireCodec.encodeFrameworkMultipartFrame(parts));
+        var payload = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(parts);
+        return ZLinkRouteMeshApplicationWire.bytes(
+                ZLinkRouteMeshApplicationWire.follow(original, target, MetadataFrame.getDefaultInstance(),
+                        zlink.framework.service.v1.ServiceWireV1.PayloadDescriptor.newBuilder()
+                                .setPacketName(payload.packetName()).setContentType(payload.contentType()).build()),
+                payload.payload());
     }
 
     public static CompletionStage<Void> sendFrames(

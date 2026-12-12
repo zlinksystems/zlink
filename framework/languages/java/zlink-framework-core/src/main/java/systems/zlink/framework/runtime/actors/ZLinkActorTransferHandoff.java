@@ -9,6 +9,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceMessageFollowWireCodec;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddress;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -75,7 +76,7 @@ final class ZLinkActorTransferHandoff implements AutoCloseable {
             ZLinkStreamHeader header,
             Message payload,
             ZLinkActorReplyRoute replyRoute,
-            byte[] acceptedJournalRecord) {
+            WireRecord acceptedJournalRecord) {
         CaptureResult result =
                 inStateLane(
                         () -> {

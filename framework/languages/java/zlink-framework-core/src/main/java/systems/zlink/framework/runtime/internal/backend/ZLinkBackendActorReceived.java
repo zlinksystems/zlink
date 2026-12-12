@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.internal.backend;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -33,9 +34,9 @@ public final class ZLinkBackendActorReceived implements AutoCloseable {
     private final int flags;
     private final Message message;
     private final boolean hasMore;
-    private final Supplier<byte[]> acceptedJournalRecordSupplier;
+    private volatile Supplier<WireRecord> acceptedJournalRecordSupplier;
     private final boolean acceptedJournalRecordAvailable;
-    private volatile byte[] acceptedJournalRecord;
+    private volatile WireRecord acceptedJournalRecord;
     private final String contentType;
     private final Runnable terminalRelease;
     private final RelocationRedirect relocationRedirect;
@@ -50,7 +51,7 @@ public final class ZLinkBackendActorReceived implements AutoCloseable {
             int flags,
             Message message,
             boolean hasMore,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             String contentType) {
         this(
                 actor,
@@ -75,7 +76,7 @@ public final class ZLinkBackendActorReceived implements AutoCloseable {
             int flags,
             Message message,
             boolean hasMore,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             String contentType,
             Clock clock) {
         this(
@@ -87,14 +88,13 @@ public final class ZLinkBackendActorReceived implements AutoCloseable {
                 flags,
                 message,
                 hasMore,
-                () -> acceptedJournalRecord == null ? new byte[0] : acceptedJournalRecord,
-                acceptedJournalRecord != null && acceptedJournalRecord.length > 0,
+                null,
+                acceptedJournalRecord != null,
                 contentType,
                 () -> {},
                 null,
                 Objects.requireNonNull(clock, "clock").instant());
-        this.acceptedJournalRecord =
-                acceptedJournalRecord == null ? new byte[0] : acceptedJournalRecord;
+        this.acceptedJournalRecord = acceptedJournalRecord;
     }
 
     private ZLinkBackendActorReceived(
@@ -106,7 +106,7 @@ public final class ZLinkBackendActorReceived implements AutoCloseable {
             int flags,
             Message message,
             boolean hasMore,
-            Supplier<byte[]> acceptedJournalRecordSupplier,
+            Supplier<WireRecord> acceptedJournalRecordSupplier,
             boolean acceptedJournalRecordAvailable,
             String contentType,
             Runnable terminalRelease) {
@@ -136,7 +136,7 @@ public final class ZLinkBackendActorReceived implements AutoCloseable {
             int flags,
             Message message,
             boolean hasMore,
-            Supplier<byte[]> acceptedJournalRecordSupplier,
+            Supplier<WireRecord> acceptedJournalRecordSupplier,
             boolean acceptedJournalRecordAvailable,
             String contentType,
             Runnable terminalRelease,
@@ -151,9 +151,7 @@ public final class ZLinkBackendActorReceived implements AutoCloseable {
         this.flags = flags;
         this.message = Objects.requireNonNull(message, "message");
         this.hasMore = hasMore;
-        this.acceptedJournalRecordSupplier =
-                Objects.requireNonNull(
-                        acceptedJournalRecordSupplier, "acceptedJournalRecordSupplier");
+        this.acceptedJournalRecordSupplier = acceptedJournalRecordSupplier;
         this.acceptedJournalRecordAvailable = acceptedJournalRecordAvailable;
         this.contentType = contentType;
         this.terminalRelease = Objects.requireNonNull(terminalRelease, "terminal release");
@@ -169,7 +167,7 @@ public final class ZLinkBackendActorReceived implements AutoCloseable {
             int flags,
             Message message,
             boolean hasMore,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             String contentType) {
         return new ZLinkBackendActorReceived(
                 actor,
@@ -195,7 +193,7 @@ public final class ZLinkBackendActorReceived implements AutoCloseable {
             int flags,
             Message message,
             boolean hasMore,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             String contentType,
             Runnable terminalRelease) {
         return new ZLinkBackendActorReceived(
@@ -222,7 +220,7 @@ public final class ZLinkBackendActorReceived implements AutoCloseable {
             int flags,
             Message message,
             boolean hasMore,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             String contentType,
             Runnable terminalRelease,
             RelocationRedirect relocationRedirect) {
@@ -252,7 +250,7 @@ public final class ZLinkBackendActorReceived implements AutoCloseable {
             int flags,
             Message message,
             boolean hasMore,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             String contentType,
             Runnable terminalRelease) {
         this(
@@ -264,12 +262,11 @@ public final class ZLinkBackendActorReceived implements AutoCloseable {
                 flags,
                 message,
                 hasMore,
-                () -> acceptedJournalRecord == null ? new byte[0] : acceptedJournalRecord,
-                acceptedJournalRecord != null && acceptedJournalRecord.length > 0,
+                null,
+                acceptedJournalRecord != null,
                 contentType,
                 terminalRelease);
-        this.acceptedJournalRecord =
-                acceptedJournalRecord == null ? new byte[0] : acceptedJournalRecord;
+        this.acceptedJournalRecord = acceptedJournalRecord;
     }
 
     public ZLinkBackendActorRef actor() {
@@ -326,7 +323,7 @@ public final class ZLinkBackendActorReceived implements AutoCloseable {
                 flags,
                 Message.from(message),
                 hasMore,
-                acceptedJournalRecordAvailable ? this::acceptedJournalRecord : () -> new byte[0],
+                acceptedJournalRecordAvailable ? this::acceptedJournalRecord : null,
                 acceptedJournalRecordAvailable,
                 contentType,
                 () -> {},
@@ -349,7 +346,7 @@ public final class ZLinkBackendActorReceived implements AutoCloseable {
             int flags,
             Message message,
             boolean hasMore,
-            byte[] acceptedJournalRecord) {
+            WireRecord acceptedJournalRecord) {
         this(
                 actor,
                 sourceNodeRid,
@@ -381,21 +378,17 @@ public final class ZLinkBackendActorReceived implements AutoCloseable {
                 flags,
                 message,
                 hasMore,
-                new byte[0],
+                null,
                 null);
     }
 
-    public byte[] acceptedJournalRecord() {
-        byte[] materialized = acceptedJournalRecord;
-        if (materialized != null) {
-            return materialized;
-        }
+    public WireRecord acceptedJournalRecord() {
+        if (acceptedJournalRecordSupplier == null) return acceptedJournalRecord;
         synchronized (this) {
-            if (acceptedJournalRecord == null) {
-                acceptedJournalRecord =
-                        Objects.requireNonNull(
-                                acceptedJournalRecordSupplier.get(),
-                                "accepted journal supplier returned null");
+            var supplier = acceptedJournalRecordSupplier;
+            if (supplier != null) {
+                acceptedJournalRecord = supplier.get();
+                acceptedJournalRecordSupplier = null;
             }
             return acceptedJournalRecord;
         }
