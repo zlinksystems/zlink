@@ -1445,10 +1445,11 @@ TEST (ActorRequestOperationOwner, CanonicalReplyKeepsTheOriginalRegistryAcrossPh
     const auto deadline = fd::operation_registry_t::clock_t::now () + 30s;
     ASSERT_TRUE (original.register_prepared_local_operation (
       *reservation, deadline,
-      [terminal, calls] (auto ended, auto) {
-          ++*calls;
-          terminal->set_value (ended);
-      },
+      fd::completion_sink_t::with_reply (
+        [terminal, calls] (auto ended, fd::completion_payload_t) {
+            ++*calls;
+            terminal->set_value (ended);
+        }),
       rt::mesh_request_surface_t::actor));
     const auto id = reservation->first;
     const wire::wire_operation_id_t wire_id{id.high, id.low};

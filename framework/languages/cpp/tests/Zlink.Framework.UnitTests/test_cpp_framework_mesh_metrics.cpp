@@ -430,16 +430,13 @@ void complete_remote_request (mesh::raw_mesh_node_owner_t &source,
                               Submit submit,
                               Reply reply)
 {
-    std::promise<request_result_t> promise;
+    std::promise<foundation::operation_terminal_t> promise;
     auto completion = promise.get_future ();
     require (
-      await_task (submit (
-        [&promise] (foundation::operation_terminal_t terminal,
-                    ::zlink::framework::result_t<zlink::message_t> completion_payload) mutable {
-            auto native_payload = std::move (completion_payload.value ());
-            auto payload = native_payload.to_bytes ();
-            promise.set_value ({terminal, std::move (payload)});
-        })),
+      await_task (submit (foundation::completion_sink_t::with_reply (
+        [&promise] (foundation::operation_terminal_t terminal, foundation::completion_payload_t) {
+            promise.set_value (terminal);
+        }))),
       surface + " request was not submitted");
     auto claim = claim_request (target, domain);
     require (claim && claim->records.size () == 1, surface + " request was not delivered");
@@ -461,7 +458,7 @@ void complete_remote_request (mesh::raw_mesh_node_owner_t &source,
     }
     require (completion.wait_for (0ms) == std::future_status::ready,
              surface + " request completion timed out");
-    require (completion.get ().first == foundation::operation_terminal_t::completed,
+    require (completion.get () == foundation::operation_terminal_t::completed,
              surface + " request did not complete successfully");
     require_metric (provider, "zlink.mesh_node.requests.inflight", "updown", "{request}",
                     inflight_labels, 0);
