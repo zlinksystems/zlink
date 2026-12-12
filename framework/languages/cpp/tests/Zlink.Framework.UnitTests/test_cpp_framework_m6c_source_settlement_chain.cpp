@@ -338,6 +338,7 @@ void test_source_settlement_stop_deadline (test_context_t &test)
               provider.observe (expire_after, conflict, final_join);
               co_return true;
           },
+          .abort_target_before_cutover = [] { return true; },
           // Preserve is eligible as soon as Cutover completes.
           .restore_deadline = settlement_deadline_provider_t::clock::time_point::min ()};
         wire.monitoring = fw::test::runtime_failure_monitoring ();
