@@ -10,6 +10,7 @@ import zlink.framework.service.v1.ServiceWireV1;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -19,6 +20,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.RoutingId;
@@ -31,6 +34,8 @@ import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locations.ZLinkMeshNodeObjectRole;
 import systems.zlink.framework.runtime.configuration.ZLinkDispatchOptionsRegistration;
 import systems.zlink.framework.runtime.diagnostics.ZLinkDispatchErrorReporter;
@@ -1718,7 +1723,8 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                         .toCompletableFuture();
                 AtomicInteger completions = new AtomicInteger();
                 var observed = completion.whenComplete((result, failure) -> completions.incrementAndGet());
-                try (var outgoing = receiveSealCommand(peerPort, peer)) {
+                try (var outgoing = receiveCommand(
+                        peerPort, peer, ServiceRecord.SESSION_RELOCATION_SEAL_FIELD_NUMBER)) {
                     assertArrayEquals(seal, outgoing.frames().getFirst());
                     assertEquals(1, node.operationRegistry().pendingCount());
                     var invalidFence = ServiceWireV1.ServiceRecord.parseFrom(sealed).toBuilder();
@@ -1747,18 +1753,80 @@ final class ZLinkJavaRawMeshNodeM6ATest {
         }
     }
 
-    private static ZLinkJavaRawServicePort.Inbound receiveSealCommand(
-            ZLinkJavaRawServicePort peerPort, RouterSocket peer) throws Exception {
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void boundSessionCloseReplyCompletesAccordingToPayloadPresence(boolean withPayload)
+            throws Exception {
+        var localRid = RoutingId.from("close-reply-requester");
+        var ownerRid = RoutingId.from("close-reply-owner");
+        var local = descriptor(localRid);
+        var owner = descriptor(ownerRid);
+        var timeout = Duration.ofSeconds(2);
+        try (var context = Zlink.createContext();
+                var port = new ZLinkJavaRawServicePort(context);
+                var peerPort = new ZLinkJavaRawServicePort(context)) {
+            var router = port.openRouter(localRid, true);
+            var topology = new ZLinkServiceTopologyRegistry(local, port.stateLane());
+            try (var node = ZLinkJavaRawMeshNodeTesting.create(
+                    "mesh", port, router, local, topology, java.util.Map.of(), Runnable::run)) {
+                var peer = peerPort.openRouter(ownerRid);
+                peerPort.ensureReceivePollerRegistered(peer);
+                peer.options().probe(true);
+                String endpoint = "inproc://bound-session-close-reply-" + System.nanoTime();
+                router.bind(endpoint);
+                peer.connect(endpoint);
+                var wire = new ZLinkServiceM6AWireCodec();
+                for (int command : new int[] {
+                        ServiceRecord.HELLO_FIELD_NUMBER, ServiceRecord.ADMIT_FIELD_NUMBER}) {
+                    peerPort.send(peer, localRid, List.of(wire.encodeAdmission(command, owner)))
+                            .toCompletableFuture().get(2, TimeUnit.SECONDS);
+                    node.dispatch(receiveDecodeRecord(port, router));
+                }
+                assertEquals(1, node.status().admittedPeerCount());
+
+                var session = new ZLinkServiceM6BWireCodec.RetiredSessionRouteFence(
+                        ownerRid, owner.lifecycleGeneration(), "owner", 1,
+                        RoutingId.from("session"), 1);
+                var close = new ZLinkServiceM6BWireCodec.BoundSessionClose(1, "actor", 1, session);
+                var completion = node.requestBoundSessionClose(close, timeout).toCompletableFuture();
+                try (var outgoing = receiveCommand(
+                                peerPort, peer, ServiceRecord.BOUND_SESSION_CLOSE_FIELD_NUMBER);
+                        var payload = Message.from("unexpected payload")) {
+                    assertEquals(localRid, outgoing.source());
+                    assertNotNull(outgoing.requestSequence());
+                    assertEquals(close.correlation(),
+                            ZLinkJavaRawMeshNodeTesting.record(outgoing.frames().getFirst())
+                                    .getBoundSessionClose().getCorrelation());
+                    var reply = ZLinkServiceM6AWireCodec.encodeGenericReply(
+                            close.correlation(), withPayload ? List.of(payload) : null);
+                    assertEquals(withPayload ? 2 : 1, reply.size());
+                    peerPort.replyMessages(peer, localRid, outgoing.requestSequence(), reply);
+                }
+                awaitDecodeCompletion(port, router, completion);
+
+                if (withPayload) {
+                    var failure = assertThrows(ExecutionException.class,
+                            () -> completion.get(2, TimeUnit.SECONDS));
+                    assertEquals(ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
+                            assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+                } else {
+                    assertNull(completion.get(2, TimeUnit.SECONDS));
+                }
+            }
+        }
+    }
+
+    private static ZLinkJavaRawServicePort.Inbound receiveCommand(
+            ZLinkJavaRawServicePort peerPort, RouterSocket peer, int command) throws Exception {
         long deadline = System.nanoTime() + Duration.ofSeconds(2).toNanos();
         do {
             var record = receiveDecodeRecord(peerPort, peer);
-            if (ZLinkJavaRawMeshNodeTesting.observedCommand(record.frames().getFirst())
-                    == ServiceRecord.SESSION_RELOCATION_SEAL_FIELD_NUMBER) {
+            if (ZLinkJavaRawMeshNodeTesting.observedCommand(record.frames().getFirst()) == command) {
                 return record;
             }
             record.close();
         } while (System.nanoTime() < deadline);
-        throw new AssertionError("command 42 did not reach the peer");
+        throw new AssertionError("command " + command + " did not reach the peer");
     }
 
     private static void sendOneWaySealResult(
