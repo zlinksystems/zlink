@@ -64,9 +64,6 @@ test('Node service codecs use generated command, admission and named durable val
     const path = resolve(__dirname, '../../packages/framework/src/runtime', file);
     const source = ts.createSourceFile(file, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true);
     function check(node) {
-      // #66 PM decision (2026-12-12 08:32 KST) assigns this transport category to RouteMesh.
-      if (file.endsWith('/route-mesh-service-wire.ts') && ts.isVariableDeclaration(node) &&
-          node.name.getText(source) === 'requiresRequest') return;
       if (ts.isStringLiteral(node) && commandNames.has(node.text)) {
         const parent = node.parent;
         const isEncoderArgument = ts.isCallExpression(parent) && parent.arguments[0] === node &&
