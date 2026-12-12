@@ -8,6 +8,7 @@ using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
+[Collection("ConsoleErrorCollection")]
 public sealed class SpotPeerConnectorTests
 {
     [Fact]
@@ -74,10 +75,11 @@ public sealed class SpotPeerConnectorTests
         if (Environment.GetEnvironmentVariable("ZLINK_TEST_FRAMEWORK_DEBUG_LOG_PROBE") == "enabled")
         {
             var originalError = Console.Error;
-            using var capturedError = new StringWriter();
+            var capturedError = new StringWriter();
+            using var synchronizedError = TextWriter.Synchronized(capturedError);
             try
             {
-                Console.SetError(capturedError);
+                Console.SetError(synchronizedError);
                 var node = DispatchProxy.Create<IZLinkBackendSpotNode, BusyOnceSpotNode>();
                 var proxy = (BusyOnceSpotNode)(object)node;
                 var connector = new ZLinkSpotPeerConnector(node, new ZLinkSpotPeerConnectionSet());

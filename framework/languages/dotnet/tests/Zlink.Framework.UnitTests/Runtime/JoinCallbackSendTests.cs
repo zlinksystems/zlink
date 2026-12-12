@@ -9,6 +9,7 @@ using Zlink.Framework.Runtime.Streams;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
+[Collection("ConsoleErrorCollection")]
 public sealed class JoinCallbackSendTests
 {
     [Theory]
