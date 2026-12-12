@@ -836,13 +836,14 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                 CompletionStage<Void> control = CompletableFuture.completedFuture(null);
                 switch (retirement) {
                     case RUNTIME_CLEANUP -> stream.close();
-                    case UNBIND, CLOSED_LANE ->
+                    case UNBIND ->
                             control = stream.sendAsync(
                                     rid,
                                     streamHeader(
                                             ZLinkStreamMessageKind.CONTROL,
                                             ZLinkStreamActorControl.UNBOUND),
                                     List.of(unbound));
+                    case CLOSED_LANE -> control = stream.disconnectBoundSessionPeerAsync(rid, 7);
                     case PEER_RETIRE ->
                             stream.receiveMonitorEvents(
                                             ZLinkJavaStreamSocketUnreliableRouteTest.monitorOf(
@@ -879,11 +880,7 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                 assertEquals(1, completions.get());
                 assertEquals(1, startedPushes.get());
                 assertEquals(
-                        retirement == BindingRetirement.UNBIND
-                                        || retirement == BindingRetirement.CLOSED_LANE
-                                ? 1
-                                : 0,
-                        unbindControls.get());
+                        retirement == BindingRetirement.UNBIND ? 1 : 0, unbindControls.get());
             } finally {
                 active.complete(null);
             }

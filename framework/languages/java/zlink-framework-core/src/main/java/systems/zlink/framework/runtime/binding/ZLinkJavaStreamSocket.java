@@ -317,7 +317,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     public CompletionStage<Void> disconnectBoundSessionPeerAsync(
             RoutingId routingId, int actorSlot, BooleanSupplier requestPending) {
         var lane = bindingEgressLane(new BindingEgressKey(routingId, actorSlot));
-        return lane.retireAfterActive(
+        return lane.closeAfterPending(
                 turn -> stateLane.runAsync(
                         () -> lane.start(
                                 turn,
@@ -331,8 +331,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                                         }
                                     }
                                     return CompletableFuture.completedFuture(null);
-                                })),
-                () -> {});
+                                })));
     }
 
     private BindingEgressLane bindingEgressLane(BindingEgressKey key) {
@@ -1027,30 +1026,45 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
         }
 
         CompletionStage<Void> retire() {
-            seal(null, null);
+            seal(null, null, true);
             return drained;
         }
 
-        CompletionStage<Void> retireAfterActive(
+        CompletionStage<Void> closeAfterPending(Consumer<BindingEgressTurn> operation) {
+            // A Session-initiated close is ordered after the sends it already queued.
+            return finishWith(operation, () -> {}, false);
+        }
+
+        private CompletionStage<Void> retireAfterActive(
                 Consumer<BindingEgressTurn> operation, Runnable release) {
+            return finishWith(operation, release, true);
+        }
+
+        private CompletionStage<Void> finishWith(
+                Consumer<BindingEgressTurn> operation, Runnable release, boolean discardPending) {
             var terminal = new BindingEgressTurn(release);
-            if (!seal(terminal, operation)) terminal.shutDown();
+            if (!seal(terminal, operation, discardPending)) terminal.shutDown();
             return terminal.result();
         }
 
         private boolean seal(
-                BindingEgressTurn terminal, Consumer<BindingEgressTurn> operation) {
-            List<BindingEgressTurn> rejected;
+                BindingEgressTurn terminal,
+                Consumer<BindingEgressTurn> operation,
+                boolean discardPending) {
+            List<BindingEgressTurn> rejected = List.of();
             synchronized (this) {
-                if (drained != null || (terminal != null && !admissionOpen())) return false;
-                rejected = List.copyOf(waiting);
-                waiting.clear();
-                // UNBOUND or physical disconnect follows the active admission in the same FIFO.
-                if (terminal != null) post(terminal, operation);
-                drained = turns.closeAsync();
+                if (terminal != null && !admissionOpen()) return false;
+                if (discardPending && !waiting.isEmpty()) {
+                    rejected = List.copyOf(waiting);
+                    waiting.clear();
+                }
+                if (drained == null) {
+                    if (terminal != null) post(terminal, operation);
+                    drained = turns.closeAsync();
+                    drained.whenComplete((ignored, failure) -> bindingEgressLanes.remove(key, this));
+                }
             }
             rejected.forEach(BindingEgressTurn::shutDown);
-            drained.whenComplete((ignored, failure) -> bindingEgressLanes.remove(key, this));
             return true;
         }
 
