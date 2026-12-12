@@ -469,7 +469,7 @@ final class ZLinkBoundSessionSendCallContractTest {
                                         }
                                         case "sendRemoteActorBoundSession" -> {
                                             var parts = (java.util.List<?>) arguments[1];
-                                            channels.add((Integer) arguments[2]);
+                                            channels.add(arguments.length == 2 ? -1 : (Integer) arguments[2]);
                                             relayed.add(((Message) parts.getFirst()).toByteArray());
                                             return CompletableFuture.completedFuture(null);
                                         }
