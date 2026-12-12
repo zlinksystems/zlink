@@ -4698,8 +4698,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             );
             ZLinkApplicationPayloadEnvelope? application = requestParts is { Count: > 0 }
                 ? new(
-                    ServiceWireConstants.FrameworkMultipartPacketName,
-                    ServiceWireConstants.FrameworkMultipartContentType,
+                    ServiceWireValidator.CONSTANTS.frameworkMultipartPacketName,
+                    ServiceWireValidator.CONSTANTS.frameworkMultipartContentType,
                     ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(requestParts)
                 )
                 : null;

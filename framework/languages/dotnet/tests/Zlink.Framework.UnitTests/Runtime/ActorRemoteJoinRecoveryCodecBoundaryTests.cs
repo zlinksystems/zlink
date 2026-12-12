@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Text.Json;
 using Google.Protobuf;
 using Zlink.Framework.Runtime.Actors;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.UnitTests.Runtime;
@@ -61,13 +62,7 @@ public sealed class ActorRemoteJoinRecoveryCodecBoundaryTests
     {
         var expected = CreateRecovery([1, 2, 3], [4, 5, 6]) with
         {
-            ReplyContentType = Systems
-                .Zlink
-                .Framework
-                .Runtime
-                .Protocol
-                .ServiceWireConstants
-                .FrameworkMultipartContentType,
+            ReplyContentType = ServiceWireValidator.CONSTANTS.frameworkMultipartContentType,
         };
         var restored = ZLinkActorRemoteJoinRecoveryCodec.Decode(
             ActorRemoteJoinRecoveryCodecBoundaryTests.EncodeSavedWork(expected)
