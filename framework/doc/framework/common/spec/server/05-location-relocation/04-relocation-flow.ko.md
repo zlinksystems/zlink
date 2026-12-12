@@ -336,8 +336,8 @@ sequenceDiagram
     participant L as Location Store
 
     opt Actor가 Session에 bind되어 있음
-        A->>S: [request] Session seal · binding route 고정과 이후 Session→Actor message 보관
-        S-->>A: [reply] 그 binding의 seal 설치 완료
+        A->>S: [send] Session seal (42) · binding route 고정과 이후 Session→Actor message 보관
+        S->>A: [send] 그 binding의 seal 설치 완료 (43)
     end
     A->>A: [local] 현재 turn 완료 뒤 application dispatch 중단
     A->>A: [local] state·미실행 queue·timer capture · payload는 memory에 유지

@@ -379,8 +379,8 @@ sequenceDiagram
     participant L as Location Store
 
     opt Actor is bound to a Session
-        A->>S: [request] Session seal · freeze binding route and hold later Session-to-Actor messages
-        S-->>A: [reply] seal installed for that binding
+        A->>S: [send] Session seal (42) · freeze binding route and hold later Session-to-Actor messages
+        S->>A: [send] seal installed for that binding (43)
     end
     A->>A: [local] stop application dispatch after current turn
     A->>A: [local] capture state/unexecuted queue/timers · keep payload in memory

@@ -252,60 +252,60 @@ Actor에게 보내는 typed message인 `actorSend`(24)와 `actorRequest`(25)는 
 
 ## 3. Command space
 
-Service wire는 다음 ID를 사용한다. `7..15`, `32`, `35`, `41`, `45`와 `56..255`는 reserved이며
+Service wire는 다음 ID를 사용한다. `7..15`, `26`, `32`, `35`, `37`, `41`, `45`와 `56..255`는 reserved이며
 다른 의미로 재사용하지 않는다. 괄호 안의 이전 command 이름은 호환 진단용 이름일 뿐 decode하거나
 전송하는 command가 아니다.
 
-| ID | Command | 계층 | application payload frame | metadata | 역할 |
-|---:|---|---|---|---|---|
-| 1 | `hello` | infrastructure | 없음 | — | 이 연결을 받아 달라고 자기 descriptor를 제안한다 |
-| 2 | `admit` | infrastructure | 없음 | — | selected connection 승인 |
-| 3 | `reject` | infrastructure | 없음 | — | admission 거부 |
-| 4 | `update` | infrastructure | 없음 | — | admitted descriptor revision 갱신 |
-| 5 | `livenessProbe` | infrastructure | 없음 | — | 현재 connection의 round-trip 확인 |
-| 6 | `livenessAck` | infrastructure | 없음 | — | 같은 probe ID 응답 |
-| 16 | `nodeSend` | application | 필수 | 허용 | node one-way |
-| 17 | `nodeRequest` | application | 필수 | 허용 | node request |
-| 18 | `channelSend` | application | 필수 | — | channel one-way (RouteMesh connection 전용) |
-| 19 | `channelRequest` | application | 필수 | — | channel request (RouteMesh connection 전용) |
-| 20 | `reply` | infrastructure | 선택 | — | request terminal result (RouteMesh connection 전용) |
-| 21 | `spotSend` | application | 필수 | — | Spot one-way |
-| 22 | `spotRequest` | application | 필수 | — | Spot request |
-| 23 | `logicalMulticast` | application | 필수 | 허용 | logical multicast |
-| 24 | `actorSend` | application | 필수 | 허용 | Actor one-way |
-| 25 | `actorRequest` | application | 필수 | 허용 | Actor request |
-| 26 | `actorLookup` | infrastructure | 없음 | — | Actor route lookup |
-| 27 | `actorDestroy` | infrastructure | 없음 | — | Actor destroy coordination |
-| 28 | `actorJoin` | infrastructure | 선택 | — | Actor가 어느 Spot에 속하는지 나타내는 [Actor membership](../00-foundation/02-glossary.ko.md#actor-membership) proposal |
-| 29 | `actorLeft` | infrastructure | 없음 | — | Actor leave commit |
-| 30 | `relocationReady` | infrastructure | 없음 | — | temporary queue·Restore와 relay 수신 준비 reply |
-| 31 | `relocationData` | infrastructure | 선택 | — | capture 뒤 ingress-hold relay record 전달. 그 record의 application payload가 있으면 payload frame으로 싣는다 |
-| 32 | reserved (`relocationAck`) | — | — | — | 제거된 per-message ACK·numeric high-water command |
-| 33 | `replyRelay` | infrastructure | 선택 | — | terminal completion relay |
-| 34 | `relocationCutover` | infrastructure | 없음 | — | boundary 전 relay 전송 완료를 알리는 one-way control |
-| 35 | reserved (`relocationComplete`) | — | — | — | 제거된 target completion reply command |
-| 36 | `boundSessionSend` | application | 필수 | — | bound, STREAM client connection 하나를 수락한 때부터 닫을 때까지 유지하는 서버 실행 단위인 [STREAM session](../00-foundation/02-glossary.ko.md#stream-session) egress |
-| 37 | `actorJoined` | infrastructure | 없음 | — | Actor join commit |
-| 38 | `boundSessionBind` | infrastructure | 없음 | — | Session binding 요청 · 중복 bind의 콘텐츠 판정은 Session–Actor binding §6이며, 거부 메시지는 command 20의 `streamBind` rejection tail로 반환한다 |
-| 39 | `instanceSpot` | application | 필수 | 허용 | logical Instance Spot operation |
-| 40 | `relocationPrepare` | infrastructure | 없음 | — | temporary queue 설치·final-stage(과 선택적 base-stage) payload manifest 선언·relay 준비 request |
-| 41 | reserved (`relocationReserved`) | — | — | — | 제거된 relocation별 capacity reservation ACK |
-| 42 | `sessionRelocationSeal` | infrastructure | 없음 | — | session ingress seal 요청 |
-| 43 | `sessionRelocationSealed` | infrastructure | 없음 | — | Session seal 응답 |
-| 44 | `sessionRelocationRoute` | infrastructure | 없음 | — | target route switch 또는 source의 relay-ready accepted 전 abort를 적용하는 one-way Session route update control |
-| 45 | reserved (`sessionRelocationRouted`) | — | — | — | 제거된 Session route 적용 응답 command |
-| 46 | `replyRelayAck` | infrastructure | 없음 | — | relayed terminal result ACK |
-| 47 | `userSpotCreate` | infrastructure | 없음 | — | 미리 확보한 자리에 remote User Spot을 만든다 |
-| 48 | `userSpotClose` | infrastructure | 없음 | — | 지정한 세대의 remote User Spot만 닫는다 |
-| 49 | `actorCreate` | infrastructure | 없음 | — | 미리 확보한 자리에 remote Actor를 만든다 |
-| 50 | `messageFollow` | infrastructure | 없음 | — | relay 성공 뒤 source runtime에 보내는 위치 cache 무효화 통지 |
-| 51 | `boundSessionReplaced` | infrastructure | 없음 | — | 새 binding 확정 뒤 이전 session에 보내는 교체 통지 |
-| 52 | `relocationState` | infrastructure | 없음 | — | source memory에서 target으로 직접 전달하는 payload chunk 전송(base·final stage) |
-| 53 | `relocationFailed` | infrastructure | 없음 | — | 대응하는 `relocationPrepare`에 대한 assembly·준비 실패 명시 reply |
-| 54 | `boundSessionClose` | infrastructure | 없음 | — | current binding의 physical connection close를 Session owner에 요청한다 |
-| 55 | `instanceSpotFollow` | application | 필수 | 허용 | Message Follow로 전달하는 Ready Instance Spot one-way(operation ID·reply route 필드 없음). [Location runtime §7.3](../05-location-relocation/01-location-runtime.ko.md#73-이전-owner로-도착한-message를-새-owner에게-전달한다) |
+| ID | Command | 계층 | application payload frame | metadata | 전송 형태 | 역할 |
+|---:|---|---|---|---|---|---|
+| 1 | `hello` | infrastructure | 없음 | — | `send` | 이 연결을 받아 달라고 자기 descriptor를 제안한다 |
+| 2 | `admit` | infrastructure | 없음 | — | `send` | selected connection 승인 |
+| 3 | `reject` | infrastructure | 없음 | — | `send` | admission 거부 |
+| 4 | `update` | infrastructure | 없음 | — | `send` | admitted descriptor revision 갱신 |
+| 5 | `livenessProbe` | infrastructure | 없음 | — | `send` | 현재 connection의 round-trip 확인 |
+| 6 | `livenessAck` | infrastructure | 없음 | — | `send` | 같은 probe ID 응답 |
+| 16 | `nodeSend` | application | 필수 | 허용 | `send` | node one-way |
+| 17 | `nodeRequest` | application | 필수 | 허용 | `request` | node request |
+| 18 | `channelSend` | application | 필수 | — | `send` | channel one-way (RouteMesh connection 전용) |
+| 19 | `channelRequest` | application | 필수 | — | `request` | channel request (RouteMesh connection 전용) |
+| 20 | `reply` | infrastructure | 선택 | — | `reply` | request terminal result (RouteMesh connection 전용) |
+| 21 | `spotSend` | application | 필수 | — | `send` | Spot one-way |
+| 22 | `spotRequest` | application | 필수 | — | `request` | Spot request |
+| 23 | `logicalMulticast` | application | 필수 | 허용 | `send` | logical multicast |
+| 24 | `actorSend` | application | 필수 | 허용 | `send` | Actor one-way |
+| 25 | `actorRequest` | application | 필수 | 허용 | `request` | Actor request |
+| 26 | reserved (`actorLookup`) | — | — | — | — | 네 언어 중 한 언어 이하만 쓰고 의미 계약이 없던 command(0.38.0에서 제거) |
+| 27 | `actorDestroy` | infrastructure | 없음 | — | `send` | Actor destroy coordination |
+| 28 | `actorJoin` | infrastructure | 선택 | — | `request` | Actor가 어느 Spot에 속하는지 나타내는 [Actor membership](../00-foundation/02-glossary.ko.md#actor-membership) proposal |
+| 29 | `actorLeft` | infrastructure | 없음 | — | `send` | Actor leave commit |
+| 30 | `relocationReady` | infrastructure | 없음 | — | `reply` | temporary queue·Restore와 relay 수신 준비 reply |
+| 31 | `relocationData` | infrastructure | 선택 | — | `send` | capture 뒤 ingress-hold relay record 전달. 그 record의 application payload가 있으면 payload frame으로 싣는다 |
+| 32 | reserved (`relocationAck`) | — | — | — | — | 제거된 per-message ACK·numeric high-water command |
+| 33 | `replyRelay` | infrastructure | 선택 | — | `send` | terminal completion relay |
+| 34 | `relocationCutover` | infrastructure | 없음 | — | `send` | boundary 전 relay 전송 완료를 알리는 one-way control |
+| 35 | reserved (`relocationComplete`) | — | — | — | — | 제거된 target completion reply command |
+| 36 | `boundSessionSend` | application | 필수 | — | `send` | bound, STREAM client connection 하나를 수락한 때부터 닫을 때까지 유지하는 서버 실행 단위인 [STREAM session](../00-foundation/02-glossary.ko.md#stream-session) egress |
+| 37 | reserved (`actorJoined`) | — | — | — | — | 네 언어 중 한 언어 이하만 쓰고 의미 계약이 없던 command(0.38.0에서 제거) |
+| 38 | `boundSessionBind` | infrastructure | 없음 | — | `request` | Session binding 요청 · 중복 bind의 콘텐츠 판정은 Session–Actor binding §6이며, 거부 메시지는 command 20의 `streamBind` rejection tail로 반환한다 |
+| 39 | `instanceSpot` | application | 필수 | 허용 | `operationKind` | logical Instance Spot operation |
+| 40 | `relocationPrepare` | infrastructure | 없음 | — | `request` | temporary queue 설치·final-stage(과 선택적 base-stage) payload manifest 선언·relay 준비 request |
+| 41 | reserved (`relocationReserved`) | — | — | — | — | 제거된 relocation별 capacity reservation ACK |
+| 42 | `sessionRelocationSeal` | infrastructure | 없음 | — | `send` | session ingress seal 요청 |
+| 43 | `sessionRelocationSealed` | infrastructure | 없음 | — | `send` | Session seal 응답 |
+| 44 | `sessionRelocationRoute` | infrastructure | 없음 | — | `send` | target route switch 또는 source의 relay-ready accepted 전 abort를 적용하는 one-way Session route update control |
+| 45 | reserved (`sessionRelocationRouted`) | — | — | — | — | 제거된 Session route 적용 응답 command |
+| 46 | `replyRelayAck` | infrastructure | 없음 | — | `send` | relayed terminal result ACK |
+| 47 | `userSpotCreate` | infrastructure | 없음 | — | `request` | 미리 확보한 자리에 remote User Spot을 만든다 |
+| 48 | `userSpotClose` | infrastructure | 없음 | — | `request` | 지정한 세대의 remote User Spot만 닫는다 |
+| 49 | `actorCreate` | infrastructure | 없음 | — | `request` | 미리 확보한 자리에 remote Actor를 만든다 |
+| 50 | `messageFollow` | infrastructure | 없음 | — | `send` | relay 성공 뒤 source runtime에 보내는 위치 cache 무효화 통지 |
+| 51 | `boundSessionReplaced` | infrastructure | 없음 | — | `send` | 새 binding 확정 뒤 이전 session에 보내는 교체 통지 |
+| 52 | `relocationState` | infrastructure | 없음 | — | `send` | source memory에서 target으로 직접 전달하는 payload chunk 전송(base·final stage) |
+| 53 | `relocationFailed` | infrastructure | 없음 | — | `reply` | 대응하는 `relocationPrepare`에 대한 assembly·준비 실패 명시 reply |
+| 54 | `boundSessionClose` | infrastructure | 없음 | — | `request` | current binding의 physical connection close를 Session owner에 요청한다 |
+| 55 | `instanceSpotFollow` | application | 필수 | 허용 | `send` | Message Follow로 전달하는 Ready Instance Spot one-way(operation ID·reply route 필드 없음). [Location runtime §7.3](../05-location-relocation/01-location-runtime.ko.md#73-이전-owner로-도착한-message를-새-owner에게-전달한다) |
 
-표의 "계층"·"application payload frame"·"metadata" 열은 `.proto`의 message 주석과 `metadata` 필드 유무를 그대로 옮긴 것이다. `actorSend`·`actorRequest`는 선택적 `bound_session_tail`도 가진다.
+표의 "계층"·"application payload frame"·"metadata" 열은 `.proto`의 message 주석과 `metadata` 필드 유무를 그대로 옮긴 것이다. "전송 형태" 열도 `.proto` message 주석 `transfer`를 옮긴 것이며 생성 `COMMANDS`의 같은 필드가 이 값을 갖는다. `request`는 Core request로 보내고 terminal을 command 20 `reply`로 받는다(예외: `relocationPrepare`는 §10대로 `relocationReady`·`relocationFailed`를 Core reply로 받는다). `reply`는 받은 request의 Core reply로만 보낸다. `send`는 Core send이며 Core reply가 없다 — 다른 command로 답하는 control(예: `sessionRelocationSeal`→`sessionRelocationSealed`, `replyRelay`→`replyRelayAck`, `livenessProbe`→`livenessAck`)도 둘 다 `send`다. `operationKind`는 `instanceSpot`의 `operation_kind`가 `REQUEST`이면 `request`, 아니면 `send`다. 수신자는 record가 온 Core 범주(request·send)가 이 값과 다르면 protocol error로 거부하며, 이 분류를 command 이름 목록으로 따로 두지 않고 생성 `COMMANDS`에서 읽는다. `actorSend`·`actorRequest`는 선택적 `bound_session_tail`도 가진다.
 **application 계층 command만 application handler로 들어간다.** infrastructure command는 runtime이
 자기들끼리 주고받으며 application queue에 넣지 않는다. 알 수 없는 command, 반대 direction의
 infrastructure command와 topology에서 허용하지 않은 command도 마찬가지로 넣지 않는다.
