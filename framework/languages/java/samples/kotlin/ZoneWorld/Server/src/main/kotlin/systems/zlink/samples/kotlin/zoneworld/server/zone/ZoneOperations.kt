@@ -88,6 +88,8 @@ class ZoneBootstrap(
         while (census.zoneIds().size != topology.zoneCapacityValue()) {
             val claimed = census.zoneIds()
             for (zone in ZoneWorldSpec.zones()) {
+                val testZone = topology.testZoneClaim
+                if (!testZone.isNullOrBlank() && testZone != zone) continue
                 if (census.zoneIds() != claimed) break
                 try {
                     kotlinSpots

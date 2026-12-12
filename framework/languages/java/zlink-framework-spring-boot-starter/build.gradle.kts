@@ -22,7 +22,6 @@ dependencies {
     testRuntimeOnly("org.slf4j:slf4j-jdk14:2.0.16")
     testImplementation(project(":zlink-framework-testkit"))
     testImplementation(testFixtures(project(":zlink-framework-core")))
-    testImplementation(project(":zlink-framework-codec-protobuf"))
     testImplementation("com.google.protobuf:protobuf-java:4.30.2")
     testImplementation(project(":zlink-framework-locations-redis"))
 }

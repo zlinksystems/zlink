@@ -47,7 +47,7 @@ CommonJS로 읽게 한다. 이 파일들은 빌드할 때 다시 생성한다.
 ## 2. codec 등록
 
 생성 메시지와 `@zlink-systems/framework-codec-protobuf`의 browser 진입점을 가져온다.
-server serializer용 `./framework` 진입점은 client에서 사용하지 않는다.
+package root에는 client에서 사용하는 browser stream codec이 있다.
 
 ```typescript title="StreamClient/protobuf.ts"
 --8<-- "framework/languages/node/tutorial/StreamClient/protobuf.ts:protobuf-imports"

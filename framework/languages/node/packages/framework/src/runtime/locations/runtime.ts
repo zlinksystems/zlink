@@ -310,8 +310,8 @@ export class ZLinkLocationRuntime implements ZLinkLocationRuntimeQuery {
     const record = owner === undefined ? undefined : this.storeOutage?.retainedByOwner.get(owner);
     let recovering =
       record !== undefined && record.phase !== 'retained' && record.phase !== 'recovered';
-    if (owner === undefined && this.storeOutage !== undefined) {
-      for (const entry of this.storeOutage.retained.values()) {
+    if (owner === undefined && retained !== undefined) {
+      for (const entry of retained.values()) {
         if (entry.phase !== 'retained' && entry.phase !== 'recovered') {
           recovering = true;
           break;

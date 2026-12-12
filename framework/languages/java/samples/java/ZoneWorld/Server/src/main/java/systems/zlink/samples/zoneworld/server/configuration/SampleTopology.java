@@ -17,7 +17,9 @@ public record SampleTopology(
         Boolean allowEmptyZoneSet,
         String faultTickZone,
         String meshAdvertiseHost,
-        Integer zoneCapacity) {
+        Integer zoneCapacity,
+        String testZoneClaim,
+        String testD1SourceLeaveFile) {
 
     public int zoneCapacityValue() {
         if (zoneCapacity == null || zoneCapacity < 1)

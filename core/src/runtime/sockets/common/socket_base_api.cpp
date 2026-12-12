@@ -788,10 +788,13 @@ int zlink::socket_base_t::getsockopt (int option_, void *optval_, size_t *optval
     if (option_ == ZLINK_INTERNAL_OPT_EVENTS) {
         {
             socket_public_api_lock_scope_t guard (lifecycle);
-            static_cast<mailbox_t *> (_mailbox)->drain_primary_signaler ();
+            mailbox_t *const mailbox = static_cast<mailbox_t *> (_mailbox);
+            const bool owns_primary = !mailbox->has_primary_poller_notification ();
+            if (owns_primary)
+                mailbox->drain_primary_signaler ();
             const int requested_events = ZLINK_POLLIN | ZLINK_POLLOUT;
             uint32_t events = 0;
-            const int events_rc = get_events_internal (requested_events, &events, true);
+            const int events_rc = get_events_internal (requested_events, &events, owns_primary);
             if (events_rc != 0)
                 return -1;
             return do_getsockopt<int> (optval_, optvallen_,
@@ -877,9 +880,8 @@ int zlink::socket_base_t::get_events (int events_, uint32_t *out_)
 
 int zlink::socket_base_t::get_events_internal (int events_,
                                                uint32_t *out_,
-                                               bool consume_primary_signaler_,
-                                               bool transport_output_,
-                                               bool drain_primary_signaler_)
+                                               bool primary_poller_drain_,
+                                               bool transport_output_)
 {
     if (!out_) {
         errno = EINVAL;
@@ -903,14 +905,10 @@ int zlink::socket_base_t::get_events_internal (int events_,
             }
 
             if (first_turn) {
-                // Drain the previous mailbox notification before sampling.
-                // An async command drain signals after applying its commands.
-                if (drain_primary_signaler_)
-                    static_cast<mailbox_t *> (_mailbox)->drain_primary_signaler ();
                 // Taking the observation turn does not take command ownership
                 // away from the async executor.
                 const int rc =
-                  process_commands (0, false, false, NULL, consume_primary_signaler_, acquire_turn);
+                  process_commands (0, false, false, NULL, primary_poller_drain_, acquire_turn);
                 // Core Polling §5: context termination ends the wait without
                 // events. Unread completions follow the completion close rule.
                 if (unlikely (rc != 0) && (errno == EINTR || errno == ETERM))
@@ -958,10 +956,9 @@ int zlink::socket_base_t::get_events_internal (int events_,
 
 int zlink::socket_base_t::get_events_for_poller (int events_, uint32_t *out_,
                                                  bool transport_output_,
-                                                 bool consume_primary_signaler_)
+                                                 bool primary_poller_drain_)
 {
-    return get_events_internal (events_, out_, consume_primary_signaler_, transport_output_,
-                                consume_primary_signaler_);
+    return get_events_internal (events_, out_, primary_poller_drain_, transport_output_);
 }
 
 int zlink::socket_base_t::drain_request_completions ()

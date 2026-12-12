@@ -96,13 +96,17 @@ void run_passive_paired_ready_waits_for_ready_reply_write_drain (
             TEST_ASSERT_FALSE (gate.pair_ready_after_drain);
             TEST_ASSERT_EQUAL_UINT64 (pair_id, gate.pair_id);
             TEST_ASSERT_EQUAL_UINT64 (generation, gate.pair_generation);
+            application.wait_applied ([&] {
+                return application.core->test_monitor_ready_count () == 1
+                       && application.core->test_pair_is_ready (pair_id, generation);
+            });
             TEST_ASSERT_TRUE (
               zlink::session_termination_test_access_t::attached_pipe_connection_ids_are_live (
                 application.core, expected_drain_arrivals_));
             TEST_ASSERT_EQUAL_UINT32 (1, application.core->test_monitor_ready_count ());
             TEST_ASSERT_TRUE (application.core->test_pair_is_ready (pair_id, generation));
             zlink::socket_monitor_event_record_t ready_event;
-            TEST_ASSERT_TRUE (monitor.next (&ready_event));
+            TEST_ASSERT_TRUE (application.wait_applied ([&] { return monitor.next (&ready_event); }));
             TEST_ASSERT_EQUAL_UINT64 (ZLINK_EVENT_CONNECTION_READY, ready_event.event);
             TEST_ASSERT_EQUAL_UINT64 (1, ready_event.values[0]);
             TEST_ASSERT_TRUE (ready_event.endpoint_uri_pair.connection_id.load () != 0);

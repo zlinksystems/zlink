@@ -5,7 +5,6 @@ plugins {
     `java-test-fixtures`
     `maven-publish`
     id("com.google.protobuf") version "0.9.4"
-    id("com.gradleup.shadow") version "9.6.1"
 }
 
 protobuf {
@@ -29,10 +28,6 @@ tasks.withType<JavaCompile>().configureEach {
     // Qualified exports name companion modules that intentionally depend on
     // this artifact, so they are absent while the core module itself compiles.
     options.compilerArgs.add("-Xlint:-module")
-}
-
-tasks.named<JavaCompile>("compileJava") {
-    options.compilerArgs.add("--add-reads=systems.zlink.framework=com.google.protobuf")
 }
 
 // The Core UDP issuer ships inside this JAR (native/<platform>/) so connect token
@@ -260,35 +255,7 @@ dependencies {
     api("com.fasterxml.jackson.core:jackson-databind:2.17.2")
     implementation("org.lz4:lz4-java:1.8.0")
     implementation("org.slf4j:slf4j-api:2.0.16")
-    compileOnly("com.google.protobuf:protobuf-java:4.30.2")
-    testImplementation("com.google.protobuf:protobuf-java:4.30.2")
-}
-
-val protobufShaded by configurations.creating
-dependencies {
-    protobufShaded("com.google.protobuf:protobuf-java:4.30.2")
-}
-
-shadow {
-    addShadowVariantIntoJavaComponent = false
-}
-
-tasks.shadowJar {
-    configurations = listOf(protobufShaded)
-    excludes.remove("module-info.class")
-    archiveClassifier.set("")
-    relocate("com.google.protobuf", "systems.zlink.framework.internal.shaded.protobuf")
-}
-
-listOf("apiElements", "runtimeElements").forEach { variantName ->
-    configurations.named(variantName) {
-        outgoing.artifacts.clear()
-        outgoing.artifact(tasks.shadowJar)
-    }
-}
-
-tasks.jar {
-    archiveClassifier.set("plain")
+    api("com.google.protobuf:protobuf-java:4.30.2")
 }
 
 // Shared observability contract; the fixture remains outside language source trees.

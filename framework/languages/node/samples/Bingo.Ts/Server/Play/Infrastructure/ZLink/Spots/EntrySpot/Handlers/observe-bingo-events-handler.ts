@@ -15,7 +15,7 @@ import type {
   ZLinkSpotOutbound
 } from '@zlink-systems/framework';
 import type { PlayerActor as PlayerActorType } from '../../../Actors/player-actor';
-import type { ObserveBingoEventsReq } from '../../../../../../../Shared/Contracts/messages';
+import { ObserveBingoEventsReq } from '../../../../../../../Shared/Contracts/messages';
 import {
   BingoRoomJoinReq,
   BingoRoomCreateReq,
@@ -38,6 +38,8 @@ class ObserveBingoEventsHandler implements ZLinkEntrySpotActorRequestHandler<
   ObserveBingoEventsReq,
   ObserveBingoEventsRes
 > {
+  static readonly messageType = () => ObserveBingoEventsReq;
+
   constructor(
     @Inject(ZLINK_SPOT_MANAGER) private readonly spots: ZLinkSpotManager,
     @Inject(ZLINK_SPOT_OUTBOUND) private readonly outbound: ZLinkSpotOutbound
@@ -53,7 +55,7 @@ class ObserveBingoEventsHandler implements ZLinkEntrySpotActorRequestHandler<
     try {
       observation = await this.outbound
         .requestToSpot(request.roomId, new GetBingoObservationReq({}))
-        .submit<GetBingoObservationRes>();
+        .submit(GetBingoObservationRes);
     } catch (error) {
       if (
         error instanceof ZLinkFrameworkException &&

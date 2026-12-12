@@ -7,7 +7,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using StackExchange.Redis;
 using Zlink.Framework.AspNetCore;
-using Zlink.Framework.Codecs.Protobuf;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Dispatch;
 using Zlink.Framework.Locations.Redis;
@@ -49,7 +48,6 @@ public static class MatchmakingServerHostFactory
             );
             options.ConfigureDispatch().Diagnostics.SetLevel(configuration.DiagnosticsLevel);
             options.AddHandlersFromAssemblyOf(typeof(MatchmakingServerHostFactory));
-            options.Codecs.Use(ZLinkProtobufCodec.Default);
             options
                 .AddRouteMesh(SampleNames.MatchmakingMeshName)
                 .SetRoutingIdPrefix("matchmaking")

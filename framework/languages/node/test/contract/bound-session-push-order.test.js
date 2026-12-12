@@ -18,12 +18,31 @@ const {
 const {
   decodeStreamFrame,
   decodeStreamHeader,
+  ZLinkStreamMessageKind,
   encodeActorBoundFrame,
   encodeActorUnboundFrame
 } = require('../../packages/framework/dist/runtime/streams/protocol');
 const {
-  ZLinkSubmitStatus
+  ZLinkSubmitStatus,
+  requireOneWayCompletion
 } = require('../../packages/framework/dist/runtime/messaging/submission-result');
+
+const {
+  ZLinkFrameworkErrorKind,
+  ZLinkFrameworkException
+} = require('../../packages/framework/dist/contracts');
+const {
+  ServiceStatefulRuntime
+} = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
+const {
+  meshActorSessionNodeAdapter
+} = require('../../packages/framework/dist/runtime/backend/mesh-actor-session-node-adapter');
+const {
+  ZLinkNativeFallbackBoundSession
+} = require('../../packages/framework/dist/runtime/streams/native-fallback-bound-session');
+const {
+  DefaultZLinkBoundSessionSendCall
+} = require('../../packages/framework/dist/runtime/streams/session-calls');
 
 const operations = {
   submit: (service) => service.submitLocalBoundSession('actor', {}, 'push', new Map()),
@@ -77,6 +96,106 @@ async function fixture(onSubmit = () => Promise.resolve()) {
   return { registry, context, factory, service, frames, slot };
 }
 
+test('remote push without a current binding is dropped and traced once', async () => {
+  const events = [];
+  const flow = {
+    begin(outcome, _result, flowId) {
+      return { trace: (event) => events.push({ ...event, outcome, flowId }) };
+    }
+  };
+  const registry = new ZLinkActorSessionBindingRegistry();
+  const frames = [];
+  const stream = new ZLinkManagedStream(
+    { submit(_routingId, frame) { frames.push(frame); } },
+    'session'
+  );
+  const factory = new ZLinkStreamFrameMessageFactory({ flowCreationEnabled: () => false });
+  const service = new ZLinkBoundSessionService(registry, factory, { dispatchErrors: { flow } });
+  const frame = factory.createJsonFrameMessage(
+    ZLinkStreamMessageKind.Send,
+    'push',
+    new Map(),
+    false,
+    undefined,
+    { value: 1 }
+  );
+  try {
+    assert.equal(await service.sendLocalBoundSessionFrame('actor', frame.data()), false);
+  } finally {
+    frame.close();
+  }
+  assert.equal(frames.length, 0);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].outcome, 'dropped');
+  assert.equal(events[0].errorReason, 'stale_target');
+});
+
+for (const generation of [1n, 2n]) {
+  test(`public local native push is unavailable with missing delivery for generation ${generation}`, async () => {
+    const nodeRid = 'local-owner';
+    const mesh = new ServiceStatefulRuntime({ setServiceIngress() {} }, nodeRid, 1n);
+    try {
+      const actor = mesh.createActor('actor').ref;
+      // Keep the Actor owner's selection while the local Session delivery is absent.
+      mesh.registry.installSessionBinding({
+        actor,
+        sessionRid: 'retired-session',
+        sessionOwnerNodeRid: nodeRid,
+        sessionOwnerNodeGeneration: 1n,
+        sessionOwnerId: 'owner',
+        sessionOwnerLeaseGeneration: 1n,
+        bindingGeneration: 1n,
+        membershipEpoch: 1n
+      });
+      const node = meshActorSessionNodeAdapter({
+        sendActorBoundSession: (target, expected, parts) =>
+          mesh.sendBoundSession(target, expected, parts)
+      });
+      const service = new ZLinkBoundSessionService(
+        new ZLinkActorSessionBindingRegistry(),
+        new ZLinkStreamFrameMessageFactory({ flowCreationEnabled: () => false }),
+        {}
+      );
+      const bound = new ZLinkNativeFallbackBoundSession({
+        actorId: actor.actorId,
+        runtime: service,
+        localActorProvider: () => true,
+        nativeActorNodeProvider: () => node,
+        targetProvider: () => ({
+          actorRef: { ...actor, objectGeneration: actor.generation, bindingGeneration: generation }
+        })
+      });
+      await assert.rejects(bound.send({}).packetName('push').submit(), {
+        name: ZLinkFrameworkException.name,
+        kind: ZLinkFrameworkErrorKind.Unavailable
+      });
+    } finally {
+      mesh.close();
+    }
+  });
+}
+
+test('public local unreliable push is unavailable when its binding retires before admission', async () => {
+  const { registry, context, factory, service, frames } = await fixture();
+  const create = factory.createJsonFrameMessage.bind(factory);
+  let unbind;
+  factory.createJsonFrameMessage = (...args) => {
+    const frame = create(...args);
+    unbind = registry.unbind('actor', context, 'token');
+    return frame;
+  };
+
+  const call = new DefaultZLinkBoundSessionSendCall(service, 'actor', {})
+    .packetName('push')
+    .unreliable(0);
+  await assert.rejects(call.submit(), {
+    name: ZLinkFrameworkException.name,
+    kind: ZLinkFrameworkErrorKind.Unavailable
+  });
+  await unbind;
+  assert.deepEqual(frames.map((header) => header.name), ['$zlink.actor.unbound']);
+});
+
 for (const [name, send] of Object.entries(operations)) {
   test(`${name}: current check and slotted submission precede concurrent unbound`, async () => {
     const { registry, context, factory, service, frames, slot } = await fixture();
@@ -110,12 +229,18 @@ for (const [name, send] of Object.entries(operations)) {
       unbind = registry.unbind('actor', context, 'token');
       return frame;
     };
-    const result = await send(service);
+    if (name === 'submit') {
+      await assert.rejects(async () => {
+        const result = await send(service);
+        requireOneWayCompletion(result, 'Bound session send');
+      }, {
+        name: ZLinkFrameworkException.name,
+        kind: ZLinkFrameworkErrorKind.Unavailable
+      });
+    } else {
+      assert.equal(await send(service), false);
+    }
     await unbind;
-    assert.equal(
-      name === 'submit' ? result.status : result,
-      name === 'submit' ? ZLinkSubmitStatus.TargetNotFound : false
-    );
     assert.deepEqual(
       frames.map((header) => header.name),
       ['$zlink.actor.unbound']
