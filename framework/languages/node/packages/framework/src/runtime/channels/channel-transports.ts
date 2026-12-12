@@ -1261,7 +1261,10 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
     requestName?: string
   ): TReply {
     try {
-      if (completion.terminalResult !== 0 || completion.failureCode !== 0) {
+      if (
+        completion.terminalResult !== RequestResult.Ok ||
+        completion.failureCode !== ServiceWireFrameworkErrorCode.none
+      ) {
         throw meshRequestFailure(meshName, completion.terminalResult, completion.failureCode);
       }
       if (completion.parts.length === 0 &&
