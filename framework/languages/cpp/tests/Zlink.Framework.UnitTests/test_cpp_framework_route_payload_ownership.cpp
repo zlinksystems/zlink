@@ -2354,7 +2354,8 @@ enum class held_stream_action_t
     reject_overlapping_route_publication,
     reject_first_accept_second,
     reject_first_reject_second,
-    accept_first_reject_second
+    accept_first_reject_second,
+    cancel_before_publication
 };
 
 void expect_held_stream_push (held_stream_action_t action)
@@ -2418,7 +2419,8 @@ void expect_held_stream_push (held_stream_action_t action)
         || action == held_stream_action_t::reject_overlapping_replacements || publish_route
         || action == held_stream_action_t::reject_first_accept_second
         || action == held_stream_action_t::reject_first_reject_second
-        || action == held_stream_action_t::accept_first_reject_second) {
+        || action == held_stream_action_t::accept_first_reject_second
+        || action == held_stream_action_t::cancel_before_publication) {
         auto replacement = gateway.manager ();
         auto next = streams.open_session ("fifo-close");
         detail::session_actor_manager_access_t::attach (replacement, next);
@@ -2435,6 +2437,70 @@ void expect_held_stream_push (held_stream_action_t action)
                                                "test rejected the provisional bind");
                   co_return;
               });
+        }
+        if (action == held_stream_action_t::cancel_before_publication) {
+            task_completion_source_t<void> allow_publish;
+            std::optional<task_t<void>> child_reply;
+            const auto run_child = [] (std::shared_ptr<detail::actor_gateway_state_t> state,
+                                       actor_ref_t actor, task_t<void> gate,
+                                       std::function<void ()> publish) -> request_task_t<void> {
+                co_await gate;
+                detail::actor_gateway_runtime_t (state)
+                  .record_bound_session_route_transition (
+                    actor,
+                    {zlink::routing_id_t::from ("actor-node"),
+                     zlink::routing_id_t::from ("late-route"), 1, 1, 1, 1, 12},
+                    std::move (publish))
+                  .value ();
+            };
+            detail::session_actor_manager_access_t::bind_native (
+              replacement, [&](actor_ref_t actor, std::uint64_t, std::uint16_t,
+                               std::function<void ()> publish) {
+                  // The producer can outlive a waiter on its application-owned reply.
+                  const auto previous = detail::exchange_wait_owner ({});
+                  auto producer =
+                    run_child (state, std::move (actor), allow_publish.task (), std::move (publish));
+                  auto child = detail::project_request_reply<void> (
+                    producer, [] (const result_t<void> &terminal) { return terminal; });
+                  detail::exchange_wait_owner (previous);
+                  child_reply.emplace (detail::request_task_access_t::physical_reply (child));
+                  return child;
+              });
+            test::scope_exit_t settle_child ([&] {
+                allow_publish.complete (result_t<void>::failure (
+                  framework_error_kind_t::rejected, "test discarded pending publication"));
+            });
+            std::stop_source wait_owner;
+            const auto previous = detail::exchange_wait_owner (wait_owner.get_token ());
+            const auto incoming = replacement.bind (actor).async ();
+            detail::exchange_wait_owner (previous);
+            ASSERT_TRUE (child_reply);
+            ASSERT_FALSE (child_reply->await_ready ());
+            ASSERT_TRUE (wait_owner.request_stop ());
+            const auto rolled_back =
+              detail::request_task_access_t::physical_reply (incoming).result_for (
+                std::chrono::seconds (5));
+            ASSERT_TRUE (rolled_back);
+            EXPECT_EQ (rolled_back->error_kind (), framework_error_kind_t::shutting_down);
+            EXPECT_FALSE (child_reply->await_ready ());
+            ASSERT_TRUE (manager.find ("fifo-close-actor"));
+            ASSERT_TRUE (allow_publish.complete (result_t<void>::success ()));
+            const auto late = child_reply->result_for (std::chrono::seconds (5));
+            ASSERT_TRUE (late);
+            EXPECT_FALSE (*late);
+            if (late->error ())
+                EXPECT_EQ (late->error_kind (), framework_error_kind_t::unavailable);
+            EXPECT_TRUE (manager.find ("fifo-close-actor"));
+            EXPECT_FALSE (queued.await_ready ());
+            writer_released = true;
+            release.set_value ();
+            ASSERT_TRUE (held.get ());
+            const auto resumed = queued.result_for (std::chrono::seconds (5));
+            ASSERT_TRUE (resumed);
+            EXPECT_TRUE (*resumed);
+            EXPECT_EQ (writer_calls.load (), 2u);
+            EXPECT_EQ (completions->load (), 1u);
+            return;
         }
         if (action != held_stream_action_t::replace
             && action != held_stream_action_t::reject_replacement) {
@@ -2634,6 +2700,11 @@ TEST (RoutePayloadOwnership, BoundSessionOverlappingBindRejectsFirstThenSecond)
 TEST (RoutePayloadOwnership, BoundSessionOverlappingBindAcceptsFirstAndRejectsSecond)
 {
     expect_held_stream_push (held_stream_action_t::accept_first_reject_second);
+}
+
+TEST (RoutePayloadOwnership, BoundSessionCancelledBindDiscardsLateNativePublication)
+{
+    expect_held_stream_push (held_stream_action_t::cancel_before_publication);
 }
 
 TEST (RoutePayloadOwnership, BoundSessionPushWithoutBindingIsInvalidOperation)

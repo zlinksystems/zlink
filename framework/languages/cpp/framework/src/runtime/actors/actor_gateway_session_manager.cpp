@@ -541,10 +541,17 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
         co_return bound_actor ();
     }
     try {
-        auto publish_stream = [state, actor_ref, actor_slot, token, actor_id, publication,
-                               stream = *stream, codec, session_id] {
+        auto publish_stream = [state, binding_context, actor_ref, actor_slot, token, actor_id,
+                               publication, stream = *stream, codec, session_id] {
             auto &pending = state->provisional_session_bindings;
-            auto &binding = pending.at (token);
+            const auto attempt = pending.find (token);
+            const auto current = binding_context->actor_tokens.find (actor_id);
+            if (current == binding_context->actor_tokens.end () || current->second != token
+                || attempt == pending.end () || attempt->second.previous) {
+                throw framework_exception_t (framework_error_kind_t::unavailable,
+                                             "Session Actor binding publication is stale");
+            }
+            auto &binding = attempt->second;
             binding.previous = detail::actor_gateway_runtime_t::bind_session_stream_owned (
               state, actor_id, stream, codec, session_id, token, actor_ref, actor_slot,
               [stream, actor_slot, actor_id, publication] () mutable {
