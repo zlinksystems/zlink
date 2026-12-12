@@ -245,7 +245,96 @@ public sealed class ServiceWireV1ProtoTests
             );
             var error = validator.Push(stream) ?? validator.Finish();
             Assert.Equal(vector.GetProperty("rule").GetString(), error?.Rule);
+            stream.AsSpan().Clear();
+            Assert.Equal(error, validator.Push([]));
+            Assert.Equal(error, validator.Finish());
         }
+    }
+
+    [Fact]
+    public void V2_operation_boundaries_keep_route_and_vector_validation()
+    {
+        // Independent ActorRouteFence with actor "a" and generations 1, 2, 3, 4.
+        const string prefix = "0a01611001";
+        const string suffix = "21020000000000000028033004";
+        var maximumRid = Convert.FromHexString(prefix + "1aff01" + new string('a', 510) + suffix);
+        var valid = ActorRouteFence.Parser.ParseFrom(maximumRid);
+        Assert.Null(ServiceWireValidator.Validate(valid));
+        Assert.Equal(maximumRid, valid.ToByteArray());
+        var overlongRid = Convert.FromHexString(prefix + "1a8002" + new string('a', 512) + suffix);
+        Assert.Equal("rid", ServiceWireValidator.Validate(
+            ActorRouteFence.Parser.ParseFrom(overlongRid))?.Rule);
+        Assert.Throws<InvalidProtocolBufferException>(() =>
+            ActorRouteFence.Parser.ParseFrom(Convert.FromHexString(prefix + "1a0261")));
+
+        // The vector has two identical one-byte entries.
+        var duplicateText = SortedText8Vector.Parser.ParseFrom(Convert.FromHexString("0a01610a0161"));
+        Assert.NotNull(ServiceWireValidator.Validate(duplicateText));
+
+        // One metadata entry, key "a", value "b". The rejected input cuts the value.
+        var metadata = Convert.FromHexString("0a060a0161120162");
+        var accepted = MetadataFrame.Parser.ParseFrom(metadata);
+        Assert.Null(ServiceWireValidator.Validate(accepted));
+        Assert.Equal(metadata, accepted.ToByteArray());
+        Assert.Throws<InvalidProtocolBufferException>(() =>
+            MetadataFrame.Parser.ParseFrom(metadata.AsSpan(0, metadata.Length - 1)));
+    }
+
+    [Fact]
+    public void V2_stream_bind_rejection_round_trips_its_required_message()
+    {
+        // A Reply for correlation 77, REJECTED, REQUEST_REJECTED, and Case4 text "no".
+        var expected = Convert.FromHexString("a2010e084d106b1810220622040a026e6f");
+        Assert.True(ZLinkServiceWireCodec.TryDecodeBoundSessionTerminal(
+            expected, MeshOperationKind.StreamBind, out var reply));
+        Assert.Equal("no", reply.Tail.Case4.RejectionMessage);
+        Assert.Equal(expected, ZLinkServiceWireCodec.EncodeBoundSessionTerminal(
+            reply.Correlation, ZLinkServiceWireCodec.FromWireRequestResult(reply.TerminalResult),
+            (uint)reply.FailureCode, reply.Tail, MeshOperationKind.StreamBind));
+        var missingMessage = Convert.FromHexString("a2010a084d106b181022022200");
+        Assert.False(ZLinkServiceWireCodec.TryDecodeBoundSessionTerminal(
+            missingMessage, MeshOperationKind.StreamBind, out _));
+    }
+
+    [Fact]
+    public void V2_payload_descriptor_rejects_truncation_and_metadata_without_entries()
+    {
+        // NodeSend metadata is an in-head message, and the descriptor names the raw frame.
+        var expected = Convert.FromHexString("8201140a080a060a016112016212080a01501203782f79");
+        var payload = new byte[] { 0x5a };
+        using var head = Message.From(expected);
+        using var body = Message.From(payload);
+        Assert.True(ZLinkManagedMeshNode.TryDecodeIngressRecord([head, body], out var record));
+        var outgoing = ZLinkServiceWireCodec.EncodeApplicationFrames(record, body.AsReadOnlyMemory());
+        Assert.Equal(expected, outgoing[0].ToArray());
+        Assert.Equal(payload, outgoing[1].ToArray());
+        using var truncatedDescriptor = Message.From(expected.AsSpan(0, expected.Length - 1));
+        Assert.False(ZLinkManagedMeshNode.TryDecodeIngressRecord([truncatedDescriptor, body], out _));
+        using var emptyMetadata = Message.From(Convert.FromHexString("82010c0a0012080a01501203782f79"));
+        Assert.False(ZLinkManagedMeshNode.TryDecodeIngressRecord([emptyMetadata, body], out _));
+    }
+
+    [Theory]
+    [InlineData(65_536)]
+    [InlineData(16_777_216)]
+    public void V2_application_payload_preserves_independent_large_raw_frames(int length)
+    {
+        using var fixture = ReadGolden("protobuf-operation-boundaries-v2");
+        var vector = fixture.RootElement.GetProperty("canonical").EnumerateArray()
+            .Single(item => item.GetProperty("name").GetString() == "boundary-payload-accept");
+        var head = Convert.FromHexString(vector.GetProperty("framesHex")[0].GetString()!);
+        var expected = new byte[length];
+        expected.AsSpan().Fill(0xa5);
+        var wire = ServiceRecord.Parser.ParseFrom(head);
+        using var receivedHead = Message.From(head);
+        using var receivedPayload = Message.From(expected);
+        Assert.True(ZLinkManagedMeshNode.TryDecodeIngressRecord(
+            [receivedHead, receivedPayload], out var incoming));
+        Assert.Equal(wire, incoming);
+        var outgoing = ZLinkServiceWireCodec.EncodeApplicationFrames(incoming, receivedPayload.AsReadOnlyMemory());
+        Assert.Equal(2, outgoing.Length);
+        Assert.Equal(head, outgoing[0].ToArray());
+        Assert.True(outgoing[1].Span.SequenceEqual(expected));
     }
 
     [Fact]

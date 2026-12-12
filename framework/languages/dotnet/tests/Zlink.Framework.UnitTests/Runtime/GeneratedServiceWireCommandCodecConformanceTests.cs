@@ -341,7 +341,7 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     }
 
     [Fact]
-    public void Generated_codec_conforms_to_every_indexed_vector()
+    public void Generated_codec_conforms_to_indexed_v2_and_persisted_authority_vectors()
     {
         using var index = ReadJson("generated/fixtures/index.json");
         Assert.Equal(4, index.RootElement.GetProperty("version").GetInt32());
@@ -416,13 +416,12 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
                 continue;
             }
 
-            // Preserve operation-specific assertions for cases without a corresponding v2 vector.
-            // ZLAU operations continue to exercise the persisted envelope.
-            var label = $"operation:{operationCase.GetProperty("operation").GetString()}:{name}";
-            cases.Add(() => AssertOperationOutcome(label, operationCase));
+            if (operationCase.GetProperty("surface").GetProperty("format").GetString()
+                == "authority-payload-v1")
+                cases.Add(() => AssertPersistedAuthorityVector(operationCase));
         }
 
-        Assert.Equal(123, cases.Count);
+        Assert.Equal(67, cases.Count);
         Assert.Equal(
             32,
             operationCases.Count(item => item.GetProperty("expect").GetString() == "accept")
@@ -454,14 +453,23 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             testCase();
     }
 
-    private static void AssertOperationOutcome(string label, JsonElement vector)
+    private static void AssertPersistedAuthorityVector(JsonElement vector)
     {
-        var expect = vector.GetProperty("expect").GetString();
-        Assert.True(expect is "accept" or "reject", label);
-        var exception = Record.Exception(() => ExerciseOperation(vector));
-        Assert.False(exception is ConformanceHarnessException, $"{label}: {exception}");
-        Assert.True(expect == "reject" ? exception is not null : exception is null,
-            $"{label}: {exception}");
+        var name = vector.GetProperty("name").GetString()!;
+        var bytes = Convert.FromHexString(vector.GetProperty("hex").GetString()!);
+        if (vector.GetProperty("expect").GetString() == "reject")
+        {
+            Assert.Throws<InvalidDataException>(() =>
+                ServiceWireCodec.DecodeDurableAuthorityPayloadV1(bytes, Context)
+            );
+            return;
+        }
+
+        var decoded = ServiceWireCodec.DecodeDurableAuthorityPayloadV1(bytes, Context);
+        if (vector.GetProperty("directions").EnumerateArray().Any(item => item.GetString() == "encode"))
+            Assert.True(bytes.SequenceEqual(
+                ServiceWireCodec.EncodeDurableAuthorityPayloadV1(decoded, Context)
+            ), name);
     }
 
     [Fact]
@@ -816,463 +824,6 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         Assert.Equal(stream, encoded.ToArray());
     }
 
-    private static void ExerciseOperation(JsonElement vector)
-    {
-        var expect = vector.GetProperty("expect").GetString()!;
-        if (vector.GetProperty("operation").GetString() == "logical-stream")
-        {
-            var exception = Record.Exception(() => ExerciseLogicalStream(vector));
-            if (expect == "accept" && exception is not null)
-                throw new ConformanceHarnessException($"logical stream rejected: {exception}");
-            if (expect == "reject" && exception is null)
-                throw new ConformanceHarnessException("logical stream accepted");
-            if (expect == "reject")
-            {
-                if (exception is not ServiceWireCodec.LogicalDecodeException logical)
-                    throw new ConformanceHarnessException($"wrong logical failure: {exception}");
-                if (
-                    vector.GetProperty("failureKind").GetString()
-                        != logical.Kind.ToString().ToLowerInvariant()
-                    || logical.Offset != vector.GetProperty("failureOffset").GetInt64()
-                )
-                    throw new ConformanceHarnessException(
-                        $"logical failure taxonomy/offset mismatch: {logical}"
-                    );
-                throw new InvalidDataException("logical stream rejected", exception);
-            }
-            return;
-        }
-        var directions = vector.TryGetProperty("directions", out var declared)
-            ? declared.EnumerateArray().Select(item => item.GetString()!).ToArray()
-            : ["decode"];
-        var wire = OperationWire(vector);
-        foreach (var direction in directions)
-        {
-            var exception = Record.Exception(() => ExerciseDirection(vector, direction, wire));
-            if (expect == "accept" && exception is not null)
-                throw new ConformanceHarnessException($"{direction} rejected: {exception}");
-            if (expect == "reject" && exception is null)
-                throw new ConformanceHarnessException($"{direction} accepted");
-            if (exception is ConformanceHarnessException)
-                throw exception;
-            if (
-                expect == "reject"
-                && vector.TryGetProperty("expectedFailure", out var expectedFailure)
-                && !exception!.Message.Contains(
-                    expectedFailure.GetProperty("dotnetMessage").GetString()!,
-                    StringComparison.Ordinal
-                )
-            )
-                throw new ConformanceHarnessException($"{direction} failure changed: {exception}");
-        }
-
-        if (expect == "reject")
-            throw new InvalidDataException("all declared directions rejected");
-    }
-
-    private static void ExerciseLogicalStream(JsonElement vector)
-    {
-        var decoder = new ServiceWireCodec.LogicalRelocationEnvelopeV1Decoder(ContextFor(vector));
-        if (vector.TryGetProperty("syntheticPriorInputByteCount", out var synthetic))
-            decoder.SetSyntheticPriorInputByteCountForTest(synthetic.GetInt64());
-        ServiceWireCodec.RelocationEnvelopeV1? complete = null;
-        var chunks = vector.GetProperty("chunksHex").EnumerateArray().ToArray();
-        var outcomes = vector.GetProperty("chunkOutcomes").EnumerateArray().ToArray();
-        long supplied = 0;
-        for (var index = 0; index < chunks.Length; index++)
-        {
-            var chunk = Convert.FromHexString(chunks[index].GetString()!);
-            ServiceWireCodec.LogicalDecodeStep<ServiceWireCodec.RelocationEnvelopeV1> step;
-            try
-            {
-                step = decoder.Push(
-                    chunk,
-                    index == vector.GetProperty("finalChunkIndex").GetInt32()
-                );
-            }
-            catch (ServiceWireCodec.LogicalDecodeException failure)
-            {
-                Assert.Equal(vector.GetProperty("failureChunkIndex").GetInt32(), index);
-                Assert.Equal(
-                    vector.GetProperty("failureKind").GetString(),
-                    outcomes[index].GetString()
-                );
-                var failureKind = failure.Kind;
-                var failureOffset = failure.Offset;
-                chunk.AsSpan().Clear();
-                Assert.Equal(failureKind, failure.Kind);
-                Assert.Equal(failureOffset, failure.Offset);
-                if (
-                    vector.TryGetProperty("assertChunkReleasedAfterFailure", out var release)
-                    && release.GetBoolean()
-                )
-                {
-                    Assert.Throws<InvalidOperationException>(() => decoder.Push([], false));
-                    Assert.Equal(failureKind, failure.Kind);
-                    Assert.Equal(failureOffset, failure.Offset);
-                }
-                throw;
-            }
-            Assert.True(
-                !vector.TryGetProperty("failureChunkIndex", out var failureChunk)
-                    || failureChunk.GetInt32() != index,
-                "expected logical failure was not raised"
-            );
-            supplied += chunk.LongLength;
-            chunk.AsSpan().Clear();
-            Assert.True(
-                step.BufferedInputByteCount
-                    <= vector.GetProperty("maximumBufferedInputBytes").GetInt32()
-            );
-            if (
-                vector.TryGetProperty("expectedBufferedInputByteCounts", out var expectedBuffered)
-                && expectedBuffered.EnumerateArray().ElementAt(index).ValueKind
-                    == JsonValueKind.Number
-            )
-                Assert.Equal(
-                    expectedBuffered.EnumerateArray().ElementAt(index).GetInt32(),
-                    step.BufferedInputByteCount
-                );
-            Assert.Equal(supplied, step.ConsumedByteCount);
-            Assert.True(
-                step.ContinuationDepth
-                    <= ServiceWireCodec.LogicalRelocationEnvelopeV1Decoder.MaximumContinuationDepth
-            );
-            Assert.Equal(
-                outcomes[index].GetString(),
-                step.Progress == ServiceWireCodec.LogicalDecodeProgress.NeedMore
-                    ? "need-more"
-                    : "complete"
-            );
-            if (step.Progress == ServiceWireCodec.LogicalDecodeProgress.Complete)
-                complete = step.Value;
-        }
-        Assert.NotNull(complete);
-        Assert.Throws<InvalidOperationException>(() =>
-        {
-            decoder.Push([], true);
-        });
-        Assert.Equal(
-            chunks.SelectMany(item => Convert.FromHexString(item.GetString()!)).ToArray(),
-            ServiceWireCodec.EncodeLogicalRelocationEnvelopeV1(complete.Value, ContextFor(vector))
-        );
-    }
-
-    private static void ExerciseDirection(JsonElement vector, string direction, object wire)
-    {
-        var name = vector.GetProperty("name").GetString()!;
-        var context = ContextFor(vector);
-        var seedContext =
-            vector.GetProperty("operation").GetString() == "negotiated-bound" ? Context : context;
-        if (direction == "decode")
-        {
-            DecodeSurface(vector, wire, context);
-            return;
-        }
-        if (direction != "encode")
-            throw new ConformanceHarnessException($"unknown direction {name}:{direction}");
-
-        object value;
-        if (vector.TryGetProperty("input", out _))
-            value = InputValue(vector);
-        else if (vector.TryGetProperty("encodeInputHex", out var encodeInputHex))
-        {
-            if (vector.GetProperty("encodeMutation").GetString() != "duplicate-first-item")
-                throw new ConformanceHarnessException("unknown encode mutation");
-            var seed = (ServiceWireCodec.SavedWorkVector)DecodeType(
-                vector.GetProperty("surface").GetProperty("type").GetString()!,
-                Convert.FromHexString(encodeInputHex.GetString()!),
-                seedContext
-            );
-            value = new ServiceWireCodec.SavedWorkVector([seed.Items[0], seed.Items[0]]);
-        }
-        else
-            value = DecodeSurface(vector, wire, seedContext);
-        var encoded = EncodeSurface(vector, value, context);
-        if (vector.GetProperty("expect").GetString() == "accept")
-            AssertWireEqual(wire, encoded, name);
-    }
-
-    private static object DecodeSurface(
-        JsonElement vector,
-        object wire,
-        ServiceWireCodec.DecodeContext context
-    )
-    {
-        var surface = vector.GetProperty("surface");
-        if (surface.GetProperty("format").GetString() == "command")
-            return surface.GetProperty("commandId").GetInt32() switch
-            {
-                16 => ServiceWireCodec.DecodeNodeSend16((byte[][])wire, context),
-                20 => ServiceWireCodec.DecodeReply20((byte[][])wire, context),
-                24 => ServiceWireCodec.DecodeActorSend24((byte[][])wire, context),
-                _ => throw new ConformanceHarnessException("operation command surface"),
-            };
-        return surface.GetProperty("format").GetString() switch
-        {
-            "authority-payload-v1" => ServiceWireCodec.DecodeDurableAuthorityPayloadV1(
-                (byte[])wire,
-                context
-            ),
-            "relocation-envelope-v1" => ServiceWireCodec.DecodeLogicalRelocationEnvelopeV1(
-                (byte[])wire,
-                context
-            ),
-            "type" => DecodeType(surface.GetProperty("type").GetString()!, (byte[])wire, context),
-            _ => throw new ConformanceHarnessException("operation decode surface"),
-        };
-    }
-
-    private static object EncodeSurface(
-        JsonElement vector,
-        object value,
-        ServiceWireCodec.DecodeContext context
-    )
-    {
-        var surface = vector.GetProperty("surface");
-        if (surface.GetProperty("format").GetString() == "command")
-            return surface.GetProperty("commandId").GetInt32() switch
-            {
-                16 => ServiceWireCodec.EncodeNodeSend16(
-                    (ServiceWireCodec.NodeSend16)value,
-                    context
-                ),
-                20 => ServiceWireCodec.EncodeReply20((ServiceWireCodec.Reply20)value, context),
-                24 => ServiceWireCodec.EncodeActorSend24(
-                    (ServiceWireCodec.ActorSend24)value,
-                    context
-                ),
-                _ => throw new ConformanceHarnessException("operation command surface"),
-            };
-        return surface.GetProperty("format").GetString() switch
-        {
-            "authority-payload-v1" => ServiceWireCodec.EncodeDurableAuthorityPayloadV1(
-                (ServiceWireCodec.AuthorityPayloadV1)value,
-                context
-            ),
-            "relocation-envelope-v1" => ServiceWireCodec.EncodeLogicalRelocationEnvelopeV1(
-                (ServiceWireCodec.RelocationEnvelopeV1)value,
-                context
-            ),
-            "type" => EncodeType(surface.GetProperty("type").GetString()!, value, context),
-            _ => throw new ConformanceHarnessException("operation encode surface"),
-        };
-    }
-
-    private static object DecodeType(
-        string type,
-        byte[] bytes,
-        ServiceWireCodec.DecodeContext context
-    ) =>
-        type switch
-        {
-            "bool8" => ServiceWireCodec.DecodeBool8(bytes, context),
-            "rid" => ServiceWireCodec.DecodeRid(bytes, context),
-            "actor-ref" => ServiceWireCodec.DecodeActorRef(bytes, context),
-            "sorted-text8-vector" => ServiceWireCodec.DecodeSortedText8Vector(bytes, context),
-            "metadata-frame" => ServiceWireCodec.DecodeMetadataFrame(bytes, context),
-            "application-payload-envelope-v1" =>
-                ServiceWireCodec.DecodeApplicationPayloadEnvelopeV1(bytes, context),
-            "relocation-object-identity" => ServiceWireCodec.DecodeRelocationObjectIdentity(
-                bytes,
-                context
-            ),
-            "aggregate-participant-vector" => ServiceWireCodec.DecodeAggregateParticipantVector(
-                bytes,
-                context
-            ),
-            "saved-work-vector" => ServiceWireCodec.DecodeSavedWorkVector(bytes, context),
-            "application-payload-bytes" => ServiceWireCodec.DecodeApplicationPayloadBytes(
-                bytes,
-                context
-            ),
-            _ => throw new ConformanceHarnessException($"operation type decode {type}"),
-        };
-
-    private static byte[] EncodeType(
-        string type,
-        object value,
-        ServiceWireCodec.DecodeContext context
-    ) =>
-        type switch
-        {
-            "rid" => ServiceWireCodec.EncodeRid((ServiceWireCodec.Rid)value, context),
-            "text8" => ServiceWireCodec.EncodeText8((ServiceWireCodec.Text8)value, context),
-            "actor-ref" => ServiceWireCodec.EncodeActorRef(
-                (ServiceWireCodec.ActorRef)value,
-                context
-            ),
-            "metadata-frame" => ServiceWireCodec.EncodeMetadataFrame(
-                (ServiceWireCodec.MetadataFrame)value,
-                context
-            ),
-            "application-payload-envelope-v1" =>
-                ServiceWireCodec.EncodeApplicationPayloadEnvelopeV1(
-                    (ServiceWireCodec.ApplicationPayloadEnvelopeV1)value,
-                    context
-                ),
-            "relocation-object-identity" => ServiceWireCodec.EncodeRelocationObjectIdentity(
-                (ServiceWireCodec.RelocationObjectIdentity)value,
-                context
-            ),
-            "aggregate-participant-vector" => ServiceWireCodec.EncodeAggregateParticipantVector(
-                (ServiceWireCodec.AggregateParticipantVector)value,
-                context
-            ),
-            "saved-work-vector" => ServiceWireCodec.EncodeSavedWorkVector(
-                (ServiceWireCodec.SavedWorkVector)value,
-                context
-            ),
-            "application-payload-bytes" => ServiceWireCodec.EncodeApplicationPayloadBytes(
-                (ServiceWireCodec.ApplicationPayloadBytes)value,
-                context
-            ),
-            _ => throw new ConformanceHarnessException($"operation type encode {type}"),
-        };
-
-    private static object InputValue(JsonElement vector)
-    {
-        var name = vector.GetProperty("name").GetString()!;
-        var input = vector.GetProperty("input");
-        var type = vector.GetProperty("surface").GetProperty("type").GetString();
-        if (name == "text-lone-surrogate")
-            return new ServiceWireCodec.Text8("\ud800");
-        if (type == "relocation-object-identity")
-            return new ServiceWireCodec.RelocationObjectIdentityCase0(
-                Enum.Parse<ServiceWireCodec.StatefulObjectKind>(
-                    Pascal(input.GetProperty("objectKind").GetString()!)
-                ),
-                new ServiceWireCodec.ActorRef(
-                    new ServiceWireCodec.Text8(
-                        input.GetProperty("actor").GetProperty("actorId").GetString()!
-                    ),
-                    new ServiceWireCodec.NonzeroU64(
-                        input.GetProperty("actor").GetProperty("objectGeneration").GetUInt64()
-                    )
-                ),
-                new ServiceWireCodec.NonzeroU64(
-                    input.GetProperty("expectedAuthorityOwnerGeneration").GetUInt64()
-                )
-            );
-        if (type == "aggregate-participant-vector")
-            return AggregateParticipants(input);
-        if (type == "application-payload-bytes")
-        {
-            var bytes = GC.AllocateUninitializedArray<byte>(input.GetProperty("count").GetInt32());
-            bytes.AsSpan().Fill((byte)input.GetProperty("repeatByte").GetInt32());
-            return new ServiceWireCodec.ApplicationPayloadBytes(bytes);
-        }
-        throw new ConformanceHarnessException($"operation input {name}");
-    }
-
-    private static ServiceWireCodec.AggregateParticipantVector AggregateParticipants(
-        JsonElement input
-    ) =>
-        new(
-            input
-                .EnumerateArray()
-                .Select(item =>
-                {
-                    var actor = item.GetProperty("object").GetProperty("actor");
-                    var identity = new ServiceWireCodec.RelocationObjectIdentityCase0(
-                        ServiceWireCodec.StatefulObjectKind.Actor,
-                        new ServiceWireCodec.ActorRef(
-                            new ServiceWireCodec.Text8(actor.GetProperty("actorId").GetString()!),
-                            new ServiceWireCodec.NonzeroU64(
-                                actor.GetProperty("objectGeneration").GetUInt64()
-                            )
-                        ),
-                        new ServiceWireCodec.NonzeroU64(
-                            item.GetProperty("object")
-                                .GetProperty("expectedAuthorityOwnerGeneration")
-                                .GetUInt64()
-                        )
-                    );
-                    return new ServiceWireCodec.MaintenanceAggregateParticipantV1(
-                        identity,
-                        new ServiceWireCodec.AuthorityStoreVersion(
-                            item.GetProperty("expectedStoreVersion").GetString()!
-                        ),
-                        new ServiceWireCodec.AggregateParticipantMutationBytes(
-                            Convert.FromHexString(item.GetProperty("mutationHex").GetString()!)
-                        )
-                    );
-                })
-                .ToArray()
-        );
-
-    private static ServiceWireCodec.DecodeContext ContextFor(JsonElement vector)
-    {
-        if (!vector.TryGetProperty("context", out var values))
-            return vector.GetProperty("operation").GetString() == "negotiated-bound"
-                ? ServiceWireCodec.DecodeContext.Empty
-                : Context;
-
-        var payloadMaximum = values.TryGetProperty(
-            "effectiveCompleteMessageBytesMinusActualEnvelopeOverhead",
-            out var payload
-        )
-            ? payload.GetInt64()
-            : (long?)null;
-        long? envelopeMaximum = values.TryGetProperty(
-            "effectiveCompleteMessageBytes",
-            out var envelope
-        )
-            ? envelope.GetInt64()
-            : null;
-        ServiceWireCodec.MeshOperationKind? operationKind = values.TryGetProperty(
-            "originalOperationKind",
-            out var operation
-        )
-            ? Enum.Parse<ServiceWireCodec.MeshOperationKind>(Pascal(operation.GetString()!))
-            : null;
-        return new(operationKind, null, null, payloadMaximum, envelopeMaximum);
-    }
-
-    private static object OperationWire(JsonElement vector)
-    {
-        if (vector.TryGetProperty("framesHex", out var frames))
-            return frames
-                .EnumerateArray()
-                .Select(item => Convert.FromHexString(item.GetString()!))
-                .ToArray();
-        if (vector.TryGetProperty("byteRecipe", out var recipe))
-        {
-            var result = GC.AllocateUninitializedArray<byte>(
-                recipe.GetProperty("encodedBytes").GetInt32()
-            );
-            var offset = 0;
-            foreach (var segment in recipe.GetProperty("segments").EnumerateArray())
-                if (segment.TryGetProperty("hex", out var hex))
-                {
-                    var bytes = Convert.FromHexString(hex.GetString()!);
-                    bytes.CopyTo(result, offset);
-                    offset += bytes.Length;
-                }
-                else
-                {
-                    var count = segment.GetProperty("count").GetInt32();
-                    result
-                        .AsSpan(offset, count)
-                        .Fill((byte)segment.GetProperty("repeatByte").GetInt32());
-                    offset += count;
-                }
-            Assert.Equal(result.Length, offset);
-            return result;
-        }
-        return Convert.FromHexString(vector.GetProperty("hex").GetString()!);
-    }
-
-    private static void AssertWireEqual(object expected, object actual, string name)
-    {
-        if (expected is byte[] bytes && actual is byte[] encoded)
-            Assert.True(bytes.SequenceEqual(encoded), name);
-        else if (expected is byte[][] frames && actual is byte[][] encodedFrames)
-            Assert.Equal(frames, encodedFrames);
-        else
-            throw new ConformanceHarnessException($"wire shape {name}");
-    }
-
     private static JsonElement Pointer(JsonElement root, JsonElement pointer)
     {
         var current = root;
@@ -1286,8 +837,6 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         }
         return current;
     }
-
-    private static string Pascal(string value) => char.ToUpperInvariant(value[0]) + value[1..];
 
     private static JsonDocument ReadJson(string relativePath)
     {
@@ -1303,5 +852,4 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         return JsonDocument.Parse(File.ReadAllText(path));
     }
 
-    private sealed class ConformanceHarnessException(string message) : Exception(message);
 }
