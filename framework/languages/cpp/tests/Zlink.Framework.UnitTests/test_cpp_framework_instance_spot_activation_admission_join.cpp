@@ -17,7 +17,6 @@
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/provider_relocation_repository.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
-#include "runtime/mesh/mesh_metadata_codec.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/messaging/failure_origin_wire.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
@@ -279,10 +278,10 @@ static void verify_same_target_activation_order (
     if (retransmission_mismatch && mismatch_input == retransmission_input_t::unchanged)
         ++request.target.deadline_unix_ms;
     auto request_payload = payload;
-    std::optional<std::vector<std::uint8_t>> request_metadata;
+    std::optional<std::map<std::string, std::string>> request_metadata;
     if (mismatch_input == retransmission_input_t::metadata) {
         request.has_metadata = true;
-        request_metadata = std::vector<std::uint8_t>{2};
+        request_metadata = std::map<std::string, std::string>{{"trace", "abc"}};
     }
     if (mismatch_input == retransmission_input_t::payload)
         request_payload.payload_bytes () = {2};
