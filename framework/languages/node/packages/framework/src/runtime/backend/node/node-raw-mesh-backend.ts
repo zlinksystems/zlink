@@ -1598,17 +1598,6 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     };
   }
 
-  lookupRemoteActor(
-    targetNodeRid: unknown,
-    actorId: string,
-    timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS
-  ): MeshOperationId {
-    return this.observeStateful(
-      OperationKind.ActorLookup,
-      this.requireStateful().lookupRemoteActor(String(targetNodeRid), actorId, timeoutMs)
-    );
-  }
-
   sendActorDestroy(fence: ServiceActorRouteFence): Promise<void> {
     return this.requireStateful().sendActorDestroy(fence);
   }

@@ -123,17 +123,9 @@ function descriptorFixture(t) {
       const actorGenerationMismatch =
         record.kind === 'boundSessionBind' && record.actor.actor.generation !== actor.generation;
       const tail =
-        record.kind === 'actorLookup'
-          ? {
-              kind: 'actorLookup',
-              actor,
-              spot: { spotId: 'actor-spot', generation: 2n },
-              membershipEpoch: 1n,
-              authorityOwnerGeneration: 9n
-            }
-          : record.kind === 'boundSessionBind' && !actorGenerationMismatch
-            ? { kind: 'streamBind', bindingGeneration: 11n, authorityOwnerGeneration: 9n }
-            : undefined;
+        record.kind === 'boundSessionBind' && !actorGenerationMismatch
+          ? { kind: 'streamBind', bindingGeneration: 11n, authorityOwnerGeneration: 9n }
+          : undefined;
       onAdmitted?.();
       return (
         actorGenerationMismatch
@@ -183,7 +175,6 @@ function descriptorFixture(t) {
   return {
     service,
     attempts,
-    lookup: () => runtime.lookupRemoteActor(actor.nodeRid, actor.actorId, 80).promise,
     request: () =>
       runtime.requestToActor(
         actor,
@@ -369,22 +360,6 @@ test('STREAM bind reports Unavailable when the owner fence ends while awaiting i
     await fixture.publish();
     assert.equal(fixture.bindOperations(), 1);
     assert.deepEqual(fixture.attempts, []);
-  } finally {
-    fixture.close();
-  }
-});
-
-test('remote command 26 returns its location without synthesizing an authority route', async (t) => {
-  const fixture = descriptorFixture(t);
-  try {
-    await fixture.publish();
-    const lookup = await fixture.lookup();
-    assert.equal(lookup.terminalResult, RequestResult.Ok);
-    assert.equal(lookup.kindData.location.actor.generation, 7n);
-    const result = await fixture.request();
-    assert.equal(result.terminalResult, RequestResult.NotFound);
-    assert.deepEqual(fixture.attempts.map((record) => record.kind), ['actorLookup']);
-    assert.equal(fixture.bindOperations(), 0);
   } finally {
     fixture.close();
   }

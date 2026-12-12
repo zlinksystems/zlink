@@ -1589,28 +1589,26 @@ test('Spot and Actor wire records preserve identity and reject malformed records
   assert.throws(() => decodeStatefulHeader(Buffer.concat([spotHeader, Buffer.of(0)])));
 });
 
-test('stateful replies preserve operation-specific tails', async () => {
-  const actor = { nodeRid: 'node-b', actorId: 'actor-a', generation: 5n };
-  const encoded = encodeStatefulReply(17n, RequestResult.Ok, 0, {
-    kind: 'actorLookup',
-    actor,
-    spot: { spotId: 'spot-a', generation: 7n },
-    membershipEpoch: 4n,
-    authorityOwnerGeneration: 8n
-  });
-  assert.deepEqual(decodeStatefulReply(encoded, 17n, 'actorLookup'), {
-    correlation: 17n,
+test('stateful replies preserve the actor join tail and check its correlation', () => {
+  const fixture = JSON.parse(readFileSync(goldenPath('actor-join-reply-v2.json'), 'utf8')) as {
+    canonical: { name: string; framesHex: [string] }[];
+  };
+  const accepted = fixture.canonical.find(({ name }) => name === 'actorJoinAcceptedTypical');
+  assert.ok(accepted);
+  const header = Buffer.from(accepted.framesHex[0], 'hex');
+  assert.deepEqual(decodeStatefulReply(header, 42n, 'actorJoin'), {
+    correlation: 42n,
     terminalResult: RequestResult.Ok,
-    failureCode: 0,
+    failureCode: code.none,
     tail: {
-      kind: 'actorLookup',
-      actor: { nodeRid: '', actorId: 'actor-a', generation: 5n },
-      spot: { spotId: 'spot-a', generation: 7n },
-      membershipEpoch: 4n,
-      authorityOwnerGeneration: 8n
+      kind: 'actorJoin',
+      joinResult: 0,
+      spot: { spotId: 'spot-1', generation: 3n },
+      membershipEpoch: 5n,
+      receiveChunkLimitBytes: 32_768
     }
   });
-  assert.throws(() => decodeStatefulReply(encoded, 18n, 'actorLookup'));
+  assert.throws(() => decodeStatefulReply(header, 43n, 'actorJoin'));
 });
 
 test('stateful reply decoder rejects a non-canonical terminal and failure pair', async () => {

@@ -74,7 +74,6 @@ export const OperationKind = Object.freeze({
   ChannelRequest: 2,
   SpotRequest: 3,
   ActorRequest: 4,
-  ActorLookup: 5,
   ActorDestroy: 6,
   ActorJoin: 7,
   ActorLeave: 8,
@@ -152,11 +151,6 @@ export interface ActorJoinCompletionPayload {
   readonly canonicalHandoffId?: string;
 }
 
-export interface ActorLookupCompletionPayload {
-  readonly kind: 'actorLookupCompletion';
-  readonly location: ActorLocation;
-}
-
 export interface SendReadyPayload {
   readonly kind: 'sendReady';
   readonly destinationKind: number;
@@ -196,7 +190,6 @@ export interface ActorBindingControlPayload {
 export type ReceiveKindData =
   | ActorControlPayload
   | ActorJoinCompletionPayload
-  | ActorLookupCompletionPayload
   | SendReadyPayload
   | ActorBindingControlPayload;
 

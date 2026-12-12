@@ -68,7 +68,6 @@ import {
   ReceiveKind,
   type ActorControlPayload,
   type ActorJoinCompletionPayload,
-  type ActorLocation,
   type ReceiveKindData,
   type ServiceStreamSessionBinding,
   type ZLinkMessageFollowOrigin,
@@ -92,7 +91,6 @@ import {
   encodeActorDestroyHeader,
   encodeActorHeader,
   encodeActorJoin,
-  encodeActorLookupHeader,
   encodeBoundSessionBindHeader,
   encodeBoundSessionCloseHeader,
   encodeBoundSessionReplacedHeader,
@@ -1948,23 +1946,6 @@ export class ServiceStatefulRuntime {
     return pending;
   }
 
-  lookupRemoteActor(
-    targetNodeRid: string,
-    actorId: string,
-    timeoutMs: number
-  ): ServiceStatefulPendingOperation {
-    const pending = this.operations.register(timeoutMs);
-    this.submitRequest(
-      pending,
-      targetNodeRid,
-      this.raw.peerLifecycleGeneration(targetNodeRid),
-      [encodeActorLookupHeader(pending.id, actorId)],
-      timeoutMs,
-      'actorLookup'
-    );
-    return pending;
-  }
-
   destroyActor(actor: ServiceActorRef, timeoutMs: number): ServiceStatefulPendingOperation {
     const pending = this.operations.register(timeoutMs);
     queueMicrotask(() => {
@@ -2752,8 +2733,6 @@ export class ServiceStatefulRuntime {
           metadataFrame
         );
         return 'application';
-      case 'actorLookup':
-        return this.replyLookup(ingress, record);
       case 'actorDestroy':
         if (
           record.actor.actor.nodeRid === this.nodeRid &&
@@ -4094,25 +4073,6 @@ export class ServiceStatefulRuntime {
     );
   }
 
-  private replyLookup(
-    ingress: RawServiceIngressRecord,
-    record: Extract<ServiceStatefulWireRecord, { readonly kind: 'actorLookup' }>
-  ): RawServicePumpResult {
-    const actor = this.registry.actor(record.actorId);
-    if (actor === undefined) {
-      this.replyWire(ingress, record.correlation, RequestResult.NotFound, ServiceWireFrameworkErrorCode.actorRouteNotFound);
-    } else {
-      this.replyWire(ingress, record.correlation, RequestResult.Ok, ServiceWireFrameworkErrorCode.none, undefined, {
-        kind: 'actorLookup',
-        actor: actor.ref,
-        spot: actor.spot,
-        membershipEpoch: actor.membershipEpoch,
-        authorityOwnerGeneration: actor.authorityOwnerGeneration
-      });
-    }
-    return 'infrastructure';
-  }
-
   private async replySessionBind(
     ingress: RawServiceIngressRecord,
     record: Extract<ServiceStatefulWireRecord, { readonly kind: 'boundSessionBind' }>
@@ -5156,7 +5116,6 @@ export class ServiceStatefulRuntime {
     operationKind:
       | 'spotRequest'
       | 'actorRequest'
-      | 'actorLookup'
       | 'actorJoin'
       | 'streamBind'
       | 'streamUnbind'
@@ -5348,7 +5307,6 @@ export class ServiceStatefulRuntime {
     operationKind:
       | 'spotRequest'
       | 'actorRequest'
-      | 'actorLookup'
       | 'actorJoin'
       | 'streamBind'
       | 'streamUnbind'
@@ -5359,19 +5317,6 @@ export class ServiceStatefulRuntime {
   ): Promise<void> {
     const decoded = decodeStatefulHeader(ingress.wire);
     const payloadFrame = ingress.parts.at(1);
-    if (decoded.kind === 'actorLookup') {
-      const found = this.registry.actor(decoded.actorId);
-      pending.reply(
-        found === undefined
-          ? { terminalResult: RequestResult.NotFound, failureCode: ServiceWireFrameworkErrorCode.actorRouteNotFound }
-          : {
-              terminalResult: RequestResult.Ok,
-              failureCode: ServiceWireFrameworkErrorCode.none,
-              kindData: lookupKindData(found)
-            }
-      );
-      return;
-    }
     const localReply: ServiceStatefulMailboxData['reply'] = (
       terminalResult,
       failureCode,
@@ -5566,7 +5511,6 @@ export class ServiceStatefulRuntime {
     operationKind:
       | 'spotRequest'
       | 'actorRequest'
-      | 'actorLookup'
       | 'actorJoin'
       | 'streamBind'
       | 'streamUnbind'
@@ -5614,18 +5558,7 @@ export class ServiceStatefulRuntime {
     canonicalActorJoinHandoffId?: string
   ): ServiceStatefulResult {
     let kindData: ReceiveKindData | undefined;
-    if (tail?.kind === 'actorLookup') {
-      const resolvedActor = { ...tail.actor, nodeRid: targetNodeRid };
-      kindData = {
-        kind: 'actorLookupCompletion',
-        location: {
-          actor: resolvedActor,
-          spotId: tail.spot.spotId,
-          spotGeneration: tail.spot.generation,
-          membershipEpoch: tail.membershipEpoch
-        }
-      };
-    } else if (tail?.kind === 'actorJoin' && actor !== undefined) {
+    if (tail?.kind === 'actorJoin' && actor !== undefined) {
       const joinedActor = { ...actor, nodeRid: targetNodeRid };
       const spot = tail.spot;
       kindData = {
@@ -6654,22 +6587,6 @@ function userSpotOperationFingerprint(
   return JSON.stringify(semantic, (_key, value: unknown) =>
     typeof value === 'bigint' ? `${value}n` : value
   );
-}
-
-function lookupKindData(actor: ServiceActorState): ReceiveKindData {
-  return {
-    kind: 'actorLookupCompletion',
-    location: actorLocation(actor)
-  };
-}
-
-function actorLocation(actor: ServiceActorState): ActorLocation {
-  return {
-    actor: actor.ref,
-    spotId: actor.spot.spotId,
-    spotGeneration: actor.spot.generation,
-    membershipEpoch: actor.membershipEpoch
-  };
 }
 
 function requestSourceUnavailable(nodeRid: string): ZLinkFrameworkException {

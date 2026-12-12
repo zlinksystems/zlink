@@ -1293,7 +1293,6 @@ test('#2512 malformed requests recover only schema correlations and original rep
       ['channelRequest', 'channelRequest'],
       ['spotRequest', 'spotRequest'],
       ['actorRequest', 'actorRequest'],
-      ['actorLookup', 'actorLookup'],
       ['actorDestroy', 'actorDestroy'],
       ['actorJoin', 'actorJoin'],
       ['boundSessionBind', 'streamBind'],
@@ -2380,7 +2379,6 @@ test('completion send admission applies only to operations with a reply route', 
   assert.equal(operationRequiresReply(OperationKind.SpotRequest), true);
   assert.equal(operationRequiresReply(OperationKind.ActorRequest), true);
   assert.equal(operationRequiresReply(OperationKind.InstanceSpotRequest), true);
-  assert.equal(operationRequiresReply(OperationKind.ActorLookup), false);
   assert.equal(operationRequiresReply(OperationKind.ActorJoin), false);
   assert.equal(operationRequiresReply(OperationKind.UserSpotCreate), false);
 });
