@@ -6,7 +6,6 @@
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/execution/task_result.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
-#include "runtime/mesh/mesh_metadata_codec.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/spots/instance_spot_application.hpp"
@@ -433,9 +432,8 @@ void configure_app_instance_spot (
             if (!selected)
                 co_return detail::propagate_failure<zlink::message_t> (
                   selected, "Instance Spot target selection failed");
-            auto metadata_frame = detail::mesh_metadata_codec_t::encode (metadata);
             auto header = make_activation (selected.value (), spot_id, true,
-                                           !metadata_frame.empty (), request.activation_deadline,
+                                           !metadata.empty (), request.activation_deadline,
                                            intent, cached_route, request.operation);
             request.operation = header.operation;
             auto serialized = encode_payload (*serializers);
@@ -459,8 +457,8 @@ void configure_app_instance_spot (
             const auto submitted =
               co_await selected.value ().source->activate_instance_spot_remote (
                 selected.value ().target.rid, std::move (header),
-                metadata_frame.empty () ? std::optional<std::vector<std::uint8_t>>{}
-                                        : std::make_optional (std::move (metadata_frame)),
+                metadata.empty () ? std::optional<std::map<std::string, std::string>>{}
+                                  : std::make_optional (std::move (metadata)),
                 std::move (application_payload), request.remaining (),
                 [completion, dispatch, flow, trace_context,
                  expected_reply = runtime::admission_queue::reply_packet_name (packet_name)] (
@@ -587,9 +585,8 @@ void configure_app_instance_spot (
             auto flow_scope = runtime::flow_context_t::enter_current_or_create (
               flow_origin_t::application, detail::message_flow_tracer_t (dispatch).mode ());
             const auto flow = runtime::flow_context_t::current ();
-            auto metadata_frame = detail::mesh_metadata_codec_t::encode (metadata);
             auto header =
-              make_activation (selected.value (), spot_id, false, !metadata_frame.empty (),
+              make_activation (selected.value (), spot_id, false, !metadata.empty (),
                                activation_deadline, intent, cached_route);
             auto serialized = encode_payload (*serializers);
             auto application_payload = runtime::messaging::encode_instance_spot_application (
@@ -609,8 +606,8 @@ void configure_app_instance_spot (
             const auto submitted =
               co_await selected.value ().source->send_instance_spot_activation_remote (
                 selected.value ().target.rid, std::move (header),
-                metadata_frame.empty () ? std::optional<std::vector<std::uint8_t>>{}
-                                        : std::make_optional (std::move (metadata_frame)),
+                metadata.empty () ? std::optional<std::map<std::string, std::string>>{}
+                                  : std::make_optional (std::move (metadata)),
                 std::move (application_payload));
             if (submitted)
                 co_return result_t<void>::success ();

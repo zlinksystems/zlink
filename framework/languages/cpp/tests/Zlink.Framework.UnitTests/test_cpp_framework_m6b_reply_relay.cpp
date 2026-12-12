@@ -178,22 +178,20 @@ void verify_logical_multicast_continues_after_one_target_failure ()
       target->transport ().mailbox (), mesh::service_mailbox_domain_t::application, 1, 4096);
     assert (claim && claim->records.size () == 1);
     const auto &received = (*claim->records.front ());
-    assert (received.parts ().size () == 3);
-    namespace wire = zlink::framework::runtime::protocol::generated::detail;
-    wire::logicalMulticast_23_t header;
-    wire::reader_t reader (protocol::message_bytes (received.parts ().front ()));
-    assert (wire::decode_head_logicalMulticast_23 (reader, header) == wire::error_code::ok);
-    assert (header.flags == static_cast<std::uint8_t> (protocol::flag::metadata));
-    assert (header.channelName.value == "framework.spot");
-    assert (header.topic.value == "reward");
-    assert (header.sourceSpotId.value == source_spot_id);
-    std::map<std::string, std::string> metadata;
-    assert (zlink::framework::detail::mesh_metadata_codec_t::decode (
-      received.parts ()[1].to_bytes (), metadata));
-    assert ((metadata == std::map<std::string, std::string>{{"trace-key", "multicast-snapshot"}}));
-    const auto payload =
-      protocol::decode_application_payload (protocol::message_bytes (received.parts ()[2]));
-    const auto payload_parts = protocol::decode_application_parts (payload);
+    assert (received.parts ().size () == 2);
+    const auto head = protocol::message_bytes (received.parts ().front ());
+    ::zlink::framework::service::v1::ServiceRecord header;
+    assert (protocol::parse_service_record_head (head, header));
+    assert (header.has_logical_multicast ());
+    const auto &multicast = header.logical_multicast ();
+    assert (multicast.has_metadata ());
+    assert (multicast.channel_name () == "framework.spot");
+    assert (multicast.topic () == "reward");
+    assert (multicast.source_spot_id () == source_spot_id);
+    assert ((received.service_metadata
+             && *received.service_metadata
+                  == std::map<std::string, std::string>{{"trace-key", "multicast-snapshot"}}));
+    const auto payload_parts = protocol::decode_service_multipart (received.parts ()[1].copy ());
     assert (payload_parts.size () == 1);
     assert (payload_parts.front ().size () != 0);
     assert (target->transport ().mailbox ().release (*claim));
