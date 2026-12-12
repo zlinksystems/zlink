@@ -963,11 +963,6 @@ encode_application_envelope_message (std::size_t header_size,
  * frame-integrity guards. */
 application_payload_t decode_application_payload (std::span<const std::uint8_t> bytes,
                                                   bool capture_flow = true);
-std::vector<std::span<const std::byte>>
-decode_application_part_views (std::span<const std::uint8_t> bytes, bool capture_flow = true);
-std::pmr::vector<std::span<const std::byte>> decode_application_part_views (
-  std::span<const std::uint8_t> bytes, bool capture_flow, std::pmr::memory_resource *storage);
-
 
 inline std::span<const std::uint8_t> message_bytes (const zlink::message_t &message) noexcept
 {
