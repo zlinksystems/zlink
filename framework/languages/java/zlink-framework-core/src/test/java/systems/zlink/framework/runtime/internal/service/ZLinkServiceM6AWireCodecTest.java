@@ -168,6 +168,17 @@ final class ZLinkServiceM6AWireCodecTest {
     }
 
     @Test
+    void channelRequestRejectsTrailingByteAtIngressDecode() {
+        byte[] head = hex("9a0144082a12066f72646572731a380a175a4c696e6b4672616d65776f726b4d756c746970617274"
+                + "121d6170706c69636174696f6e2f782d7a6c696e6b2d6d756c746970617274");
+        var request = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(head));
+        ZLinkServiceM6AWireCodec.validateRecord(request, 2, 1);
+        assertEquals(42L, request.getChannelRequest().getCorrelation());
+        assertThrows(ZLinkServiceWireException.class, () ->
+                ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(withTrailingByte(head))));
+    }
+
+    @Test
     void retainedMultipartPartsOutliveTheReceivedMessage() {
         byte[] expected = new byte[512];
         Arrays.fill(expected, (byte) 0x5a);

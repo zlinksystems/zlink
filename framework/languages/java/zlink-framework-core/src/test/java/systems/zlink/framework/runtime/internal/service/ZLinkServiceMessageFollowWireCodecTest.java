@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
 import java.nio.ByteBuffer;
 import java.util.Arrays;
@@ -29,7 +30,7 @@ final class ZLinkServiceMessageFollowWireCodecTest {
 
         byte[] encoded = codec.encode(notice);
         var head = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(encoded));
-        assertEquals(50, head.getCommandCase().getNumber());
+        assertEquals(ServiceRecord.CommandCase.MESSAGE_FOLLOW, head.getCommandCase());
         assertEquals(1, head.getMessageFollow().getRoute().getHopCount());
         assertEquals(encoded.length, head.getSerializedSize());
         assertEquals(notice, codec.decode(encoded));
