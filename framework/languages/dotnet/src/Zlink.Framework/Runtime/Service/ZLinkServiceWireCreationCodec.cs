@@ -279,8 +279,7 @@ internal static partial class ZLinkServiceWireCodec
         reply = new(
             body.Correlation,
             (int)body.TerminalResult - 1,
-            body.HasFailureCode ? (uint)body.FailureCode - 1 : 0,
-            []
+            body.HasFailureCode ? (uint)body.FailureCode - 1 : 0
         );
         return true;
     }
