@@ -648,6 +648,7 @@ stored_frozen_record_t freeze_saved_record (const frozen_application_record_t &c
           saved.payload = encode_service_payload_frame (body.application);
       },
       capture.body);
+    require_valid (service_wire::validate (saved.record));
     return saved;
 }
 
