@@ -635,11 +635,7 @@ TEST (ReceiveRecordClassification, WholePartsReplacementReclassifiesAndBodyEdits
     const auto terminal = wire::decode_route_mesh_reply (
       wire::service_command_t::kNodeRequest, 17, head, 1, std::nullopt);
     EXPECT_EQ (terminal.terminal_result, wire::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR);
-    wire::pb::ServiceRecord validated;
-    ASSERT_TRUE (wire::parse_service_record_head (head, validated));
-    record.classify ({validated.command_case (), 0});
-    EXPECT_EQ (record.service_header ().kind, wire::service_command_t::kReply);
-    EXPECT_FALSE (record.application_kind ());
+    EXPECT_FALSE (record.classified_command ());
     EXPECT_EQ (probe.classifications, 3u);
     record.replace_parts ({zlink::message_t::from (
       wire::encode_liveness (wire::service_command_t::kLivenessProbe, 17))});
@@ -649,6 +645,46 @@ TEST (ReceiveRecordClassification, WholePartsReplacementReclassifiesAndBodyEdits
     record.replace_parts ({zlink::message_t::from ("malformed prefix")});
     EXPECT_THROW ((void) record.service_header (), wire::service_wire_error_t);
     EXPECT_EQ (probe.classifications, 5u);
+}
+
+TEST_F (ReceiveRecord, ReplyCompletionUsesTheOriginalRequestContext)
+{
+    namespace foundation = zlink::framework::runtime::foundation;
+    using completion_t =
+      std::pair<foundation::operation_terminal_t, std::optional<wire::reply_header_t>>;
+    auto promise = std::make_shared<std::promise<completion_t>> ();
+    auto completion = promise->get_future ();
+    ASSERT_TRUE (source.request_to_node (
+                         target.startup_descriptor ().node_routing_id, payload (), 3s,
+                         foundation::completion_sink_t::with_reply (
+                           [promise] (auto terminal, foundation::completion_payload_t reply) {
+                               const auto *status = reply.reply_status ();
+                               promise->set_value ({terminal, status ? std::optional{*status}
+                                                                    : std::nullopt});
+                           }))
+                   .result ().value ());
+    const auto turn = target.begin_receive_turn ();
+    ASSERT_EQ (target.receive_next (turn, now ()), mesh::raw_mesh_pump_result_t::application);
+    auto claim = take ();
+    const auto &request = claim.originals.front ();
+    ASSERT_EQ (request.service_header ().kind, wire::service_command_t::kNodeRequest);
+    ASSERT_TRUE (request.correlation);
+    const auto correlation = *request.correlation;
+    ASSERT_TRUE (target.reply_failure (
+      request, wire::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR,
+      wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR));
+    ASSERT_TRUE (target.mailbox ().release (*claim));
+
+    const auto deadline = now () + 3s;
+    while (completion.wait_for (0ms) != std::future_status::ready && now () < deadline)
+        progress (source);
+    ASSERT_EQ (completion.wait_for (0ms), std::future_status::ready);
+    const auto [terminal, reply] = completion.get ();
+    EXPECT_EQ (terminal, foundation::operation_terminal_t::transport_failed);
+    ASSERT_TRUE (reply);
+    EXPECT_EQ (reply->correlation, correlation);
+    EXPECT_EQ (reply->terminal_result, wire::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR);
+    EXPECT_EQ (reply->failure_code, wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR);
 }
 
 TEST (ReceiveRecordClassification, BodyPartsWithoutPrefixAreEmpty)
