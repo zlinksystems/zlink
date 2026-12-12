@@ -196,12 +196,7 @@ public sealed class TerminatorInventoryTests
 
     private static JsonDocument ReadManifest(string root)
     {
-        var manifestPath = Environment.GetEnvironmentVariable("ZLINK_TERMINATOR_MANIFEST_PATH");
-        return JsonDocument.Parse(
-            File.ReadAllText(
-                string.IsNullOrEmpty(manifestPath) ? Path.Combine(root, ManifestPath) : manifestPath
-            )
-        );
+        return JsonDocument.Parse(File.ReadAllText(Path.Combine(root, ManifestPath)));
     }
 
     private static string? ReadSpecName(string language, string kind, string cell)
