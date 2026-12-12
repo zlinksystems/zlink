@@ -167,6 +167,20 @@ public sealed class StoreRecordGoldenTests
                 .AuthorityMetaKey(ZLinkAuthorityKeyCodec.EncodeSpot("room:1"))
                 .Value
         );
+        Assert.True(
+            byRecord.TryGetValue("creation-request", out var creationRequestKey),
+            "Missing creation-request golden key vector."
+        );
+        var requestKeyDigest = AssertPreimage(
+            creationRequestKey,
+            ZLinkProviderLocationRepository.CreationRequestKey("r1").Value
+        );
+        var prefix = root.GetProperty("prefixExample").GetString();
+        var namespaceTag = root.GetProperty("namespace").GetString();
+        Assert.Equal(
+            creationRequestKey.GetProperty("redisKey").GetString(),
+            $"{prefix}:{namespaceTag}:{requestKeyDigest}"
+        );
         AssertPreimage(
             byRecord["creation-terminal"],
             ZLinkProviderLocationRepository
@@ -190,7 +204,7 @@ public sealed class StoreRecordGoldenTests
         );
     }
 
-    private static void AssertPreimage(JsonElement vector, string producedKeyValue)
+    private static string AssertPreimage(JsonElement vector, string producedKeyValue)
     {
         var producedPreimage = Encoding.UTF8.GetBytes(producedKeyValue);
         Assert.Equal(
@@ -199,6 +213,7 @@ public sealed class StoreRecordGoldenTests
         );
         var sha256Hex = Convert.ToHexString(SHA256.HashData(producedPreimage)).ToLowerInvariant();
         Assert.Equal(vector.GetProperty("sha256Hex").GetString(), sha256Hex);
+        return sha256Hex;
     }
 
     private readonly record struct OpaqueMember(

@@ -22,6 +22,11 @@ const {
   ZLinkSpotLocationClaims
 } = require('../../packages/framework/dist/runtime/locations/spot-location-claims');
 const authorityKeys = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
+const {
+  describeCreationRequest,
+  readCreationRequest
+} = require('../../packages/framework/dist/runtime/locations/creation-request-record');
+const { ZLinkRedisLocationStore } = require('../../packages/framework-locations-redis/dist');
 const msgpack = require('@msgpack/msgpack');
 
 const encodeObjectEntry = (entry) => ({
@@ -116,6 +121,58 @@ test('store record golden fixture: key derivation and value byte vectors decode 
       assert.deepEqual(JSON.parse(rawBytes), vector.decoded, `JSON field mismatch: ${vector.name}`);
     }
   }
+});
+
+test('creation request record uses the golden store key and verifies the stored bytes', async () => {
+  const fixture = JSON.parse(fs.readFileSync(goldenPath('store-record-v1.json'), 'utf8'));
+  const key = fixture.keyDerivation.find((item) => item.record === 'creation-request');
+  assert.ok(key, 'missing creation-request key vector in store-record-v1.json');
+
+  const reservationId = 'r1';
+  const preimage = `creation-request\0${reservationId}`;
+  assert.equal(Buffer.from(preimage, 'utf8').toString('hex'), key.preimageHex);
+  assert.equal(crypto.createHash('sha256').update(preimage).digest('hex'), key.sha256Hex);
+
+  const requestBytes = Buffer.from('00017f80ff', 'hex');
+  const { content, bytes } = describeCreationRequest({
+    key: { kind: 'actor', globalId: 'actor-a' },
+    intent: { stableType: 'player', requestBytes }
+  });
+  assert.deepEqual(bytes, requestBytes);
+  assert.equal(content.requestContentReference, 'record-v1');
+  assert.equal(content.requestEncodedSize, 5n);
+  assert.equal(
+    content.requestSha256.toString('hex'),
+    '0150a92bb1212cd00516b65fde0704614760000963874fcbb11eaa734ee87809'
+  );
+
+  let storedBytes = bytes;
+  const provider = new ZLinkRedisLocationStore({
+    keyPrefix: fixture.prefixExample,
+    client: {
+      isOpen: true,
+      isReady: true,
+      async sendCommand(args) {
+        assert.deepEqual(args.slice(2), ['1', key.redisKey]);
+        return storedBytes === undefined ? [0, 0] : [1, 0, preimage, storedBytes, '1', 0];
+      }
+    }
+  });
+  const repository = testLocationStoreRepository(provider);
+  const pending = { reservationId, ...content };
+  assert.deepEqual(await readCreationRequest(repository, pending), new Uint8Array(requestBytes));
+  assert.equal(
+    await readCreationRequest(repository, { ...pending, requestEncodedSize: 4n }),
+    undefined
+  );
+  assert.equal(
+    await readCreationRequest(repository, { ...pending, requestContentReference: 'inline-v1:AA' }),
+    undefined
+  );
+  storedBytes = Buffer.from('00017f80fe', 'hex');
+  assert.equal(await readCreationRequest(repository, pending), undefined);
+  storedBytes = undefined;
+  assert.equal(await readCreationRequest(repository, pending), undefined);
 });
 
 test('authority key codec consumes the shared fixture and rejects non-canonical input', () => {

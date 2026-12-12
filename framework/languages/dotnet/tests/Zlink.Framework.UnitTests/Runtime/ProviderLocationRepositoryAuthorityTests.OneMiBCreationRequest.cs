@@ -39,6 +39,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         Assert.Equal(request, stored.Value.Bytes.ToArray());
         Assert.Equal(ZLinkLocationStoreLimits.MaximumValueBytes, stored.Value.Bytes.Length);
         Assert.Equal(SHA256.HashData(request), pending.RequestSha256.ToArray());
+        var decoded = await pending.ReadRecordAsync(repository, CancellationToken.None);
+        Assert.True(decoded.HasValue);
+        Assert.Equal(request, decoded.Value.ToArray());
         Assert.IsType<ZLinkObjectCommitResult.Committed>(
             await repository.CommitAsync(
                 reserved.Reservation,

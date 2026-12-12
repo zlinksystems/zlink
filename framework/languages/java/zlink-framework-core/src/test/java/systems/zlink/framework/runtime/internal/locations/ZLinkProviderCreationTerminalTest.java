@@ -59,6 +59,7 @@ import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -453,15 +454,8 @@ final class ZLinkProviderCreationTerminalTest {
 
         assertEquals(ZLinkObjectCommitResult.COMMITTED, fixture.complete(terminal));
         String preimage = fixture.provider.terminalPuts().getFirst().key().value();
-        JsonNode vector = null;
         JsonNode fixtureJson = new ObjectMapper().readTree(Files.readString(sharedFixturePath()));
-        for (JsonNode candidate : fixtureJson.path("keyDerivation")) {
-            if ("creation-terminal".equals(candidate.path("record").asText())) {
-                vector = candidate;
-                break;
-            }
-        }
-        assertTrue(vector != null, "creation-terminal golden vector missing");
+        JsonNode vector = goldenKeyVector(fixtureJson, "creation-terminal");
         assertEquals(vector.path("preimagePrintable").asText().replace("\\u0000", "\0"), preimage);
         assertEquals(
                 vector.path("preimageHex").asText(),
@@ -605,6 +599,56 @@ final class ZLinkProviderCreationTerminalTest {
 
     private static Path sharedFixturePath() {
         return ZLinkWireFiles.golden("store-record-v1.json");
+    }
+
+    private static JsonNode goldenKeyVector(JsonNode golden, String recordName) {
+        for (JsonNode candidate : golden.path("keyDerivation")) {
+            if (recordName.equals(candidate.path("record").asText())) {
+                return candidate;
+            }
+        }
+        throw new AssertionError(recordName + " golden key vector is missing");
+    }
+
+    @Test
+    void productionCreationRequestKeyMatchesGoldenVector() throws Exception {
+        var golden = new ObjectMapper().readTree(Files.readString(sharedFixturePath()));
+        var vector = goldenKeyVector(golden, "creation-request");
+        byte[] preimage = HexFormat.of().parseHex(vector.path("preimageHex").asText());
+        String keyValue = new String(preimage, StandardCharsets.UTF_8);
+        assertEquals(vector.path("preimagePrintable").asText().replace("\\u0000", "\0"), keyValue);
+        String keySha256 =
+                HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(preimage));
+        assertEquals(vector.path("sha256Hex").asText(), keySha256);
+        assertEquals(
+                vector.path("redisKey").asText(),
+                golden.path("prefixExample").asText()
+                        + ":"
+                        + golden.path("namespace").asText()
+                        + ":"
+                        + keySha256);
+
+        var fixture = new Fixture();
+        var request = fixture.request("actor");
+        byte[] payload = request.creationRequest();
+        var pending = request.describeCreation("r1");
+        assertEquals("record-v1", pending.requestContentReference());
+        assertEquals(payload.length, pending.requestEncodedSize());
+        assertArrayEquals(
+                MessageDigest.getInstance("SHA-256").digest(payload), pending.requestSha256());
+        await(
+                fixture.provider.delegate.write(
+                        new ZLinkStoreWriteRequest(
+                                List.of(),
+                                List.of(
+                                        new ZLinkStorePut(
+                                                new ZLinkStoreKey(keyValue), payload, null))),
+                        () -> false));
+
+        assertArrayEquals(
+                payload,
+                await(ZLinkCreationRequest.read(fixture.repository, pending, () -> false))
+                        .orElseThrow());
     }
 
     @ParameterizedTest
