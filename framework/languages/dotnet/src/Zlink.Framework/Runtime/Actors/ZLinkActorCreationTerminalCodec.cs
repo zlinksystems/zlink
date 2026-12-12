@@ -1,4 +1,5 @@
 using Google.Protobuf;
+using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
@@ -57,6 +58,27 @@ internal static class ZLinkActorCreationTerminalCodec
             return false;
         }
         return ServiceWireValidator.Validate(terminal) is null;
+    }
+
+    internal static Pb.CreationOperationTerminalV2 DecodeRetained(
+        ZLinkCreationTerminalRecord record,
+        string actorId
+    )
+    {
+        if (TryDecode(record.TerminalEnvelope, out var terminal))
+            return terminal;
+
+        var error = new ZLinkFrameworkException(
+            ZLinkFrameworkErrorKind.DataLost,
+            $"The retained creation terminal for Actor '{actorId}' is invalid.",
+            ZLinkRetryAdvice.DoNotRetry
+        );
+        ZLinkLocationStoreFailure.ObserveDataLost(
+            ZLinkProviderLocationRepository.TerminalKey(record.Operation).Value,
+            error,
+            ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId).Value
+        );
+        throw error;
     }
 
     internal static RequestResult Result(Pb.CreationOperationTerminalV2 terminal) =>
