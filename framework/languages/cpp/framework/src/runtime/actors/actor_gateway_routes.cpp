@@ -932,14 +932,18 @@ record_bound_session_route_on_lane (const std::shared_ptr<actor_gateway_state_t>
     found->second.bound = true;
     found->second.disconnected.reset ();
     found->second.bound_session_route = std::move (route);
-    if (sink
+    //  publish () may bind the direct STREAM owner of this Actor. That sink and its
+    //  unreliable capability own delivery, so the route owner sink built above is
+    //  installed only while no direct STREAM sink is bound (check after publish).
+    const bool install_route_sink = sink && !found->second.bound_session_stream_sink;
+    if (install_route_sink
         || (!found->second.bound_session_stream_sink
             && previous_sink == state->bound_session_sinks.end ())) {
         const auto &published = *found->second.bound_session_route;
         found->second.bound_session_supports_unreliable =
           published.session_rid.has_value () && published.binding_generation != 0;
     }
-    if (sink)
+    if (install_route_sink)
         state->bound_session_sinks.at (actor_id) = std::move (sink);
     if (found->second.bound_session_stream_sink)
         found->second.bound_session_route->binding_token = found->second.binding_token;
