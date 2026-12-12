@@ -11,6 +11,7 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
@@ -27,6 +28,8 @@ import systems.zlink.framework.spots.ZLinkInstanceSpotContext;
 import systems.zlink.framework.spots.ZLinkSpotRequestHandler;
 import systems.zlink.framework.testutil.PerCallAllocation;
 
+import java.io.OutputStream;
+import java.io.PrintStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -69,6 +72,11 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
         assertDeadlineReport(run("1"));
         assertDeadlineReport(run("1", "owner-delay", "-ea"));
         assertDeadlineReport(run("1", "completion-delay", "-ea"));
+    }
+
+    @Test
+    void completesCallerWhileDiagnosticStderrIsBlocked() throws Exception {
+        assertTrue(run("1", "blocked-stderr", "-ea").contains(MARKER));
     }
 
     private static void assertDeadlineReport(String output) {
@@ -173,6 +181,10 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
             measureAllocations();
             return;
         }
+        if (args[0].equals("blocked-stderr")) {
+            observeBlockedStderr();
+            return;
+        }
         var options = new DefaultZLinkFrameworkOptions();
         options.addLocationStore(new ZLinkInMemoryLocationStore());
         options.addRelocationStore(new InMemoryRelocationStore());
@@ -217,6 +229,67 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
                 observeDeadline(args[0], Path.of(args[1]), registry, pending);
             } finally {
                 BLOCKED.complete(new Echo(true));
+            }
+        }
+    }
+
+    private static void observeBlockedStderr() throws Exception {
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        PrintStream stderr = System.err;
+        var sink =
+                new OutputStream() {
+                    @Override
+                    public void write(int value) {
+                        write(new byte[] {(byte) value}, 0, 1);
+                    }
+
+                    @Override
+                    public void write(byte[] bytes, int offset, int length) {
+                        entered.countDown();
+                        try {
+                            release.await();
+                        } catch (InterruptedException failure) {
+                            Thread.currentThread().interrupt();
+                            throw new AssertionError(failure);
+                        }
+                        stderr.write(bytes, offset, length);
+                    }
+                };
+
+        try (var registry = new ZLinkServiceOperationRegistry();
+                var blocked = new PrintStream(sink, true)) {
+            System.setErr(blocked);
+            try {
+                var submitted = new CompletableFuture<Void>();
+                var producer = new CompletableFuture<Void>();
+                var id = ZLinkServiceOperationIds.next();
+                var operation = ZLinkServiceOperationRegistry.<Void>prepareRequestOperation(id);
+                var caller =
+                        registry.submit(
+                                operation,
+                                WARM_UP_TIMEOUT,
+                                () -> {
+                                    submitted.complete(null);
+                                    return producer;
+                                },
+                                ignored -> {});
+                submitted.get(5, TimeUnit.SECONDS);
+                assertEquals(id, ZLinkServiceOperationRegistryTestAccess.onlyPendingId(registry));
+                var deadline = new TimeoutException("producer deadline");
+                producer.completeExceptionally(deadline);
+
+                assertTrue(entered.await(5, TimeUnit.SECONDS), "diagnostic never entered stderr");
+                assertFalse(registry.isPending(id), "deadline did not settle the registry entry");
+                var failure =
+                        assertThrows(
+                                ExecutionException.class,
+                                () -> caller.get(2, TimeUnit.SECONDS),
+                                "caller deadline must arrive while diagnostic stderr is blocked");
+                assertSame(deadline, failure.getCause());
+            } finally {
+                release.countDown();
+                System.setErr(stderr);
             }
         }
     }
@@ -278,6 +351,7 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
                     ZLinkFrameworkErrorKind.DEADLINE_EXCEEDED,
                     assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
             if ("1".equals(System.getenv(FLAG))) {
+                ZLinkTelemetryTestFence.awaitIdle();
                 String log = Files.readString(output);
                 long terminal = timestamp(log, "terminalNanos: ");
                 // The wheel rounds up. The recorded tick gives the lower bound for expiry,

@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.internal.service;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 
@@ -229,7 +230,7 @@ public class ZLinkServiceRequestProgress {
             else if (peer != 0) stage = local ? "local_dispatch" : "binding_submit";
             else stage = "peer_admission";
 
-            System.err.println(
+            ZLinkTelemetryOwner.logStderr(
                     """
                     [zlink.runtime.relocation] node_request_deadline {
                       meshName: %s,
