@@ -182,10 +182,9 @@ make_session_owner_sink (std::weak_ptr<actor_gateway_state_t> weak_state,
 result_t<actor_bound_session_route_t *>
 exact_session_relay_route (actor_gateway_state_t &state,
                            const actor_ref_t &actor_ref,
-                           const zlink::routing_id_t &source_node_rid,
+                           const zlink::routing_id_t *direct_source_node_rid,
                            const zlink::routing_id_t &session_rid,
-                           std::uint64_t binding_generation,
-                           const runtime::protocol::actor_route_fence_t *target_route = nullptr)
+                           std::uint64_t binding_generation)
 {
     const auto found = state.actors_by_id.find (std::string (actor_ref.actor_id ().value ()));
     if (found == state.actors_by_id.end () || !found->second.bound_session_route) {
@@ -194,27 +193,25 @@ exact_session_relay_route (actor_gateway_state_t &state,
     }
     auto &route = *found->second.bound_session_route;
     if (found->second.ref.object_generation () != actor_ref.object_generation ()
-        || route.node_rid.to_hex () != source_node_rid.to_hex () || !route.session_rid
-        || route.session_rid->to_hex () != session_rid.to_hex ()
+        || (direct_source_node_rid && route.node_rid != *direct_source_node_rid)
+        || !route.session_rid || *route.session_rid != session_rid
         || route.binding_generation != binding_generation) {
         return result_t<actor_bound_session_route_t *>::failure (
-          framework_error_kind_t::invalid_operation, "bound Session relay source fence is stale");
+          framework_error_kind_t::unavailable, "bound Session relay source fence is stale");
     }
-    (void) target_route;
     return result_t<actor_bound_session_route_t *>::success (&route);
 }
 
 result_t<void>
 admit_session_relay_unlocked (actor_gateway_state_t &state,
                               const actor_ref_t &actor_ref,
-                              const zlink::routing_id_t &source_node_rid,
+                              const zlink::routing_id_t *direct_source_node_rid,
                               const zlink::routing_id_t &session_rid,
                               std::uint64_t binding_generation,
-                              std::uint64_t session_sequence,
-                              const runtime::protocol::actor_route_fence_t *target_route)
+                              std::uint64_t session_sequence)
 {
-    const auto exact = exact_session_relay_route (state, actor_ref, source_node_rid, session_rid,
-                                                  binding_generation, target_route);
+    const auto exact = exact_session_relay_route (state, actor_ref, direct_source_node_rid,
+                                                  session_rid, binding_generation);
     if (!exact)
         return detail::propagate_failure<void> (exact, "bound Session relay admission failed");
     auto &route = *exact.value ();
@@ -954,40 +951,38 @@ result_t<void> actor_gateway_runtime_t::record_session_relay_source (
 
 result_t<void> actor_gateway_runtime_t::admit_session_relay (
   const actor_ref_t &actor_ref,
-  const zlink::routing_id_t &source_node_rid,
+  const zlink::routing_id_t *direct_source_node_rid,
   const zlink::routing_id_t &session_rid,
   std::uint64_t binding_generation,
-  std::uint64_t session_sequence,
-  const runtime::protocol::actor_route_fence_t *target_route)
+  std::uint64_t session_sequence)
 {
     if (binding_generation == 0 || session_sequence == 0) {
         return result_t<void>::failure (framework_error_kind_t::protocol_error,
                                         "bound Session relay sequence fence is invalid");
     }
-    return _state->sync ([this, &actor_ref, &source_node_rid, &session_rid, binding_generation,
-                          session_sequence, target_route] {
-        return admit_session_relay_unlocked (*_state, actor_ref, source_node_rid, session_rid,
-                                             binding_generation, session_sequence, target_route);
+    return _state->sync ([this, &actor_ref, direct_source_node_rid, &session_rid, binding_generation,
+                          session_sequence] {
+        return admit_session_relay_unlocked (*_state, actor_ref, direct_source_node_rid, session_rid,
+                                             binding_generation, session_sequence);
     });
 }
 
 result_t<actor_context_t> actor_gateway_runtime_t::admit_session_relay_context (
   const actor_ref_t &actor_ref,
-  const zlink::routing_id_t &source_node_rid,
+  const zlink::routing_id_t *direct_source_node_rid,
   const zlink::routing_id_t &session_rid,
   std::uint64_t binding_generation,
-  std::uint64_t session_sequence,
-  const runtime::protocol::actor_route_fence_t *target_route)
+  std::uint64_t session_sequence)
 {
     if (binding_generation == 0 || session_sequence == 0) {
         return result_t<actor_context_t>::failure (framework_error_kind_t::protocol_error,
                                                    "bound Session relay sequence fence is invalid");
     }
-    return _state->sync ([this, &actor_ref, &source_node_rid, &session_rid, binding_generation,
-                          session_sequence, target_route] {
+    return _state->sync ([this, &actor_ref, direct_source_node_rid, &session_rid, binding_generation,
+                          session_sequence] {
         const auto admitted =
-          admit_session_relay_unlocked (*_state, actor_ref, source_node_rid, session_rid,
-                                        binding_generation, session_sequence, target_route);
+          admit_session_relay_unlocked (*_state, actor_ref, direct_source_node_rid, session_rid,
+                                        binding_generation, session_sequence);
         if (!admitted) {
             return detail::propagate_failure<actor_context_t> (
               admitted, "bound Session relay admission failed");
