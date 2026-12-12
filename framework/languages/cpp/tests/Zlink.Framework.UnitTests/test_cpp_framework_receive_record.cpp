@@ -783,6 +783,22 @@ TEST_F (ReceiveRecord, MalformedPrefixTruncationAndPartCountsKeepProtocolError)
                static_cast<std::uint32_t> (wire::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR));
     EXPECT_EQ (terminal.failure_code,
                static_cast<std::uint32_t> (wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR));
+    wire::pb::ServiceRecord malformed;
+    ASSERT_TRUE (malformed.ParseFromArray (good_header.data (), static_cast<int> (good_header.size ())));
+    for (const auto invalid : {std::uint64_t{0}, std::uint64_t{1} << 63}) {
+        malformed.mutable_node_request ()->set_correlation (invalid);
+        const auto bytes = malformed.SerializeAsString ();
+        auto invalid_request = port->request (
+          target.startup_descriptor ().node_routing_id,
+          {std::vector<std::uint8_t> (bytes.begin (), bytes.end ()), body}, 1s);
+        const auto turn = target.begin_receive_turn ();
+        EXPECT_EQ (target.receive_next (turn, now ()), mesh::raw_mesh_pump_result_t::protocol_error);
+        const auto deadline = now () + 3s;
+        while (!invalid_request.await_ready () && now () < deadline)
+            (void) port->poll (10ms);
+        ASSERT_TRUE (invalid_request.await_ready ());
+        EXPECT_EQ (invalid_request.result ().value ().terminal, zlink::request_result_t::timed_out);
+    }
     // The same complete shape remains accepted.
     ASSERT_TRUE (source.send_to_node (target.startup_descriptor ().node_routing_id, payload ())
                    .result ()
