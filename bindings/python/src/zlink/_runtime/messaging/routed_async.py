@@ -126,6 +126,8 @@ class _CompletionEntry:
         self._captured_context = 0
         self.completion_id = 0
 
+    # Native installations replace the lifetime handlers with descriptors.
+    # Their Python bodies also support extension-free ctypes installations.
     def publish(self, completion_id):
         discarded = None
         with self.condition:
@@ -197,6 +199,9 @@ class _CompletionEntry:
             self.loop.call_soon_threadsafe(finish)
         except RuntimeError:
             pass
+
+    def _submit_failed(self, error):
+        self.fail(error)
 
     def fail(self, error):
         with self.condition:
@@ -679,7 +684,7 @@ class CompletionOwner:
         except ValueError:
             typed_result = int(result)
         error = SubmitError(typed_result, int(internal_errno))
-        entry.fail(error)
+        entry._submit_failed(error)
         return error, False
 
     def _abort_rejected_submit(self, entry):
@@ -966,7 +971,7 @@ class CompletionOwner:
             with self._lock:
                 if self._shutdown or entry.settled:
                     return
-            entry.fail(error)
+            entry._submit_failed(error)
             self._unregister(entry)
             return
         if native_parts is None:
@@ -984,7 +989,7 @@ class CompletionOwner:
                 entry.timeout_ms,
             )
         except BaseException as error:
-            entry.fail(error)
+            entry._submit_failed(error)
             self._unregister(entry)
             return
         resubmit = False
@@ -992,7 +997,7 @@ class CompletionOwner:
             if rc == int(SubmitResult.OK):
                 if completion_id == 0:
                     outcome = SubmitError(SubmitResult.INTERNAL_ERROR, errno.EPROTO)
-                    entry.fail(outcome)
+                    entry._submit_failed(outcome)
                 else:
                     self._finish_request_submit(entry, completion_id)
                     outcome = rc
