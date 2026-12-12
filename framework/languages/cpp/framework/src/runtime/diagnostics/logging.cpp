@@ -385,8 +385,8 @@ std::uint64_t diagnostic_event_sink_t::log_registration (const logger_t<> &logge
 void diagnostic_event_sink_t::log_application_failure (const logging_builder_t &logging,
                                                        std::string_view message) noexcept
 {
-    // The app reports the outcome of run() even after the Framework lease has retired.
-    submit_diagnostic_stderr (message);
+    // run() catches after teardown on its caller; outside README.ko.md:33 processing resources.
+    std::cerr << message << '\n';
     try {
         const auto logger = logging.create_logger ("zlink.framework.host");
         constexpr auto level = log_level_t::critical;

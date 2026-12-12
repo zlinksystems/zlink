@@ -1,18 +1,29 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "runtime/diagnostics/diagnostic_stderr.hpp"
+#include "runtime/diagnostics/message_flow_tracer.hpp"
+#include "runtime/diagnostics/process_telemetry_delivery.hpp"
 #include "runtime/streams/stream_host_service_internal.hpp"
 #include "metric_test_reader.hpp"
+
+#include <zlink/framework/contracts/configuration/app.hpp>
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <fcntl.h>
 #include <future>
+#include <iostream>
+#include <memory>
+#include <mutex>
 #include <poll.h>
+#include <stdexcept>
 #include <string>
+#include <thread>
 #include <unistd.h>
 
 namespace
@@ -123,5 +134,120 @@ TEST (DiagnosticStderr, StreamReceiveTraceDoesNotWaitForStderr)
         const auto last = line (waiting);
         EXPECT_EQ (pipe.read_bytes (last.size ()), last);
     }
+}
+
+class failing_start_service_t final : public fw::hosted_service_t
+{
+  public:
+    fw::task_t<void> start (fw::service_provider_t &) override
+    {
+        throw std::runtime_error ("diagnostic stderr test failure");
+        co_return;
+    }
+
+    void stop () noexcept override {}
+};
+
+TEST (DiagnosticStderr, HostLeaseAdmitsOnlyRecordsSubmittedBeforeRetirement)
+{
+    ASSERT_EQ (::setenv ("ZLINK_CPP_STREAM_TRACE", "1", 1), 0);
+    ASSERT_EQ (::setenv ("ZLINK_CPP_HOST_STOP_TRACE", "0", 1), 0);
+    ASSERT_TRUE (fw::runtime::stream_host_detail::stream_trace_enabled ());
+
+    stderr_pipe_t pipe;
+    ASSERT_EQ (::pipe2 (pipe.ends, O_CLOEXEC | O_NONBLOCK), 0);
+    pipe.saved_stderr = ::dup (STDERR_FILENO);
+    ASSERT_GE (pipe.saved_stderr, 0);
+    ASSERT_EQ (::dup2 (pipe.ends[1], STDERR_FILENO), STDERR_FILENO);
+
+    fw::dispatch_options_t options;
+    fw::detail::dispatch_options_access_t::register_telemetry (options);
+    fw::stream_snapshot_t stream;
+    stream.name = "lease-test";
+    stream.bind_endpoint = "inproc://lease-test";
+    fw::runtime::stream_host_detail::trace_stream_host_enabled (
+      "lease-before", stream, std::nullopt, {}, &options);
+    fw::detail::dispatch_options_access_t::retire_telemetry (options);
+    fw::runtime::stream_host_detail::trace_stream_host_enabled (
+      "lease-after", stream, std::nullopt, {}, &options);
+
+    std::string received;
+    const auto deadline = std::chrono::steady_clock::now () + 2s;
+    while (std::chrono::steady_clock::now () < deadline
+           && received.find ('\n') == std::string::npos) {
+        std::array<char, 128> buffer{};
+        const auto count = ::read (pipe.ends[0], buffer.data (), buffer.size ());
+        if (count > 0)
+            received.append (buffer.data (), static_cast<std::size_t> (count));
+        else
+            std::this_thread::yield ();
+    }
+    EXPECT_EQ (received,
+               "zlink-cpp-stream-trace side=server stage=lease-before stream=lease-test"
+               " endpoint=inproc://lease-test\n");
+    pollfd late_record{pipe.ends[0], POLLIN, 0};
+    EXPECT_EQ (::poll (&late_record, 1, 50), 0);
+}
+
+TEST (DiagnosticStderr, RunFailureWritesSynchronouslyWithBlockedAndSaturatedWorker)
+{
+    struct blocker_t
+    {
+        std::mutex mutex;
+        std::condition_variable changed;
+        bool entered = false;
+    };
+    const auto blocker = std::make_shared<blocker_t> ();
+    auto app = fw::app_t::create ();
+    auto &dispatch = app.add_zlink_framework ().configure_dispatch ();
+    dispatch.message_flow (fw::message_flow_log_mode_t::normal);
+    fw::detail::dispatch_options_access_t::set_observer_for_tests (
+      dispatch, [blocker] (const fw::message_flow_event_t &) {
+          std::unique_lock lock (blocker->mutex);
+          blocker->entered = true;
+          blocker->changed.notify_all ();
+          blocker->changed.wait (lock, [] { return false; });
+      });
+    fw::detail::message_flow_tracer_t (dispatch).trace (
+      fw::message_flow_event_t{.outcome = fw::message_flow_outcome_t::received,
+                               .surface = fw::dispatch_error_surface_t::channel,
+                               .message_kind = fw::dispatch_message_kind_t::request});
+    {
+        std::unique_lock lock (blocker->mutex);
+        ASSERT_TRUE (blocker->changed.wait_for (lock, 2s, [&] { return blocker->entered; }));
+    }
+
+    stderr_pipe_t pipe;
+    ASSERT_EQ (::pipe2 (pipe.ends, O_CLOEXEC | O_NONBLOCK), 0);
+    pipe.saved_stderr = ::dup (STDERR_FILENO);
+    ASSERT_GE (pipe.saved_stderr, 0);
+    ASSERT_EQ (::dup2 (pipe.ends[1], STDERR_FILENO), STDERR_FILENO);
+
+    auto run_failure = [] {
+        auto failing = fw::app_t::create ();
+        failing.add_hosted_service (std::make_unique<failing_start_service_t> ());
+        char program[] = "diagnostic-stderr-test";
+        char *arguments[]{program, nullptr};
+        return failing.run (1, arguments);
+    };
+    const auto read_failure_line = [&] {
+        std::array<char, 1024> buffer{};
+        const auto count = ::read (pipe.ends[0], buffer.data (), buffer.size ());
+        return count > 0 ? std::string (buffer.data (), static_cast<std::size_t> (count))
+                         : std::string{};
+    };
+
+    ASSERT_EQ (run_failure (), 1);
+    EXPECT_NE (
+      read_failure_line ().find ("zlink application failed: diagnostic stderr test failure\n"),
+      std::string::npos);
+
+    constexpr std::size_t capacity = 8192;
+    for (std::size_t index = 0; index < capacity; ++index)
+        fw::detail::submit_diagnostic_stderr ("queued");
+    ASSERT_EQ (run_failure (), 1);
+    EXPECT_NE (
+      read_failure_line ().find ("zlink application failed: diagnostic stderr test failure\n"),
+      std::string::npos);
 }
 } // namespace
