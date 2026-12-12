@@ -272,13 +272,15 @@ void check_codec (test_context_t &test, bool request)
 
 void check_boundary_values (test_context_t &test)
 {
-    wire::relocation_data_t boundary_record;
-    const auto saved = instance_saved_turn (false);
-    boundary_record.record = wire::decode_frozen_record (saved);
+    const auto relay_head = bytes_from_hex (relay_head_hex[0]);
+    const auto relay = fw::tests::fixture_message_field (
+      fw::tests::fixture_byte_view (relay_head), fw::service::v1::ServiceRecord::kRelocationDataFieldNumber);
+    const auto frozen = fw::tests::fixture_message_field (
+      relay, fw::service::v1::RelocationData::kRecordFieldNumber);
     stateful::relocation_boundary_checksum_t boundary_checksum;
-    boundary_checksum.add (boundary_record);
+    boundary_checksum.add ({reinterpret_cast<const std::uint8_t *> (frozen.data ()), frozen.size ()});
     const auto expected = fw::tests::reference_boundary_crc32c (
-      fw::tests::saved_turn_record_bytes (saved));
+      fw::tests::saved_turn_record_bytes (instance_saved_turn (false)));
     test.require (boundary_checksum.value () == expected,
                   "cutover checksum must cover only the frozen record bytes");
     test.require (stateful::first_target_attempt_generation == 1,
@@ -927,23 +929,25 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
       "requester must register its original reply route");
     const fw::test::scope_exit_t release_request (
       [&] { (void) requester.unregister_local_operation (slot); });
-    const wire::relocation_data_t data{relocation,  stateful::first_target_attempt_generation,
+    wire::relocation_data_t data{relocation,  stateful::first_target_attempt_generation,
                                        coordinator, wire::relocation_role_t::source,
                                        object,      request};
     stateful::relocation_boundary_checksum_t cutover_checksum;
-    cutover_checksum.add (data);
+    wire::prepare_relocation_data (data);
+    cutover_checksum.add (data.frozen_wire_bytes);
     const wire::relocation_cutover_t cutover{
       relocation,       stateful::first_target_attempt_generation,
       coordinator,      wire::relocation_role_t::source,
       object,           1,
       cutover_checksum.value ()};
-    const wire::relocation_data_t duplicate_send{
+    wire::relocation_data_t duplicate_send{
       relocation,  stateful::first_target_attempt_generation,
       coordinator, wire::relocation_role_t::source,
       object,      send};
     stateful::relocation_boundary_checksum_t duplicate_checksum;
-    duplicate_checksum.add (duplicate_send);
-    duplicate_checksum.add (data);
+    wire::prepare_relocation_data (duplicate_send);
+    duplicate_checksum.add (duplicate_send.frozen_wire_bytes);
+    duplicate_checksum.add (data.frozen_wire_bytes);
     const wire::relocation_cutover_t duplicate_cutover{relocation,
                                                        stateful::first_target_attempt_generation,
                                                        coordinator,
