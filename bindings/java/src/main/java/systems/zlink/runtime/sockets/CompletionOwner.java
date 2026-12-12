@@ -144,7 +144,7 @@ final class CompletionOwner implements AutoCloseable {
         synchronized (core.ownerLock) {
             removeUnpublishedSendLocked(token);
             state = new Pending<>(token, PendingKind.RETRY_SEND, target,
-                retained, 0);
+                retained, 0, false);
             state.armWritable(attempt.completionId());
             rejectClosed = core.isClosed();
             if (!rejectClosed)
@@ -177,7 +177,7 @@ final class CompletionOwner implements AutoCloseable {
         ensurePublicOwner();
         int timeoutMs = timeoutMillis(timeout);
         Pending<List<Message>> state = register(PendingKind.REQUEST, target,
-            List.of(), timeoutMs);
+            List.of(), timeoutMs, false);
         SubmitAttempt attempt;
         List<Message> retained;
         try {
@@ -244,8 +244,7 @@ final class CompletionOwner implements AutoCloseable {
             Duration timeout, int flags, boolean privateReply) {
         Pending<List<Message>> state = null;
         try {
-            state = register(PendingKind.REQUEST, null, List.of(), 0);
-            state.privateReply = privateReply;
+            state = register(PendingKind.REQUEST, null, List.of(), 0, privateReply);
             SubmitAttempt attempt;
             attempt = submitPartsAttempt(handle, target, parts,
                 flags, timeoutMillis(timeout), state.context(), true,
@@ -394,12 +393,12 @@ final class CompletionOwner implements AutoCloseable {
 
     private <T> Pending<T> register(PendingKind kind, RoutingId target,
                                     List<Message> retained,
-                                    int requestTimeoutMs) {
+                                    int requestTimeoutMs, boolean privateReply) {
         synchronized (core.ownerLock) {
             core.ensureOpenForSubmitLocked();
             long token = nextContextTokenLocked();
             Pending<T> state = new Pending<>(token, kind, target, retained,
-                requestTimeoutMs);
+                requestTimeoutMs, privateReply);
             pending.put(token, state);
             return state;
         }
@@ -1138,9 +1137,8 @@ final class CompletionOwner implements AutoCloseable {
         private boolean dispatched;
         private long completionId;
         private boolean requestAdmitted;
-        // Set before native submission for a cross-strand blocking caller.
-        // This request's stages are private to submitRequestBlocking.
-        private boolean privateReply;
+        // A cross-strand blocking request's stages are private to submitRequestBlocking.
+        private final boolean privateReply;
         private Object terminalValue;
         private Throwable terminalFailure;
         private boolean retryActive;
@@ -1148,12 +1146,13 @@ final class CompletionOwner implements AutoCloseable {
         private boolean closeRequested;
 
         Pending(long token, PendingKind kind, RoutingId target,
-                List<Message> retained, int requestTimeoutMs) {
+                List<Message> retained, int requestTimeoutMs, boolean privateReply) {
             this.token = token;
             this.kind = kind;
             this.target = target;
             this.retained = retained;
             this.requestTimeoutMs = requestTimeoutMs;
+            this.privateReply = privateReply;
         }
 
         MemorySegment context() {
