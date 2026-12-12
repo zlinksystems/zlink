@@ -1101,21 +1101,29 @@ maintenance_runtime_t::relocate_encode (std::shared_ptr<relocation_terminal_stat
      * the wire and retained until authority settles. Nothing is
      * written to the Relocation Store on this path. */
     std::optional<std::pair<relocation_terminal_t, relocation_reason_t>> failed;
-    try {
-        if (state->context.augment_frozen
-            && !state->context.augment_frozen (state->seal_attempt.seal.participants)) {
-            failed.emplace (relocation_terminal_t::blocked, relocation_reason_t::restore_failed);
-        } else {
-            std::uint32_t checksum = 0;
-            state->payload =
-              encode_envelope (state->seal_attempt.seal.participants, state->context.relocation,
-                               state->context.application_version, state->context.session_bindings,
-                               &checksum);
-            if (!state->payload.empty () && state->payload.size () <= state->encoded_upper_bound)
-                state->manifest =
-                  plan_relocation_payload (state->payload.size (), state->effective_chunk_limit,
-                                           checksum);
+    std::uint32_t checksum = 0;
+    const auto encode = [&] () -> std::vector<std::uint8_t> {
+        try {
+            if (state->context.augment_frozen
+                && !state->context.augment_frozen (state->seal_attempt.seal.participants)) {
+                failed.emplace (relocation_terminal_t::blocked, relocation_reason_t::restore_failed);
+                return {};
+            }
         }
+        catch (const protocol::service_wire_error_t &) {
+            // Augmentation freezes additional saved work for this envelope.
+            return {};
+        }
+        return encode_envelope (state->seal_attempt.seal.participants, state->context.relocation,
+                                state->context.application_version, state->context.session_bindings,
+                                &checksum);
+    };
+    try {
+        state->payload = encode ();
+        if (!state->payload.empty () && state->payload.size () <= state->encoded_upper_bound)
+            state->manifest =
+              plan_relocation_payload (state->payload.size (), state->effective_chunk_limit,
+                                       checksum);
     }
     catch (...) {
         failed.emplace (relocation_terminal_t::store_failed,
