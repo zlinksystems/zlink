@@ -23,6 +23,7 @@ if (process.env.ZLINK_BOUND_CLOSE_FLOW_FILE) {
     })
   );
 }
+const { SubmitResult } = require('@zlink-systems/zlink');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { Module } = require('@nestjs/common');
@@ -316,7 +317,7 @@ test('queued close retains its original deadline and cannot close after expiry',
     'session',
     actor,
     1000,
-    async () => true,
+    async () => SubmitResult.Ok,
     undefined,
     undefined,
     async () => {

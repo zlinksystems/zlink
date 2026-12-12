@@ -24,6 +24,7 @@ import {
   type ZLinkSubmitResult
 } from '../messaging/submission-result';
 import type { Message } from '../../contracts/Common/Message';
+import type { ZLinkStreamEgressStatus } from '../foundation/service-session-binding-ingress-port';
 import { throwIfAborted } from '../abort';
 import { encodeFrameworkPayloadMessage } from '../messaging/payload-codec';
 import { remainingRequestTimeout } from '../messaging/request-deadline';
@@ -234,14 +235,8 @@ export class ZLinkManagedStream implements ZLinkStream {
     const enqueue = this.boundActorEgress(actorId);
     if (enqueue === undefined) return submit;
     return enqueue === null
-      ? () => Promise.resolve({ status: ZLinkSubmitStatus.TargetNotFound })
-      : async (payload) => {
-          try {
-            return await enqueue(() => submit(payload));
-          } catch (error) {
-            return classifyStreamSubmitError(error);
-          }
-        };
+      ? () => Promise.resolve({ status: ZLinkSubmitStatus.RouteNotConnected })
+      : (payload) => enqueue(() => submit(payload));
   }
 
   /** Submits from the caller's Session egress turn without entering the FIFO again. */
@@ -249,11 +244,10 @@ export class ZLinkManagedStream implements ZLinkStream {
     frame: ZLinkUnencodedStreamFrame,
     channel: number,
     slot: ZLinkBoundSessionSlot
-  ): false | undefined {
+  ): ZLinkStreamEgressStatus {
     const generation = slot.context.udpBindingGenerationForSlot(slot.actorSlot);
-    if (generation === undefined) return false;
-    this.submitUnreliable(frame, channel, generation, slot.actorSlot);
-    return undefined;
+    if (generation === undefined) return ZLinkSubmitStatus.RouteNotConnected;
+    return this.submitUnreliable(frame, channel, generation, slot.actorSlot);
   }
 
   private boundActorEgress(actorId: string) {
@@ -273,12 +267,10 @@ export class ZLinkManagedStream implements ZLinkStream {
     slot?: ZLinkBoundSessionSlot
   ): Promise<ZLinkSubmitResult> {
     try {
-      if (slot === undefined) {
-        this.submitUnreliable(frame, channel, 0, undefined);
-      } else if (this.submitBoundSessionInTurn(frame, channel, slot) === false) {
-        return { status: ZLinkSubmitStatus.TargetNotFound };
-      }
-      return submittedResult;
+      const status = slot === undefined
+        ? this.submitUnreliable(frame, channel, 0, undefined)
+        : this.submitBoundSessionInTurn(frame, channel, slot);
+      return status === ZLinkSubmitStatus.Submitted ? submittedResult : { status };
     } catch (error) {
       return classifyStreamSubmitError(error);
     }
@@ -295,11 +287,10 @@ export class ZLinkManagedStream implements ZLinkStream {
     channel: number,
     generation: number,
     actorSlot: number | undefined
-  ): void {
-    if (this.isShutdownForced())
-      throw new ZLinkBackendResultError('submit', SubmitResult.Terminated);
+  ): ZLinkStreamEgressStatus {
+    if (this.isShutdownForced()) return ZLinkSubmitStatus.Shutdown;
     const route = this.route;
-    if (route === undefined) throw new ZLinkBackendResultError('submit', SubmitResult.NotConnected);
+    if (route === undefined) return ZLinkSubmitStatus.RouteNotConnected;
     const byteStream = route === ZLinkStreamRoute.ByteStream;
     const { header, payload } = source;
     let encodedHeader: Uint8Array;
@@ -338,6 +329,7 @@ export class ZLinkManagedStream implements ZLinkStream {
       )
     )
       throw new ZLinkBackendResultError('submit', SubmitResult.NotSupported);
+    return ZLinkSubmitStatus.Submitted;
   }
 
   async submitBoundActor(actorId: string, parts: readonly Message[]): Promise<ZLinkSubmitResult> {

@@ -130,14 +130,6 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
     const shouldSubmitLocally = sameNodeBinding
       ? channel !== undefined
       : ownerNodeRid === undefined && (localActor || remoteTarget === undefined);
-    if (
-      !shouldSubmitLocally &&
-      channel !== undefined &&
-      bindingGeneration !== undefined &&
-      ownerNodeRid === undefined
-    ) {
-      return Promise.resolve({ status: ZLinkSubmitStatus.RouteNotConnected });
-    }
     const fallback = () => {
       const node =
         channel === undefined || remoteSession ? this.options.nativeActorNodeProvider() : undefined;
@@ -152,6 +144,8 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
           channel
         );
       }
+      if (bindingGeneration !== undefined)
+        return Promise.resolve({ status: ZLinkSubmitStatus.RouteNotConnected });
       if (channel !== undefined) {
         throw noUnreliableBoundSessionRoute(this.options.actorId);
       }
@@ -170,20 +164,16 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
       );
     };
     if (!shouldSubmitLocally) return fallback();
-    const local = this.options.runtime.submitLocalBoundSession(
-      this.options.actorId,
-      this.message,
-      packetName,
-      this.selectedMetadata,
-      undefined,
-      channel,
-      bindingGeneration !== undefined
-    );
-    return channel === undefined
-      ? local.then((result) =>
-          result.status === ZLinkSubmitStatus.TargetNotFound ? fallback() : result
-        )
-      : local;
+    return this.options.runtime
+      .submitLocalBoundSession(
+        this.options.actorId,
+        this.message,
+        packetName,
+        this.selectedMetadata,
+        undefined,
+        channel
+      )
+      .then((result) => result ?? fallback());
   }
 
   private traceSubmitted(result: ZLinkSubmitResult, packetName: string): void {

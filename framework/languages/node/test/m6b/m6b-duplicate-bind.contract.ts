@@ -312,7 +312,7 @@ for (const scenario of sameNodeCases) {
         'session-current',
         actor,
         1000,
-        async () => true,
+        async () => SubmitResult.Ok,
         () => {
           replacementCount += 1;
           replaced();
@@ -322,7 +322,7 @@ for (const scenario of sameNodeCases) {
       assert.equal(callbacks, 0);
       const current = runtime.registry.binding(actor);
       assert.ok(current);
-      const incoming = await runtime.bindSession('session-incoming', actor, 1000, async () => true)
+      const incoming = await runtime.bindSession('session-incoming', actor, 1000, async () => SubmitResult.Ok)
         .promise;
       assert.equal(callbacks, scenario.callbackCount);
       if (reject) {

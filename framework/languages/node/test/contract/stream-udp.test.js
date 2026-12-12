@@ -662,6 +662,15 @@ test('bound session losing its slot inside the egress FIFO completes with Unavai
   assert.equal(sendUnreliable.mock.callCount(), 0);
 });
 
+test('local bound submit reports missing route before a transport submission exists', async () => {
+  const runtime = new framework.ZLinkStreamBindingRuntime();
+  for (const channel of [undefined, 0]) {
+    assert.equal(await runtime.submitLocalBoundSession(
+      'actor', {}, 'Snapshot', new Map(), undefined, channel
+    ), undefined);
+  }
+});
+
 for (const localActor of [true, false]) {
   test(`native binding without a ready Session route reports Unavailable (local Actor: ${localActor})`, async (t) => {
     const runtime = new framework.ZLinkStreamBindingRuntime();

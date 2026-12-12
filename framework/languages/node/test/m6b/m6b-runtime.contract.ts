@@ -5333,7 +5333,7 @@ test('a Node Actor owner stores the Session owner descriptor identity at bind an
       'session-a',
       actor,
       1_000,
-      async () => true,
+      async () => SubmitResult.Ok,
       (_actorId, retired) =>
         replaced.push({
           ownerId: retired.sessionOwnerId,
@@ -5408,7 +5408,7 @@ test('a Node Actor owner stores the Session owner descriptor identity at bind an
       'session-b',
       actor,
       1_000,
-      async () => true
+      async () => SubmitResult.Ok
     ).promise;
     assert.equal(rebound.terminalResult, RequestResult.Ok);
     for (let turn = 0; turn < 10 && replaced.length === 0; turn += 1) {
@@ -5539,7 +5539,7 @@ test('bound-session replacement is one-way, does not retry admission, and fences
       'old-rid',
       actor,
       1_000,
-      async () => true,
+      async () => SubmitResult.Ok,
       (actorId, retiredSession) => {
         replacementNotices.push({
           actorId,
@@ -5562,7 +5562,7 @@ test('bound-session replacement is one-way, does not retry admission, and fences
       'old-rid',
       actor,
       1_000,
-      async () => true,
+      async () => SubmitResult.Ok,
       (actorId, retiredSession) => {
         replacementNotices.push({
           actorId,
@@ -5580,7 +5580,7 @@ test('bound-session replacement is one-way, does not retry admission, and fences
     // deleting it after the new request has been admitted locally.
     rejectRequestOnce.add('session-old->actor-node');
     await assert.rejects(
-      oldSessionRuntime.bindSession('failed-rid', actor, 1_000, async () => true).promise,
+      oldSessionRuntime.bindSession('failed-rid', actor, 1_000, async () => SubmitResult.Ok).promise,
       /Rejected test request/
     );
     assert.deepEqual(
@@ -5594,7 +5594,7 @@ test('bound-session replacement is one-way, does not retry admission, and fences
       'new-rid',
       actor,
       1_000,
-      async () => true
+      async () => SubmitResult.Ok
     ).promise;
     const newBind = await newBindPromise;
     assert.equal(newBind.terminalResult, RequestResult.Ok);
@@ -6047,8 +6047,8 @@ test('concurrent remote bind completions publish the newest Session-owner genera
     ownerLeaseGeneration: 10n
   });
   try {
-    const first = runtime.bindSession('session-a', actor, 1_000, async () => true).promise;
-    const second = runtime.bindSession('session-b', actor, 1_000, async () => true).promise;
+    const first = runtime.bindSession('session-a', actor, 1_000, async () => SubmitResult.Ok).promise;
+    const second = runtime.bindSession('session-b', actor, 1_000, async () => SubmitResult.Ok).promise;
     assert.equal(requests.length, 2);
     assert.equal(runtime.allSessionBindings().length, 0);
 
@@ -6140,7 +6140,7 @@ test('remote Session bind publishes its exact Location fence for the first Actor
       'session',
       actor,
       1_000,
-      async () => true,
+      async () => SubmitResult.Ok,
       undefined,
       exactAuthority
     ).promise;
@@ -8710,7 +8710,7 @@ for (const remote of [false, true]) {
       'session-rid',
       actor,
       1_000,
-      async () => true,
+      async () => SubmitResult.Ok,
       undefined,
       undefined,
       async () => {
@@ -8893,7 +8893,7 @@ for (const remote of [false, true]) {
       'replacement-rid',
       actor,
       1_000,
-      async () => true,
+      async () => SubmitResult.Ok,
       undefined,
       undefined,
       async () => {

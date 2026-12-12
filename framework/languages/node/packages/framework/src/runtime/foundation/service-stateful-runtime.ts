@@ -31,11 +31,7 @@ import {
 } from '../../contracts/Dispatch/ZLinkDispatchOptions';
 import { admitServiceRequest, requestDurableService } from './durable-service-request';
 import { shouldCompactBackingArray } from '../admission';
-import {
-  RequestResult,
-  SubmitResult,
-  isZLinkBackendResultError
-} from '../backend/runtime-values';
+import { RequestResult, SubmitResult, isZLinkBackendResultError } from '../backend/runtime-values';
 import type { ZLinkDispatchErrorReporter } from '../channels/dispatch-error-reporter';
 import { flowIfEnabled, traceSessionBindingControlDrop } from '../diagnostics/message-flow';
 import { captureZLinkExecutionTurn } from '../execution';
@@ -366,7 +362,7 @@ export interface ServiceSessionDelivery {
     sessionRid: string,
     payload: Uint8Array,
     unreliableChannel?: number
-  ) => Promise<boolean>;
+  ) => Promise<number>;
   readonly close?: () => Promise<void>;
   /** Enqueues the replacement lifecycle callback on the owning STREAM session. */
   readonly onBindingReplaced?: (
@@ -4735,9 +4731,7 @@ export class ServiceStatefulRuntime {
         undefined,
         ZLinkDispatchErrorReason.StaleTarget
       );
-      return Promise.resolve(
-        sourceRid === undefined ? SubmitResult.NotConnected : SubmitResult.NotFound
-      );
+      return Promise.resolve(SubmitResult.NotConnected);
     }
 
     return this.deliverCurrentBoundSession(delivery, payload, channel, sourceRid, ingressOwner);
@@ -4753,20 +4747,14 @@ export class ServiceStatefulRuntime {
     const { actor, sessionRid } = delivery.binding;
     const job = ingressOwner?.takeInitial('application');
     let result: number;
+    let failure: unknown;
     try {
-      const submitted = await this.enqueueSessionDelivery(delivery, () => {
+      result = await this.enqueueSessionDelivery(delivery, () => {
         job?.releaseBeforeHandler();
         return delivery.deliver(sessionRid, payload, channel);
       });
-      if (submitted) return SubmitResult.Ok;
-      this.traceRejectedBoundSessionSend(
-        actor.actorId,
-        sourceRid,
-        sessionRid,
-        ZLinkDispatchErrorReason.StaleTarget
-      );
-      result = SubmitResult.NotFound;
     } catch (error) {
+      failure = error;
       if (isZLinkBackendResultError(error) && error.operation === 'submit') {
         result = error.result;
       } else if (
@@ -4782,19 +4770,19 @@ export class ServiceStatefulRuntime {
       } else {
         throw error;
       }
+    } finally {
+      job?.close();
+    }
+    if (result !== SubmitResult.Ok) {
       this.traceRejectedBoundSessionSend(
         actor.actorId,
         sourceRid,
         sessionRid,
         submitResultReason(result),
-        error
+        failure
       );
-    } finally {
-      job?.close();
     }
-    return sourceRid === undefined && channel !== undefined && result === SubmitResult.NotFound
-      ? SubmitResult.NotConnected
-      : result;
+    return result;
   }
 
   private traceRejectedBoundSessionSend(

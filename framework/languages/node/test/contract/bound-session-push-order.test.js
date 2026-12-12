@@ -116,7 +116,7 @@ for (const [name, send] of Object.entries(operations)) {
     await unbind;
     assert.equal(
       name === 'submit' ? result.status : result,
-      name === 'submit' ? ZLinkSubmitStatus.TargetNotFound : false
+      name === 'submit' ? ZLinkSubmitStatus.RouteNotConnected : false
     );
     assert.deepEqual(
       frames.map((header) => header.name),
@@ -182,7 +182,7 @@ test('in-turn unreliable STREAM send allocates no continuation and never falls b
   };
   const slot = { actorSlot: 1, context: { udpBindingGenerationForSlot: () => 9 } };
   // Accepted by Core: synchronous, no Promise, no reliable submit.
-  assert.equal(stream.submitBoundSessionInTurn(frame, 7, slot), undefined);
+  assert.equal(stream.submitBoundSessionInTurn(frame, 7, slot), ZLinkSubmitStatus.Submitted);
   assert.equal(unreliable.length, 1);
   // Core NotSupported (INPROC) is terminal.
   accept = false;

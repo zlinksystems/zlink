@@ -816,17 +816,15 @@ export class ZLinkStreamBindingRuntime {
     packetName: string | undefined,
     metadata: ReadonlyMap<string, string>,
     signal?: AbortSignal,
-    unreliableChannel?: number,
-    nativeBindingKnown?: boolean
-  ): Promise<ZLinkSubmitResult> {
+    unreliableChannel?: number
+  ): Promise<ZLinkSubmitResult | undefined> {
     return this.boundSessions.submitLocalBoundSession(
       actorId,
       message,
       packetName,
       metadata,
       signal,
-      unreliableChannel,
-      nativeBindingKnown
+      unreliableChannel
     );
   }
 

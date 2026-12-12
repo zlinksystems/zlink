@@ -140,9 +140,8 @@ export interface ZLinkNativeFallbackBoundSessionPort {
     packetName: string | undefined,
     metadata: ReadonlyMap<string, string>,
     signal?: AbortSignal,
-    unreliableChannel?: number,
-    nativeBindingKnown?: boolean
-  ): Promise<ZLinkSubmitResult>;
+    unreliableChannel?: number
+  ): Promise<ZLinkSubmitResult | undefined>;
   sendNativeBoundSession(
     node: ZLinkBackendActorSessionNode,
     actorRef: ActorRef,

@@ -12,7 +12,6 @@ import {
   ConfigResult,
   Message,
   RequestResult,
-  SubmitError,
   SubmitResult,
   type RequestResult as RequestResultValue,
   type StreamSocket,
@@ -156,6 +155,7 @@ import {
   isZLinkBackendResultError,
   type ZLinkBackendMessageLike as MessageLike
 } from '../runtime-values';
+import { ZLinkSubmitStatus } from '../../messaging/submission-result';
 import { translateBindingResultError, toNativeRoutingId } from './node-backend-adapter-support';
 import { disconnectSocketPeer } from './node-socket-backend-adapter';
 const DEFAULT_NATIVE_ACTIVE_CAPACITY = 10_000;
@@ -2593,9 +2593,9 @@ class RawStreamSessionService implements StreamSessionService {
     actorId: string,
     payload: Uint8Array,
     unreliableChannel?: number
-  ): Promise<boolean> {
+  ): Promise<SubmitResultValue> {
     const target = this.sessionTargets.get(sessionRid);
-    if (target === undefined) return false;
+    if (target === undefined) return SubmitResult.NotConnected;
     const parts = decodeMultipartParts(payload, borrowMultipartPart);
     if (parts.length !== 1)
       throw new ServiceWireProtocolError('A bound Session push requires one STREAM frame.');
@@ -2613,39 +2613,35 @@ class RawStreamSessionService implements StreamSessionService {
         if ((flags & ZLinkStreamHeaderFlags.PayloadCompressed) !== 0) {
           throw new ServiceWireProtocolError('Invalid unreliable STREAM push frame.');
         }
-        return (
-          (await ingress?.submitUnreliableInTurn?.(actorId, target, frame, unreliableChannel)) ??
-          false
+        const result = await ingress?.submitUnreliableInTurn?.(
+          actorId, target, frame, unreliableChannel
         );
+        switch (result) {
+          case ZLinkSubmitStatus.Submitted:
+            return SubmitResult.Ok;
+          case ZLinkSubmitStatus.Shutdown:
+            return SubmitResult.Terminated;
+          case undefined:
+          case ZLinkSubmitStatus.RouteNotConnected:
+            return SubmitResult.NotConnected;
+        }
       }
       const actorSlot = await ingress?.actorSlot(actorId, target);
-      if (actorSlot === undefined) return false;
+      if (actorSlot === undefined) return SubmitResult.NotConnected;
       const operation = this.stream.send(target as unknown as BindingRoutingId);
       await operation.message(streamFrameWithActorSlot(frame, actorSlot)).submit().admitted;
-      return true;
+      return SubmitResult.Ok;
     } catch (error) {
-      if (
-        !(error instanceof SubmitError) &&
-        !(isZLinkBackendResultError(error) && error.operation === 'submit')
-      )
-        throw error;
-      switch (error.result) {
+      const failure = translateBindingResultError(error);
+      if (!isZLinkBackendResultError(failure) || failure.operation !== 'submit') throw failure;
+      switch (failure.result) {
         case SubmitResult.NotConnected:
         case SubmitResult.NotFound:
         case SubmitResult.Terminated:
-          // A Core peer failure uses the monitor's close lifecycle. A Framework
-          // refusal before ConnectionReady or during shutdown leaves teardown to its owner.
-          if (error instanceof SubmitError || error.cause instanceof SubmitError) {
-            disconnectSocketPeer(this.stream, toNativeRoutingId(target));
-          }
+          disconnectSocketPeer(this.stream, toNativeRoutingId(target));
           break;
-        case SubmitResult.Backpressured:
-        case SubmitResult.NotAdmitted:
-          break;
-        default:
-          throw error;
       }
-      throw translateBindingResultError(error);
+      throw failure;
     }
   }
 

@@ -5,7 +5,13 @@ import {
   encodeStreamWireHeader
 } from '@zlink-systems/stream-wire';
 import type { RoutingId } from '../../contracts';
+import type { ZLinkSubmitStatus } from '../messaging/submission-result';
 import { ServiceWireProtocolError } from './service-wire-m6a-codec';
+
+export type ZLinkStreamEgressStatus =
+  | ZLinkSubmitStatus.Submitted
+  | ZLinkSubmitStatus.RouteNotConnected
+  | ZLinkSubmitStatus.Shutdown;
 
 export interface ServiceSessionBindingIngressPort {
   actorSlot(actorId: string, sessionRid: RoutingId): Promise<number | undefined>;
@@ -14,7 +20,7 @@ export interface ServiceSessionBindingIngressPort {
     sessionRid: RoutingId,
     frame: Uint8Array,
     channel: number
-  ): Promise<boolean>;
+  ): Promise<ZLinkStreamEgressStatus>;
 }
 
 export function decodeBoundSessionFrame(frame: Uint8Array) {

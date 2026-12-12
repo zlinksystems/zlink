@@ -370,6 +370,31 @@ for (const exit of ['runtime close', 'STREAM close', 'unbind', 'binding replacem
   });
 }
 
+test('a reliable STREAM submit that reaches Core does not fall back after NotFound', async t => {
+  const session = receiver(t);
+  const write = t.mock.fn(async () => {});
+  const { bindingRuntime } = await boundReceiver(t, { submit: write }, session);
+  write.mock.resetCalls();
+  write.mock.mockImplementation(async () => {
+    throw new ZLinkBackendResultError('submit', SubmitResult.NotFound, undefined, { phase: 'submit' });
+  });
+  const nativeSubmit = t.mock.fn(async () => ({ status: ZLinkSubmitStatus.Submitted }));
+  const bound = new ZLinkNativeFallbackBoundSession({
+    runtime: bindingRuntime,
+    targetProvider: () => ({ actorRef: {
+      ...actor, objectGeneration: actor.generation, bindingGeneration: expectedBindingGeneration
+    } }),
+    nativeActorNodeProvider: () => ({ sendActorBoundSession: nativeSubmit }),
+    actorId: actor.actorId
+  });
+  const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
+  await assert.rejects(bound.send({}).packetName('Push').submit(), {
+    kind: ZLinkFrameworkErrorKind.InvalidOperation
+  });
+  assert.equal(write.mock.callCount(), 1);
+  assert.equal(nativeSubmit.mock.callCount(), 0);
+});
+
 async function boundReceiver(t, socket, session = receiver(t), sessionRid = 'session') {
   t.mock.method(session.runtime, 'requestService', async (_target, [request]) => {
     const bind = statefulWire.decodeStatefulHeader(request);
@@ -631,6 +656,14 @@ test('remote bound pushes retain their channel and kind 6 on TCP after Connectio
   assert.equal(decoded.actorSlot, route.actorSlot);
   assert.equal(decoded.bindingGeneration, generation);
   assert.deepEqual(JSON.parse(Buffer.from(body.subarray(headerLength)).toString()), { value: 'push' });
+
+  const forced = new AbortController();
+  context.stream.shutdownSignal = forced.signal;
+  forced.abort();
+  await send();
+  assert.deepEqual((await records.next()).value, ['dropped']);
+  assert.equal(writeUnreliable.mock.callCount(), 1);
+  assert.equal(disconnect.mock.callCount(), 0);
 });
 
 test('two Node mesh nodes submit reliable STREAM frames and UDP bound pushes', { timeout: 5000 }, async t => {
@@ -702,10 +735,7 @@ test('two Node mesh nodes submit reliable STREAM frames and UDP bound pushes', {
   t.mock.method(socket, 'sendUnreliable', (rid, channel, generation, headerLength, body) => {
     assert.equal(queue.snapshot().queuedApplicationJobs, 0n);
     if (channel === 10) throw new ZLinkBackendResultError('submit', SubmitResult.Backpressured);
-    if (channel === 11) {
-      const cause = new zlink.SubmitError(SubmitResult.NotConnected);
-      throw new ZLinkBackendResultError('submit', cause.result, cause.nativeErrno, { cause });
-    }
+    if (channel === 11) throw new ZLinkBackendResultError('submit', SubmitResult.NotConnected);
     submissions.push({
       rid, channel, generation, headerLength, body: Buffer.from(body),
       part: encodeStreamWireFrame(body.subarray(0, headerLength), body.subarray(headerLength))
