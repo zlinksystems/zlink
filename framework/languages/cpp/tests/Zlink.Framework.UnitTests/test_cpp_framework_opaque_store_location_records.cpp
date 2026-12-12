@@ -34,6 +34,7 @@
 #include <utility>
 #include <vector>
 
+#include "../support/opaque_store_creation_fixture.hpp"
 #include "../support/opaque_store_record_fixture.hpp"
 #include "../support/spot_authority_fixture.hpp"
 #include "../support/opaque_store_startup_fixture.hpp"
@@ -97,6 +98,61 @@ class authority_mutation_spy_t final : public location_store_t
     in_memory_location_store_t inner;
     unsigned writes = 0;
 };
+
+TEST (ProviderLocationRepositoryTest, CorruptActiveActorFailsLookupAndIsIsolatedInScan)
+{
+    authority_mutation_spy_t store;
+    provider_location_repository_t repository (store);
+    const auto lease = repository.claim_owner_lease ("owner", 30s).result ().value ();
+    const auto owner = std::get<owner_lease_claimed_t> (lease).token;
+    const object_creation_target_t target{"mesh", node_rid_t::from_string ("node"), 3, owner};
+    const auto seed = [&] (std::string_view id, const std::vector<std::byte> &payload) {
+        const nlohmann::json row{
+          {"recordVersion", 1},
+          {"ownerId", owner.owner_id},
+          {"ownerLeaseGeneration", std::to_string (owner.lease_generation)},
+          {"objectGeneration", "1"},
+          {"authorityOwnerGeneration", "2"},
+          {"payload", base64_encode (payload)},
+          {"allocation", {{"state", "active"},
+                          {"objectKind", "actor"},
+                          {"stableType", "player"},
+                          {"descriptor", {{"meshName", "mesh"}, {"routingIdHex", "6e6f6465"}}},
+                          {"descriptorLifecycleGeneration", "3"},
+                          {"capacity", {{"actors", 1}, {"spots", 0}, {"spotType", nullptr}}}}},
+          {"pendingCreation", nullptr}};
+        const store_key_t key{std::string ("authority\0actor\0", 16) + std::string (id)};
+        EXPECT_TRUE (std::holds_alternative<store_write_applied_t> (
+          store.inner.write ({{}, {store_put_t{key, bytes (row.dump ()), std::nullopt}}})
+            .result ().value ()));
+        return key;
+    };
+    auto corrupt = ready_actor_record ("actor-a", "player", "entry", target);
+    corrupt.back () ^= std::byte{1};
+    const auto bad_key = seed ("actor-a", corrupt);
+    const auto intact = ready_actor_record ("actor-b", "player", "entry", target);
+    seed ("actor-b", intact);
+    const auto original = std::get<store_found_t> (store.read (bad_key).result ().value ()).value;
+    const auto original_writes = store.writes;
+
+    const auto failed = repository.read_authority (actor_authority_key ("actor-a")).result ();
+    EXPECT_FALSE (failed);
+    if (!failed)
+        EXPECT_EQ (failed.error_kind (), framework_error_kind_t::data_lost);
+    const auto scan = repository.list_authorities ("zla1:a:", std::nullopt, 10).result ().value ();
+    const auto *page = std::get_if<authority_page_t> (&scan);
+    ASSERT_NE (page, nullptr);
+    EXPECT_EQ (page->items.size (), 1u);
+    const auto good = std::ranges::find_if (page->items, [&] (const auto &item) {
+        return item.key.value == actor_authority_key ("actor-b").value;
+    });
+    ASSERT_NE (good, page->items.end ());
+    EXPECT_EQ (good->snapshot.payload, intact);
+    EXPECT_EQ (store.writes, original_writes);
+    const auto after = std::get<store_found_t> (store.read (bad_key).result ().value ()).value;
+    EXPECT_EQ (after.version.value, original.version.value);
+    EXPECT_EQ (after.bytes, original.bytes);
+}
 
 TEST (ProviderLocationRepositoryTest, SpotAuthorityCrcFailurePreventsMutations)
 {
@@ -472,7 +528,9 @@ TEST (CppFrameworkOpaqueLocationStore, MissingRecordVersionFailsClosed)
     const auto *reservation = std::get_if<object_reserved_t> (&reserved);
     ASSERT_NE (reservation, nullptr);
     const auto ready =
-      repository.commit ({request.key, reservation->fence, bytes ("ready")}).result ().value ();
+      repository.commit ({request.key, reservation->fence,
+                          ready_actor_record (request.key.global_id, request.intent.stable_type,
+                                              "entry", request.target)}).result ().value ();
     ASSERT_NE (std::get_if<object_committed_t> (&ready), nullptr);
 
     // Sanity: intact rows read fine before the corruption.

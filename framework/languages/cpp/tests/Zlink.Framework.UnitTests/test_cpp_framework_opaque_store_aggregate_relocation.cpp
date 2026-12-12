@@ -367,7 +367,10 @@ TEST (CppFrameworkOpaqueLocationStore,
     const auto *actor_fence = std::get_if<object_reserved_t> (&actor_reserved);
     ASSERT_NE (actor_fence, nullptr);
     const auto actor_committed =
-      repository.commit ({actor_request.key, actor_fence->fence, bytes ("ready")})
+      repository.commit ({actor_request.key, actor_fence->fence,
+                          ready_actor_record (actor_request.key.global_id,
+                                              actor_request.intent.stable_type, "entry",
+                                              source_target)})
         .result ()
         .value ();
     const auto *actor = std::get_if<object_committed_t> (&actor_committed);
@@ -404,7 +407,8 @@ TEST (CppFrameworkOpaqueLocationStore,
     aggregate.participants = {{actor_authority_key (actor_request.key.global_id),
                                actor->ready.store_version,
                                authority_generation_transition_t::new_owner,
-                               bytes ("aggregate-actor"),
+                               ready_actor_record (actor_request.key.global_id, "player", "target-entry",
+                                                   source_target),
                                {}},
                               {spot_authority_key (spot_request.key.global_id),
                                spot->ready.store_version,
@@ -510,7 +514,7 @@ TEST (CppFrameworkOpaqueLocationStore, AggregateCommitRechecksFenceAfterTransien
             const auto committed =
               repository.commit ({request.key, reservation->fence,
                                   kind == placement_object_kind_t::actor
-                                    ? bytes ("ready")
+                                    ? ready_actor_record (id, "player", "entry", target)
                                     : zlink::framework::test::spot_authority_fixture (request, false)})
                 .result ()
                 .value ();
@@ -522,7 +526,7 @@ TEST (CppFrameworkOpaqueLocationStore, AggregateCommitRechecksFenceAfterTransien
                                                ready->ready.store_version,
                                                authority_generation_transition_t::new_owner,
                                                kind == placement_object_kind_t::actor
-                                                 ? bytes ("aggregate-ready")
+                                                 ? ready_actor_record (id, "player", "target-entry", target)
                                                  : zlink::framework::test::spot_authority_fixture (
                                                      request, false),
                                                {}});
@@ -621,13 +625,15 @@ TEST (CppFrameworkOpaqueLocationStore, AggregateCommitUsesBoundedBatches)
         const auto *fence = std::get_if<object_reserved_t> (&reserved);
         ASSERT_NE (fence, nullptr);
         const auto committed =
-          repository.commit ({request.key, fence->fence, bytes ("ready")}).result ().value ();
+          repository.commit ({request.key, fence->fence,
+                              ready_actor_record (global_id, "player", "entry", target)})
+            .result ().value ();
         const auto *ready = std::get_if<object_committed_t> (&committed);
         ASSERT_NE (ready, nullptr);
         participants.push_back ({actor_authority_key (global_id),
                                  ready->ready.store_version,
                                  authority_generation_transition_t::new_owner,
-                                 bytes ("aggregate-" + suffix),
+                                 ready_actor_record (global_id, "player", "target-entry", target),
                                  {}});
     }
 
