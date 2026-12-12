@@ -436,8 +436,8 @@ void complete_remote_request (mesh::raw_mesh_node_owner_t &source,
     auto completion = promise.get_future ();
     require (
       await_task (submit (foundation::completion_sink_t::with_reply (
-        [&promise] (foundation::operation_terminal_t terminal,
-                    foundation::completion_payload_t payload) {
+        [promise = std::move (promise)] (foundation::operation_terminal_t terminal,
+                                         foundation::completion_payload_t payload) mutable {
             promise.set_value ({terminal, std::move (payload)});
         }))),
       surface + " request was not submitted");
