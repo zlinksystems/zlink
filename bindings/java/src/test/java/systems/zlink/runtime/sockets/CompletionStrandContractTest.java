@@ -47,8 +47,8 @@ class CompletionStrandContractTest {
                 Message.closeAll(parts);
                 burnCpu();
             });
-            var other = request(fixture.b, "B").thenAccept(Message::closeAll);
             fixture.echo("A");
+            var other = request(fixture.b, "B").thenAccept(Message::closeAll);
             long start = System.nanoTime();
             fixture.waitFor(1);
             fixture.echo("B");
@@ -244,10 +244,10 @@ class CompletionStrandContractTest {
             var start = new CompletableFuture<Void>();
             var a = request(fixture.a, "A").thenApply(parts ->
                 crossSocketReply(parts, fixture.b, "from A", entered, start));
-            var b = request(fixture.b, "B").thenApply(parts ->
-                crossSocketReply(parts, fixture.a, "from B", entered, start));
             fixture.echo("A");
             fixture.waitFor(1);
+            var b = request(fixture.b, "B").thenApply(parts ->
+                crossSocketReply(parts, fixture.a, "from B", entered, start));
             fixture.echo("B");
             fixture.waitFor(2);
             try {
@@ -398,8 +398,8 @@ class CompletionStrandContractTest {
         try (Fixture fixture = new Fixture()) {
             warmUp(fixture);
             var first = request(fixture.a, "A").thenApply(CompletionStrandContractTest::burnReply);
-            var second = request(fixture.b, "B").thenApply(CompletionStrandContractTest::burnReply);
             fixture.echo("A");
+            var second = request(fixture.b, "B").thenApply(CompletionStrandContractTest::burnReply);
             long start = System.nanoTime();
             fixture.waitFor(1);
             fixture.echo("B");
