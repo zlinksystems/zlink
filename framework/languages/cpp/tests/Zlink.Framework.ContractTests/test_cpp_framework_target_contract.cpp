@@ -806,7 +806,7 @@ int main ()
         && source_finalizer.find ("send_to_spot (") == std::string::npos
         && spot_route_dispatcher.find ("protocol::encode_actor_left") != std::string::npos
         && spot_route_dispatcher.find ("send_actor_leave_notification (") != std::string::npos
-        && !std::regex_search (mesh_node_runtime, std::regex (R"(\bcompletion_request\b)"))
+        && !std::regex_search (mesh_node_runtime, std::regex (R"(\b\w*completion_request\w*\s*\()"))
         && spot_runtime.find ("poll_deferred_actor_join_completions") == std::string::npos
         && spot_route_packets.find ("coreReserveMessageCount") == std::string::npos
         && spot_route_packets.find ("coreReserveByteCount") == std::string::npos
