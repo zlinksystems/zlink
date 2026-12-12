@@ -5033,11 +5033,6 @@ internal sealed partial class ZLinkFrameworkRuntime
         }
     }
 
-    internal bool SendActorBoundSession(string actorId, IReadOnlyList<Message> parts)
-    {
-        return _actorBoundSessionCoordinator.Send(actorId, parts);
-    }
-
     internal ValueTask<ZLinkOneWaySubmitResult> SendActorBoundSessionIfCurrentAsync(
         string actorId,
         string expectedBindingToken,

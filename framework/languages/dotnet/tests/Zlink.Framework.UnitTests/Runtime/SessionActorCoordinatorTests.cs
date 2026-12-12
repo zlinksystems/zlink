@@ -9,6 +9,7 @@ using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Streams;
 
 namespace Zlink.Framework.UnitTests;
@@ -926,7 +927,11 @@ public sealed partial class SessionActorCoordinatorTests
         await BindWithDescriptorFixtureAsync(context, actor, CancellationToken.None);
 
         using var payload = Message.From(ActorFrame([1, 2, 3]));
-        Assert.True(runtime.SendActorBoundSession(actor.ActorId, new[] { payload }));
+        Assert.True(runtime.TryGetActorBoundSessionForOutbound(actor.ActorId, out var binding));
+        var result = await runtime.SendActorBoundSessionIfCurrentAsync(
+            actor.ActorId, binding.BindingToken, [payload], CancellationToken.None
+        );
+        Assert.Equal(ZLinkOneWaySubmitStatus.Submitted, result.Status);
 
         var frame = Assert.Single(stream.Writes);
         Assert.NotEmpty(frame.Payload);
@@ -1337,7 +1342,7 @@ public sealed partial class SessionActorCoordinatorTests
     }
 
     [Fact]
-    public void Stale_Local_Actor_Binding_Does_Not_Fall_Through_To_Native_Routing()
+    public async Task Stale_Local_Actor_Binding_Does_Not_Fall_Through_To_Native_Routing()
     {
         var runtime = CreateRuntime();
         runtime.BindActorSession(
@@ -1352,11 +1357,13 @@ public sealed partial class SessionActorCoordinatorTests
         );
         using var payload = Message.From(new byte[] { 1, 2, 3 });
 
-        var exception = Assert.Throws<ZLinkFrameworkException>(() =>
-            runtime.SendActorBoundSession("actor-1", new[] { payload })
+        var exception = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await runtime.SendActorBoundSessionIfCurrentAsync(
+                "actor-1", "local-binding-token", [payload], CancellationToken.None
+            ).EnsureAcceptedAsync("Bound Session send")
         );
 
-        Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, exception.Kind);
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, exception.Kind);
     }
 
     [Fact]

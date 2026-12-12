@@ -808,77 +808,6 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         }
     }
 
-    public bool Send(string actorId, IReadOnlyList<Message> parts)
-    {
-        var state = _getState(actorId);
-        if (state.TryGetBoundSessionForOutbound(out var session))
-        {
-            byte[]? localFrame = null;
-            Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
-                $"bound_session_send actor={actorId} session_node={session.SessionNodeRid} session_rid={session.SessionRid} binding={session.BindingToken} parts={parts.Count}"
-            );
-            if (parts.Count == 1)
-            {
-                localFrame = ConcatParts(parts);
-                var admission = AwaitStateLane(
-                    _sessionBindings.AdmitOutboundAsync(
-                        OutboundTenure(actorId, session),
-                        localFrame
-                    )
-                );
-                if (admission.Kind == ZLinkSessionOutboundAdmissionKind.Immediate)
-                {
-                    Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
-                        $"bound_session_send_local actor={actorId}"
-                    );
-                    return admission.Delivery == ZLinkSessionOutboundDelivery.Delivered;
-                }
-            }
-            else if (
-                AwaitStateLane(_sessionBindings.GetContextAsync(OutboundTenure(actorId, session)))
-                is not null
-            )
-                throw new InvalidOperationException(
-                    "A local actor bound-session send requires one encoded stream frame."
-                );
-            if (TryRelayRemotePush(actorId, session, localFrame ?? ConcatParts(parts)))
-            {
-                Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
-                    $"bound_session_send_remote_submitted actor={actorId}"
-                );
-                return true;
-            }
-            if (!ZLinkActorBoundSessionBindingToken.IsNative(session.BindingToken))
-                throw Error(
-                    ZLinkFrameworkErrorKind.InvalidOperation,
-                    $"Actor '{actorId}' no longer has the selected local session binding.",
-                    ZLinkRetryAdvice.RetryAfterBackoff
-                );
-            var nativeActorRef =
-                state.NativeActorRef
-                ?? throw Error(
-                    ZLinkFrameworkErrorKind.NotFound,
-                    $"Actor '{actorId}' does not have a native Actor ref.",
-                    ZLinkRetryAdvice.DoNotRetry
-                );
-            return RequireNodeForMesh(
-                    session.MeshName.Value,
-                    "Actor bound session send requires its stored Mesh route."
-                )
-                .SendActorBoundSession(nativeActorRef, parts);
-        }
-
-        var actorRef =
-            state.NativeActorRef
-            ?? throw Error(
-                ZLinkFrameworkErrorKind.NotFound,
-                $"Actor '{actorId}' does not have a native Actor ref.",
-                ZLinkRetryAdvice.DoNotRetry
-            );
-        return RequireNode("Actor bound session send requires a router-capable SpotNode.")
-            .SendActorBoundSession(actorRef, parts);
-    }
-
     public async ValueTask<ZLinkOneWaySubmitResult> SendIfBoundToAsync(
         string actorId,
         string expectedBindingToken,
@@ -1197,21 +1126,6 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         && sessionNodeRid != localNode.RoutingId
             ? localNode
             : null;
-
-    private bool TryRelayRemotePush(string actorId, ZLinkActorBoundSession session, byte[] frame)
-    {
-        if (
-            RemoteBoundSessionPush is not { } relay
-            || GetRemoteBoundSessionSource(session) is not { } localNode
-        )
-            return false;
-
-        var submitted = relay(actorId, session, frame, null);
-        Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
-            $"session_push_relay actor={actorId} source_node={localNode.RoutingId} target_node={session.SessionNodeRid} submitted={submitted} bytes={frame.Length}"
-        );
-        return submitted;
-    }
 
     // 04-session/02-session-actor-binding §3 item 3: the source sends by
     // binding identity only; owner lifecycle fields are not send conditions.

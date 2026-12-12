@@ -55,8 +55,30 @@ public sealed partial class BoundSessionSendIngressTests
         await fixture.AssertMixedSendOrderAsync();
     }
 
+    [Fact]
+    public async Task Closed_mesh_rejects_bound_session_submissions_in_both_modes()
+    {
+        await using var fixture = await RawIngressFixture.StartAsync();
+        await fixture.AssertClosedBoundSessionSendAsync();
+    }
+
     private sealed partial class RawIngressFixture
     {
+        internal async Task AssertClosedBoundSessionSendAsync()
+        {
+            var record = BoundSessionSendFixture.Record(
+                "actor-a", 1, _node.RoutingId, 2, 3, 4, 5, null
+            );
+            _node.CloseSubmissions();
+            var sync = _node.SendBoundSession(_rawRid, record, SampleStreamFrame);
+            var asyncFailure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                SendToRawAsync(record, SampleStreamFrame)
+            );
+
+            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, asyncFailure.Kind);
+            Assert.Equal(SubmitResult.Terminated, sync);
+        }
+
         internal async Task AssertMixedSendOrderAsync()
         {
             var entered = new TaskCompletionSource(

@@ -1584,14 +1584,13 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         byte[] frame
     )
     {
+        if (BoundSessionSubmissionClosed)
+            return SubmitResult.Terminated;
         if (_channelSelection.DirectPeer(sessionNodeRid) is not { Admitted: true } peer)
             return SubmitResult.NotConnected;
         var wire = CreateBoundSessionSendWire(record, frame);
         if (!RunRoutedOperation(SubmitBestEffortAsync))
-        {
-            Publish(MeshMonitorEventKind.Backpressured, peerRid: sessionNodeRid);
-            return SubmitResult.Backpressured;
-        }
+            return SubmitResult.Terminated;
         Publish(MeshMonitorEventKind.MessageSubmitted, peerRid: sessionNodeRid);
         return SubmitResult.Ok;
 
@@ -1625,6 +1624,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         CancellationToken cancellationToken
     )
     {
+        if (BoundSessionSubmissionClosed)
+            throw BoundSessionSubmissionsClosed();
         var stopping = ReceiveStopToken;
         using var terminal = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
@@ -1673,6 +1674,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             throw BoundSessionSubmissionsClosed();
         }
     }
+
+    private bool BoundSessionSubmissionClosed => _state == MeshNodeState.Stopped || IsDisposing;
 
     private static ZLinkFrameworkException BoundSessionSubmissionsClosed() =>
         new(
