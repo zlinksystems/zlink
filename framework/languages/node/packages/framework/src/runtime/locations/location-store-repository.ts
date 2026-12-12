@@ -3851,7 +3851,10 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       }
       for (const authority of page.value.items) {
         const record = decodeScannedAuthorityRecord(authority.key, authority.value.bytes);
-        if (record === undefined) continue;
+        if (record === undefined) {
+          settled = false;
+          continue;
+        }
         const marker = record.aggregate;
         const markerId = aggregate.layout === 'dotnet'
           ? marker?.aggregateId.replaceAll('-', '')

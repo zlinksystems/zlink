@@ -529,6 +529,41 @@ test('startup settles other participants and preserves a corrupt committed parti
   }
 });
 
+test('startup preserves a legacy aggregate when a participant row is unreadable', async (t) => {
+  const store = new framework.ZLinkInMemoryProviderLocationStore();
+  const aggregateId = '41020304-0506-0708-090a-0b0c0d0e0f10';
+  const aggregateKey = root(aggregateId);
+  const damaged = 'authority\0actor\0a-damaged';
+  const healthy = 'authority\0actor\0b-healthy';
+  const participant = {
+    aggregateId,
+    aggregateGeneration: '1',
+    index: 0,
+    expectedStoreVersion: 'source-version',
+    ownerTransition: 'newOwner',
+    targetAuthorityOwnerGeneration: '5',
+    authorityPayloadSha256: 'ab'.repeat(32),
+    membershipMutationSha256: 'cd'.repeat(32)
+  };
+  await seed(store, [
+    [aggregateKey, aggregate('staging')],
+    [damaged, { ...actorAuthority('a-damaged'), aggregate: participant, payload: '!' }],
+    [healthy, {
+      ...actorAuthority('b-healthy'),
+      visibleStoreVersion: 'source-version',
+      aggregate: { ...participant, index: 1 }
+    }]
+  ]);
+  const before = await snapshot(store);
+
+  await startup(t, store);
+
+  const after = await snapshot(store);
+  assert.deepEqual(after[damaged], before[damaged]);
+  assert.equal(JSON.parse(after[healthy]).aggregate, undefined);
+  assert.deepEqual(after[aggregateKey], before[aggregateKey]);
+});
+
 for (const layout of ['legacy Node', 'common']) {
   test(`startup publishes a committed ${layout} participant stored in the common inventory`, async (t) => {
     const store = new framework.ZLinkInMemoryProviderLocationStore();
