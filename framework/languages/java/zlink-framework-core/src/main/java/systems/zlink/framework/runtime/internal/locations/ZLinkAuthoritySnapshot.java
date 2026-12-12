@@ -176,10 +176,10 @@ public record ZLinkAuthoritySnapshot(
         return spot;
     }
 
-    record DecodedAuthority(
+    public record DecodedAuthority(
             ZLinkActorAuthorityPayloadCodec.ActorAuthority actor,
             ZLinkServiceAuthorityPayloadCodec.SpotAuthority spot) {
-        static DecodedAuthority read(
+        public static DecodedAuthority read(
                 byte[] payload, ZLinkPlacementObjectKind kind, String key) {
             if (kind == ZLinkPlacementObjectKind.ACTOR) {
                 var actor = new ZLinkActorAuthorityPayloadCodec().decode(payload)
