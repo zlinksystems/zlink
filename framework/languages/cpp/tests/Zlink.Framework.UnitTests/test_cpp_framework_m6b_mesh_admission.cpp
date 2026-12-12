@@ -406,8 +406,7 @@ void verify_queued_owner_accepts_request_without_blocking_other_owner ()
     assert (accepted.wait_for (0ms) == std::future_status::ready);
     auto [accepted_terminal, accepted_payload] = accepted.get ();
     assert (accepted_terminal == foundation::operation_terminal_t::completed);
-    assert (protocol::decode_application_payload (accepted_payload).payload_bytes ()
-            == bytes ("reply"));
+    assert (accepted_payload == bytes ("reply"));
 
     // Queued requests remain observable as ordinary deliveries, never drops.
     for (auto fields : metric_provider.collect_fields ()) {

@@ -65,13 +65,12 @@ void verify_payload_accounting_cost ()
 {
     namespace wire = zlink::framework::runtime::protocol;
     using namespace zlink::framework;
-    std::vector<zlink::message_t> parts;
-    parts.push_back (zlink::message_t::from (std::string (1024, 'x')));
-    const auto payload = wire::encode_raw_application_payload (
-      wire::application_payload_t::from_parts (std::move (parts)));
+    // Framework multipart profile, one 1024-byte part (wire protocol §2).
+    std::vector<std::uint8_t> payload{0, 0, 0, 1, 0, 0, 4, 0};
+    payload.resize (payload.size () + 1024, 'x');
     std::size_t bytes = 0;
     const auto actual =
-      tests::measure_allocations ([&] { bytes = wire::application_payload_hwm_bytes (payload); });
+      tests::measure_allocations ([&] { bytes = wire::service_multipart_hwm_bytes (payload); });
     std::cout << "payload-accounting count=" << actual.count << " bytes=" << actual.bytes
               << " application-bytes=" << bytes << '\n';
     require (bytes == 1024, "payload HWM accounting changed");
@@ -84,10 +83,8 @@ void verify_borrowed_decode_cost ()
     namespace wire = zlink::framework::runtime::protocol;
     using namespace zlink::framework;
     constexpr std::size_t body_size = 1024;
-    std::vector<zlink::message_t> parts;
-    parts.push_back (zlink::message_t::from (std::string (body_size, 'x')));
-    const auto payload = wire::encode_application_payload (
-      wire::application_payload_t::from_parts (std::move (parts)));
+    std::vector<std::uint8_t> payload{0, 0, 0, 1, 0, 0, 4, 0};
+    payload.resize (payload.size () + body_size, 'x');
     auto source = zlink::message_t::from (payload);
     const auto base = reinterpret_cast<std::uintptr_t> (source.bytes ().data ());
     const auto end = base + source.size ();
