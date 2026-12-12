@@ -1038,8 +1038,25 @@ final class CompletionOwner implements AutoCloseable {
                         tail = null;
                     next.next = null;
                 }
-                next.complete();
+                try {
+                    next.complete();
+                } catch (RuntimeException | Error failure) {
+                    if (releaseWhenEmpty)
+                        resumeAfterFailure();
+                    throw failure;
+                }
             }
+        }
+
+        private void resumeAfterFailure() {
+            boolean schedule;
+            synchronized (this) {
+                schedule = head != null;
+                runner = schedule ? SCHEDULED : null;
+                notifyAll();
+            }
+            if (schedule)
+                ForkJoinPool.commonPool().execute(this);
         }
     }
 
