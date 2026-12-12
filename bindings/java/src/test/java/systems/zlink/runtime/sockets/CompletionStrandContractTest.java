@@ -259,6 +259,8 @@ class CompletionStrandContractTest {
                 var entered = new CompletableFuture<Void>();
                 var release = new CompletableFuture<Void>();
                 var count = new AtomicInteger();
+                var closeReturned = new CompletableFuture<Long>();
+                List<AtomicInteger> calls = new ArrayList<>();
                 List<CompletableFuture<Void>> queued = new ArrayList<>();
                 var first = request(fixture.a, "first").thenAccept(parts -> {
                     Message.closeAll(parts);
@@ -267,6 +269,7 @@ class CompletionStrandContractTest {
                     release.join();
                     if (closeFromContinuation) {
                         fixture.a.close();
+                        closeReturned.complete(System.nanoTime());
                         assertTrue(queued.stream().allMatch(CompletableFuture::isDone),
                             "reentrant close must settle the queued replies before returning");
                     }
@@ -286,9 +289,18 @@ class CompletionStrandContractTest {
                     }
                     assertFalse(queued.stream().anyMatch(CompletableFuture::isDone),
                         "later replies must queue behind the first continuation");
+                    owner(fixture.a).wrapQueuedSettlements(settlement -> {
+                        var invocations = new AtomicInteger();
+                        calls.add(invocations);
+                        return () -> {
+                            invocations.incrementAndGet();
+                            settlement.run();
+                        };
+                    });
                     if (!closeFromContinuation) {
                         var close = new FutureTask<>(() -> {
                             fixture.a.close();
+                            closeReturned.complete(System.nanoTime());
                             return null;
                         });
                         Thread.ofPlatform().daemon().start(close);
@@ -299,11 +311,15 @@ class CompletionStrandContractTest {
                 } finally {
                     release.complete(null);
                 }
+                long deadline = await(closeReturned) + TIMEOUT.toNanos();
+                CompletableFuture.allOf(queued.toArray(CompletableFuture[]::new))
+                    .get(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
                 await(first);
-                for (var callback : queued)
-                    await(callback);
                 poll.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
                 assertEquals(1 + queued.size(), count.get());
+                assertEquals(queued.size(), calls.size());
+                for (var invocations : calls)
+                    assertEquals(1, invocations.get(), "settlement complete() invocation count");
             }
         }
     }
