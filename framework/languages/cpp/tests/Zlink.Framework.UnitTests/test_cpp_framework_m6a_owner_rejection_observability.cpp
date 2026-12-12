@@ -340,7 +340,13 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
     assert (record.service_header ().kind == protocol::service_command_t::kNodeSend);
     const protocol::application_payload_t expected_payload{"Probe", "application/json",
                                                            bytes ("payload")};
-    const auto &descriptor = record.service_control->record.node_send ().payload_descriptor ();
+    protocol::route_mesh_ingress_t node_ingress;
+    assert (record.parts ().size () == 2);
+    protocol::read_route_mesh_ingress (protocol::message_bytes (record.parts ().front ()),
+                                       record.parts ().size (), record.parts ().back ().size (),
+                                       false, node_ingress);
+    assert (node_ingress.record.has_node_send ());
+    const auto &descriptor = node_ingress.record.node_send ().payload_descriptor ();
     assert (protocol::application_payload_t::from_service_frame (
               descriptor.packet_name (), descriptor.content_type (), record.parts ().at (1).copy ())
             == expected_payload);
