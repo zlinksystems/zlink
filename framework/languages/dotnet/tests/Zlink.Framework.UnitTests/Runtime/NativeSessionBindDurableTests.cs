@@ -846,11 +846,13 @@ public sealed partial class StatefulServiceRuntimeTests
         var encoded = ZLinkServiceWireCodec.EncodeBoundSessionBind(request);
         using var head = Message.From(encoded);
         Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(encoded, 1, out var wire, out _));
+        Assert.True(ZLinkManagedMeshNode.MatchesIngressTransfer(
+            wire.CommandCase, default, ReceivedMessageType.Request, hasReplyToken: replyToken != default
+        ));
         var handled = node.ProcessInfrastructureControl(
             source,
             23UL,
             sourceGeneration,
-            replyToken,
             new[] { head },
             () =>
             {

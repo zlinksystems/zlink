@@ -865,7 +865,6 @@ public sealed class MeshNodeHelloSubmissionTests
             peerRid,
             generation,
             17,
-            null,
             extraPart ? [message, message] : [message],
             () => throw new Xunit.Sdk.XunitException("REJECT must not capture a reply."),
             () => throw new Xunit.Sdk.XunitException("REJECT must not capture a send."),
