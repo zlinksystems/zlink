@@ -456,27 +456,32 @@ final class CompletionOwner implements AutoCloseable {
         try {
             return drainLocked(true);
         } finally {
-            if (publicSettlementHead == null) {
-                drainLock.unlock();
-            } else {
-                PublicSettlement head;
-                PublicSettlement tail;
-                boolean closed;
-                boolean schedule;
-                // Keep the handoff ordered with respect to the next capture.
-                synchronized (strand) {
-                    tail = publicSettlementTail;
-                    head = detachPublicSettlements();
-                    drainLock.unlock();
-                    closed = strand.closed;
-                    schedule = !closed && strand.enqueue(head, tail);
-                }
-                if (closed) {
-                    strand.completeLate(head, tail);
-                } else if (schedule) {
-                    ForkJoinPool.commonPool().execute(strand);
-                }
-            }
+            finishDrain();
+        }
+    }
+
+    private void finishDrain() {
+        if (publicSettlementHead == null) {
+            drainLock.unlock();
+            return;
+        }
+
+        boolean schedule;
+        boolean completeInline;
+        // Keep the handoff ordered with respect to the next capture.
+        synchronized (strand) {
+            PublicSettlement tail = publicSettlementTail;
+            PublicSettlement head = detachPublicSettlements();
+            drainLock.unlock();
+            schedule = strand.enqueue(head, tail);
+            completeInline = schedule && strand.closed;
+            if (completeInline)
+                strand.runner = Thread.currentThread();
+        }
+        if (completeInline) {
+            strand.completeQueued(true);
+        } else if (schedule) {
+            ForkJoinPool.commonPool().execute(strand);
         }
     }
 
@@ -998,14 +1003,6 @@ final class CompletionOwner implements AutoCloseable {
             if (interrupted)
                 current.interrupt();
             return true;
-        }
-
-        void completeLate(PublicSettlement batch, PublicSettlement last) {
-            boolean acquired = enterInline();
-            synchronized (this) {
-                enqueue(batch, last);
-            }
-            completeQueued(acquired);
         }
 
         void close() {
