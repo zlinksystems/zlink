@@ -308,6 +308,7 @@ class actor_send_call_t
 
     actor_send_call_t &metadata (std::string key, std::string value);
     task_t<void> async ();
+    void submit ();
 
   private:
     actor_client_t *_client;
@@ -334,6 +335,12 @@ class actor_request_call_t
     template <typename TReply> request_task_t<TReply> async ()
     {
         return decode_reply<TReply> (start (false), &serializers ());
+    }
+
+    template <typename TReply> TReply submit ()
+    {
+        detail::ensure_blocking_submit_allowed ();
+        return async<TReply> ().result ().value ();
     }
 
     template <typename TReply> task_t<TReply> yield ()
@@ -460,6 +467,7 @@ class actor_create_call_t
     }
     actor_create_call_t &timeout (std::chrono::milliseconds timeout);
     task_t<actor_create_result_t> async ();
+    actor_create_result_t submit ();
     task_t<actor_create_result_t> yield ();
 
   private:
@@ -621,6 +629,7 @@ class relay_request_call_t : private request_call_t<message_t>
     }
 
     using base_t::async;
+    using base_t::submit;
     using base_t::yield;
 
   private:

@@ -850,6 +850,15 @@ the close.**
 **Work that must finish is waited for outside the handler.** The
 connector does not wait in its place.
 
+**A synchronous request terminator, which blocks the calling thread until the reply arrives, is refused without waiting
+where the connector cannot complete that reply.** The rule applies only to languages that offer a synchronous request
+terminator (the language documents say which; the others offer only asynchronous terminators). The receive path completes
+replies, so calling a synchronous request terminator inside a callback that the `Immediate` receive path is running (push,
+error, disconnect, connection-state and request callbacks, Actor lifecycle callbacks) or inside a request sending hook
+(§5.7) fails with `ValidationFailed` (§9) before the frame is built: blocking that thread would keep the reply from
+completing until the request timeout. On an application thread and on the thread that calls the `Manual` pump (including
+the callbacks that pump runs), the call waits for the reply.
+
 ## 8. Compression
 
 - The supported algorithm is **None and Lz4**, and the **default is
@@ -876,7 +885,7 @@ connector does not wait in its place.
 |---|---|
 | `Disconnected` | No connection, or dropped |
 | `ConfigurationError` | Invalid configuration (scheme mismatch, **a transport the environment doesn't support**, etc.) |
-| `ValidationFailed` | A validation failure — covers pre-send validation (metadata bound exceeded, UDP transport size bound exceeded §4.7), option validation for a value outside its allowed range (§6.3), and a violation of a wait surface's observation condition (§10.1) |
+| `ValidationFailed` | A validation failure — covers pre-send validation (metadata bound exceeded, UDP transport size bound exceeded §4.7), option validation for a value outside its allowed range (§6.3), a violation of a wait surface's observation condition (§10.1), and a synchronous request terminator called where it cannot complete (§7) |
 | `RequestTimeout` | No reply within the request timeout |
 | `ConnectTimeout` | Connect time exceeded |
 | `FrameDecodeFailed` | Frame/header decode failure (§4.5), or a structurally valid Error frame's JSON payload doesn't satisfy §5.3 |

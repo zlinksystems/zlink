@@ -544,7 +544,7 @@ target_link_libraries(zlink_framework PRIVATE yyjson::yyjson)
 target_compile_definitions(zlink_framework
   PRIVATE ZLINK_JSON_PROFILE_ENGINE_NS=framework_engine
   INTERFACE ZLINK_JSON_PROFILE_ENGINE_FRAMEWORK)
-target_link_libraries(zlink_framework PRIVATE protobuf::libprotobuf)
+target_link_libraries(zlink_framework PUBLIC protobuf::libprotobuf)
 # Applications own the SDK, reader and exporter for the supplied Metrics API provider.
 target_link_libraries(zlink_framework PUBLIC opentelemetry-cpp::api)
 if(WIN32)
@@ -1078,15 +1078,10 @@ endif()
 
 set(ZLINK_FRAMEWORK_CPP_CONFIG_IMPLEMENTATION_DEPENDENCIES "find_dependency(opentelemetry-cpp CONFIG COMPONENTS api)\n")
 set(ZLINK_HTTP_CLIENT_CONFIG_IMPLEMENTATION_DEPENDENCIES "")
-set(ZLINK_FRAMEWORK_CONFIG_IMPLEMENTATION_DEPENDENCIES "")
 if(NOT ZLINK_FRAMEWORK_CPP_SHARED)
   string(CONCAT ZLINK_FRAMEWORK_CPP_CONFIG_IMPLEMENTATION_DEPENDENCIES
     "${ZLINK_FRAMEWORK_CPP_CONFIG_IMPLEMENTATION_DEPENDENCIES}"
     "find_dependency(yyjson CONFIG)\n"
-    "find_package(protobuf CONFIG QUIET)\n"
-    "if(NOT protobuf_FOUND)\n"
-    "  find_dependency(Protobuf MODULE)\n"
-    "endif()\n"
     "${ZLINK_HTTP_CLIENT_EXPORT_OPENSSL_DEPENDENCY}\n"
     "${ZLINK_FRAMEWORK_REDIS_EXPORT_DEPENDENCIES}"
     "set(_zlink_saved_module_path \"\${CMAKE_MODULE_PATH}\")\n"
@@ -1096,11 +1091,6 @@ if(NOT ZLINK_FRAMEWORK_CPP_SHARED)
     "unset(_zlink_saved_module_path)")
   string(CONCAT ZLINK_HTTP_CLIENT_CONFIG_IMPLEMENTATION_DEPENDENCIES
     "${ZLINK_HTTP_CLIENT_EXPORT_OPENSSL_DEPENDENCY}")
-  string(CONCAT ZLINK_FRAMEWORK_CONFIG_IMPLEMENTATION_DEPENDENCIES
-    "find_package(protobuf CONFIG QUIET)\n"
-    "if(NOT protobuf_FOUND)\n"
-    "  find_dependency(Protobuf)\n"
-    "endif()")
 endif()
 if(ZLINK_FRAMEWORK_CPP_INSTALL_FRAMEWORK)
   install(FILES "${CMAKE_CURRENT_LIST_DIR}/cmake/Findlz4.cmake"
@@ -1417,7 +1407,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     ZLINK_ACTOR_JOIN_REQUEST_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/actor-join-request-v1.json"
     ZLINK_ACTOR_JOIN_REPLY_GOLDEN_PATH="${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/golden/actor-join-reply-v1.json")
   target_link_libraries(test_cpp_framework_service_wire_codec PRIVATE
-    zlink::framework protobuf::libprotobuf
+    zlink::framework
     zlink::framework_provider_abstractions
     nlohmann_json::nlohmann_json
     opentelemetry-cpp::api
@@ -2567,7 +2557,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
     ${CMAKE_CURRENT_BINARY_DIR})
   target_use_zlink_gtest_main(test_cpp_framework_metadata_boundary)
-  target_link_libraries(test_cpp_framework_metadata_boundary PRIVATE protobuf::libprotobuf)
   add_dependencies(test_cpp_framework_metadata_boundary zlink_framework_channel_header_proto)
   add_zlink_framework_test(
     test_cpp_framework_client_server_runtime
@@ -2644,8 +2633,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_include_directories(test_cpp_framework_client_server_runtime PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
     ${CMAKE_CURRENT_BINARY_DIR})
-  target_link_libraries(test_cpp_framework_client_server_runtime PRIVATE
-    protobuf::libprotobuf)
   add_dependencies(test_cpp_framework_client_server_runtime
     zlink_framework_channel_header_proto)
   set_tests_properties(test_cpp_framework_client_server_runtime PROPERTIES
@@ -2745,7 +2732,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_include_directories(test_cpp_framework_bound_session_close_order PRIVATE
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   target_link_libraries(test_cpp_framework_actor_gateway PRIVATE
-    zlink::framework_codec_protobuf opentelemetry-cpp::metrics)
+    opentelemetry-cpp::metrics)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND NOT ZLINK_FRAMEWORK_CPP_SHARED)
     add_zlink_framework_test(
       test_cpp_framework_actor_queue_cancel_reply_conversion_failure
@@ -3744,7 +3731,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     RESOURCE_LOCK zlink_cpp_heavy_runtime)
   zlink_framework_cpp_add_boost_headers(test_cpp_framework_channel_messaging)
   target_link_libraries(test_cpp_framework_channel_messaging PRIVATE
-    zlink::framework_codec_protobuf)
+    zlink::framework)
   add_zlink_framework_test(
     test_cpp_framework_fanout_admission
     tests/Zlink.Framework.UnitTests/test_cpp_framework_fanout_admission.cpp
@@ -4614,8 +4601,6 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   target_include_directories(test_cpp_framework_route_payload_ownership PRIVATE
     framework/src ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
     ${CMAKE_CURRENT_BINARY_DIR})
-  target_link_libraries(test_cpp_framework_route_payload_ownership PRIVATE
-    protobuf::libprotobuf)
   add_dependencies(test_cpp_framework_route_payload_ownership
     zlink_framework_channel_header_proto)
   zlink_framework_cpp_add_test(

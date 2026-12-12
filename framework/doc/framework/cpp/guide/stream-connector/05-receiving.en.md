@@ -54,7 +54,7 @@ The named form selects packets by an explicit wire name while specifying the dec
 separately. This is useful when the type name differs from the server's packet name.
 
 The `T` in `on<T>(handler)` and `on<T>(name, handler)` is the decoding type.
-Generated Protobuf messages are decoded through `codec_traits<T>` using `ParseFromString`.
+Generated Protobuf messages are decoded through `codec_traits<T>` using `ParseFromArray`.
 
 !!! note "Node Protobuf Codec"
 

@@ -984,6 +984,12 @@ task_t<void> route_send_call_t::async ()
     return submission->submit (_packet_name, _metadata);
 }
 
+void route_send_call_t::submit ()
+{
+    detail::ensure_blocking_submit_allowed ();
+    std::move (async ()).result ().value ();
+}
+
 route_client_t::route_client_t () = default;
 
 route_client_t::route_client_t (std::shared_ptr<detail::route_client_state_t> state,

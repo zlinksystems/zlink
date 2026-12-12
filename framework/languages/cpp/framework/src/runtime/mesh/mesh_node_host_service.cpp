@@ -366,6 +366,7 @@ task_t<void> mesh_node_host_service_t::drain_application_owner (
             }
             if (!claimed)
                 break;
+            // Shutdown rejection leaves no executor to reschedule records, so reject-only drain must reach empty.
             if (!reject_only && std::chrono::steady_clock::now () >= deadline)
                 break;
         }

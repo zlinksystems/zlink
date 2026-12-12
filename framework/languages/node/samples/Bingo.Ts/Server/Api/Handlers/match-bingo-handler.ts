@@ -16,10 +16,12 @@ import type {
   ZLinkSpotOutbound,
   ZLinkRequestHandler
 } from '@zlink-systems/framework';
-import type { ReserveBingoRoomRes, MatchBingoApiReq } from '../../../Shared/Contracts/messages';
+import { ReserveBingoRoomRes, MatchBingoApiReq } from '../../../Shared/Contracts/messages';
 
 @zlinkRequestHandler('api', PacketNames.matchBingoApiReq)
 class MatchBingoHandler implements ZLinkRequestHandler<MatchBingoApiReq, MatchBingoApiRes> {
+  static readonly messageType = () => MatchBingoApiReq;
+
   constructor(
     @Inject(ZLINK_SPOT_OUTBOUND) private readonly outbound: ZLinkSpotOutbound,
     @Inject(ZLINK_SPOT_MANAGER) private readonly spots: ZLinkSpotManager
@@ -39,7 +41,7 @@ class MatchBingoHandler implements ZLinkRequestHandler<MatchBingoApiReq, MatchBi
       )
       .instanceSpot(SampleNames.matchmakerSpotType)
       .inMesh(SampleNames.matchmakingMeshName)
-      .submit<ReserveBingoRoomRes>();
+      .submit(ReserveBingoRoomRes);
     await this.spots
       .getOrCreate(allocated.roomId, SampleNames.roomSpotType)
       .inMesh(SampleNames.playMeshName)

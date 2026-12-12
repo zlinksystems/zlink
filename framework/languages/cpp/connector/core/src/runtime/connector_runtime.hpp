@@ -436,20 +436,29 @@ void schedule_handler_deliveries (const std::shared_ptr<connector_state_t> &stat
     }
 }
 
-/* Marks the current thread as running user callbacks of `state` (stream-connector
- * §7 handlers and callbacks) for the scope's lifetime. A close called inside
- * one of them starts the close work and returns instead of waiting for it. */
+/* Marks callback and receive execution on the current thread for the lifetime of the scope. */
 class callback_scope_t
 {
   public:
-    explicit callback_scope_t (const connector_state_t &state) noexcept;
+    enum class kind_t
+    {
+        callback,
+        receive,
+        request_sending
+    };
+
+    explicit callback_scope_t (const connector_state_t &state,
+                               kind_t kind = kind_t::callback) noexcept;
     ~callback_scope_t ();
     callback_scope_t (const callback_scope_t &) = delete;
     callback_scope_t &operator= (const callback_scope_t &) = delete;
     static bool running_callback_of (const connector_state_t &state) noexcept;
+    static result_t<void> validate_blocking_request ();
 
   private:
-    const connector_state_t *_previous;
+    const connector_state_t &_state;
+    const kind_t _kind;
+    const callback_scope_t *_previous;
 };
 /* While the scope is current on this thread, schedule_delivery keeps the
  * Immediate callbacks of `state` instead of running them, and deliver() runs

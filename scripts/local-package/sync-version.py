@@ -682,7 +682,7 @@ FRAMEWORK_NODE_PACKAGE_REGISTRY = (
     ("framework/languages/node/package.json", "@zlink-systems/node-framework-workspace", 1),
     ("framework/languages/node/packages/framework/package.json", "@zlink-systems/framework", 1),
     ("framework/languages/node/packages/framework-codec-msgpack/package.json", "@zlink-systems/framework-codec-msgpack", 3),
-    ("framework/languages/node/packages/framework-codec-protobuf/package.json", "@zlink-systems/framework-codec-protobuf", 3),
+    ("framework/languages/node/packages/framework-codec-protobuf/package.json", "@zlink-systems/framework-codec-protobuf", 2),
     ("framework/languages/node/packages/framework-locations-redis/package.json", "@zlink-systems/framework-locations-redis", 1),
     ("framework/languages/node/packages/framework-locations-etcd/package.json", "@zlink-systems/framework-locations-etcd", 1),
     ("framework/languages/node/packages/http-client/package.json", "@zlink-systems/http-client", 1),
@@ -919,7 +919,7 @@ def synchronize_framework(
         node_lock,
         internal_dependency_pattern,
         lambda match, version=version: replace_version_group(match, version),
-        14,
+        13,
     )
     sync.regex(
         node_lock,

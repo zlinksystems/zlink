@@ -42,7 +42,6 @@ const {
   resolveLifecycleHandler
 } = require('../../packages/framework/dist/runtime/handlers/handler-instance-scope');
 const msgpack = require('../../packages/framework-codec-msgpack/dist/server/framework.cjs');
-const protobuf = require('../../packages/framework-codec-protobuf/dist/server/framework.cjs');
 
 function customTextSerializer(prefix = 'custom:') {
   return {
@@ -2190,8 +2189,7 @@ test('ZLinkActorContext joinSpot uses configured custom serializer without raw r
 
 test('ZLinkActorContext joinSpot uses binary codec extensions without raw request code', async () => {
   const cases = [
-    ['messagepack', msgpack.createMessagePackSerializer()],
-    ['protobuf', protobuf.createProtobufMessageSerializer()]
+    ['messagepack', msgpack.createMessagePackSerializer()]
   ];
 
   for (const [name, serializer] of cases) {

@@ -19,6 +19,7 @@ import com.google.protobuf.StringValue;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.framework.runtime.internal.codecs.ZLinkProtobufMessageSerializer;
 import systems.zlink.stream.connector.ZLinkStreamEncodedPayload;
 
 import java.io.IOException;

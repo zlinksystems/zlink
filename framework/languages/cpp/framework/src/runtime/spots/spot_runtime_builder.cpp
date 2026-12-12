@@ -520,6 +520,12 @@ task_t<spot_create_result_t> spot_create_call_t::async ()
                              _state->timeout.value_or (std::chrono::seconds (30)));
 }
 
+spot_create_result_t spot_create_call_t::submit ()
+{
+    detail::ensure_blocking_submit_allowed ();
+    return std::move (async ()).result ().value ();
+}
+
 task_t<spot_create_result_t> spot_create_call_t::yield ()
 {
     return detail::yield_call<spot_create_result_t> ([this] { return async (); });

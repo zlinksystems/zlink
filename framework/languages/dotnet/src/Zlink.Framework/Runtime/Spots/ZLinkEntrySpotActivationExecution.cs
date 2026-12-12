@@ -112,8 +112,6 @@ internal sealed partial class ZLinkEntrySpotActivation
                                 .ConfigureAwait(false),
                         ct
                     ),
-                payloadBytes: 0,
-                metadataBytes: 0,
                 transferred: false,
                 out var item,
                 executionState: this
