@@ -236,39 +236,67 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
 
     /** Registers a backpressured send before observing its binding admission terminal. */
     public CompletionStage<Void> submitSend(Supplier<CompletionStage<Void>> admitted) {
+        return submitSend(admitted, () -> {});
+    }
+
+    /** Releases owned send inputs after transport admission settles or registration is rejected. */
+    public CompletionStage<Void> submitSend(
+            Supplier<CompletionStage<Void>> admitted, Runnable release) {
         Objects.requireNonNull(admitted, "admitted");
         var completion = new CompletableFuture<Void>();
-        submitOwnerTurn(
-                        () -> {
-                            if (closed) {
-                                ZLinkServiceCompletionDispatcher.deliver(
-                                        CompletableFuture.failedStage(closeFailure), completion);
-                                return false;
-                            }
-                            UUID id = ZLinkServiceOperationIds.next();
-                            Entry<Void> entry = registerEntry(0, id, Kind.SEND, completion, null);
-                            try {
-                                Objects.requireNonNull(admitted.get(), "binding admission")
-                                        .whenComplete(
-                                                (ignored, failure) -> {
-                                                    if (failure != null)
-                                                        completeExceptionally(entry, failure);
-                                                    else complete(entry, null);
-                                                });
-                            } catch (RuntimeException | Error failure) {
-                                completeExceptionally(entry, failure);
-                            }
-                            return true;
-                        },
-                        true)
-                .whenComplete(
-                        (accepted, failure) -> {
-                            if (failure != null)
-                                ZLinkServiceCompletionDispatcher.deliver(
-                                        CompletableFuture.failedStage(failure), completion);
-                        });
+        CompletionStage<Boolean> registration;
+        try {
+            registration =
+                    submitOwnerTurn(
+                            () -> {
+                                if (closed) return false;
+                                UUID id = ZLinkServiceOperationIds.next();
+                                Entry<Void> entry =
+                                        registerEntry(0, id, Kind.SEND, completion, null);
+                                CompletionStage<Void> transportAdmission;
+                                try {
+                                    transportAdmission =
+                                            Objects.requireNonNull(
+                                                    admitted.get(), "binding admission");
+                                } catch (RuntimeException | Error failure) {
+                                    transportAdmission = CompletableFuture.failedStage(failure);
+                                }
+                                transportAdmission.whenComplete(
+                                        (ignored, failure) -> {
+                                            var terminalFailure = releaseSend(release, failure);
+                                            if (terminalFailure != null)
+                                                completeExceptionally(entry, terminalFailure);
+                                            else complete(entry, null);
+                                        });
+                                return true;
+                            },
+                            true);
+        } catch (RuntimeException | Error failure) {
+            registration = CompletableFuture.failedStage(failure);
+        }
+        registration.whenComplete(
+                (accepted, failure) -> {
+                    if (failure != null || !accepted) {
+                        var rejection =
+                                releaseSend(release, failure == null ? closeFailure : failure);
+                        ZLinkServiceCompletionDispatcher.deliver(
+                                CompletableFuture.failedStage(rejection), completion);
+                    }
+                });
         // Cancellation ends only this caller's view, never physical send admission.
         return completion.minimalCompletionStage();
+    }
+
+    private static Throwable releaseSend(Runnable release, Throwable failure) {
+        try {
+            release.run();
+        } catch (RuntimeException | Error cleanupFailure) {
+            if (failure == null || failure == cleanupFailure) return cleanupFailure;
+            var combined = new IllegalStateException("failed to release send inputs", failure);
+            combined.addSuppressed(cleanupFailure);
+            return combined;
+        }
+        return failure;
     }
 
     private <T> CompletionStage<T> submitOwnerTurn(Supplier<T> work) {

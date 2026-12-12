@@ -762,6 +762,39 @@ final class ZLinkServiceOperationRegistryTest {
     }
 
     @Test
+    void ownedSendInputsOutliveCallerShutdownAndReleaseOnTransportSettlement() {
+        var closeFailure = new IllegalStateException("closed");
+        try (var registry =
+                new ZLinkServiceOperationRegistry(new ManualMaintenance(), closeFailure)) {
+            var binding = new CompletableFuture<Void>();
+            var releases = new AtomicInteger();
+            var send = registry.submitSend(() -> binding, releases::incrementAndGet);
+
+            registry.close();
+            assertSame(
+                    closeFailure,
+                    assertThrows(CompletionException.class, send.toCompletableFuture()::join)
+                            .getCause());
+            assertEquals(0, releases.get());
+
+            binding.complete(null);
+            assertEquals(1, releases.get());
+
+            var rejected =
+                    registry.submitSend(
+                            () -> {
+                                throw new AssertionError("closed registry submitted a send");
+                            },
+                            releases::incrementAndGet);
+            assertSame(
+                    closeFailure,
+                    assertThrows(CompletionException.class, rejected.toCompletableFuture()::join)
+                            .getCause());
+            assertEquals(2, releases.get());
+        }
+    }
+
+    @Test
     void closeAndBindingTerminalRaceCompletesEachSendExactlyOnce() throws Exception {
         var maintenance = new ManualMaintenance();
         try (var workers = Executors.newFixedThreadPool(2)) {

@@ -647,7 +647,8 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
         return submitOwnedStreamFrameAsync(routingId, actorSlot, frame);
     }
 
-    CompletionStage<Void> sendBoundSessionPushAsync(
+    @Override
+    public CompletionStage<Void> sendBoundSessionPushAsync(
             RoutingId rid, int actorSlot, List<Message> parts, int channel, int udpGeneration) {
         if (channel < 0) {
             return sendBoundSessionPushAsync(rid, actorSlot, parts);
@@ -660,7 +661,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                     ZLinkJavaStreamFraming.withActorSlot(
                             parts,
                             actorSlot,
-                            onByteStream(rid)
+                            onByteStream(rid, true)
                                     ? new ZLinkStreamHeader.Unreliable(channel, udpGeneration)
                                     : null);
         } catch (RuntimeException failure) {
@@ -703,7 +704,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             // The header is built once for this connection's route and encoded once.
             frame =
                     ZLinkJavaStreamFraming.frame(
-                            onByteStream(routingId)
+                            onByteStream(routingId, header.actorSlot().isPresent())
                                     ? header.asUnreliable(channel, bindingGeneration)
                                     : header,
                             parts);
@@ -716,15 +717,18 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     /**
      * True when this connection carries unreliable sends as a kind 6 header (TCP, TLS, WS, WSS,
      * IPC, inproc); false on a datagram route (UDP, QUIC), where the Core prefix carries channel
-     * and generation. A send before Core reported the connection is a bug: its route is not known.
+     * and generation.
      */
-    private boolean onByteStream(RoutingId rid) {
+    private boolean onByteStream(RoutingId rid, boolean boundSession) {
         return route(rid)
                         .orElseThrow(
                                 () ->
-                                        new IllegalStateException(
-                                                "STREAM unreliable send before Core reported the"
-                                                        + " connection; its route is not known."))
+                                        boundSession
+                                                ? new ZlinkSubmitException(
+                                                        SubmitResult.NOT_SUPPORTED)
+                                                : new IllegalStateException(
+                                                        "STREAM unreliable send before Core reported the"
+                                                                + " connection; its route is not known."))
                 == ZLinkStreamRoute.BYTE_STREAM;
     }
 

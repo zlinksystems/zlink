@@ -27,6 +27,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorBindOpe
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorUnbindOperation;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
+import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
@@ -560,9 +561,44 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
         submission.toCompletableFuture().join();
     }
 
+    @Test
+    void unreliableBoundSessionWithoutSpotNodeSubmitsToLocalStreamOnce() {
+        var unreliableSubmissions = new AtomicInteger();
+        var otherSubmissions = new AtomicInteger();
+        var stream =
+                streamProxy(
+                        (method, args) -> {
+                            if (method.getName().equals("sendUnreliableAsync")) {
+                                unreliableSubmissions.incrementAndGet();
+                                assertEquals(7, args[3]);
+                                assertEquals(1, args[4]);
+                                return CompletableFuture.completedFuture(null);
+                            }
+                            otherSubmissions.incrementAndGet();
+                            throw new UnsupportedOperationException(method.getName());
+                        });
+        var runtime =
+                new ZLinkBoundSessionRuntime(
+                        stream,
+                        null,
+                        SESSION,
+                        "actor-1",
+                        new RawSerializer(),
+                        null,
+                        null,
+                        new ZLinkSessionActorsRuntime.ActorSlot(7, 1),
+                        ZLinkStreamCodec.JSON,
+                        ZLinkRelayMetadataPolicy.EMPTY);
+        runtime.send("payload").unreliable(7).submit().toCompletableFuture().join();
+        assertEquals(1, unreliableSubmissions.get());
+        assertEquals(0, otherSubmissions.get());
+    }
+
     static Stream<Arguments> unreliableSubmitFailures() {
         return Stream.of(
                 Arguments.of(SubmitResult.NOT_CONNECTED, 0, ZLinkFrameworkErrorKind.UNAVAILABLE),
+                Arguments.of(
+                        SubmitResult.NOT_SUPPORTED, 0, ZLinkFrameworkErrorKind.INVALID_OPERATION),
                 Arguments.of(
                         SubmitResult.INVALID_ARGUMENT,
                         NativeErrorCodes.EMSGSIZE,
@@ -735,8 +771,8 @@ final class ZLinkStreamPhysicalSubmitOwnershipTest {
                 5);
     }
 
-    private static ZLinkServiceM6BWireCodec.BoundSessionSend targetBoundSend() {
-        return new ZLinkServiceM6BWireCodec.BoundSessionSend(
+    private static ZLinkBoundSessionPushCodec.Header targetBoundSend() {
+        return new ZLinkBoundSessionPushCodec.Header(
                 new ZLinkServiceM6BWireCodec.ActorRouteFence(
                         new ZLinkBackendActorRef(NODE_B, "actor-1", 7), 4, 10, 4),
                 BINDING_GENERATION);

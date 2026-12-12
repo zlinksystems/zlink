@@ -7,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
@@ -37,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -421,6 +424,32 @@ final class ZLinkJavaStreamSocketUnreliableRouteTest {
                     !handlerThread.isAlive(),
                     "the handler thread outlived its reader: "
                             + java.util.Arrays.toString(handlerThread.getStackTrace()));
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void boundActorPushWithoutStreamRouteRejectsBeforeCoreAdmission(boolean preEncoded) {
+        var admission = new Admission();
+        try (var context = Zlink.createContext();
+                var stream =
+                        new ZLinkJavaStreamSocket(
+                                context.createStreamSocket(), new ZLinkStateLane(), admission);
+                var frame =
+                        Message.from(ZLinkStreamFrameCodec.encode(send("Push"), new byte[] {1}))) {
+            var stage =
+                    preEncoded
+                            ? stream.sendBoundSessionPushAsync(PEER, 9, List.of(frame), 4, 2)
+                            : stream.sendUnreliableAsync(
+                                    PEER, send("Push").withActorSlot(9), List.of(frame), 4, 2);
+            var submission = stage.toCompletableFuture();
+            assertTrue(submission.isCompletedExceptionally());
+            var failure = assertThrows(CompletionException.class, submission::join);
+            assertEquals(
+                    SubmitResult.NOT_SUPPORTED,
+                    assertInstanceOf(ZlinkSubmitException.class, failure.getCause()).getResult());
+            assertEquals(0, admission.unreliable.size());
+            assertEquals(0, admission.reliable.get());
         }
     }
 

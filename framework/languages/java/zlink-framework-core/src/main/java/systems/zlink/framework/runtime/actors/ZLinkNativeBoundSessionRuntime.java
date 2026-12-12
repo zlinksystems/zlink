@@ -201,18 +201,22 @@ final class ZLinkNativeBoundSessionRuntime implements ZLinkSessionBoundSession {
         if (spotNode.hasRemoteActorBoundSessionRoute(actorRef)) {
             CompletionStage<Void> submission;
             try {
-                submission = spotNode.sendRemoteActorBoundSession(actorRef, List.of(frame));
+                submission =
+                        spotNode.sendRemoteActorBoundSession(actorRef, List.of(frame), channel);
             } catch (RuntimeException failure) {
                 Message.closeAll(List.of(frame));
                 return CompletableFuture.failedFuture(failure);
             }
-            return ZLinkOneWayCalls.adaptOneWay(
-                    submission.whenComplete(
-                            (ignored, failure) -> Message.closeAll(List.of(frame))));
+            return ZLinkOneWayCalls.adaptBoundSession(
+                    submission.whenComplete((ignored, failure) -> Message.closeAll(List.of(frame))),
+                    channel);
         }
         if (!spotNode.hasLocalActorBoundSessionRoute(actorRef)) {
             frame.close();
-            return ZLinkOneWayCalls.oneWayStatus(ZLinkOneWayCalls.TARGET_NOT_FOUND);
+            return channel < 0
+                    ? ZLinkOneWayCalls.oneWayStatus(ZLinkOneWayCalls.TARGET_NOT_FOUND)
+                    : CompletableFuture.failedFuture(
+                            ZLinkOneWayCalls.noUnreliableBoundSessionRoute(null));
         }
         CompletionStage<Void> submission;
         try {
@@ -226,6 +230,6 @@ final class ZLinkNativeBoundSessionRuntime implements ZLinkSessionBoundSession {
             return CompletableFuture.failedFuture(failure);
         }
         submission.whenComplete((ignored, failure) -> frame.close());
-        return ZLinkOneWayCalls.adaptOneWay(submission);
+        return ZLinkOneWayCalls.adaptBoundSession(submission, channel);
     }
 }

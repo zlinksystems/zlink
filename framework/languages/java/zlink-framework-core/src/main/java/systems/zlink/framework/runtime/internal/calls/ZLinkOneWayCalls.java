@@ -146,11 +146,34 @@ public final class ZLinkOneWayCalls {
         return adaptOneWay(submission, initialSubmission, ignored -> {});
     }
 
+    /**
+     * Projects capability rejection for unreliable bound Session sends at their public boundary.
+     */
+    public static CompletionStage<Void> adaptBoundSession(
+            CompletionStage<Void> submission, int channel) {
+        return adaptOneWay(submission, false, ignored -> {}, channel >= 0);
+    }
+
+    public static ZLinkFrameworkException noUnreliableBoundSessionRoute(Throwable cause) {
+        return ZLinkFrameworkErrorOrigin.framework(
+                ZLinkFrameworkErrorKind.INVALID_OPERATION,
+                "Bound Session has no unreliable route",
+                cause);
+    }
+
     /** Observes the mapped physical failure even after the caller ends its own wait. */
     public static CompletionStage<Void> adaptOneWay(
             CompletionStage<Void> submission,
             boolean initialSubmission,
             Consumer<Throwable> failureObserver) {
+        return adaptOneWay(submission, initialSubmission, failureObserver, false);
+    }
+
+    private static CompletionStage<Void> adaptOneWay(
+            CompletionStage<Void> submission,
+            boolean initialSubmission,
+            Consumer<Throwable> failureObserver,
+            boolean unreliableBoundSession) {
         if (isImmediateAdmission(submission)) {
             return submission;
         }
@@ -168,11 +191,14 @@ public final class ZLinkOneWayCalls {
                                         ? RequestResult.NOT_CONNECTED
                                         : toRequestResult(submit.getResult());
                         cause =
-                                ZLinkFrameworkErrorOrigin.framework(
-                                        ZLinkBackendRequestResult.fromWireTerminal(terminal.value())
-                                                .toFrameworkErrorKind(),
-                                        submit.getMessage(),
-                                        submit);
+                                unreliableBoundSession && terminal == RequestResult.NOT_SUPPORTED
+                                        ? noUnreliableBoundSessionRoute(submit)
+                                        : ZLinkFrameworkErrorOrigin.framework(
+                                                ZLinkBackendRequestResult.fromWireTerminal(
+                                                                terminal.value())
+                                                        .toFrameworkErrorKind(),
+                                                submit.getMessage(),
+                                                submit);
                     }
                     try {
                         failureObserver.accept(cause);

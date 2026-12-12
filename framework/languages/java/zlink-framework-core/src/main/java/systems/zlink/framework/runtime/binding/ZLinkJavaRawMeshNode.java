@@ -68,6 +68,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepositor
 import systems.zlink.framework.runtime.internal.metrics.ZLinkMeshMessageMetrics;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkCanonicalActorJoinReplyCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceAdmissionGuard;
@@ -92,6 +93,7 @@ import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
 import systems.zlink.framework.runtime.spots.ZLinkSpotFlowFrame;
+import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 
 import java.io.IOException;
@@ -5573,25 +5575,24 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     }
 
     CompletionStage<Void> sendBoundSession(
-            ZLinkJavaRawSpotNode.ActorSessionBinding binding, List<Message> parts) {
+            ZLinkJavaRawSpotNode.ActorSessionBinding binding, List<Message> parts, int channel) {
         if (!sessionOwnerRouteReady(
                 binding.sessionOwnerNodeRid(), binding.sessionOwnerNodeGeneration())) {
             return CompletableFuture.failedFuture(
                     new ZlinkSubmitException(SubmitResult.NOT_CONNECTED));
         }
         List<byte[]> frames =
-                List.of(
-                        statefulWire.encodeBoundSessionSendHeader(
+                ZLinkBoundSessionPushCodec.encode(
+                        new ZLinkBoundSessionPushCodec.Header(
                                 new ZLinkServiceM6BWireCodec.ActorRouteFence(
                                         binding.actor(),
                                         binding.targetNodeGeneration(),
                                         binding.authorityOwnerGeneration(),
                                         binding.actorOwnerLeaseGeneration()),
-                                binding.bindingGeneration()),
-                        wire.encodeFrameworkMultipartFrame(parts));
-        CompletionStage<Void> submission =
-                port.send(requireStarted(), binding.sessionOwnerNodeRid(), frames);
-        return submission;
+                                binding.bindingGeneration(),
+                                channel),
+                        ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(parts));
+        return port.send(requireStarted(), binding.sessionOwnerNodeRid(), frames);
     }
 
     /**
@@ -6985,7 +6986,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                         : ServiceWireConstants.recoverRequestCorrelation(
                                 inbound.frames().getFirst());
         if (inbound.requestSequence() == null || correlation == null) {
-            messageMetrics.dropped(surface, "decode_error");
+            messageMetrics.dropped(
+                    surface, ZLinkDispatchErrorReason.PAYLOAD_DECODE_FAILED.traceName());
             return;
         }
         port.reply(
@@ -9056,24 +9058,40 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
 
     private void dispatchBoundSessionSend(
             ZLinkJavaRawServicePort.Inbound inbound, long sourceLifecycle) {
-        List<byte[]> frames = inbound.frames();
-        if (frames.size() != 2 || inbound.requestSequence() != null) {
+        String surface = ZLinkDispatchErrorSurface.STREAM_SESSION.traceName();
+        ZLinkBoundSessionPushCodec.Decoded push;
+        try {
+            if (inbound.requestSequence() != null) {
+                throw new IllegalArgumentException("bound Session push must be one-way");
+            }
+            push = ZLinkBoundSessionPushCodec.decode(inbound.frames());
+            try (var parts = ZLinkServiceM6AWireCodec.viewFrameworkMultipart(push.payload())) {
+                if (push.header().channel() >= 0
+                        && (parts.size() != 1
+                                || ZLinkStreamFrameCodec.payloadCompressed(
+                                        ZLinkFrameworkMultipartView.buffer(parts, 0)))) {
+                    throw new IllegalArgumentException(
+                            "unreliable bound Session push requires one uncompressed STREAM frame");
+                }
+            }
+        } catch (IllegalArgumentException invalid) {
+            rejectProtocolRecord(inbound, surface);
             return;
         }
-        try {
-            ZLinkServiceM6BWireCodec.BoundSessionSend send =
-                    statefulWire.decodeBoundSessionSendHeader(frames.getFirst());
-            ZLinkServiceM6AWireCodec.ApplicationPayload payload =
-                    wire.decodeApplicationPayload(frames.get(1));
-            var handler = boundSessionSendHandler;
-            if (handler == null) {
-                return;
-            }
-            Objects.requireNonNull(
-                    handler.handle(inbound.source(), sourceLifecycle, send, payload),
-                    "bound Session send handler result");
-        } catch (RuntimeException invalid) {
-            // A malformed or stale one-way record has no terminal route.
+        var handler = boundSessionSendHandler;
+        if (handler != null) {
+            handler.handle(inbound.source(), sourceLifecycle, push.header(), push.payload())
+                    .whenComplete(
+                            (accepted, failure) -> {
+                                if (failure != null) {
+                                    ZLinkTelemetryOwner.logParameters(
+                                            telemetryHost,
+                                            LOGGER,
+                                            Level.WARNING,
+                                            "Bound Session push submission failed: {0}",
+                                            failure);
+                                }
+                            });
         }
     }
 

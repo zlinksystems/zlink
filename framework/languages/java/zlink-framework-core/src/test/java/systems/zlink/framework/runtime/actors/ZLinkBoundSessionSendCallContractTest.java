@@ -10,9 +10,13 @@ import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.actors.ZLinkActorContext;
 import systems.zlink.framework.actors.ZLinkActorFactory;
@@ -448,8 +452,9 @@ final class ZLinkBoundSessionSendCallContractTest {
     }
 
     @Test
-    void remoteUnreliablePushUsesUnchangedReliableRelayFrame() {
+    void remoteUnreliablePushCarriesTheChannelBesideTheUnchangedStreamFrame() {
         var relayed = new java.util.ArrayList<byte[]>();
+        var channels = new java.util.ArrayList<Integer>();
         var delegate = spotNode(new AtomicInteger(), true);
         Class<ZLinkInternalSpotNode> type = ZLinkInternalSpotNode.class;
         var remote =
@@ -464,6 +469,7 @@ final class ZLinkBoundSessionSendCallContractTest {
                                         }
                                         case "sendRemoteActorBoundSession" -> {
                                             var parts = (java.util.List<?>) arguments[1];
+                                            channels.add((Integer) arguments[2]);
                                             relayed.add(((Message) parts.getFirst()).toByteArray());
                                             return CompletableFuture.completedFuture(null);
                                         }
@@ -516,13 +522,61 @@ final class ZLinkBoundSessionSendCallContractTest {
                 .join();
 
         assertEquals(2, relayed.size());
+        assertEquals(java.util.List.of(-1, 255), channels);
         org.junit.jupiter.api.Assertions.assertArrayEquals(relayed.get(0), relayed.get(1));
     }
 
-    @Test
-    void missingBoundSessionRouteFailsWithoutTransportRetry() {
+    @ParameterizedTest
+    @ValueSource(ints = {-1, 7})
+    void missingBoundSessionRouteFailsWithoutTransportRetry(int channel) {
         AtomicInteger sends = new AtomicInteger();
         ZLinkInternalSpotNode spotNode = spotNode(sends, false);
+        var actor = nativeBoundActor(spotNode);
+        var call = actor.context().boundSession().send("payload");
+        if (channel >= 0) {
+            call = call.unreliable(channel);
+        }
+        var submission = call.submit().toCompletableFuture();
+        assertTrue(submission.isCompletedExceptionally());
+        var failure = assertThrows(CompletionException.class, submission::join);
+        assertEquals(
+                channel < 0
+                        ? ZLinkFrameworkErrorKind.NOT_FOUND
+                        : ZLinkFrameworkErrorKind.INVALID_OPERATION,
+                ((ZLinkFrameworkException) failure.getCause()).kind());
+        assertEquals(0, sends.get());
+    }
+
+    @Test
+    void unreliableRouteLossWhileAdmissionIsPendingCompletesUnavailable() {
+        var attemptedSends = new AtomicInteger();
+        var routeAvailable = new AtomicBoolean(true);
+        var bindingTerminal = new CompletableFuture<Void>();
+        var spotNode =
+                spotNode(new AtomicInteger(), attemptedSends, bindingTerminal, routeAvailable);
+        var actor = nativeBoundActor(spotNode);
+        var submission =
+                actor.context()
+                        .boundSession()
+                        .send("payload")
+                        .unreliable(7)
+                        .submit()
+                        .toCompletableFuture();
+        assertFalse(submission.isDone());
+        assertEquals(1, attemptedSends.get());
+
+        routeAvailable.set(false);
+        var coreFailure = new ZlinkSubmitException(SubmitResult.NOT_FOUND);
+        bindingTerminal.completeExceptionally(coreFailure);
+        var failure =
+                (ZLinkFrameworkException)
+                        assertThrows(CompletionException.class, submission::join).getCause();
+        assertEquals(ZLinkFrameworkErrorKind.UNAVAILABLE, failure.kind());
+        assertSame(coreFailure, failure.getCause());
+        assertEquals(1, attemptedSends.get());
+    }
+
+    private static ZLinkActor nativeBoundActor(ZLinkInternalSpotNode spotNode) {
         ZLinkActorRuntime actors =
                 new ZLinkActorRuntime(
                         spotNode,
@@ -547,22 +601,7 @@ final class ZLinkBoundSessionSendCallContractTest {
                         null)
                 .toCompletableFuture()
                 .join();
-
-        CompletionException failure =
-                assertThrows(
-                        CompletionException.class,
-                        () ->
-                                actor.context()
-                                        .boundSession()
-                                        .send("payload")
-                                        .submit()
-                                        .toCompletableFuture()
-                                        .join());
-
-        assertEquals(
-                ZLinkFrameworkErrorKind.NOT_FOUND,
-                ((ZLinkFrameworkException) failure.getCause()).kind());
-        assertEquals(0, sends.get());
+        return actor;
     }
 
     @Test
