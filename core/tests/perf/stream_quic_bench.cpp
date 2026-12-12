@@ -769,14 +769,15 @@ void phase_fill (const options &o, const control &ctl, const char *role, int cyc
                  expected, complete ? "complete" : "timeout");
     ctl.write (complete ? "fill-complete" : "fill-timeout");
     const auto peer = ctl.read ();
-    // The byte exchange keeps both receivers paused through fill_end on both hosts.
     before_resume ();
     samples.sample ("fill_end", cycle, in_use ());
+    // Keep both peers connected and paused until both fill_end observations finish.
+    const auto wanted = ctl.exchange_bytes (t.sent);
     if (!complete || peer != "fill-complete") {
         print_totals (cycle, role, t, 0);
-        fail ("V9 fill did not block every sending route");
+        std::fputs ("V9 fill did not block every sending route\n", stderr);
+        std::exit (1);
     }
-    const auto wanted = ctl.exchange_bytes (t.sent);
     const auto before = t.received;
     until (o, "V9 drain did not match admitted bytes", [&] {
         drain ();
@@ -820,7 +821,11 @@ void print_server_tls_buffers (const options &o)
             print_tls_buffers ("server", count++, fd);
     }
     closedir (dir);
-    check (count == size_t (o.connections), "could not observe all server TLS socket buffers");
+    if (count != size_t (o.connections)) {
+        std::fprintf (stderr, "could not observe all server TLS socket buffers (observed=%zu, expected=%d)\n",
+                      count, o.connections);
+        std::exit (1);
+    }
 }
 
 uint64_t shutdown_context (const options &o, core_socket &server, void *ctx, bool live)
