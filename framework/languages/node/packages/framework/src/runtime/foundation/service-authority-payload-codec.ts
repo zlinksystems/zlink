@@ -13,6 +13,9 @@ const {
   userSpotState: UserSpotAuthorityState,
   instanceSpotState: InstanceAuthorityState
 } = Zlau;
+const authorityOperations: readonly number[] = Object.values(AuthorityOperation);
+const instanceAuthorityStates: readonly number[] = Object.values(InstanceAuthorityState);
+const userSpotAuthorityStates: readonly number[] = Object.values(UserSpotAuthorityState);
 const AUTHORITY_TEXT16_MAX_BYTES = 0xffff;
 
 const AUTHORITY_MAGIC = Buffer.from([0x5a, 0x4c, 0x41, 0x55]);
@@ -281,7 +284,7 @@ export function decodeSpotAuthority(payload: Uint8Array):
     const operationKind = body.u8();
     const objectKind = body.u8();
     const object = body.takeReader(body.u16());
-    if (operationKind > AuthorityOperation.close || objectKind !== AuthorityObjectKind.spot) return undefined;
+    if (!authorityOperations.includes(operationKind) || objectKind !== AuthorityObjectKind.spot) return undefined;
     const spotKind = object.u8();
     const spot = object.takeReader(object.u16());
     if (!object.done) return undefined;
@@ -305,9 +308,8 @@ export function decodeSpotAuthority(payload: Uint8Array):
     } else {
       return undefined;
     }
-    if (!spot.done ||
-      (kind === 'instance_spot' ? state < InstanceAuthorityState.coldActivating || state > InstanceAuthorityState.relocating
-        : state > UserSpotAuthorityState.relocating)) return undefined;
+    const allowedStates = kind === 'instance_spot' ? instanceAuthorityStates : userSpotAuthorityStates;
+    if (!spot.done || !allowedStates.includes(state)) return undefined;
     const ownerId = body.text8();
     const ownerLeaseGeneration = body.nonZeroU64();
     const ownerMeshName = body.text8();

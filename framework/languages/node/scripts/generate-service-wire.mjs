@@ -33,6 +33,8 @@ function generateZlauEnums(schemaPath, directory) {
     objectKind: 'authority-object-kind',
     operationKind: 'authority-operation-kind',
     spotKind: 'spot-kind',
+    actorSpotKind: 'actor-spot-kind',
+    actorState: 'actor-authority-state',
     userSpotState: 'entry-user-spot-authority-state',
     instanceSpotState: 'instance-authority-state',
     relocationPhase: 'relocation-phase'

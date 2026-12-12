@@ -130,7 +130,8 @@ import {
 import {
   SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
   SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
-  serviceWireCase
+  serviceWireCase,
+  ServiceWireFrameworkErrorCode
 } from './service-wire-constants';
 import { copyPayloadBytes } from '../../contracts/Common/payload-slab';
 import {
@@ -1971,7 +1972,7 @@ export class ServiceStatefulRuntime {
     queueMicrotask(() => {
       try {
         this.registry.destroyActor(actor);
-        pending.reply({ terminalResult: RequestResult.Ok, failureCode: 0 });
+        pending.reply({ terminalResult: RequestResult.Ok, failureCode: ServiceWireFrameworkErrorCode.none });
       } catch (error) {
         pending.reply(failure(error));
       }
@@ -2104,7 +2105,7 @@ export class ServiceStatefulRuntime {
           currentMembershipEpoch: transition.currentMembershipEpoch,
           resultCode: 0
         });
-        pending.reply({ terminalResult: RequestResult.Ok, failureCode: 0 });
+        pending.reply({ terminalResult: RequestResult.Ok, failureCode: ServiceWireFrameworkErrorCode.none });
       } catch (error) {
         pending.reply(failure(error));
       }
@@ -2358,7 +2359,7 @@ export class ServiceStatefulRuntime {
     if (actor.nodeRid === this.nodeRid) {
       try {
         this.registry.unbindSession(actor, expectedBindingGeneration);
-        pending.reply({ terminalResult: RequestResult.Ok, failureCode: 0 });
+        pending.reply({ terminalResult: RequestResult.Ok, failureCode: ServiceWireFrameworkErrorCode.none });
       } catch (error) {
         pending.reply(failure(error));
       }
@@ -4909,7 +4910,7 @@ export class ServiceStatefulRuntime {
         handler === undefined
           ? Promise.resolve<ServiceUserSpotOperationResult>({
               terminalResult: RequestResult.InvalidState,
-              failureCode: 0
+              failureCode: ServiceWireFrameworkErrorCode.none
             })
           : this.executeUserSpotOperation(handler, record);
       admitted = {
@@ -4963,7 +4964,7 @@ export class ServiceStatefulRuntime {
             : handler.createActor === undefined
               ? {
                   terminalResult: RequestResult.InvalidState,
-                  failureCode: 0
+                  failureCode: ServiceWireFrameworkErrorCode.none
                 }
               : await handler.createActor(record, deadline.signal);
       if (
@@ -5367,7 +5368,7 @@ export class ServiceStatefulRuntime {
           ? { terminalResult: RequestResult.NotFound, failureCode: ACTOR_ROUTE_NOT_FOUND }
           : {
               terminalResult: RequestResult.Ok,
-              failureCode: 0,
+              failureCode: ServiceWireFrameworkErrorCode.none,
               kindData: lookupKindData(found)
             }
       );
@@ -5538,7 +5539,7 @@ export class ServiceStatefulRuntime {
             this.nodeRid
           );
         }
-        pending.reply({ terminalResult: RequestResult.Ok, failureCode: 0 });
+        pending.reply({ terminalResult: RequestResult.Ok, failureCode: ServiceWireFrameworkErrorCode.none });
       } catch (error) {
         pending.reply(failure(error));
       }
@@ -5556,7 +5557,7 @@ export class ServiceStatefulRuntime {
     }
     pending.reply({
       terminalResult: RequestResult.ProtocolError,
-      failureCode: 0
+      failureCode: ServiceWireFrameworkErrorCode.none
     });
     void operationKind;
   }

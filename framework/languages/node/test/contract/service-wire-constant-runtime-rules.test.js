@@ -38,14 +38,33 @@ test('Node service codecs use generated command, admission and named durable val
   const { COMMANDS } = require('../../packages/framework/dist/runtime/protocol/generated/service_wire_validator.generated');
   const { serviceWireCase } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
   const commandNames = new Set(Object.values(COMMANDS).map(serviceWireCase));
+  const { Zlau } = require('../../packages/framework/dist/runtime/protocol/generated/zlau-enums.generated');
+  const durableEnumMembers = new Set(Object.values(Zlau).flatMap(Object.keys));
   const literals = [];
 
-  for (const file of ['service-stateful-wire-codec.ts', 'route-mesh-service-wire.ts', 'service-authority-payload-codec.ts']) {
-    const path = resolve(__dirname, '../../packages/framework/src/runtime/foundation', file);
+  const files = [
+    'actors/actor-authority-payload-codec.ts',
+    'backend/node/node-raw-mesh-backend.ts',
+    'foundation/creation-operation-terminal-codec.ts',
+    'foundation/raw-service-mesh-runtime.ts',
+    'foundation/route-mesh-service-wire.ts',
+    'foundation/service-authority-payload-codec.ts',
+    'foundation/service-relocation-runtime.ts',
+    'foundation/service-stateful-runtime.ts',
+    'foundation/service-stateful-wire-codec.ts',
+    'foundation/service-wire-constants.ts',
+    'framework-errors-internal.ts',
+    'host/actor-placement-coordinator.ts',
+    'host/index.ts',
+    'spots/spot-manager-public.ts'
+  ];
+  for (const file of files) {
+    const path = resolve(__dirname, '../../packages/framework/src/runtime', file);
     const source = ts.createSourceFile(file, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true);
     function check(node) {
-      // Transport category is owned by RouteMesh; it is independent of the wire command schema.
-      if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'requiresRequest') return;
+      // #66 PM decision (2026-12-12 08:32 KST) assigns this transport category to RouteMesh.
+      if (file.endsWith('/route-mesh-service-wire.ts') && ts.isVariableDeclaration(node) &&
+          node.name.getText(source) === 'requiresRequest') return;
       if (ts.isStringLiteral(node) && commandNames.has(node.text)) {
         const parent = node.parent;
         const isEncoderArgument = ts.isCallExpression(parent) && parent.arguments[0] === node &&
@@ -56,13 +75,28 @@ test('Node service codecs use generated command, admission and named durable val
           literals.push(`${file}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1} ${node.text}`);
         }
       }
-      if (file === 'route-mesh-service-wire.ts' && ts.isPropertySignature(node) &&
+      if (file.endsWith('/route-mesh-service-wire.ts') && ts.isPropertySignature(node) &&
           node.name.getText(source) === 'routeMesh') {
         literals.push(`${file}: use the generated ServiceAdmission type for routeMesh`);
       }
-      if (file === 'service-authority-payload-codec.ts' && ts.isBinaryExpression(node) &&
+      if (file.endsWith('/service-authority-payload-codec.ts') && ts.isBinaryExpression(node) &&
           /^(?:operationKind|state|decoded\.operationKind)$/.test(node.left.getText(source)) &&
           ts.isNumericLiteral(node.right)) {
+        literals.push(`${file}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1} ${node.getText(source)}`);
+      }
+      const durableCodec = file.endsWith('/actor-authority-payload-codec.ts') ||
+        file.endsWith('/service-authority-payload-codec.ts');
+      const property = ts.isPropertyAssignment(node) ? node.name.getText(source) : '';
+      if ((property === 'failureCode' || (durableCodec &&
+          (durableEnumMembers.has(property) || property === 'state' || property === 'operation'))) &&
+          ts.isNumericLiteral(node.initializer)) {
+        literals.push(`${file}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1} ${node.getText(source)}`);
+      }
+      if (durableCodec && ts.isCallExpression(node) &&
+          ['Buffer.of', 'conditional'].includes(node.expression.getText(source)) &&
+          node.arguments.some((argument) => ts.isNumericLiteral(argument) ||
+            (ts.isConditionalExpression(argument) &&
+              (ts.isNumericLiteral(argument.whenTrue) || ts.isNumericLiteral(argument.whenFalse))))) {
         literals.push(`${file}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1} ${node.getText(source)}`);
       }
       ts.forEachChild(node, check);

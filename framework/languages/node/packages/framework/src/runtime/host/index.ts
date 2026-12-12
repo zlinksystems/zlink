@@ -1,3 +1,4 @@
+import { ServiceWireFrameworkErrorCode } from '../foundation/service-wire-constants';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { startActorTeardown } from '../actors/actor-runtime-state';
 import { encodeAuthorityKey } from '../locations/authority-key-codec';
@@ -2850,7 +2851,7 @@ export class ZLinkFrameworkRuntimeHost
             }
             return {
               terminalResult: RequestResult.Ok,
-              failureCode: 0,
+              failureCode: ServiceWireFrameworkErrorCode.none,
               tail: {
                 kind: 'userSpotCreate' as const,
                 createResult:
@@ -2989,7 +2990,7 @@ export class ZLinkFrameworkRuntimeHost
           close: async (record, signal) => {
             return {
               terminalResult: RequestResult.Ok,
-              failureCode: 0,
+              failureCode: ServiceWireFrameworkErrorCode.none,
               tail: {
                 kind: 'userSpotClose' as const,
                 closed: await coordinator.handleRemoteClose(
