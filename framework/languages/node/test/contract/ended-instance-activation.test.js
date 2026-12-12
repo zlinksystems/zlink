@@ -314,7 +314,7 @@ async function fixture(
         await activate();
         return {
           terminalResult: 0,
-          failureErrno: 0,
+          failureCode: 0,
           parts: channelEnvelope
             .encodeChannelReplyParts(
               channelEnvelope.decodeChannelEnvelope(encoded.map(ZLinkBufferMessage.from)).header,

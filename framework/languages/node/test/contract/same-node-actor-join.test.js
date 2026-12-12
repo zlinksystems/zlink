@@ -137,7 +137,7 @@ function fixture({
         submit();
         return {
           terminalResult: 0,
-          failureErrno: 0,
+          failureCode: 0,
           parts: [],
           kindData: {
             kind: 'actorJoinCompletion',

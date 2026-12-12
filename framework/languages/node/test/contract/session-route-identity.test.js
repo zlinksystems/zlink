@@ -73,7 +73,7 @@ test('command 44 cross-node route preserves the binding for the next Actor Join 
         const result = await pending.promise;
         return {
           terminalResult: result?.terminalResult ?? 0,
-          failureErrno: result?.failureCode ?? 0,
+          failureCode: result?.failureCode ?? 0,
           kindData:
             pending.kind === 'lookup'
               ? { kind: 'actorLookupCompletion', location: { actor: lookupActor } }

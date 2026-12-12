@@ -105,7 +105,7 @@ for (const scenario of fixture.authorityFollowCases) {
               ? RequestResult.Rejected
               : RequestResult.Conflict
             : RequestResult.Ok,
-          failureErrno: refused ? failureCode : code.none,
+          failureCode: refused ? failureCode : code.none,
           parts: refused ? [] : replyParts
         });
       }
@@ -119,7 +119,7 @@ for (const scenario of fixture.authorityFollowCases) {
         submit();
         return {
           terminalResult: RequestResult.Ok,
-          failureErrno: 0,
+          failureCode: 0,
           parts: replyParts
         };
       }
@@ -508,7 +508,7 @@ test('Instance Spot request waits on the target Object Server initialization gat
       submit();
       receiver.operationCompleted(entry.id, {
         terminalResult: RequestResult.Ok,
-        failureErrno: 0,
+        failureCode: 0,
         parts: replyParts
       });
     }

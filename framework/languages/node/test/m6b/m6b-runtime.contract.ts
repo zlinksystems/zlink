@@ -2652,7 +2652,7 @@ async function requestThroughCachedReadyRoute(
         const reply = decodeStatefulReply(harness.replies[0]![0]!, 2n, 'instanceSpotRequest');
         const completion = {
           terminalResult: reply.terminalResult,
-          failureErrno: reply.failureCode,
+          failureCode: reply.failureCode,
           operationKind: 39,
           kindData: null,
           parts: []
@@ -2668,7 +2668,7 @@ async function requestThroughCachedReadyRoute(
       submit();
       return {
         terminalResult: RequestResult.Ok,
-        failureErrno: 0,
+        failureCode: 0,
         operationKind: 39,
         kindData: null,
         parts: coldReply
@@ -4916,7 +4916,7 @@ test('Instance application factory initializes before the first recovered handle
         applicationMetadata: null,
         kindData: null,
         terminalResult: 0,
-        failureErrno: 0,
+        failureCode: 0,
         parts,
         reply: () => SubmitResult.InvalidState,
         replyActorJoin: () => SubmitResult.NotSupported
@@ -4993,7 +4993,7 @@ test('direct Spot route rematerializes an Instance Spot before dispatch', async 
         applicationMetadata: null,
         kindData: null,
         terminalResult: 0,
-        failureErrno: 0,
+        failureCode: 0,
         parts,
         reply: () => SubmitResult.InvalidState,
         replyActorJoin: () => SubmitResult.NotSupported
@@ -5107,7 +5107,7 @@ test('Instance Spot activation dispatch rematerializes a missing application bef
         applicationMetadata: null,
         kindData: null,
         terminalResult: 0,
-        failureErrno: 0,
+        failureCode: 0,
         parts,
         reply: () => SubmitResult.InvalidState,
         replyActorJoin: () => SubmitResult.NotSupported
@@ -7268,7 +7268,7 @@ test('raw backend dispatches Spot requests and Actor sends through M6B owners', 
     const staleCompletion = await drainOne(backend, ReadyDomain.Infrastructure);
     assert.deepEqual(staleCompletion.operationId, staleOperation);
     assert.equal(staleCompletion.terminalResult, RequestResult.Conflict);
-    assert.equal(staleCompletion.failureErrno, code.actorLocationStale);
+    assert.equal(staleCompletion.failureCode, code.actorLocationStale);
   } finally {
     await backend.close();
   }
@@ -7354,7 +7354,7 @@ test('public SpotId call reaches production host Missing Instance placement with
           operation();
           return {
             terminalResult: 0,
-            failureErrno: 0,
+            failureCode: 0,
             operationKind: 39,
             kindData: null,
             parts: encodeChannelReplyParts(
@@ -7545,7 +7545,7 @@ test('Missing Instance placement capacity fails without polling or retaining a c
           operation();
           return {
             terminalResult: 0,
-            failureErrno: 0,
+            failureCode: 0,
             operationKind: 39,
             kindData: null,
             parts: encodeChannelReplyParts(
@@ -7657,7 +7657,7 @@ test('Missing Instance request classifies an actorLocationStale terminal as Unav
           operation();
           return {
             terminalResult: RequestResult.Conflict,
-            failureErrno: code.actorLocationStale,
+            failureCode: code.actorLocationStale,
             operationKind: 39,
             kindData: null,
             parts: []
@@ -7847,7 +7847,7 @@ test('Instance target-not-found completes once and a new call cold-activates Mis
           operation();
           return {
             terminalResult: RequestResult.Ok,
-            failureErrno: 0,
+            failureCode: 0,
             operationKind: 39,
             kindData: null,
             parts: encodeChannelReplyParts(
@@ -8184,7 +8184,7 @@ test('Ready Instance routes use command 39 with the complete authority fence', a
               operation();
               const completion = {
                 terminalResult: 0,
-                failureErrno: 0,
+                failureCode: 0,
                 operationKind: 39,
                 kindData: null,
                 parts: completionParts
@@ -8281,7 +8281,7 @@ test('stateful request failure codes preserve typed Instance route errors', asyn
                 operation();
                 const completion = {
                   terminalResult: RequestResult.Conflict,
-                  failureErrno: failureCode,
+                  failureCode: failureCode,
                   operationKind: 39,
                   kindData: null,
                   parts: []

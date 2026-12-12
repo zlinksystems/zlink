@@ -60,7 +60,7 @@ function completionRecord(low, parts) {
   return {
     operationId: { high: 1n, low },
     terminalResult: 0,
-    failureErrno: 0,
+    failureCode: 0,
     operationKind: 1,
     kindData: null,
     parts

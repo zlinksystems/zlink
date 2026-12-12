@@ -260,11 +260,11 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
     await this.destroyState(state, entryNodeRid, signal, async (nativeRef) => {
       const completion = await completions.submit(() => node.destroyActor(nativeRef, 0));
       try {
-        if (completion.terminalResult !== 0 || completion.failureErrno !== 0) {
+        if (completion.terminalResult !== 0 || completion.failureCode !== 0) {
           throw wireReplyFailureException(
             completion.terminalResult,
-            completion.failureErrno,
-            `Actor '${state.actorId}' destroy failed with result '${completion.terminalResult}' and failure code '${completion.failureErrno}'.`
+            completion.failureCode,
+            `Actor '${state.actorId}' destroy failed with result '${completion.terminalResult}' and failure code '${completion.failureCode}'.`
           );
         }
       } finally {

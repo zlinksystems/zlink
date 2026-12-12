@@ -144,7 +144,7 @@ test('immediate terminal rejection uses the registered owner without infrastruct
     h.backend.closeActorBoundSession({ actorId: 'missing', nodeRid: 'local', generation: 1n }, 1n)
   );
   assert.equal(
-    wireReplyFailureException(result.terminalResult, result.failureErrno).kind,
+    wireReplyFailureException(result.terminalResult, result.failureCode).kind,
     ZLinkFrameworkErrorKind.InvalidOperation
   );
   assert.equal(table.pendingCount, 0);
@@ -224,7 +224,7 @@ test('submission failure and cancellation release the reserved slot without remo
   table.complete({
     operationId,
     terminalResult: 0,
-    failureErrno: 0,
+    failureCode: 0,
     operationKind: 0,
     kindData: null,
     parts: []

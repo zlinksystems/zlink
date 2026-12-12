@@ -18,7 +18,7 @@ test('messaging hot path completion transition count is zero on the event loop',
   table.complete({
     operationId,
     terminalResult: 0,
-    failureErrno: 0,
+    failureCode: 0,
     operationKind: 0,
     kindData: null,
     parts: []

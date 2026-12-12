@@ -256,7 +256,7 @@ export interface ReceiveRecord {
   readonly contentType?: string;
   readonly kindData: ReceiveKindData | null;
   readonly terminalResult: number;
-  readonly failureErrno: number;
+  readonly failureCode: number;
   readonly failureMessage?: string;
   readonly cause?: unknown;
   readonly parts: Message[];

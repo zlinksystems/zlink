@@ -210,7 +210,7 @@ test('Actor reply encoder preserves response schema and uses default JSON for er
     framework.ZLinkStreamCodec.Protobuf);
   assert.deepEqual(decodeActorCompletion({
     terminalResult: RequestResult.Ok,
-    failureErrno: 0,
+    failureCode: 0,
     parts: [Message.from(typedReply)]
   }, protobufSerializers, 'ActorReplyCodecContract'), { value: 7 });
 });
@@ -299,7 +299,7 @@ function completionTable(terminalResult, parts = []) {
       assert.deepEqual(actualOperationId, operationId);
       return {
         terminalResult,
-        failureErrno: 0,
+        failureCode: 0,
         operationKind: 0,
         kindData: null,
         parts
@@ -470,7 +470,7 @@ test('actor client selects the MeshNode and completion table from the current Ac
         selected.push('completion:mesh-a');
         return {
           terminalResult: RequestResult.Ok,
-          failureErrno: 0,
+          failureCode: 0,
           operationKind: 0,
           kindData: null,
           parts: createReplyFrame({ mesh: 'mesh-a' })
@@ -486,7 +486,7 @@ test('actor client selects the MeshNode and completion table from the current Ac
         selected.push('completion:mesh-b');
         return {
           terminalResult: RequestResult.Ok,
-          failureErrno: 0,
+          failureCode: 0,
           operationKind: 0,
           kindData: null,
           parts: createReplyFrame({ mesh: 'mesh-b' })
@@ -1181,7 +1181,7 @@ for (const stage of ['route', 'handoff', 'native']) {
       await new Promise(setImmediate);
       assert.equal(submits, 0);
     } else if (stage === 'native') {
-      nativeTable.complete({ operationId, terminalResult: require('../../packages/framework/dist/runtime/backend/runtime-values').RequestResult.TimedOut, failureErrno: 0, parts: [] });
+      nativeTable.complete({ operationId, terminalResult: require('../../packages/framework/dist/runtime/backend/runtime-values').RequestResult.TimedOut, failureCode: 0, parts: [] });
       assert.equal(nativeTable.pendingCount, 0);
     } else release('late');
     t.mock.timers.tick(20);
@@ -1263,12 +1263,12 @@ test('actor native deadline preserves one terminal and releases the lower comple
     error => error.kind === framework.ZLinkFrameworkErrorKind.DeadlineExceeded);
   await started;
   t.mock.timers.tick(20);
-  table.complete({ operationId, terminalResult: values.RequestResult.TimedOut, failureErrno: 0, parts: [] });
+  table.complete({ operationId, terminalResult: values.RequestResult.TimedOut, failureCode: 0, parts: [] });
   await terminal;
   await new Promise(setImmediate);
   assert.equal(table.pendingCount, 0);
   assert.equal(getEventListeners(controller.signal, 'abort').length, 0);
-  table.complete({ operationId, terminalResult: values.RequestResult.Ok, failureErrno: 0, parts: [] });
+  table.complete({ operationId, terminalResult: values.RequestResult.Ok, failureCode: 0, parts: [] });
   assert.equal(table.pendingCount, 0);
   table.dispose();
 });
@@ -1375,7 +1375,7 @@ test('Actor route infrastructure admission cannot complete the user request admi
     completionTableProvider: () => ({ submit(start, _signal, requestOperation, receiver) {
       return deliverFixtureCompletion((async () => {
       start();
-      return { terminalResult: RequestResult.Ok, failureErrno: 0, parts: await userBinding };
+      return { terminalResult: RequestResult.Ok, failureCode: 0, parts: await userBinding };
 
       })(), requestOperation, receiver);
     } })
@@ -1535,7 +1535,7 @@ for (const scenario of ['late matching fence', 'late newer route fence', 'ordina
           start();
           complete = () => receiver.operationCompleted(requestOperation.id, {
             terminalResult: RequestResult.Conflict,
-            failureErrno: 0,
+            failureCode: 0,
             operationKind: 0,
             kindData: null,
             parts: [payload]
@@ -1735,7 +1735,7 @@ for (const outcome of ['missing Actor', 'changed owner', 'application NotFound']
                 flags: framework.ZLinkStreamHeaderFlags.None, name: '', metadata: new Map()
               }, Buffer.from(JSON.stringify({ code: 'not_found', message: 'application result' })))))] : [];
               receiver.operationCompleted(operation.id, {
-                terminalResult: terminal.terminalResult, failureErrno: terminal.failureCode, parts
+                terminalResult: terminal.terminalResult, failureCode: terminal.failureCode, parts
               }, undefined);
             };
             started();

@@ -507,7 +507,7 @@ test('physical disconnect preserves its captured binding while close uses the cu
             assert.equal(header.name, 'zlink.framework.actor.session_disconnected');
             assert.equal(header.kind, protocol.ZLinkStreamMessageKind.Request);
             sent.push(Buffer.from(parts[1]));
-            complete({ terminalResult: 0, failureErrno: 0, parts: [ZLinkBufferMessage.from(protocol.encodeStreamFrame({
+            complete({ terminalResult: 0, failureCode: 0, parts: [ZLinkBufferMessage.from(protocol.encodeStreamFrame({
               kind: protocol.ZLinkStreamMessageKind.Response, codec: protocol.ZLinkStreamCodec.Raw,
               flags: 0, requestSeq: header.requestSeq, name: '', metadata: new Map()
             }, new Uint8Array()))] });

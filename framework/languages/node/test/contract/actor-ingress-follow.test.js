@@ -246,7 +246,7 @@ function fixture() {
         const response = await terminal;
         return {
           terminalResult: 0,
-          failureErrno: 0,
+          failureCode: 0,
           parts: [
             Message.from(
               protocol.encodeStreamFrame(
@@ -441,7 +441,7 @@ for (const updated of [false, true]) {
             assert.equal(body.byteLength, 0);
             return {
               terminalResult: RequestResult.Ok,
-              failureErrno: 0,
+              failureCode: 0,
               parts: [Message.from(protocol.encodeStreamFrame(
                 { ...header, kind: protocol.ZLinkStreamMessageKind.Response },
                 body

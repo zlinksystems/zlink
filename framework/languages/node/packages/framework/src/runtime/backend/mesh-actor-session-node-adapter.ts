@@ -26,10 +26,10 @@ export function meshActorSessionNodeAdapter(
         signal
       );
       try {
-        if (completion.terminalResult !== 0 || completion.failureErrno !== 0) {
+        if (completion.terminalResult !== 0 || completion.failureCode !== 0) {
           throw wireReplyFailureException(
             completion.terminalResult,
-            completion.failureErrno,
+            completion.failureCode,
             `Actor '${actor.actorId}' bound-session close failed.`
           );
         }

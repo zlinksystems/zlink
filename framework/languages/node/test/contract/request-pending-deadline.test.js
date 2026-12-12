@@ -30,7 +30,7 @@ function submit(registry, table, signal) {
           table.complete({
             operationId: { high: 1n, low: operation.id },
             terminalResult: value,
-            failureErrno: 0,
+            failureCode: 0,
             operationKind: 1,
             kindData: null,
             parts: []

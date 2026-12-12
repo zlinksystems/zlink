@@ -180,7 +180,7 @@ test('shared deadline maintenance completes a same-node logical request while it
     await started;
     const completion = await pending;
     assert.equal(completion.terminalResult, RequestResult.InternalError);
-    assert.equal(completion.failureErrno, ServiceWireFrameworkErrorCode.workerTimedOut);
+    assert.equal(completion.failureCode, ServiceWireFrameworkErrorCode.workerTimedOut);
     backend.closeMeshCompletion(completion);
     assert.equal(table.pendingCount, 0);
     release();

@@ -901,7 +901,7 @@ function actorRequestFixture(t, actorRef, initialNodeRid) {
             completions.complete({
               operationId,
               terminalResult: RequestResult.Ok,
-              failureErrno: 0,
+              failureCode: 0,
               operationKind: framework.OperationKind.ActorRequest,
               kindData: null,
               parts: responseParts

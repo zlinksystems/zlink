@@ -2799,7 +2799,7 @@ function completionRecord(
     applicationMetadata: null,
     kindData: 'kindData' in result ? (result.kindData ?? null) : null,
     terminalResult: result.terminalResult,
-    failureErrno: result.failureCode,
+    failureCode: result.failureCode,
     ...('cause' in result && result.cause !== undefined ? { cause: result.cause } : {}),
     ...('failureMessage' in result && result.failureMessage !== undefined
       ? { failureMessage: result.failureMessage }
@@ -2843,7 +2843,7 @@ function decodeMultipartRecord(
       contentType: undefined,
       kindData: null,
       terminalResult: 0,
-      failureErrno: ServiceWireFrameworkErrorCode.none,
+      failureCode: ServiceWireFrameworkErrorCode.none,
       ...receiveIngressLifecycle(record),
       commandId: record.ingress?.command,
       serviceIngress: record.ingress,
@@ -2910,7 +2910,7 @@ function decodeMultipartRecord(
     contentType: descriptor.contentType,
     kindData: null,
     terminalResult: 0,
-    failureErrno: ServiceWireFrameworkErrorCode.none,
+    failureCode: ServiceWireFrameworkErrorCode.none,
     applicationJobPermit: applicationJob,
     releaseRetainedIngress: applicationJob === undefined ? undefined : releaseRecordApplicationJob,
     parts,
@@ -3034,7 +3034,7 @@ function decodeStatefulRecord(
         }),
     kindData: stateful.kindData ?? null,
     terminalResult: 0,
-    failureErrno: ServiceWireFrameworkErrorCode.none,
+    failureCode: ServiceWireFrameworkErrorCode.none,
     ...ingressLifecycle,
     parts:
       application === undefined

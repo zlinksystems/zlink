@@ -56,7 +56,7 @@ function actorRecord(name: string, kind: number = ReceiveKind.ActorSend): Receiv
     applicationMetadata: null,
     kindData: null,
     terminalResult: 0,
-    failureErrno: 0,
+    failureCode: 0,
     parts,
     reply: () => SubmitResult.Ok,
     replyActorJoin: () => SubmitResult.Ok
@@ -135,7 +135,7 @@ function hostFixture() {
       if (reply === undefined) return undefined;
       return decodeActorCompletion({
         terminalResult: RequestResult.Ok,
-        failureErrno: 0,
+        failureCode: 0,
         operationKind: OperationKind.ActorRequest,
         kindData: null,
         parts: reply

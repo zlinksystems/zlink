@@ -78,7 +78,7 @@ test('an observed request decided inside the call reaches the completion slot af
       table.complete({
         operationId: { high: 1n, low: id },
         terminalResult: result.terminalResult,
-        failureErrno: result.failureCode,
+        failureCode: result.failureCode,
         operationKind,
         kindData: null,
         parts: []

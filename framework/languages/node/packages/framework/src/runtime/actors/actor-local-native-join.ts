@@ -421,7 +421,7 @@ export class ZLinkLocalNativeActorJoin {
     );
     const failureKind = internalFrameworkErrorKindFromWireReply(
       admission.terminalResult,
-      admission.failureErrno
+      admission.failureCode
     );
     if (
       failureKind === ZLinkFrameworkInternalErrorKind.ActorLocationStale ||
@@ -433,12 +433,12 @@ export class ZLinkLocalNativeActorJoin {
     const control = admission.kindData;
     if (control?.kind !== 'actorJoinCompletion' || control.actor === null) {
       closeMeshCompletion(admission);
-      const message = `Actor admission failed for '${actor.context.actorId}' with result '${admission.terminalResult}' and failure code '${admission.failureErrno}'.`;
+      const message = `Actor admission failed for '${actor.context.actorId}' with result '${admission.terminalResult}' and failure code '${admission.failureCode}'.`;
       //  Classify the (terminal, fine) pair instead of collapsing to NotFound
       //  (spec 32-framework-error-model:83-118); an OK terminal with no join
       //  control is a protocol violation.
-      throw admission.terminalResult !== 0 || admission.failureErrno !== 0
-        ? wireReplyFailureException(admission.terminalResult, admission.failureErrno, message)
+      throw admission.terminalResult !== 0 || admission.failureCode !== 0
+        ? wireReplyFailureException(admission.terminalResult, admission.failureCode, message)
         : createInternalFrameworkException(
             ZLinkFrameworkInternalErrorKind.RequestProtocolError,
             message
@@ -458,12 +458,12 @@ export class ZLinkLocalNativeActorJoin {
         disposeParts(admission.parts.slice(1));
       }
     }
-    if (admission.terminalResult !== 0 || admission.failureErrno !== 0) {
+    if (admission.terminalResult !== 0 || admission.failureCode !== 0) {
       closeMeshCompletion(admission);
       throw wireReplyFailureException(
         admission.terminalResult,
-        admission.failureErrno,
-        `Actor admission failed for '${actor.context.actorId}' with result '${admission.terminalResult}' and failure code '${admission.failureErrno}'.`
+        admission.failureCode,
+        `Actor admission failed for '${actor.context.actorId}' with result '${admission.terminalResult}' and failure code '${admission.failureCode}'.`
       );
     }
     disposeParts(admission.parts.slice(1));

@@ -105,7 +105,7 @@ for (const instanceIntent of [false, true]) {
     const completion = {
       submit(submit, _signal, requestOperation, receiver) {
         submit();
-        const result = { terminalResult: 0, failureErrno: 0, parts: replyParts };
+        const result = { terminalResult: 0, failureCode: 0, parts: replyParts };
         if (receiver !== undefined) {
           receiver.operationCompleted(requestOperation.id, result, undefined);
           return;
