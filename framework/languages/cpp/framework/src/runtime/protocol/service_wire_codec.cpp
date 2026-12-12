@@ -417,22 +417,36 @@ project_instance_target (const instance_spot_activation_target_t &target)
                                     target.owner_lease_generation};
 }
 
+void validate_frozen_application_capture (const frozen_application_record_t &record)
+{
+    using kind = frozen_record_kind_t;
+    switch (record.kind) {
+        case kind::spot_send:
+        case kind::spot_request:
+            if (std::holds_alternative<frozen_spot_application_body_t> (record.body))
+                return;
+            break;
+        case kind::actor_send:
+        case kind::actor_request:
+            if (std::holds_alternative<frozen_actor_application_body_t> (record.body))
+                return;
+            break;
+        case kind::instance_spot_activation:
+            if (const auto *body = std::get_if<frozen_instance_spot_application_body_t> (&record.body)) {
+                if (body->request != (record.operation_kind != service::v1::MESH_OPERATION_KIND_UNSPECIFIED))
+                    throw service_wire_error_t ("typed Instance activation does not match its operation");
+                return;
+            }
+            break;
+        default:
+            break;
+    }
+    throw service_wire_error_t ("typed frozen application body does not match its record kind");
+}
+
 frozen_record_t summarize_frozen_application_record (frozen_application_record_t record)
 {
-    const auto spot = record.kind == frozen_record_kind_t::spot_send
-                      || record.kind == frozen_record_kind_t::spot_request;
-    const auto actor = record.kind == frozen_record_kind_t::actor_send
-                       || record.kind == frozen_record_kind_t::actor_request;
-    const auto instance = record.kind == frozen_record_kind_t::instance_spot_activation;
-    const auto *activation = std::get_if<frozen_instance_spot_application_body_t> (&record.body);
-    if (!(spot && std::holds_alternative<frozen_spot_application_body_t> (record.body))
-        && !(actor && std::holds_alternative<frozen_actor_application_body_t> (record.body))
-        && !(instance && activation)) {
-        throw service_wire_error_t ("typed frozen application body does not match its record kind");
-    }
-    if (activation && activation->request != (record.operation_kind != service::v1::MESH_OPERATION_KIND_UNSPECIFIED))
-        throw service_wire_error_t ("typed Instance activation does not match its operation");
-
+    validate_frozen_application_capture (record);
     frozen_record_t result;
     result.kind = record.kind;
     result.source_kind = record.source_kind;
@@ -447,23 +461,22 @@ frozen_record_t summarize_frozen_application_record (frozen_application_record_t
     result.operation = record.operation;
     result.operation_kind = record.operation_kind;
     result.reply_route_id = record.reply_route_id;
-    if (spot) {
-        auto &body = std::get<frozen_spot_application_body_t> (record.body);
+    if (const auto *body = std::get_if<frozen_spot_application_body_t> (&record.body)) {
         result.target = frozen_target_identity_t{
-          relocation_object_kind_t::user_spot, body.target.spot_id,
-          body.target.object_generation,       body.target.target_node_routing_id,
-          body.target.target_node_generation,  body.target.authority_owner_generation,
-          body.expected_owner_lease_generation};
-    } else if (actor) {
-        auto &body = std::get<frozen_actor_application_body_t> (record.body);
+          relocation_object_kind_t::user_spot, body->target.spot_id,
+          body->target.object_generation,     body->target.target_node_routing_id,
+          body->target.target_node_generation, body->target.authority_owner_generation,
+          body->expected_owner_lease_generation};
+    } else if (const auto *body = std::get_if<frozen_actor_application_body_t> (&record.body)) {
         result.target = frozen_target_identity_t{
-          relocation_object_kind_t::actor,    body.target.actor_id,
-          body.target.object_generation,      body.target.target_node_routing_id,
-          body.target.target_node_generation, body.target.authority_owner_generation,
-          body.target.owner_lease_generation};
+          relocation_object_kind_t::actor,    body->target.actor_id,
+          body->target.object_generation,      body->target.target_node_routing_id,
+          body->target.target_node_generation, body->target.authority_owner_generation,
+          body->target.owner_lease_generation};
     } else {
-        result.target = project_instance_target (activation->route.target);
-        result.instance_route = activation->route;
+        const auto &activation = std::get<frozen_instance_spot_application_body_t> (record.body);
+        result.target = project_instance_target (activation.route.target);
+        result.instance_route = activation.route;
     }
     result.instance_metadata = std::move (record.metadata);
     result.application =
