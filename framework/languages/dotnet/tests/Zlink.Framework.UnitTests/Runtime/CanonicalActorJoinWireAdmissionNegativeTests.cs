@@ -317,7 +317,7 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
             Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
             Assert.Equal((int)expectedResult, reply.TerminalResult);
             Assert.Equal((uint)expectedCode, reply.FailureCode);
-            Assert.Empty(reply.Tail);
+            Assert.NotNull(Pb.ServiceRecord.Parser.ParseFrom(parts[0].AsReadOnlySpan()).Reply.Tail.OtherwiseCase);
             if (expectedKind is { } kind)
                 Assert.Equal(
                     kind,
