@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/service_control_fixture.hpp"
+
 #include "runtime/protocol/service_record_codec.hpp"
 #include "mailbox_claim_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
@@ -113,7 +115,7 @@ TEST (FrameworkRelocationSealContract, binding_absent_wire_result_round_trips_th
     const auto encoded = generated.SerializeAsString ();
     const std::vector<std::uint8_t> foreign_wire (encoded.begin (), encoded.end ());
     EXPECT_EQ (protocol::encode_session_relocation_sealed (
-                 protocol::decode_session_relocation_sealed (foreign_wire)),
+                 ::zlink::framework::test::decode_session_relocation_sealed (foreign_wire)),
                foreign_wire);
 }
 

@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/service_control_fixture.hpp"
+
 #include "runtime/protocol/service_record_codec.hpp"
 #include "mailbox_claim_fixture.hpp"
 #include <service_wire_codec.hpp>
@@ -522,7 +524,7 @@ void verify_durable_reply_relay_single_winner ()
         for (const auto &slot : claim->records) {
             const auto &record = *slot;
             if (record.service_header ().kind == protocol::command::replyRelayAck) {
-                assert (protocol::decode_reply_relay_ack (
+                assert (::zlink::framework::test::decode_reply_relay_ack (
                           protocol::message_bytes (record.parts ().front ()))
                           .status
                         == ::zlink::framework::service::v1::REPLY_RELAY_ACK_STATUS_TERMINAL_RECEIVED);

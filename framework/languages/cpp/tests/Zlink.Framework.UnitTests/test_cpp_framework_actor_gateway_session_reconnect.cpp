@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/service_control_fixture.hpp"
+
 #include "../support/actor_gateway_cases.hpp"
 #include "../support/actor_gateway_fixture.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
@@ -328,7 +330,7 @@ int command_38_rebind_is_owned_only_by_new_connection ()
 
     const auto receive_command_38 = [&] (const protocol::bound_session_bind_t &outbound) {
         const auto received =
-          protocol::decode_bound_session_bind (protocol::encode_bound_session_bind (outbound));
+          ::zlink::framework::test::decode_bound_session_bind (protocol::encode_bound_session_bind (outbound));
         const auto session_rid = zlink::routing_id_t::from (received.session_routing_id);
         return gateway.record_bound_session_route (
           actor, session_owner, session_rid, 11, received.actor.authority_owner_generation,

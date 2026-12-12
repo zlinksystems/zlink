@@ -1529,12 +1529,6 @@ bound_session_bind_t read_bound_session_bind (const pb::BoundSessionBind &bind)
                   bind.binding ().case_2 ().retired_binding_generation ()}};
 }
 
-bound_session_bind_t decode_bound_session_bind (std::span<const std::uint8_t> bytes)
-{
-    return read_bound_session_bind (
-      read_service_control (bytes, command::boundSessionBind).bound_session_bind ());
-}
-
 std::vector<std::uint8_t> encode_bound_session_close (const bound_session_close_t &value)
 {
     pb::ServiceRecord record;
@@ -1550,12 +1544,6 @@ bound_session_close_t read_bound_session_close (const pb::BoundSessionClose &clo
 {
     return {close.correlation (), close.actor_id (), close.actor_object_generation (),
             read_retired_session (close.session ())};
-}
-
-bound_session_close_t decode_bound_session_close (std::span<const std::uint8_t> bytes)
-{
-    return read_bound_session_close (
-      read_service_control (bytes, command::boundSessionClose).bound_session_close ());
 }
 
 namespace
@@ -1624,11 +1612,6 @@ actor_create_header_t read_actor_create (const pb::ActorCreate &create)
     value.stable_type = create.stable_type ();
     value.reservation = read_reservation (create.reservation ());
     return value;
-}
-
-actor_create_header_t decode_actor_create_header (std::span<const std::uint8_t> bytes)
-{
-    return read_actor_create (read_service_control (bytes, command::actorCreate).actor_create ());
 }
 
 std::vector<std::uint8_t> encode_user_spot_create_header (const user_spot_create_header_t &value)
@@ -2412,12 +2395,6 @@ session_relocation_sealed_t read_session_relocation_sealed (const pb::SessionRel
     return value;
 }
 
-session_relocation_sealed_t decode_session_relocation_sealed (std::span<const std::uint8_t> bytes)
-{
-    return read_session_relocation_sealed (
-      read_service_control (bytes, command::sessionRelocationSealed).session_relocation_sealed ());
-}
-
 std::vector<std::uint8_t> encode_session_relocation_route (const session_relocation_route_t &value)
 {
     validate_session_relocation_sender (value);
@@ -2569,12 +2546,6 @@ reply_relay_ack_t read_reply_relay_ack (const pb::ReplyRelayAck &record)
             {source.source_owner_id (), source.source_owner_lease_generation (),
              bytes_from_record (source.source_node_rid ()), source.source_node_generation ()},
             record.status ()};
-}
-
-reply_relay_ack_t decode_reply_relay_ack (std::span<const std::uint8_t> bytes)
-{
-    return read_reply_relay_ack (
-      read_service_control (bytes, command::replyRelayAck).reply_relay_ack ());
 }
 
 std::vector<std::uint8_t> encode_relocation_service_record (const relocation_control_t &control)

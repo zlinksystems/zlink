@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service_control_fixture.hpp"
+
 #include "m6a_bound_session_fixture.hpp"
 #include <cassert>
 #include <utility>
@@ -39,7 +41,7 @@ void complete_bound_session_bind (
     assert (claim && claim->records.size () == 1);
     const auto &record = (*claim->records.front ());
     const auto decoded =
-      protocol::decode_bound_session_bind (protocol::message_bytes (record.parts ().front ()));
+      ::zlink::framework::test::decode_bound_session_bind (protocol::message_bytes (record.parts ().front ()));
     assert (decoded.actor.actor_id == expected_actor);
     assert (record.correlation && decoded.correlation == *record.correlation);
     const auto accepted =

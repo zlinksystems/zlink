@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/service_control_fixture.hpp"
+
 #include "../support/m6b_cases.hpp"
 #include <zlink/framework/contracts/configuration/logging.hpp>
 #include <functional>
@@ -721,7 +723,7 @@ void verify_absent_session_seal ()
     const auto [admitted, result] = submit (seal);
     assert (admitted && result);
     const auto encoded = protocol::encode_session_relocation_sealed (result->sealed);
-    assert (protocol::decode_session_relocation_sealed (encoded).seal_result
+    assert (::zlink::framework::test::decode_session_relocation_sealed (encoded).seal_result
             == protocol::session_relocation_seal_result_t::binding_absent);
     assert (!local->sessions ().remote_route_sealed (object.key));
     const auto connection = original_connection;
@@ -745,7 +747,7 @@ void verify_absent_session_seal ()
     assert (local->sessions ().unbind (binding).first == stateful::stateful_error_t::none);
     const auto absent_again = host::public_host_runtime_test_access_t::admit_seal (*local, seal);
     assert (absent_again.first && absent_again.second);
-    assert (protocol::decode_session_relocation_sealed (
+    assert (::zlink::framework::test::decode_session_relocation_sealed (
               protocol::encode_session_relocation_sealed (*absent_again.second))
               .seal_result
             == protocol::session_relocation_seal_result_t::binding_absent);
@@ -778,7 +780,7 @@ void verify_absent_session_seal ()
     assert (!host::public_host_runtime_test_access_t::admit_seal (*local, stale_owner).first);
     const auto sealed = host::public_host_runtime_test_access_t::admit_seal (*local, next_seal);
     assert (sealed.first && sealed.second);
-    assert (protocol::decode_session_relocation_sealed (
+    assert (::zlink::framework::test::decode_session_relocation_sealed (
               protocol::encode_session_relocation_sealed (*sealed.second))
               .seal_result
             == protocol::session_relocation_seal_result_t::sealed);
@@ -833,7 +835,7 @@ void verify_absent_session_seal ()
     assert (local->sessions ().unbind (replacement).first == stateful::stateful_error_t::none);
     const auto removed = host::public_host_runtime_test_access_t::admit_seal (*local, next_seal);
     assert (removed.first && removed.second);
-    assert (protocol::decode_session_relocation_sealed (
+    assert (::zlink::framework::test::decode_session_relocation_sealed (
               protocol::encode_session_relocation_sealed (*removed.second))
               .seal_result
             == protocol::session_relocation_seal_result_t::binding_absent);

@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/service_control_fixture.hpp"
+
 #include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/mesh/route_mesh_connection_policy.hpp"
 #include "metric_test_reader.hpp"
@@ -514,7 +516,7 @@ void verify_local_control_admission ()
     assert (await_task (node.send_reply_relay_ack (local.node_routing_id, ack)));
     claim = node.mailbox ().try_claim (mesh::service_mailbox_domain_t::infrastructure, 8, 65536);
     assert (claim && claim->records.size () == 1);
-    assert (protocol::decode_reply_relay_ack (
+    assert (::zlink::framework::test::decode_reply_relay_ack (
               protocol::message_bytes (claim->records.front ()->parts ().front ()))
             == ack);
     assert (node.mailbox ().release (*claim));
