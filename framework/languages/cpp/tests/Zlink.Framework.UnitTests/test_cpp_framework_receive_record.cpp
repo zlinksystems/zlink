@@ -624,14 +624,21 @@ TEST (ReceiveRecordClassification, WholePartsReplacementReclassifiesAndBodyEdits
     EXPECT_EQ (record.application_kind (),
                zlink::framework::runtime::host::record_kind_t::node_request);
     EXPECT_EQ (probe.classifications, 2u);
+    record.replace_parts ({zlink::message_t::from (wire::encode_route_mesh_reply (
+      wire::service_command_t::kNodeRequest,
+      {17, wire::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR,
+       wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR}))});
+    EXPECT_EQ (record.service_header ().kind, wire::service_command_t::kReply);
+    EXPECT_FALSE (record.application_kind ());
+    EXPECT_EQ (probe.classifications, 3u);
     record.replace_parts ({zlink::message_t::from (
       wire::encode_liveness (wire::service_command_t::kLivenessProbe, 17))});
     EXPECT_EQ (record.service_header ().kind, wire::service_command_t::kLivenessProbe);
     EXPECT_FALSE (record.application_kind ());
-    EXPECT_EQ (probe.classifications, 3u);
+    EXPECT_EQ (probe.classifications, 4u);
     record.replace_parts ({zlink::message_t::from ("malformed prefix")});
     EXPECT_THROW ((void) record.service_header (), wire::service_wire_error_t);
-    EXPECT_EQ (probe.classifications, 4u);
+    EXPECT_EQ (probe.classifications, 5u);
 }
 
 TEST (ReceiveRecordClassification, BodyPartsWithoutPrefixAreEmpty)
