@@ -935,7 +935,7 @@ TEST (ZLinkFrameworkInMemoryLocationStore, EncodedAuthorityLimitPreservesReserva
       std::invalid_argument);
     EXPECT_THROW ((void) store
                     .compare_exchange_authority (key, committed.ready.store_version,
-                                                 authority_restore_t{owner, oversized})
+                                                 authority_restore_t{oversized, owner})
                     .result ()
                     .value (),
                   std::invalid_argument);
