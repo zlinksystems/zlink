@@ -96,6 +96,9 @@ result_t<std::string> actor_type_from_authority (runtime::live_location_reader_t
         const auto read = runtime::infrastructure_result (
           [&] { return store.read_authority (runtime::actor_authority_key (actor_id)); });
         if (!read) {
+            if (read.error_kind () == framework_error_kind_t::data_lost)
+                return detail::propagate_failure<std::string> (
+                  read, "remote Actor Join Actor Authority record is unreadable");
             return result_t<std::string>::failure (
               framework_error_kind_t::unavailable,
               "remote Actor Join could not read its Authority row");
