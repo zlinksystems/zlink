@@ -593,8 +593,9 @@ class provider_location_repository_t final : public location_repository_t
 
     static framework_exception_t authority_data_loss (const store_key_t &key,
                                                        const char *reason);
-    static std::pair<json_t, authority_snapshot_t> decode_authority_row (const store_key_t &key,
-                                                                         const store_found_t &row);
+    static std::pair<json_t, authority_snapshot_t>
+    decode_authority_row (const store_key_t &key, const store_found_t &row,
+                          std::optional<actor_authority_payload_t> *actor = nullptr);
 
     static bool same_fence (const object_reservation_fence_t &left,
                             const object_reservation_fence_t &right);
