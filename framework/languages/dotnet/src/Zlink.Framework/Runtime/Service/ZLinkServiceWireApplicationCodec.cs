@@ -275,6 +275,9 @@ internal static partial class ZLinkServiceWireCodec
         return wire;
     }
 
+    internal static IMessage? ActorCommand(Pb.ServiceRecord wire) =>
+        (IMessage?)wire.ActorSend ?? wire.ActorRequest;
+
     internal static StatefulRecord ProjectStateful(Pb.ServiceRecord wire, string meshName)
     {
         var operation = wire.SpotSend?.Operation ?? wire.SpotRequest?.Operation

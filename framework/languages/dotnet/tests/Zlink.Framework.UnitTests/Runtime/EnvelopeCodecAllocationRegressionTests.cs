@@ -111,13 +111,13 @@ public sealed class EnvelopeCodecAllocationRegressionTests(ITestOutputHelper out
     [InlineData(25)]
     public void StatefulWireStaysWithinAllocationBudgets(int commandId)
     {
-        var (header, payloadLength, _) = StatefulWireSchemaConformanceTests.ReadCanonical(commandId).First();
-        var (encodeTotal, decodeTotal, _, _) = StatefulWireSchemaConformanceTests.MeasureCanonicalHeader(
+        var (header, payloadLength, name) = StatefulWireSchemaConformanceTests.ReadCanonical(commandId).First();
+        var (encodeTotal, decodeTotal, _) = StatefulWireSchemaConformanceTests.MeasureCanonicalHeader(
             header, payloadLength, WindowCalls, Iterations);
         var encodeBytes = encodeTotal / WindowCalls;
         var decodeBytes = decodeTotal / WindowCalls;
         output.WriteLine($"command={commandId}: encode={encodeBytes}, decode={decodeBytes} B/call");
-        // Keep the budgets from the original production-path tests.
+        // Keep the encode budgets from the original production-path tests.
         var encodeLimit = commandId switch
         {
             21 => 632,
@@ -125,9 +125,9 @@ public sealed class EnvelopeCodecAllocationRegressionTests(ITestOutputHelper out
             24 => 448,
             _ => 608,
         };
-        var decodeLimit = commandId < 24 ? 128 : 88;
+        var decodeLimit = StatefulWireSchemaConformanceTests.CanonicalDecodeBudget(name);
         Assert.True(
-            encodeBytes <= encodeLimit && decodeBytes <= decodeLimit,
+            encodeBytes <= encodeLimit && decodeTotal <= (long)decodeLimit * WindowCalls,
             $"Command {commandId}: encode {encodeBytes}/{encodeLimit}, decode {decodeBytes}/{decodeLimit} B/call."
         );
     }
