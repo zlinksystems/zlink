@@ -391,6 +391,49 @@ request_call_t<session_actor_t> session_actor_manager_t::bind_or_get (actor_ref_
           return manager.bind_current_session (actor_ref, true);
       });
 }
+bool detail::session_actor_binding_context_t::settle_binding_on_lane (
+  actor_gateway_state_t &state, const std::string &actor_id, std::uint64_t token,
+  provisional_session_binding_t &binding, bool committed)
+{
+    auto &pending = state.provisional_session_bindings;
+    const auto previous = pending.find (binding.previous_context_token);
+    if (previous != pending.end () && previous->second.context_successor == token)
+        previous->second.context_successor = committed ? 0 : binding.context_successor;
+
+    const auto current = actor_tokens.find (actor_id);
+    if (current == actor_tokens.end ())
+        return false;
+    const auto next = pending.find (binding.context_successor);
+    if (next != pending.end ()) {
+        auto &successor = next->second;
+        if (committed) {
+            successor.previous_context_ready = true;
+        } else {
+            successor.previous_context_token = binding.previous_context_token;
+            successor.previous_context_ready = binding.previous_context_ready;
+            successor.previous_context_stream = std::move (binding.previous_context_stream);
+        }
+        return true;
+    }
+    if (current->second != token)
+        return false;
+    if (committed) {
+        ready_actors.insert (actor_id);
+        return true;
+    }
+    if (binding.previous_context_token != 0)
+        current->second = binding.previous_context_token;
+    else
+        actor_tokens.erase (current);
+    if (binding.previous_context_ready)
+        ready_actors.insert (actor_id);
+    if (binding.previous_context_stream)
+        actor_streams.at (actor_id) = std::move (*binding.previous_context_stream);
+    else
+        actor_streams.erase (actor_id);
+    return true;
+}
+
 request_task_t<session_actor_t>
 session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse_current)
 {
@@ -409,13 +452,8 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
                                         std::function<void ()>)>
       native_binder;
     stream_codec_t codec = stream_codec_t::message_pack;
-    std::optional<std::uint64_t> previous_context_token;
-    bool previous_ready = false;
-    bool had_previous_stream = false;
-    std::weak_ptr<detail::stream_state_t> previous_stream;
     struct publication_t
     {
-        std::optional<detail::actor_session_binding_snapshot_t> previous;
         std::optional<task_t<void>> submitted;
         std::optional<task_t<void>> generation_submitted;
     };
@@ -475,15 +513,19 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
                                          "Session Actor slots are exhausted");
         actor_slot = static_cast<std::uint16_t> (binding_context->next_actor_slot++);
         token = state->next_binding_token++;
-        if (current != binding_context->actor_tokens.end ())
-            previous_context_token = current->second;
-        previous_ready = binding_context->ready_actors.contains (actor_id);
-        had_previous_stream = bound_stream != binding_context->actor_streams.end ();
-        if (had_previous_stream)
-            previous_stream = bound_stream->second;
         stream = binding_context->stream;
         native_binder = binding_context->native_binder;
         codec = binding_context->codec;
+        auto &pending = state->provisional_session_bindings;
+        auto &binding = pending.try_emplace (token).first->second;
+        if (current != binding_context->actor_tokens.end ()) {
+            binding.previous_context_token = current->second;
+            if (const auto previous = pending.find (current->second); previous != pending.end ())
+                previous->second.context_successor = token;
+        }
+        binding.previous_context_ready = binding_context->ready_actors.contains (actor_id);
+        if (bound_stream != binding_context->actor_streams.end ())
+            binding.previous_context_stream = bound_stream->second;
         binding_context->actor_tokens[actor_id] = token;
         binding_context->ready_actors.erase (actor_id);
         binding_context->actor_streams[actor_id] = binding_context->stream_state;
@@ -501,7 +543,9 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
     try {
         auto publish_stream = [state, actor_ref, actor_slot, token, actor_id, publication,
                                stream = *stream, codec, session_id] {
-            publication->previous = detail::actor_gateway_runtime_t::bind_session_stream_owned (
+            auto &pending = state->provisional_session_bindings;
+            auto &binding = pending.at (token);
+            binding.previous = detail::actor_gateway_runtime_t::bind_session_stream_owned (
               state, actor_id, stream, codec, session_id, token, actor_ref, actor_slot,
               [stream, actor_slot, actor_id, publication] () mutable {
                   const auto payload =
@@ -527,6 +571,11 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
                                                  zlink::message_t::from (generation))
                       .async ());
               });
+            if (binding.previous->record) {
+                const auto previous = pending.find (binding.previous->record->binding_token);
+                if (previous != pending.end ())
+                    previous->second.successor = token;
+            }
         };
         if (native_binder)
             co_await detail::request_submission (
@@ -546,35 +595,13 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
         const auto registrar = state->sync ([&] { return state->bound_session_registrar; });
         if (registrar)
             registrar (actor_ref).value ();
-        detail::actor_gateway_state_t::settle_bound_session_replacement (state, actor_id, token);
+        detail::actor_gateway_state_t::settle_bound_session_replacement (
+          state, *binding_context, actor_id, session_id, token, true);
         co_await detail::request_admitted_t{};
-        state->sync ([&] {
-            const auto current = binding_context->actor_tokens.find (actor_id);
-            if (current != binding_context->actor_tokens.end () && current->second == token)
-                binding_context->ready_actors.insert (actor_id);
-        });
     }
     catch (...) {
-        detail::actor_gateway_state_t::settle_bound_session_replacement (state, actor_id, token, [&] {
-            const auto current = binding_context->actor_tokens.find (actor_id);
-            if (current == binding_context->actor_tokens.end () || current->second != token)
-                return false;
-            if (previous_context_token)
-                current->second = *previous_context_token;
-            else
-                binding_context->actor_tokens.erase (current);
-            if (previous_ready)
-                binding_context->ready_actors.insert (actor_id);
-            else
-                binding_context->ready_actors.erase (actor_id);
-            if (had_previous_stream)
-                binding_context->actor_streams[actor_id] = previous_stream;
-            else
-                binding_context->actor_streams.erase (actor_id);
-            return publication->previous
-                   && detail::restore_session_stream_on_lane (state, actor_id, session_id, token,
-                                                              std::move (*publication->previous));
-        });
+        detail::actor_gateway_state_t::settle_bound_session_replacement (
+          state, *binding_context, actor_id, session_id, token, false);
         throw;
     }
     co_return bound_actor ();

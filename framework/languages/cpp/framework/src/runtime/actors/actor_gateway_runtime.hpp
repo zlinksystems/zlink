@@ -202,9 +202,25 @@ struct actor_session_binding_snapshot_t
     std::shared_ptr<bound_session_sink_t> sink;
 };
 
+struct provisional_session_binding_t
+{
+    // A published Gateway binding and the Session context can have different
+    // predecessors, since context reservation happens before publication.
+    std::optional<actor_session_binding_snapshot_t> previous;
+    std::uint64_t successor = 0;
+    std::uint64_t previous_context_token = 0;
+    std::optional<std::weak_ptr<stream_state_t>> previous_context_stream;
+    bool previous_context_ready = false;
+    std::uint64_t context_successor = 0;
+};
+
 class session_actor_binding_context_t
 {
   public:
+    bool settle_binding_on_lane (actor_gateway_state_t &state, const std::string &actor_id,
+                                 std::uint64_t token, provisional_session_binding_t &binding,
+                                 bool committed);
+
     std::optional<stream_t> stream;
     std::shared_ptr<stream_state_t> stream_state;
     std::string session_id;
@@ -378,9 +394,11 @@ class actor_gateway_state_t
                                               std::uint64_t binding_token);
     static void settle_bound_session_replacement (
       const std::shared_ptr<actor_gateway_state_t> &state,
+      session_actor_binding_context_t &context,
       const std::string &actor_id,
+      const std::string &session_id,
       std::uint64_t binding_token,
-      const std::function<bool ()> &restore = {});
+      bool committed);
     static void finish_bound_session_sends (
       const bound_session_send_queues_t &queues,
       bound_session_stop_reason_t reason = bound_session_stop_reason_t::binding_lost);
@@ -411,6 +429,7 @@ class actor_gateway_state_t
     serializer_registry_t *serializers = nullptr;
     dispatch_options_t dispatch;
     std::uint64_t next_binding_token = 1;
+    std::map<std::uint64_t, provisional_session_binding_t> provisional_session_bindings;
 };
 
 template <typename BuildResult>

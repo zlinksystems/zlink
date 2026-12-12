@@ -2351,7 +2351,10 @@ enum class held_stream_action_t
     replace,
     reject_replacement,
     reject_overlapping_replacements,
-    reject_overlapping_route_publication
+    reject_overlapping_route_publication,
+    reject_first_accept_second,
+    reject_first_reject_second,
+    accept_first_reject_second
 };
 
 void expect_held_stream_push (held_stream_action_t action)
@@ -2400,9 +2403,22 @@ void expect_held_stream_push (held_stream_action_t action)
     auto queued = gateway.actor_context (actor).bound_session ().send (43).unreliable (3).async ();
     ASSERT_FALSE (queued.await_ready ());
 
+    auto completions = std::make_shared<std::atomic_size_t> (0);
+    state->sync ([&] {
+        auto &entry = state->pending_bound_session_sends.begin ()->second.entries.back ();
+        auto complete = std::move (entry->completion);
+        entry->completion = [completions, complete = std::move (complete)] (result_t<void> result) {
+            ++*completions;
+            complete (std::move (result));
+        };
+    });
+
     if (action == held_stream_action_t::replace
         || action == held_stream_action_t::reject_replacement
-        || action == held_stream_action_t::reject_overlapping_replacements || publish_route) {
+        || action == held_stream_action_t::reject_overlapping_replacements || publish_route
+        || action == held_stream_action_t::reject_first_accept_second
+        || action == held_stream_action_t::reject_first_reject_second
+        || action == held_stream_action_t::accept_first_reject_second) {
         auto replacement = gateway.manager ();
         auto next = streams.open_session ("fifo-close");
         detail::session_actor_manager_access_t::attach (replacement, next);
@@ -2420,19 +2436,20 @@ void expect_held_stream_push (held_stream_action_t action)
                   co_return;
               });
         }
-        if (action == held_stream_action_t::reject_overlapping_replacements || publish_route) {
-            task_completion_source_t<void> reject_first;
-            auto first_terminal = reject_first.task ();
+        if (action != held_stream_action_t::replace
+            && action != held_stream_action_t::reject_replacement) {
+            task_completion_source_t<void> first_terminal;
+            task_completion_source_t<void> second_terminal;
             detail::session_actor_manager_access_t::bind_native (
-              replacement, [state, &first_terminal] (actor_ref_t, std::uint64_t, std::uint16_t,
-                                                     std::function<void ()> publish)
-                -> request_task_t<void> {
+              replacement, [state, &first_terminal] (
+                             actor_ref_t, std::uint64_t, std::uint16_t,
+                             std::function<void ()> publish) -> request_task_t<void> {
                   state->sync (publish);
-                  co_await first_terminal;
+                  co_await first_terminal.task ();
               });
             auto first = replacement.bind (actor).async ();
             test::scope_exit_t settle_first ([&] {
-                reject_first.complete (result_t<void>::failure (
+                first_terminal.complete (result_t<void>::failure (
                   framework_error_kind_t::rejected, "first replacement rejected"));
             });
             ASSERT_FALSE (first.await_ready ());
@@ -2445,8 +2462,9 @@ void expect_held_stream_push (held_stream_action_t action)
                   return task_t<void> (result_t<void>::success ());
               });
             detail::session_actor_manager_access_t::bind_native (
-              other, [&](actor_ref_t actor, std::uint64_t token, std::uint16_t,
-                           std::function<void ()> publish) -> request_task_t<void> {
+              other, [&] (
+                       actor_ref_t actor, std::uint64_t token, std::uint16_t,
+                       std::function<void ()> publish) -> request_task_t<void> {
                   if (publish_route) {
                       const auto published = gateway.record_bound_session_route_transition (
                         actor,
@@ -2460,26 +2478,65 @@ void expect_held_stream_push (held_stream_action_t action)
                   } else {
                       state->sync (publish);
                   }
-                  throw framework_exception_t (framework_error_kind_t::rejected,
-                                               "second replacement rejected");
-                  co_return;
+                  co_await second_terminal.task ();
               });
             const auto second = other.bind (actor).async ();
-            ASSERT_EQ (detail::request_task_access_t::physical_reply (second).result ().error_kind (),
-                       framework_error_kind_t::rejected);
-            EXPECT_FALSE (queued.await_ready ()) << "second rollback settled the first bind's FIFO";
-            ASSERT_TRUE (reject_first.complete (result_t<void>::failure (
-              framework_error_kind_t::rejected, "first replacement rejected")));
-            ASSERT_EQ (detail::request_task_access_t::physical_reply (first).result ().error_kind (),
-                       framework_error_kind_t::rejected);
-            ASSERT_TRUE (manager.find ("fifo-close-actor"));
+            test::scope_exit_t settle_second ([&] {
+                second_terminal.complete (result_t<void>::failure (
+                  framework_error_kind_t::rejected, "second replacement rejected"));
+            });
+            ASSERT_FALSE (second.await_ready ());
+            const bool first_wins = action == held_stream_action_t::accept_first_reject_second;
+            const bool second_wins = action == held_stream_action_t::reject_first_accept_second;
+            const auto finish = [] (auto &source, const auto &request, bool succeeds) {
+                ASSERT_TRUE (source.complete (
+                  succeeds ? result_t<void>::success ()
+                           : result_t<void>::failure (framework_error_kind_t::rejected,
+                                                      "provisional binding rejected")));
+                const auto terminal = detail::request_task_access_t::physical_reply (request)
+                                        .result_for (std::chrono::seconds (5));
+                ASSERT_TRUE (terminal);
+                if (succeeds)
+                    EXPECT_TRUE (*terminal);
+                else
+                    EXPECT_EQ (terminal->error_kind (), framework_error_kind_t::rejected);
+            };
+            if (action == held_stream_action_t::reject_overlapping_replacements || publish_route) {
+                finish (second_terminal, second, false);
+                EXPECT_FALSE (queued.await_ready ()) << "B rollback settled O before A finished";
+                finish (first_terminal, first, false);
+            } else {
+                finish (first_terminal, first, first_wins);
+                EXPECT_EQ (queued.await_ready (), first_wins)
+                  << "O FIFO must remain suspended while B can still roll back to O";
+                finish (second_terminal, second, second_wins);
+            }
+
+            const auto expected_session =
+              first_wins ? next.session_id () : second_wins ? last.session_id () : stream.session_id ();
+            EXPECT_EQ (state->sync ([&] {
+                const auto &record = state->actors_by_id.at ("fifo-close-actor");
+                EXPECT_TRUE (record.bound);
+                return record.binding_session_id;
+            }), expected_session);
+            if (!first_wins && !second_wins)
+                EXPECT_TRUE (manager.find ("fifo-close-actor"));
+            else if (first_wins)
+                EXPECT_TRUE (replacement.find ("fifo-close-actor"));
+            else
+                EXPECT_TRUE (other.find ("fifo-close-actor"));
+
             writer_released = true;
             release.set_value ();
             ASSERT_TRUE (held.get ());
-            const auto resumed = queued.result_for (std::chrono::seconds (5));
-            ASSERT_TRUE (resumed);
-            EXPECT_TRUE (*resumed);
-            EXPECT_EQ (writer_calls.load (), 2u);
+            const auto terminal = queued.result_for (std::chrono::seconds (5));
+            ASSERT_TRUE (terminal);
+            if (first_wins || second_wins)
+                EXPECT_EQ (terminal->error_kind (), framework_error_kind_t::unavailable);
+            else
+                EXPECT_TRUE (*terminal);
+            EXPECT_EQ (writer_calls.load (), first_wins || second_wins ? 1u : 2u);
+            EXPECT_EQ (completions->load (), 1u);
             return;
         }
         const auto binding = replacement.bind (actor).async ().result ();
@@ -2562,6 +2619,21 @@ TEST (RoutePayloadOwnership, BoundSessionQueuedPushSurvivesOverlappingBindRollba
 TEST (RoutePayloadOwnership, BoundSessionQueuedPushSurvivesOverlappingRoutePublication)
 {
     expect_held_stream_push (held_stream_action_t::reject_overlapping_route_publication);
+}
+
+TEST (RoutePayloadOwnership, BoundSessionOverlappingBindRejectsFirstAndAcceptsSecond)
+{
+    expect_held_stream_push (held_stream_action_t::reject_first_accept_second);
+}
+
+TEST (RoutePayloadOwnership, BoundSessionOverlappingBindRejectsFirstThenSecond)
+{
+    expect_held_stream_push (held_stream_action_t::reject_first_reject_second);
+}
+
+TEST (RoutePayloadOwnership, BoundSessionOverlappingBindAcceptsFirstAndRejectsSecond)
+{
+    expect_held_stream_push (held_stream_action_t::accept_first_reject_second);
 }
 
 TEST (RoutePayloadOwnership, BoundSessionPushWithoutBindingIsInvalidOperation)

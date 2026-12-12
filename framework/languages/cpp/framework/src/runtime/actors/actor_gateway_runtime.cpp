@@ -882,30 +882,70 @@ task_t<void> bound_session_t::disconnect ()
 
 void detail::actor_gateway_state_t::settle_bound_session_replacement (
   const std::shared_ptr<actor_gateway_state_t> &state,
+  session_actor_binding_context_t &context,
   const std::string &actor_id,
+  const std::string &session_id,
   std::uint64_t binding_token,
-  const std::function<bool ()> &restore)
+  bool committed)
 {
     bound_session_send_queues_t cancelled;
     std::vector<bound_session_send_queue_key_t> resumed;
     state->sync ([&] {
-        const bool restored = restore && restore ();
+        auto &bindings = state->provisional_session_bindings;
+        const auto attempt = bindings.find (binding_token);
+        if (attempt == bindings.end ())
+            return;
+        auto &binding = attempt->second;
+        const bool context_live =
+          context.settle_binding_on_lane (*state, actor_id, binding_token, binding, committed);
+        const auto predecessor = [&] (const provisional_session_binding_t &entry) {
+            return entry.previous && entry.previous->record
+                     ? bindings.find (entry.previous->record->binding_token)
+                     : bindings.end ();
+        };
+        const auto previous = predecessor (binding);
+        const auto next = bindings.find (binding.successor);
+        bool restored = false;
+        std::uint64_t transfer_to = 0;
+        std::vector<std::uint64_t> superseded;
+        if (committed) {
+            // Committing this binding also makes every older provisional fallback obsolete.
+            auto child = binding_token;
+            for (auto parent = previous;
+                 parent != bindings.end () && parent->second.successor == child;
+                 parent = predecessor (parent->second)) {
+                child = parent->first;
+                superseded.push_back (child);
+            }
+        } else if (next != bindings.end ()) {
+            // The successor can still roll back. Pass it both the snapshot and its FIFO.
+            next->second.previous = std::move (binding.previous);
+            transfer_to = next->first;
+        } else if (context_live && binding.previous) {
+            restored = restore_session_stream_on_lane (state, actor_id, session_id, binding_token,
+                                                        std::move (*binding.previous));
+        }
+        if (previous != bindings.end () && previous->second.successor == binding_token)
+            previous->second.successor = transfer_to;
+        bindings.erase (attempt);
+
         auto &pending = state->pending_bound_session_sends;
         auto it = pending.lower_bound ({actor_id, {}, {}});
         while (it != pending.end () && it->first.actor_id == actor_id) {
             auto queue = it++;
-            // Rollback rejects sends admitted against this provisional binding.
-            // The suspension owner independently controls its predecessor's FIFO.
-            if (restore && queue->first.binding_token == binding_token) {
+            auto &owner = queue->second.suspended_by;
+            if (!committed && queue->first.binding_token == binding_token) {
                 cancelled.insert (pending.extract (queue));
-                continue;
-            }
-            if (queue->second.suspended_by != binding_token)
-                continue;
-            if (restored) {
-                resumed.push_back (queue->first);
-                queue->second.suspended_by = 0;
-            } else {
+            } else if (owner == binding_token) {
+                if (transfer_to != 0) {
+                    owner = transfer_to;
+                } else if (restored) {
+                    resumed.push_back (queue->first);
+                    owner = 0;
+                } else {
+                    cancelled.insert (pending.extract (queue));
+                }
+            } else if (std::find (superseded.begin (), superseded.end (), owner) != superseded.end ()) {
                 cancelled.insert (pending.extract (queue));
             }
         }
