@@ -273,61 +273,61 @@ an Actor use the same header, so an Actor receives one header format whatever th
 
 ## 3. Command Space
 
-The service wire uses the following IDs. `7..15`, `32`, `35`, `41`, `45`, and `56..255` are
+The service wire uses the following IDs. `7..15`, `26`, `32`, `35`, `37`, `41`, `45`, and `56..255` are
 reserved and never reused for another meaning. A previous command name in parentheses
 is diagnostic compatibility text, not a command that is decoded or sent.
 
-| ID | Command | Layer | Application payload frame | Metadata | Role |
-|---:|---|---|---|---|---|
-| 1 | `hello` | infrastructure | none | — | Proposes this connection be accepted by offering its own descriptor |
-| 2 | `admit` | infrastructure | none | — | Approves the selected connection |
-| 3 | `reject` | infrastructure | none | — | Rejects admission |
-| 4 | `update` | infrastructure | none | — | Updates the admitted descriptor revision |
-| 5 | `livenessProbe` | infrastructure | none | — | Confirms the current connection's round trip |
-| 6 | `livenessAck` | infrastructure | none | — | Responds to the same probe ID |
-| 16 | `nodeSend` | application | required | allowed | Node one-way |
-| 17 | `nodeRequest` | application | required | allowed | Node request |
-| 18 | `channelSend` | application | required | — | Channel one-way (RouteMesh connections only) |
-| 19 | `channelRequest` | application | required | — | Channel request (RouteMesh connections only) |
-| 20 | `reply` | infrastructure | optional | — | Request terminal result (RouteMesh connections only) |
-| 21 | `spotSend` | application | required | — | Spot one-way |
-| 22 | `spotRequest` | application | required | — | Spot request |
-| 23 | `logicalMulticast` | application | required | allowed | Logical multicast |
-| 24 | `actorSend` | application | required | allowed | Actor one-way |
-| 25 | `actorRequest` | application | required | allowed | Actor request |
-| 26 | `actorLookup` | infrastructure | none | — | Actor route lookup |
-| 27 | `actorDestroy` | infrastructure | none | — | Actor destroy coordination |
-| 28 | `actorJoin` | infrastructure | optional | — | [Actor membership](../00-foundation/02-glossary.en.md#actor-membership) proposal — which Spot the Actor belongs to |
-| 29 | `actorLeft` | infrastructure | none | — | Actor leave commit |
-| 30 | `relocationReady` | infrastructure | none | — | Temporary queue, Restore, and relay-reception-ready reply |
-| 31 | `relocationData` | infrastructure | optional | — | Post-capture ingress-hold relay record transfer. When the record has an application payload, it travels as the payload frame |
-| 32 | reserved (`relocationAck`) | — | — | — | Removed per-message ACK/numeric-high-water command |
-| 33 | `replyRelay` | infrastructure | optional | — | Terminal completion relay |
-| 34 | `relocationCutover` | infrastructure | none | — | One-way control reporting all pre-boundary relay sent |
-| 35 | reserved (`relocationComplete`) | — | — | — | Removed target-completion-reply command |
-| 36 | `boundSessionSend` | application | required | — | Bound egress on a [STREAM session](../00-foundation/02-glossary.en.md#stream-session) — the server execution unit kept from accepting one STREAM client connection until it closes |
-| 37 | `actorJoined` | infrastructure | none | — | Actor join commit |
-| 38 | `boundSessionBind` | infrastructure | none | — | Session binding request; Session–Actor binding §6 owns the duplicate-bind content decision, and a rejection message returns in command 20's `streamBind` rejection tail |
-| 39 | `instanceSpot` | application | required | allowed | Logical Instance Spot operation |
-| 40 | `relocationPrepare` | infrastructure | none | — | Request to install temporary queue, declare the final-stage (and optional base-stage) payload manifest, and prepare relay |
-| 41 | reserved (`relocationReserved`) | — | — | — | Removed relocation-specific capacity-reservation ACK |
-| 42 | `sessionRelocationSeal` | infrastructure | none | — | Session ingress seal request |
-| 43 | `sessionRelocationSealed` | infrastructure | none | — | Session seal response |
-| 44 | `sessionRelocationRoute` | infrastructure | none | — | One-way Session-route update control for target route switch or source abort before relay-ready is accepted |
-| 45 | reserved (`sessionRelocationRouted`) | — | — | — | Removed Session-route application response command |
-| 46 | `replyRelayAck` | infrastructure | none | — | Relayed terminal result ACK |
-| 47 | `userSpotCreate` | infrastructure | none | — | Creates a remote User Spot in an already-reserved slot |
-| 48 | `userSpotClose` | infrastructure | none | — | Closes only the specified generation's remote User Spot |
-| 49 | `actorCreate` | infrastructure | none | — | Creates a remote Actor in an already-reserved slot |
-| 50 | `messageFollow` | infrastructure | none | — | The location-cache invalidation notice sent to the source runtime after a successful relay |
-| 51 | `boundSessionReplaced` | infrastructure | none | — | Notifies the previous session after the new binding becomes current |
-| 52 | `relocationState` | infrastructure | none | — | Direct source-memory-to-target payload chunk transfer (base/final stage) |
-| 53 | `relocationFailed` | infrastructure | none | — | Explicit reply to a matching `relocationPrepare` reporting assembly or preparation failure |
-| 54 | `boundSessionClose` | infrastructure | none | — | Requests the Session owner to close the current binding's physical connection |
-| 55 | `instanceSpotFollow` | application | required | allowed | A Ready Instance Spot one-way forwarded by Message Follow (no operation ID or reply route field). [Location runtime §7.3](../05-location-relocation/01-location-runtime.en.md#73-delivering-a-message-arriving-at-a-previous-owner-to-the-new-owner) |
+| ID | Command | Layer | Application payload frame | Metadata | Transfer | Role |
+|---:|---|---|---|---|---|---|
+| 1 | `hello` | infrastructure | none | — | `send` | Proposes this connection be accepted by offering its own descriptor |
+| 2 | `admit` | infrastructure | none | — | `send` | Approves the selected connection |
+| 3 | `reject` | infrastructure | none | — | `send` | Rejects admission |
+| 4 | `update` | infrastructure | none | — | `send` | Updates the admitted descriptor revision |
+| 5 | `livenessProbe` | infrastructure | none | — | `send` | Confirms the current connection's round trip |
+| 6 | `livenessAck` | infrastructure | none | — | `send` | Responds to the same probe ID |
+| 16 | `nodeSend` | application | required | allowed | `send` | Node one-way |
+| 17 | `nodeRequest` | application | required | allowed | `request` | Node request |
+| 18 | `channelSend` | application | required | — | `send` | Channel one-way (RouteMesh connections only) |
+| 19 | `channelRequest` | application | required | — | `request` | Channel request (RouteMesh connections only) |
+| 20 | `reply` | infrastructure | optional | — | `reply` | Request terminal result (RouteMesh connections only) |
+| 21 | `spotSend` | application | required | — | `send` | Spot one-way |
+| 22 | `spotRequest` | application | required | — | `request` | Spot request |
+| 23 | `logicalMulticast` | application | required | allowed | `send` | Logical multicast |
+| 24 | `actorSend` | application | required | allowed | `send` | Actor one-way |
+| 25 | `actorRequest` | application | required | allowed | `request` | Actor request |
+| 26 | reserved (`actorLookup`) | — | — | — | — | Removed in 0.38.0: at most one language used it and it had no semantic contract |
+| 27 | `actorDestroy` | infrastructure | none | — | `send` | Actor destroy coordination |
+| 28 | `actorJoin` | infrastructure | optional | — | `request` | [Actor membership](../00-foundation/02-glossary.en.md#actor-membership) proposal — which Spot the Actor belongs to |
+| 29 | `actorLeft` | infrastructure | none | — | `send` | Actor leave commit |
+| 30 | `relocationReady` | infrastructure | none | — | `reply` | Temporary queue, Restore, and relay-reception-ready reply |
+| 31 | `relocationData` | infrastructure | optional | — | `send` | Post-capture ingress-hold relay record transfer. When the record has an application payload, it travels as the payload frame |
+| 32 | reserved (`relocationAck`) | — | — | — | — | Removed per-message ACK/numeric-high-water command |
+| 33 | `replyRelay` | infrastructure | optional | — | `send` | Terminal completion relay |
+| 34 | `relocationCutover` | infrastructure | none | — | `send` | One-way control reporting all pre-boundary relay sent |
+| 35 | reserved (`relocationComplete`) | — | — | — | — | Removed target-completion-reply command |
+| 36 | `boundSessionSend` | application | required | — | `send` | Bound egress on a [STREAM session](../00-foundation/02-glossary.en.md#stream-session) — the server execution unit kept from accepting one STREAM client connection until it closes |
+| 37 | reserved (`actorJoined`) | — | — | — | — | Removed in 0.38.0: at most one language used it and it had no semantic contract |
+| 38 | `boundSessionBind` | infrastructure | none | — | `request` | Session binding request; Session–Actor binding §6 owns the duplicate-bind content decision, and a rejection message returns in command 20's `streamBind` rejection tail |
+| 39 | `instanceSpot` | application | required | allowed | `operationKind` | Logical Instance Spot operation |
+| 40 | `relocationPrepare` | infrastructure | none | — | `request` | Request to install temporary queue, declare the final-stage (and optional base-stage) payload manifest, and prepare relay |
+| 41 | reserved (`relocationReserved`) | — | — | — | — | Removed relocation-specific capacity-reservation ACK |
+| 42 | `sessionRelocationSeal` | infrastructure | none | — | `send` | Session ingress seal request |
+| 43 | `sessionRelocationSealed` | infrastructure | none | — | `send` | Session seal response |
+| 44 | `sessionRelocationRoute` | infrastructure | none | — | `send` | One-way Session-route update control for target route switch or source abort before relay-ready is accepted |
+| 45 | reserved (`sessionRelocationRouted`) | — | — | — | — | Removed Session-route application response command |
+| 46 | `replyRelayAck` | infrastructure | none | — | `send` | Relayed terminal result ACK |
+| 47 | `userSpotCreate` | infrastructure | none | — | `request` | Creates a remote User Spot in an already-reserved slot |
+| 48 | `userSpotClose` | infrastructure | none | — | `request` | Closes only the specified generation's remote User Spot |
+| 49 | `actorCreate` | infrastructure | none | — | `request` | Creates a remote Actor in an already-reserved slot |
+| 50 | `messageFollow` | infrastructure | none | — | `send` | The location-cache invalidation notice sent to the source runtime after a successful relay |
+| 51 | `boundSessionReplaced` | infrastructure | none | — | `send` | Notifies the previous session after the new binding becomes current |
+| 52 | `relocationState` | infrastructure | none | — | `send` | Direct source-memory-to-target payload chunk transfer (base/final stage) |
+| 53 | `relocationFailed` | infrastructure | none | — | `reply` | Explicit reply to a matching `relocationPrepare` reporting assembly or preparation failure |
+| 54 | `boundSessionClose` | infrastructure | none | — | `request` | Requests the Session owner to close the current binding's physical connection |
+| 55 | `instanceSpotFollow` | application | required | allowed | `send` | A Ready Instance Spot one-way forwarded by Message Follow (no operation ID or reply route field). [Location runtime §7.3](../05-location-relocation/01-location-runtime.en.md#73-delivering-a-message-arriving-at-a-previous-owner-to-the-new-owner) |
 
 The table's Layer, Application payload frame, and Metadata columns reproduce
-the message comments and the presence of the `metadata` field in the `.proto`. `actorSend` and `actorRequest` also carry an optional `bound_session_tail`. **Only application-layer commands enter an
+the message comments and the presence of the `metadata` field in the `.proto`. The Transfer column likewise reproduces the `.proto` message comment `transfer`, and the generated `COMMANDS` field of the same name carries it. `request` is sent as a Core request and its terminal returns as command 20 `reply` (exception: `relocationPrepare` receives `relocationReady` or `relocationFailed` as the Core reply, §10). `reply` is sent only as the Core reply of a received request. `send` is a Core send with no Core reply; a control answered by another command (for example `sessionRelocationSeal`→`sessionRelocationSealed`, `replyRelay`→`replyRelayAck`, `livenessProbe`→`livenessAck`) is `send` on both sides. `operationKind` means `instanceSpot` is `request` when its `operation_kind` is `REQUEST` and `send` otherwise. A receiver rejects a record whose Core category (request or send) differs from this value as a protocol error, and reads the classification from the generated `COMMANDS` rather than keeping its own list of command names. `actorSend` and `actorRequest` also carry an optional `bound_session_tail`. **Only application-layer commands enter an
 application handler.** Infrastructure commands are exchanged by runtime
 components and never enter the application queue. An unknown command, an
 infrastructure command going the wrong direction, or a command the current
