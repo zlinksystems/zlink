@@ -31,6 +31,9 @@ on:
 #       - "bindings/rust/include/**"
 #       - "framework/languages/java/**"
 #       - "framework/runtime/**"
+#       # Terminator inventory and §16 source affect both JVM and .NET contract gates.
+#       - "framework/doc/contract-inventory/terminators.json"
+#       - "framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion.ko.md"
   workflow_dispatch:
 
 concurrency:
@@ -79,8 +82,9 @@ jobs:
             fi
           }
           emit core '^(VERSION|core/|bindings/(c|cpp|python|tools)/|bindings/(go|rust)/include/|\.github/workflows/pr-verify\.yml)'
-          emit framework_java '^(VERSION|core/|bindings/(java|tools)/|framework/languages/java/|framework/runtime/|\.github/workflows/pr-verify\.yml)'
-          emit windows_x64_contract '^(VERSION|core/builds/windows/.*\.ps1$|bindings/(cpp|dotnet|java|node|tools)/|framework/languages/(cpp|dotnet|java|node)/|scripts/(local-package/.*\.ps1|gate/rebuild-dev\.ps1)|\.github/workflows/pr-verify\.yml)'
+          # Terminator inventory and §16 source changes run both language gates.
+          emit framework_java '^(VERSION|core/|bindings/(java|tools)/|framework/languages/java/|framework/runtime/|framework/doc/contract-inventory/terminators\.json|framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion\.ko\.md|\.github/workflows/pr-verify\.yml)'
+          emit windows_x64_contract '^(VERSION|core/builds/windows/.*\.ps1$|bindings/(cpp|dotnet|java|node|tools)/|framework/languages/(cpp|dotnet|java|node)/|framework/doc/contract-inventory/terminators\.json|framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion\.ko\.md|scripts/(local-package/.*\.ps1|gate/rebuild-dev\.ps1)|\.github/workflows/pr-verify\.yml)'
 
   windows-x64-contract:
     name: Windows x64 static contracts
@@ -260,6 +264,7 @@ jobs:
           # 남아 있다가 PR #169에서야 드러났다. API drift는 컴파일만으로 잡힌다.
           ./gradlew --no-daemon --max-workers=2 \
             :zlink-framework-core:test \
+            :zlink-framework-kotlin:test \
             contractTest \
             :zlink-framework-spring-boot-starter:test \
             :zlink-framework-core:compileIntegrationTestJava
