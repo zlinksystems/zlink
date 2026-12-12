@@ -31,8 +31,6 @@ namespace
 
 using authority_result_t = std::pair<stateful_error_t, std::optional<accepted_record_authority_t>>;
 
-constexpr std::size_t mailbox_claim_byte_limit = 16u * 1024u * 1024u;
-
 
 class mailbox_claim_release_guard_t final
 {
