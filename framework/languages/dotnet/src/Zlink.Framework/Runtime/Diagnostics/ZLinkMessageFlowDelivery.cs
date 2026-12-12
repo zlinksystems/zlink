@@ -120,6 +120,9 @@ internal sealed class ZLinkMessageFlowDelivery
     internal static void SubmitStderr(string message) =>
         Shared.Submit(new ZLinkStderrRecord(Console.Error, message));
 
+    internal static void SubmitTraceError(Exception exception) =>
+        Shared.Submit(new ZLinkTraceErrorRecord(exception));
+
     internal void Submit(ZLinkTelemetryRecord record)
     {
         lock (_gate)
@@ -197,14 +200,24 @@ internal sealed class ZLinkMessageFlowDelivery
                 WriteFlowLog(messageFlow);
             else if (record is ZLinkStderrRecord stderr)
                 stderr.Writer.WriteLine(stderr.Message);
+            else if (record is ZLinkTraceErrorRecord traceError)
+                Trace.TraceError(
+                    "ZLink detached generation cleanup failed: {0}",
+                    traceError.Exception
+                );
         }
         catch (Exception error)
         {
-            Failed(
-                ZLinkTelemetryProviderRole.Logger,
-                error,
-                (record as ZLinkDiagnosticLogRecord)?.ReportLoggerFailure
-            );
+            if (record is ZLinkStderrRecord)
+                Interlocked.Increment(ref _failures[(int)ZLinkTelemetryProviderRole.Stderr]);
+            else
+                Failed(
+                    record is ZLinkTraceErrorRecord
+                        ? ZLinkTelemetryProviderRole.Trace
+                        : ZLinkTelemetryProviderRole.Logger,
+                    error,
+                    (record as ZLinkDiagnosticLogRecord)?.ReportLoggerFailure
+                );
         }
         if (record is not ZLinkMessageFlowRecord { Source: not null } flow)
             return;
@@ -290,6 +303,7 @@ internal enum ZLinkTelemetryProviderRole
 {
     Logger,
     Trace,
+    Stderr,
     Fallback,
 }
 
@@ -297,6 +311,8 @@ internal abstract record ZLinkTelemetryRecord(ZLinkTelemetryLease? Lease);
 
 internal sealed record ZLinkStderrRecord(TextWriter Writer, string Message)
     : ZLinkTelemetryRecord(Lease: null);
+
+internal sealed record ZLinkTraceErrorRecord(Exception Exception) : ZLinkTelemetryRecord(Lease: null);
 
 internal sealed record ZLinkMessageFlowRecord(
     ZLinkTelemetryLease Lease,

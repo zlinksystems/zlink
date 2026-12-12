@@ -369,6 +369,8 @@ public sealed class ActorHandoffDrainTests(Xunit.Abstractions.ITestOutputHelper 
         finally
         {
             Console.SetError(original);
+            if (debug is not null)
+                global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
         }
     }
 

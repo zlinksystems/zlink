@@ -822,7 +822,10 @@ public sealed class JoinCallbackSendTests
         finally
         {
             if (taskLog is not null)
+            {
                 Console.SetError(originalError);
+                global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
+            }
         }
     }
 }
