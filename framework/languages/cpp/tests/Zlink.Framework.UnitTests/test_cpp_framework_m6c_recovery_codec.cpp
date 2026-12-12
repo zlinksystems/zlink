@@ -304,6 +304,24 @@ void test_actor_join_recovery_round_trip (test_context_t &test)
              protocol::project_saved_record (envelope->saved_work.front ().record)),
       "Join relocation must carry descriptor applicationVersion and one canonical ZLJR record");
 
+    auto oversized_recovery = recovery;
+    oversized_recovery.payload.mutable_metadata ()->set_reservation_token (
+      std::string (protocol::service_wire::BOUNDS.joinRelocationMetadataBytes, 'r'));
+    auto oversized_actor = actor;
+    const auto oversized_work =
+      protocol::encode_actor_join_recovery_saved_work (std::move (oversized_recovery));
+    bool oversized_rejected = false;
+    try {
+        oversized_actor.pending_application.front ().frozen_record =
+          protocol::freeze_saved_record (oversized_work);
+        oversized_rejected =
+          maintenance_runtime_t::encode_envelope ({oversized_actor}, relocation).empty ();
+    }
+    catch (const protocol::service_wire_error_t &) {
+        oversized_rejected = true;
+    }
+    test.require (oversized_rejected, "Join metadata over the wire bound must fail encoding");
+
     stateful_object_runtime_t objects;
     objects.configure_relocation_state (
       [] (const auto &, const auto &, std::stop_token)
