@@ -1,6 +1,6 @@
 [requires]
 zlink/0.17.5
-zlink-framework/0.36.0
+zlink-framework/0.36.1
 
 [generators]
 CMakeDeps

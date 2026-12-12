@@ -1,6 +1,6 @@
 {
   "name": "zlink-sample-shoppingmall",
-  "version-string": "0.36.0",
+  "version-string": "0.36.1",
   "dependencies": [
     "zlink",
     "zlink-framework"
