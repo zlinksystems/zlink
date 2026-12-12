@@ -62,6 +62,64 @@ class CompletionStrandContractTest {
     }
 
     @Test
+    void lateDrainOnClosedSocketDoesNotDelayOtherSocket() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            var entered = new CompletableFuture<Void>();
+            var release = new CompletableFuture<Void>();
+            var first = request(fixture.a, "first").thenAccept(parts -> {
+                Message.closeAll(parts);
+                entered.complete(null);
+                release.join();
+            });
+            var late = request(fixture.a, "late").thenAccept(Message::closeAll);
+            var other = request(fixture.b, "other").thenAccept(Message::closeAll);
+            fixture.echo("first");
+            fixture.waitFor(1);
+            await(entered);
+
+            var strandField = CompletionOwner.class.getDeclaredField("strand");
+            strandField.setAccessible(true);
+            Object strand = strandField.get(owner(fixture.a));
+            var measured = new FutureTask<>(() -> {
+                fixture.waitFor(1);
+                fixture.waitFor(2);
+                return System.nanoTime();
+            });
+            long start;
+            try {
+                fixture.echo("late");
+                synchronized (strand) {
+                    Thread poller = Thread.ofPlatform().daemon().start(measured);
+                    // Pause the poller after native capture and before strand handoff.
+                    TestSupport.awaitCondition(() -> poller.getState() == Thread.State.BLOCKED
+                        && java.util.Arrays.stream(poller.getStackTrace()).anyMatch(frame ->
+                            frame.getClassName().equals(CompletionOwner.class.getName())
+                                && frame.getMethodName().equals("drain")));
+                    fixture.a.close();
+                    fixture.echo("other");
+                    start = System.nanoTime();
+                }
+                long finished;
+                try {
+                    finished = measured.get(OTHER_DRAIN_BUDGET.toNanos(), TimeUnit.NANOSECONDS);
+                } catch (java.util.concurrent.TimeoutException failure) {
+                    throw new AssertionError("B drain exceeded " + OTHER_DRAIN_BUDGET.toMillis()
+                        + " ms while the closed socket had an active runner", failure);
+                }
+                assertTrue(finished - start < OTHER_DRAIN_BUDGET.toNanos(),
+                    "B drain exceeded its budget during closed socket handoff");
+                assertFalse(late.isDone(), "late settlement must follow the active continuation");
+                await(other);
+            } finally {
+                release.complete(null);
+                measured.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+            }
+            await(first);
+            await(late);
+        }
+    }
+
+    @Test
     void continuationRunsOffPollerThread() throws Exception {
         try (Fixture fixture = new Fixture()) {
             var thread = request(fixture.a, "A").thenApply(parts -> {
@@ -245,6 +303,10 @@ class CompletionStrandContractTest {
         fixture.echo("warm-up");
         fixture.waitFor(1);
         await(reply);
+    }
+
+    private static CompletionOwner owner(DealerSocket socket) {
+        return ((NativeDealerSocket) socket).runtime().completionOwner();
     }
 
     private static CompletableFuture<List<Message>> request(DealerSocket socket, String id) {
