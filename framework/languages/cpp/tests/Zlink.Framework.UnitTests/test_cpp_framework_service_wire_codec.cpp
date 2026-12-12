@@ -2016,10 +2016,13 @@ int main (int argc, char **argv)
                     assert (join.payload->packet_name () == (json ? "actor.join" : "join.bin"));
                     assert (join.payload->content_type ()
                             == (json ? "application/json" : "application/x-zlink-test"));
-                    assert (join.payload->payload_bytes ()
-                            == from_hex (json ? "7b226e616d65223a22416461227d" : "00ff10"));
-                    assert (join.payload->payload_view ().data ()
-                            == protocol::message_bytes (frames[1]).data ());
+                    const auto *native = join.payload->service_frame ();
+                    assert (native);
+                    const auto view = join.payload->payload_view ();
+                    assert (view.data () == protocol::message_bytes (*native).data ());
+                    assert (std::ranges::equal (
+                      view, from_hex (json ? "7b226e616d65223a22416461227d" : "00ff10")));
+                    assert (join.payload->service_frame () == native);
                 }
                 assert (protocol::encode_actor_join_service_record (
                           join.request, join.payload ? &*join.payload : nullptr,
