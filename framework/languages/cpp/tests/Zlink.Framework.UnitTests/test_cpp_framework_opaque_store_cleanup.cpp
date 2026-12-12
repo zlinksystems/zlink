@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/opaque_store_creation_fixture.hpp"
 #include "../support/opaque_store_descriptor_fixture.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/location_runtime.hpp"
@@ -94,18 +95,10 @@ void expect_cleanup3462_capacity_returned (bool active)
             const auto &reservation = std::get<object_reserved_t> (result);
             ASSERT_TRUE (std::holds_alternative<object_committed_t> (
               repository.commit ({request.key, reservation.fence,
-                                  encode_actor_authority_payload ({
-                                    .stable_type = request.intent.stable_type,
-                                    .actor_id = request.key.global_id,
-                                    .current_spot_id = descriptor.entry_spot_id,
-                                    .current_spot_generation = descriptor.lifecycle_generation,
-                                    .current_spot_kind = actor_authority_spot_kind_t::entry,
-                                    .owner_id = token.owner_id,
-                                    .owner_lease_generation =
-                                      static_cast<std::uint64_t> (token.lease_generation),
-                                    .mesh_name = request.target.mesh_name,
-                                    .node_rid = request.target.node_rid,
-                                    .node_generation = descriptor.lifecycle_generation})})
+                                  ready_actor_record (request.key.global_id,
+                                                      request.intent.stable_type,
+                                                      descriptor.entry_spot_id.value (),
+                                                      request.target)})
                 .result ()
                 .value ()));
         }
