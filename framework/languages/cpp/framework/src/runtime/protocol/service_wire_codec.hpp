@@ -26,6 +26,11 @@
 #include <variant>
 #include <vector>
 
+namespace zlink::framework::service::v1
+{
+enum ReplyRelayAckStatus : int;
+}
+
 namespace zlink::framework::runtime::protocol
 {
 
@@ -708,11 +713,7 @@ struct reply_relay_t
     friend bool operator== (const reply_relay_t &, const reply_relay_t &) = default;
 };
 
-enum class reply_relay_ack_status_t : std::uint8_t
-{
-    terminal_received = 1,
-    already_terminal = 2
-};
+using reply_relay_ack_status_t = service::v1::ReplyRelayAckStatus;
 
 struct reply_relay_ack_t
 {
@@ -721,7 +722,7 @@ struct reply_relay_ack_t
     wire_operation_id_t operation;
     std::uint64_t reply_route_id = 0;
     request_source_fence_t request_source;
-    reply_relay_ack_status_t status = reply_relay_ack_status_t::terminal_received;
+    reply_relay_ack_status_t status{};
 
     friend bool operator== (const reply_relay_ack_t &, const reply_relay_ack_t &) = default;
 };

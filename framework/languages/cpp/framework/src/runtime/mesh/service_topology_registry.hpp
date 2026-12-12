@@ -28,21 +28,19 @@
 #include <vector>
 #include <zlink/framework/contracts/locations/values.hpp>
 
+namespace zlink::framework::service::v1
+{
+enum StatefulObjectKind : int;
+}
+
 namespace zlink::framework::runtime::mesh
 {
 
 std::string_view route_mesh_required_capability () noexcept;
 
-enum class service_stateful_kind_t
-{
-    actor = 2,
-    user_spot = 3,
-    instance_spot = 4
-};
-
 struct service_stateful_capability_t
 {
-    service_stateful_kind_t kind;
+    service::v1::StatefulObjectKind kind{};
     std::string type;
     maintenance_policy_kind_t policy;
 

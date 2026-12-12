@@ -1993,8 +1993,8 @@ task_t<raw_relocation_replay_result_t> raw_relocation_replay_coordinator_t::proc
                                           relay.reply_route_id,
                                           *source,
                                           completed
-                                            ? protocol::reply_relay_ack_status_t::terminal_received
-                                            : protocol::reply_relay_ack_status_t::already_terminal};
+                                            ? ::zlink::framework::service::v1::REPLY_RELAY_ACK_STATUS_TERMINAL_RECEIVED
+                                            : ::zlink::framework::service::v1::REPLY_RELAY_ACK_STATUS_ALREADY_TERMINAL};
     try {
         if (!(co_await _transport->send_reply_relay_ack (record.source_routing_id, ack)))
             co_return raw_relocation_replay_result_t::transport_failed;
