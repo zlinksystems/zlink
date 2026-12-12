@@ -15,6 +15,7 @@ using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Dispatch;
+using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
@@ -206,21 +207,30 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         try
         {
             await entered.Task.WaitAsync(timeout);
-            push = new ZLinkBoundSessionService(source.Runtime)
-                .Create(actorId)
-                .Send("pending-remote-push")
-                .Unreliable(7)
-                .Async()
-                .AsTask();
-
-            using var pending = new CancellationTokenSource(timeout);
-            while (
-                !push.IsCompleted
-                && !await mesh._inboundOperationLane.RunAsync(() =>
-                    mesh._inboundOperations.Count > 0
-                )
-            )
-                await Task.Delay(10, pending.Token);
+#if DEBUG
+            var queued = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            ZLinkStateLane.WorkObserver.Value = (stage, _) =>
+            {
+                if (stage == "bound-session-send-queued")
+                    queued.TrySetResult();
+            };
+            try
+            {
+                push = SendPush();
+            }
+            finally
+            {
+                ZLinkStateLane.WorkObserver.Value = null;
+            }
+            await queued.Task.WaitAsync(timeout);
+#else
+            // A nested send on this remote canonical route reaches the routed
+            // scheduler inline. Its first suspension waits for that submission.
+            using var operation = (await source.Runtime.AdmitOperationAsync()).Enter();
+            push = SendPush();
+#endif
             Assert.False(push.IsCompleted);
             mesh.RemovePeerConnection(intent);
             Assert.Equal(0U, mesh.Status().AdmittedPeerCount);
@@ -237,6 +247,14 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
         Assert.True(source.Runtime.IsStarted);
         Assert.Equal(writes, target.Socket.SendCount);
+
+        Task SendPush() =>
+            new ZLinkBoundSessionService(source.Runtime)
+                .Create(actorId)
+                .Send("pending-remote-push")
+                .Unreliable(7)
+                .Async()
+                .AsTask();
     }
 
     [Theory]

@@ -1646,6 +1646,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         );
         if (submission is null)
             throw BoundSessionSubmissionsClosed();
+        ZLinkStateLane.ObserveWork("bound-session-send-queued");
 
         try
         {
