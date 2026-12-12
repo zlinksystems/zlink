@@ -562,6 +562,10 @@
       "source": "framework/doc/framework/common/spec/stream-connector/32-stream-connector.ko.md:699-704",
       "languages": {
         ".NET": {
+          "callTypeFilter": {
+            "assemblies": ["Systems.Zlink.Stream.Connector"],
+            "namePatterns": [["IZlinkStream", "Call"], ["ZlinkStreamTyped", "Builder"]]
+          },
           "callTypes": [
             {
               "type": "Systems.Zlink.Stream.Connector.Contracts.Calls.IZlinkStreamExpectNoneCall",
@@ -851,17 +855,23 @@
       "source": "framework/doc/framework/common/spec/http-client/language-interfaces.ko.md:67-79",
       "languages": {
         ".NET": {
+          "callTypeFilter": {
+            "assemblies": ["Zlink.HttpClient"],
+            "namePatterns": [["ZLinkHttp", "RequestBuilder"]]
+          },
           "callTypes": [
             {
               "type": "Zlink.HttpClient.ZLinkHttpRequestBuilder",
               "source": "framework/languages/dotnet/src/Zlink.HttpClient/ZLinkHttpRequestBuilder.cs:15",
               "terminators": ["Async"],
+              "callbackTerminators": ["Async"],
               "otherMethods": ["AsyncRaw", "Fetch", "DownloadAsync"]
             },
             {
               "type": "Zlink.HttpClient.ZLinkHttpServerRequestBuilder",
               "source": "framework/languages/dotnet/src/Zlink.HttpClient/ZLinkHttpRequestBuilder.cs:509",
               "terminators": ["Async", "Yield"],
+              "callbackTerminators": ["Async"],
               "otherMethods": ["AsyncRaw", "Fetch", "DownloadAsync"]
             }
           ]
@@ -953,6 +963,13 @@
     },
     "extensions": {
       "languages": {
+        ".NET": {
+          "callTypeFilter": {
+            "assemblies": ["Zlink.Framework.AspNetCore", "Zlink.Framework.Codecs.MessagePack", "Zlink.Framework.Codecs.Protobuf", "Zlink.Framework.Locations.Etcd", "Zlink.Framework.Locations.Postgresql", "Zlink.Framework.Locations.Redis"],
+            "namePatterns": [["IZLink", "Call"], ["ZLink", "RequestBuilder"]]
+          },
+          "callTypes": []
+        },
         "Node.js": {
           "callTypeFilter": {
             "packages": ["framework-codec-msgpack", "framework-codec-protobuf", "framework-locations-etcd", "framework-locations-redis"],
