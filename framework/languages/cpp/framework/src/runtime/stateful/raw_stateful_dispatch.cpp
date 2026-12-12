@@ -1361,8 +1361,7 @@ task_t<stateful_error_t> raw_stateful_dispatch_t::stage_relocated (
     try {
         if (!turn.frozen_record)
             turn.frozen_record = turn.application_record
-              ? protocol::freeze_saved_record (protocol::summarize_frozen_application_record (
-                  std::move (*turn.application_record)))
+              ? protocol::freeze_saved_record (*turn.application_record)
               : protocol::decode_saved_record (turn.payload);
         turn.application_record.reset ();
         turn.payload.clear ();

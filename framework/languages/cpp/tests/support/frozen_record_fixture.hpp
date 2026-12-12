@@ -129,7 +129,7 @@ encode_saved_turn_fixture (const runtime::protocol::frozen_record_t &record)
 inline std::vector<std::uint8_t>
 encode_saved_turn_fixture (const runtime::protocol::frozen_application_record_t &record)
 {
-    return encode_saved_turn_fixture (runtime::protocol::summarize_frozen_application_record (record));
+    return encode_saved_turn_fixture (runtime::protocol::freeze_saved_record (record));
 }
 
 inline runtime::protocol::frozen_record_t

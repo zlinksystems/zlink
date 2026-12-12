@@ -501,8 +501,7 @@ maintenance_runtime_t::build_boundary_records (
             for (const auto &turn : batch_participant.records) {
                 if (!turn.application_record)
                     return std::nullopt;
-                auto record = protocol::freeze_saved_record (
-                  protocol::summarize_frozen_application_record (*turn.application_record));
+                auto record = protocol::freeze_saved_record (*turn.application_record);
                 records.push_back ({context.relocation, context.target_attempt_generation,
                                     context.coordinator, protocol::relocation_role_t::source,
                                     object, std::move (record)});
@@ -1629,8 +1628,7 @@ std::vector<std::uint8_t> maintenance_runtime_t::encode_envelope (
                 if (record.frozen_record)
                     canonical = *record.frozen_record;
                 else if (record.application_record)
-                    canonical = protocol::freeze_saved_record (
-                      protocol::summarize_frozen_application_record (*record.application_record));
+                    canonical = protocol::freeze_saved_record (*record.application_record);
                 else
                     canonical = protocol::decode_saved_record (record.payload);
                 envelope.saved_work.push_back (

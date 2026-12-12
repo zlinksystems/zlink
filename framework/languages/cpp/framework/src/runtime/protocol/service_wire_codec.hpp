@@ -589,6 +589,8 @@ struct frozen_application_record_t
                             const frozen_application_record_t &) = default;
 };
 
+stored_frozen_record_t freeze_saved_record (const frozen_application_record_t &record);
+
 struct relocation_data_t
 {
     relocation_id_t relocation;
