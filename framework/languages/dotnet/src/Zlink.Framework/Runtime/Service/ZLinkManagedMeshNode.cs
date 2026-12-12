@@ -7384,27 +7384,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
 
         if (wire.BoundSessionSend is { } send)
         {
-            if (send.Actor.TargetNodeGeneration != generation
-                || RoutingId.From(send.Actor.TargetNodeRid.Span) != sourceRid
-                || !ZLinkServiceWireCodec.IsFrameworkMultipartDescriptor(send.PayloadDescriptor)
-                || !ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(received.Parts[1], out var payload)
-                || payload.Count != 1)
-            {
-                RejectProtocolRecord(received, sourceRid, 0);
-                return false;
-            }
-
-            if (Volatile.Read(ref _boundSessionSendHandler) is { } handler)
-            {
-                var frame = payload.GetSpan(0).ToArray();
-                var admission = ownership.TakeAdmission();
-                if (!RunRoutedOperation(() =>
-                {
-                    admission?.Dispose();
-                    return handler(send, frame).AsTask();
-                }))
-                    admission?.Dispose();
-            }
+            ProcessBoundSessionSend(ref ownership, sourceRid, generation, send);
             return false;
         }
 
@@ -7524,6 +7504,37 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         ))
             RejectProtocolRecord(received, sourceRid, 0);
         return false;
+    }
+
+    private void ProcessBoundSessionSend(
+        ref RawIngressOwnership ownership,
+        RoutingId sourceRid,
+        ulong sourceGeneration,
+        Pb.BoundSessionSend send
+    )
+    {
+        var received = ownership.Receipt;
+        if (send.Actor.TargetNodeGeneration != sourceGeneration
+            || RoutingId.From(send.Actor.TargetNodeRid.Span) != sourceRid
+            || !ZLinkServiceWireCodec.IsFrameworkMultipartDescriptor(send.PayloadDescriptor)
+            || !ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(
+                received.Parts[1], out var payload)
+            || payload.Count != 1)
+        {
+            RejectProtocolRecord(received, sourceRid, 0);
+            return;
+        }
+
+        if (Volatile.Read(ref _boundSessionSendHandler) is not { } handler)
+            return;
+        var frame = payload.GetSpan(0).ToArray();
+        var admission = ownership.TakeAdmission();
+        if (!RunRoutedOperation(() =>
+        {
+            admission?.Dispose();
+            return handler(send, frame).AsTask();
+        }))
+            admission?.Dispose();
     }
 
     private bool ProcessLogicalMulticast(
