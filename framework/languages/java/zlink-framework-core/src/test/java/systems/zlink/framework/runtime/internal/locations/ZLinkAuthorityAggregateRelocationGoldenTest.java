@@ -110,6 +110,18 @@ final class ZLinkAuthorityAggregateRelocationGoldenTest {
                                                     JSON.readTree(
                                                             ZLinkProviderAuthorityRepository.encode(
                                                                     decoded));
+                                            String name = c.path("name").asText();
+                                            if (name.equals("relocation-only-preparing")
+                                                    || name.equals("relocation-only-captured")) {
+                                                var relocation = decoded.relocation();
+                                                assertNotNull(relocation);
+                                                assertEquals(c.path("aggregate").path("relocation")
+                                                        .path("phase").asText(), relocation.phase());
+                                                assertEquals(c.path("aggregate").path("relocation")
+                                                        .path("sourceInventorySha256").asText(),
+                                                        relocation.sourceInventorySha256());
+                                                assertEquals(record, rewritten);
+                                            }
                                             if (decoded.relocation() != null) {
                                                 long markerGeneration =
                                                         c.path("aggregate")
