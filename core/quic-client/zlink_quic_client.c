@@ -26,6 +26,15 @@
 
 enum {
     PACKET_PREFIX_SIZE = 6,
+    DATAGRAM_SEQUENCE_OFFSET = 2,
+    DATAGRAM_BINDING_OFFSET = 6,
+    DATAGRAM_HEADER_SIZE_OFFSET = 8,
+    DATAGRAM_PREFIX_SIZE = 10,
+    DATAGRAM_VERSION = 1,
+    UNRELIABLE_BODY_MAX = 890,
+    CHANNEL_COUNT = UINT8_MAX + 1,
+    /* Match the 0.36.0 UDP event queue's default slot count. */
+    UNRELIABLE_RECEIVE_SLOTS = 4096,
     TOKEN_FRAME_SIZE = PACKET_PREFIX_SIZE + ZLINK_QUIC_CONNECT_TOKEN_BYTES,
     /* Match ZLINK_HWM_BYTES_DFLT in core/include/zlink/socket/api.h. */
     RELIABLE_SEND_BUDGET = 4096000,
@@ -44,6 +53,7 @@ static const unsigned char alpn[] = "\x0e" "zlink-stream/1";
 
 typedef struct event_node {
     zlink_quic_event event;
+    zlink_quic_packet_info info;
     struct event_node *next;
 } event_node;
 
@@ -53,6 +63,11 @@ typedef struct send_frame {
     size_t size;
     uint8_t data[];
 } send_frame;
+
+typedef struct datagram {
+    size_t size;
+    uint8_t wire[];
+} datagram;
 
 typedef enum client_phase {
     CLIENT_IDLE,
@@ -85,11 +100,22 @@ typedef struct client_state {
     send_frame *send_next;
     size_t send_bytes;
     uint64_t send_end;
+    datagram *datagrams[CHANNEL_COUNT];
+    uint8_t pending_channels[CHANNEL_COUNT];
+    size_t pending_channels_count;
+    uint32_t next_sequence[CHANNEL_COUNT];
+    size_t unreliable_body_limit;
+    zlink_quic_client_stats stats;
+#ifdef ZLINK_QUIC_CLIENT_INTEROP_TEST
+    bool hold_datagrams;
+    bool reject_datagrams;
+#endif
     event_node *connected_event;
     event_node *disconnected_event;
     event_node *events_head;
     event_node *events_tail;
     size_t receive_bytes;
+    size_t receive_datagrams;
     size_t receive_credit;
 } client_state;
 
@@ -243,6 +269,11 @@ typedef struct connection {
     event_node *received_head;
     event_node *received_tail;
     size_t received_bytes;
+    size_t received_datagrams;
+    size_t datagram_receive_room;
+    uint32_t last_sequence[CHANNEL_COUNT];
+    bool seen_sequence[CHANNEL_COUNT];
+    zlink_quic_receive_drops receive_drops;
     int receive_error;
     uint8_t packet[NGTCP2_MAX_TX_UDP_PAYLOAD_SIZE];
     size_t pending;
@@ -272,11 +303,12 @@ static uint64_t packet_size(const uint8_t *prefix)
     return PACKET_PREFIX_SIZE + (uint64_t)ntohs(header) + ntohl(body);
 }
 
-static void encode_token_packet(uint8_t *frame, const uint8_t *data, size_t len)
+static void encode_packet(uint8_t *frame, uint16_t header_length, const uint8_t *data, size_t len)
 {
-    uint32_t body_size = htonl((uint32_t)len);
-    memset(frame, 0, 2);
-    memcpy(frame + 2, &body_size, sizeof(body_size));
+    uint16_t header = htons(header_length);
+    uint32_t body = htonl((uint32_t)(len - header_length));
+    memcpy(frame, &header, sizeof(header));
+    memcpy(frame + sizeof(header), &body, sizeof(body));
     if (len)
         memcpy(frame + PACKET_PREFIX_SIZE, data, len);
 }
@@ -316,6 +348,15 @@ static int acked_stream_data(ngtcp2_conn *quic, int64_t stream, uint64_t offset,
     retire_frames(client, offset + len);
     pthread_mutex_unlock(&client->mutex);
     return 0;
+}
+
+static void stage_event(connection *io, event_node *node)
+{
+    if (io->received_tail)
+        io->received_tail->next = node;
+    else
+        io->received_head = node;
+    io->received_tail = node;
 }
 
 /* ngtcp2 delivers contiguous bytes for the only bidi stream. One parser owns
@@ -361,11 +402,7 @@ static int read_packets(connection *io, const uint8_t *data, size_t len, bool fi
         data += take;
         len -= take;
         if (reader->used == node->event.len) {
-            if (io->received_tail)
-                io->received_tail->next = node;
-            else
-                io->received_head = node;
-            io->received_tail = node;
+            stage_event(io, node);
             io->received_bytes += node->event.len;
             io->receive_frame_offset += node->event.len;
             reader->message = NULL;
@@ -374,6 +411,69 @@ static int read_packets(connection *io, const uint8_t *data, size_t len, bool fi
     }
     if (fin)
         return reader->used ? COMPLETE_PACKET_ERROR : COMPLETE_PEER_STREAM_END;
+    return 0;
+}
+
+static int receive_datagram(ngtcp2_conn *quic, uint32_t flags, const uint8_t *wire,
+                            size_t size, void *data)
+{
+    (void)quic;
+    (void)flags;
+    connection *io = data;
+    if (size > DATAGRAM_PREFIX_SIZE + UNRELIABLE_BODY_MAX) {
+        ++io->receive_drops.oversized_frame;
+        return 0;
+    }
+    if (size < DATAGRAM_PREFIX_SIZE || wire[0] != DATAGRAM_VERSION) {
+        ++io->receive_drops.invalid_frame;
+        return 0;
+    }
+
+    uint16_t header;
+    uint16_t binding;
+    uint32_t sequence;
+    memcpy(&header, wire + DATAGRAM_HEADER_SIZE_OFFSET, sizeof(header));
+    memcpy(&binding, wire + DATAGRAM_BINDING_OFFSET, sizeof(binding));
+    memcpy(&sequence, wire + DATAGRAM_SEQUENCE_OFFSET, sizeof(sequence));
+    header = ntohs(header);
+    sequence = ntohl(sequence);
+    size_t body_size = size - DATAGRAM_PREFIX_SIZE;
+    if (!header || header > body_size) {
+        ++io->receive_drops.invalid_frame;
+        return 0;
+    }
+
+    uint8_t channel = wire[1];
+    uint32_t distance = sequence - io->last_sequence[channel];
+    if (io->seen_sequence[channel] && (distance == 0 || distance >= UINT32_C(0x80000000))) {
+        ++io->receive_drops.stale_sequence;
+        return 0;
+    }
+    if (io->received_datagrams >= io->datagram_receive_room) {
+        ++io->receive_drops.receive_queue_full;
+        return 0;
+    }
+
+    event_node *node = calloc(1, sizeof(*node));
+    if (!node) {
+        ++io->receive_drops.receive_queue_full;
+        return 0;
+    }
+    node->event.len = PACKET_PREFIX_SIZE + body_size;
+    node->event.data = malloc(node->event.len);
+    if (!node->event.data) {
+        free(node);
+        ++io->receive_drops.receive_queue_full;
+        return 0;
+    }
+    encode_packet(node->event.data, header, wire + DATAGRAM_PREFIX_SIZE, body_size);
+    node->event.type = ZLINK_QUIC_MESSAGE;
+    node->event.channel = 1; /* The legacy event's unreliable transport channel. */
+    node->info = (zlink_quic_packet_info){sequence, ntohs(binding), channel, 1};
+    io->seen_sequence[channel] = true;
+    io->last_sequence[channel] = sequence;
+    stage_event(io, node);
+    ++io->received_datagrams;
     return 0;
 }
 
@@ -440,10 +540,34 @@ static int reset_stream(ngtcp2_conn *quic, int64_t stream, uint64_t final_size,
     return stop_sending(quic, stream, error, data, stream_data);
 }
 
+/* The path MTU is a UDP payload limit. Reserve a short header with the
+ * current DCID, a full packet number and a 16-byte AEAD tag. DATAGRAM adds
+ * its type and a one- or two-byte length for the supported payload range. */
+static size_t unreliable_body_limit(size_t udp_payload, size_t dcid_size)
+{
+    size_t overhead = 1 + dcid_size + 4 + 16 + 1 + 1;
+    if (udp_payload <= overhead + DATAGRAM_PREFIX_SIZE)
+        return 0;
+    size_t payload = udp_payload - overhead;
+    if (payload >= 64)
+        --payload;
+    size_t body_limit = payload - DATAGRAM_PREFIX_SIZE;
+    return body_limit < UNRELIABLE_BODY_MAX ? body_limit : UNRELIABLE_BODY_MAX;
+}
+
 static void publish_received(connection *io)
 {
     client_state *client = io->client;
     pthread_mutex_lock(&client->mutex);
+    client->stats.receive_drops.stale_sequence += io->receive_drops.stale_sequence;
+    client->stats.receive_drops.invalid_frame += io->receive_drops.invalid_frame;
+    client->stats.receive_drops.oversized_frame += io->receive_drops.oversized_frame;
+    client->stats.receive_drops.receive_queue_full += io->receive_drops.receive_queue_full;
+    io->receive_drops = (zlink_quic_receive_drops){0};
+    if (io->quic)
+        client->unreliable_body_limit = unreliable_body_limit(
+            ngtcp2_conn_get_path_max_tx_udp_payload_size2(io->quic),
+            ngtcp2_conn_get_dcid2(io->quic)->datalen);
     if (client->phase == CLIENT_CONNECTING && io->send_offset >= TOKEN_FRAME_SIZE && !io->pending) {
         client->phase = CLIENT_CONNECTED;
         event_node *node = client->connected_event;
@@ -453,9 +577,11 @@ static void publish_received(connection *io)
     }
     if (client->phase == CLIENT_CONNECTED && io->received_head) {
         client->receive_bytes += io->received_bytes;
+        client->receive_datagrams += io->received_datagrams;
         append_events(client, io->received_head, io->received_tail);
         io->received_head = io->received_tail = NULL;
         io->received_bytes = 0;
+        io->received_datagrams = 0;
     }
     pthread_mutex_unlock(&client->mutex);
 }
@@ -587,6 +713,7 @@ static int open_quic(connection *io, ngtcp2_tstamp started)
         .client_initial = ngtcp2_crypto_client_initial_cb,
         .recv_crypto_data = ngtcp2_crypto_recv_crypto_data_cb,
         .recv_stream_data = receive_stream_data,
+        .recv_datagram = receive_datagram,
         .acked_stream_data_offset = acked_stream_data,
         .stream_reset = reset_stream,
         .recv_stop_sending = stop_sending,
@@ -733,6 +860,7 @@ static io_commands take_io_commands(connection *io)
         .phase = client->stopping ? CLIENT_CLOSING : client->phase,
         .send_next = client->send_next
     };
+    io->datagram_receive_room = UNRELIABLE_RECEIVE_SLOTS - client->receive_datagrams;
     if (io->stream >= 0) {
         io->receive_polled += client->receive_credit;
         client->receive_credit = 0;
@@ -741,22 +869,28 @@ static io_commands take_io_commands(connection *io)
     return commands;
 }
 
-static int send_pending(connection *io)
+static int send_udp(int fd, const uint8_t *packet, size_t size, bool *sent)
 {
-    ssize_t sent;
+    ssize_t written;
     do {
-        sent = send(io->fd, io->packet, io->pending, 0);
-    } while (sent < 0 && errno == EINTR);
-    if (sent == (ssize_t)io->pending) {
-        io->pending = 0;
-        return 0;
-    }
-    if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+        written = send(fd, packet, size, 0);
+    } while (written < 0 && errno == EINTR);
+    *sent = written == (ssize_t)size;
+    if (*sent || (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)))
         return 0;
     return COMPLETE_UDP_ERROR;
 }
 
-static int transmit(connection *io, send_frame *next, ngtcp2_tstamp now, bool *progress)
+static int send_pending(connection *io)
+{
+    bool sent;
+    int result = send_udp(io->fd, io->packet, io->pending, &sent);
+    if (sent)
+        io->pending = 0;
+    return result;
+}
+
+static int transmit_stream(connection *io, send_frame *next, ngtcp2_tstamp now, bool *progress)
 {
     *progress = false;
     if (!io->pending) {
@@ -791,18 +925,121 @@ static int transmit(connection *io, send_frame *next, ngtcp2_tstamp now, bool *p
         }
         if (size < 0)
             return (int)size;
-        if (size == 0) {
-            ngtcp2_conn_update_pkt_tx_time(io->quic, now);
+        if (size == 0)
             return 0;
-        }
         io->pending = (size_t)size;
     }
 
     int result = send_pending(io);
-    if (result == 0 && io->pending == 0) {
-        ngtcp2_conn_update_pkt_tx_time(io->quic, timestamp());
-        *progress = true;
+    *progress = result == 0 && io->pending == 0;
+    return result;
+}
+
+typedef struct datagram_batch {
+    datagram *frames[CHANNEL_COUNT];
+    size_t count;
+#ifdef ZLINK_QUIC_CLIENT_INTEROP_TEST
+    bool reject;
+#endif
+} datagram_batch;
+
+/* The caller holds client->mutex. A detached candidate is never requeued. */
+static void take_datagrams(client_state *client, datagram_batch *batch)
+{
+    batch->count = client->pending_channels_count;
+    for (size_t i = 0; i < batch->count; ++i) {
+        uint8_t channel = client->pending_channels[i];
+        batch->frames[i] = client->datagrams[channel];
+        client->datagrams[channel] = NULL;
     }
+    client->pending_channels_count = 0;
+}
+
+static void free_datagrams(const datagram_batch *batch)
+{
+    for (size_t i = 0; i < batch->count; ++i)
+        free(batch->frames[i]);
+}
+
+static int transmit_datagrams(connection *io, const datagram_batch *batch,
+                              ngtcp2_tstamp now, bool *progress)
+{
+    uint8_t packet[NGTCP2_MAX_TX_UDP_PAYLOAD_SIZE];
+    uint64_t accepted = 0;
+    uint64_t sent = 0;
+    int result = 0;
+    for (size_t i = 0; i < batch->count; ++i) {
+        datagram *frame = batch->frames[i];
+        ngtcp2_vec bytes = {.base = frame->wire, .len = frame->size};
+        int included = 0;
+        ngtcp2_ssize size;
+#ifdef ZLINK_QUIC_CLIENT_INTEROP_TEST
+        /* Simulate the write result when the congestion window is closed. */
+        if (batch->reject)
+            size = 0;
+        else
+#endif
+        size = ngtcp2_conn_writev_datagram(
+            io->quic, NULL, NULL, packet, sizeof(packet), &included,
+            NGTCP2_WRITE_DATAGRAM_FLAG_NONE, 0, &bytes, 1, now);
+        if (size == NGTCP2_ERR_INVALID_ARGUMENT)
+            continue; /* The peer's DATAGRAM frame limit is smaller. */
+        if (size < 0) {
+            result = (int)size;
+            break;
+        }
+        accepted += included != 0;
+        if (size > 0) {
+            /* A rejected DATAGRAM may still have produced a QUIC control packet.
+             * QUIC recovers retransmittable frames if this socket write blocks. */
+            bool written;
+            result = send_udp(io->fd, packet, (size_t)size, &written);
+            if (result)
+                break;
+            sent += written && included;
+            *progress |= written;
+        }
+    }
+
+    client_state *client = io->client;
+    pthread_mutex_lock(&client->mutex);
+    client->stats.datagram_accepted += accepted;
+    client->stats.udp_sent += sent;
+    client->stats.unreliable_dropped += batch->count - sent;
+    pthread_mutex_unlock(&client->mutex);
+    return result;
+}
+
+static int transmit(connection *io, send_frame *next, ngtcp2_tstamp now, bool *progress)
+{
+    /* Give the reliable stream one write first, then offer each channel's
+     * latest candidate once using whatever congestion budget remains. */
+    int result = transmit_stream(io, next, now, progress);
+    if (result)
+        return result;
+
+    client_state *client = io->client;
+    datagram_batch batch;
+    batch.count = 0;
+    pthread_mutex_lock(&client->mutex);
+    if (client->phase == CLIENT_CONNECTED && !client->stopping
+#ifdef ZLINK_QUIC_CLIENT_INTEROP_TEST
+        && !client->hold_datagrams
+#endif
+    ) {
+        take_datagrams(client, &batch);
+#ifdef ZLINK_QUIC_CLIENT_INTEROP_TEST
+        batch.reject = client->reject_datagrams;
+#endif
+    }
+    pthread_mutex_unlock(&client->mutex);
+
+    if (batch.count) {
+        result = transmit_datagrams(io, &batch, now, progress);
+        free_datagrams(&batch);
+    }
+    if (!io->pending || *progress)
+        ngtcp2_conn_update_pkt_tx_time(io->quic, timestamp());
     return result;
 }
 
@@ -897,8 +1134,7 @@ static void run_attempt(client_state *client)
 
         if (udp.revents & (POLLIN | POLLERR | POLLHUP)) {
             result = receive_packets(&io, &udp.revents);
-            if (io.received_head && phase == CLIENT_CONNECTED)
-                publish_received(&io);
+            publish_received(&io);
             if (result)
                 break;
         }
@@ -942,7 +1178,11 @@ static void run_attempt(client_state *client)
 
     pthread_mutex_lock(&client->mutex);
     client->phase = CLIENT_CLOSING;
+    datagram_batch discarded;
+    take_datagrams(client, &discarded);
+    client->stats.unreliable_dropped += discarded.count;
     pthread_mutex_unlock(&client->mutex);
+    free_datagrams(&discarded);
     if (!reason)
         reason = disconnect_reason(&io, result, phase == CLIENT_CONNECTED);
     finish_quic(&io, client, result, reason);
@@ -987,6 +1227,9 @@ static void free_client(client_state *client)
 {
     /* The client owns frames still queued when no attempt retired them. */
     retire_frames(client, UINT64_MAX);
+    datagram_batch discarded;
+    take_datagrams(client, &discarded);
+    free_datagrams(&discarded);
     free_event_list(client->events_head);
     free(client->host);
     free(client->name);
@@ -1065,7 +1308,8 @@ int zlink_quic_client_connect(zlink_quic_client *handle, const uint8_t *token, s
             free(disconnected);
             error = ENOMEM;
         } else {
-            encode_token_packet(client->frame, token, token_len);
+            encode_packet(client->frame, 0, token, token_len);
+            memset(client->next_sequence, 0, sizeof(client->next_sequence));
             client->connected_event = connected;
             client->disconnected_event = disconnected;
             client->send_end = TOKEN_FRAME_SIZE;
@@ -1134,6 +1378,90 @@ int zlink_quic_client_send(zlink_quic_client *handle, const uint8_t *data, size_
         return -1;
     }
     return result;
+}
+
+#ifdef ZLINK_QUIC_CLIENT_TEST
+void *zlink_quic_test_alloc_datagram(size_t size);
+#endif
+
+zlink_quic_submit_result zlink_quic_client_send_unreliable(
+    zlink_quic_client *handle, uint8_t channel, uint16_t binding_generation,
+    uint16_t header_length, const uint8_t *body, size_t body_size)
+{
+    client_state *client = acquire(handle);
+    if (!client)
+        return ZLINK_QUIC_SUBMIT_INVALID_HANDLE;
+
+#ifdef ZLINK_QUIC_CLIENT_TEST
+    zlink_quic_test_call_acquired();
+#endif
+    int saved_errno = errno;
+    zlink_quic_submit_result result = ZLINK_QUIC_SUBMIT_OK;
+    pthread_mutex_lock(&client->mutex);
+    if (body_size > (client->phase == CLIENT_CONNECTED
+                       ? client->unreliable_body_limit : UNRELIABLE_BODY_MAX)) {
+        result = ZLINK_QUIC_SUBMIT_MESSAGE_TOO_LARGE;
+        saved_errno = EMSGSIZE;
+    } else if (!body || !header_length || header_length > body_size) {
+        result = ZLINK_QUIC_SUBMIT_INVALID_ARGUMENT;
+        saved_errno = EINVAL;
+    } else if (client->phase != CLIENT_CONNECTED) {
+        result = ZLINK_QUIC_SUBMIT_NOT_CONNECTED;
+        saved_errno = ENOTCONN;
+    } else {
+        size_t wire_size = DATAGRAM_PREFIX_SIZE + body_size;
+#ifdef ZLINK_QUIC_CLIENT_TEST
+        datagram *frame = zlink_quic_test_alloc_datagram(sizeof(*frame) + wire_size);
+#else
+        datagram *frame = malloc(sizeof(*frame) + wire_size);
+#endif
+        if (!frame) {
+            result = ZLINK_QUIC_SUBMIT_OUT_OF_MEMORY;
+            saved_errno = ENOMEM;
+        } else {
+            uint32_t sequence = htonl(client->next_sequence[channel]++);
+            uint16_t binding = htons(binding_generation);
+            uint16_t header = htons(header_length);
+            frame->size = wire_size;
+            frame->wire[0] = DATAGRAM_VERSION;
+            frame->wire[1] = channel;
+            memcpy(frame->wire + DATAGRAM_SEQUENCE_OFFSET, &sequence, sizeof(sequence));
+            memcpy(frame->wire + DATAGRAM_BINDING_OFFSET, &binding, sizeof(binding));
+            memcpy(frame->wire + DATAGRAM_HEADER_SIZE_OFFSET, &header, sizeof(header));
+            memcpy(frame->wire + DATAGRAM_PREFIX_SIZE, body, body_size);
+            bool was_empty = client->pending_channels_count == 0;
+            if (!client->datagrams[channel])
+                client->pending_channels[client->pending_channels_count++] = channel;
+            free(client->datagrams[channel]);
+            client->datagrams[channel] = frame;
+            ++client->stats.unreliable_queued;
+            if (was_empty)
+                wake_worker(client);
+        }
+    }
+    pthread_mutex_unlock(&client->mutex);
+    release(client);
+    errno = saved_errno;
+    return result;
+}
+
+int zlink_quic_client_get_stats(zlink_quic_client *handle, zlink_quic_client_stats *stats)
+{
+    client_state *client = acquire(handle);
+    if (!client)
+        return -1;
+    if (!stats || stats->size < sizeof(*stats)) {
+        release(client);
+        errno = EINVAL;
+        return -1;
+    }
+
+    pthread_mutex_lock(&client->mutex);
+    *stats = client->stats;
+    stats->size = sizeof(*stats);
+    pthread_mutex_unlock(&client->mutex);
+    release(client);
+    return 0;
 }
 
 int zlink_quic_client_close(zlink_quic_client *handle)
@@ -1209,9 +1537,19 @@ static size_t poll_events(zlink_quic_client *handle, zlink_quic_event *events,
     while (count < max_events && client->events_head) {
         event_node *node = client->events_head;
         client->events_head = node->next;
-        consumed += node->event.len;
+        if (node->info.unreliable) {
+            --client->receive_datagrams;
+            if (!packets) {
+                ++client->stats.receive_drops.discarded_by_legacy_poll;
+                zlink_quic_event_release(&node->event);
+                free(node);
+                continue;
+            }
+        } else {
+            consumed += node->event.len;
+        }
         if (packets)
-            packets[count] = (zlink_quic_packet_event){.event = node->event};
+            packets[count] = (zlink_quic_packet_event){.event = node->event, .info = node->info};
         else
             events[count] = node->event;
         ++count;
@@ -1261,6 +1599,42 @@ void zlink_quic_test_mark_connected(zlink_quic_client *handle)
     release(client);
 }
 
+void zlink_quic_test_set_path(zlink_quic_client *handle, size_t mtu, size_t dcid_size)
+{
+    client_state *client = acquire(handle);
+    pthread_mutex_lock(&client->mutex);
+    client->unreliable_body_limit = unreliable_body_limit(mtu, dcid_size);
+    pthread_mutex_unlock(&client->mutex);
+    release(client);
+}
+
+size_t zlink_quic_test_take_datagrams(zlink_quic_client *handle, uint8_t *first, size_t max_size)
+{
+    client_state *client = acquire(handle);
+    datagram_batch batch;
+    pthread_mutex_lock(&client->mutex);
+    take_datagrams(client, &batch);
+    pthread_mutex_unlock(&client->mutex);
+    if (batch.count && batch.frames[0]->size <= max_size)
+        memcpy(first, batch.frames[0]->wire, batch.frames[0]->size);
+    free_datagrams(&batch);
+    release(client);
+    return batch.count;
+}
+
+void zlink_quic_test_receive_datagrams(zlink_quic_client *handle, const uint8_t *const *wire,
+                                     const size_t *sizes, size_t count)
+{
+    client_state *client = acquire(handle);
+    connection io = {.client = client, .stream = -1};
+    take_io_commands(&io);
+    for (size_t i = 0; i < count; ++i)
+        receive_datagram(NULL, 0, wire[i], sizes[i], &io);
+    publish_received(&io);
+    free_event_list(io.received_head);
+    release(client);
+}
+
 void zlink_quic_test_ack(zlink_quic_client *handle, uint64_t offset, uint64_t len)
 {
     client_state *client = acquire(handle);
@@ -1292,5 +1666,20 @@ int zlink_quic_test_split_receive(zlink_quic_client *handle, const uint8_t *wire
     free_event_list(io.received_head);
     release(client);
     return result;
+}
+#endif
+
+#ifdef ZLINK_QUIC_CLIENT_INTEROP_TEST
+size_t zlink_quic_test_datagram_mode(zlink_quic_client *handle, int hold, int reject)
+{
+    client_state *client = acquire(handle);
+    pthread_mutex_lock(&client->mutex);
+    client->hold_datagrams = hold != 0;
+    client->reject_datagrams = reject != 0;
+    size_t pending = client->pending_channels_count;
+    wake_worker(client);
+    pthread_mutex_unlock(&client->mutex);
+    release(client);
+    return pending;
 }
 #endif

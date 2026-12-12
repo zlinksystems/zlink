@@ -15,6 +15,10 @@
 #include <thread>
 #include <vector>
 
+#ifdef ZLINK_QUIC_CLIENT_INTEROP_TEST
+extern "C" size_t zlink_quic_test_datagram_mode (zlink_quic_client *, int hold_, int reject_);
+#endif
+
 namespace
 {
 constexpr int wait_ms = 3000;
@@ -115,7 +119,8 @@ void connect_client (uint16_t port_, const char *name_, const char *ca_, const t
 }
 
 bytes_t packet_for (const bytes_t &body_, const bytes_t &header_ = {});
-bytes_t receive_server_packet (const zlink_routing_id_t &rid_, const bytes_t &expected_);
+bytes_t receive_server_packet (const zlink_routing_id_t &rid_, const bytes_t &expected_,
+                            zlink_stream_udp_message_info_t *info_ = nullptr);
 
 void test_first_packet ()
 {
@@ -154,7 +159,8 @@ void test_peer_close ()
     TEST_ASSERT_EQUAL_INT (ENOTCONN, errno);
 }
 
-bytes_t receive_server_packet (const zlink_routing_id_t &rid_, const bytes_t &expected_)
+bytes_t receive_server_packet (const zlink_routing_id_t &rid_, const bytes_t &expected_,
+                            zlink_stream_udp_message_info_t *info_)
 {
     zlink_msg_t header, body;
     TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init (&header));
@@ -174,6 +180,10 @@ bytes_t receive_server_packet (const zlink_routing_id_t &rid_, const bytes_t &ex
                                               : bytes_t {});
     TEST_ASSERT_EQUAL_UINT64 (expected_.size (), wire.size ());
     TEST_ASSERT_EQUAL_MEMORY (expected_.data (), wire.data (), wire.size ());
+    if (info_) {
+        info_->size = sizeof (*info_);
+        TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK, zlink_stream_get_udp_message_info (&header, info_));
+    }
     TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&header));
     TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&body));
     return wire;
@@ -288,6 +298,171 @@ void test_reliable_echo ()
     zlink_quic_packet_event event;
     TEST_ASSERT_EQUAL_UINT (0, zlink_quic_client_poll_packet (client, &event, 1));
 }
+
+constexpr uint8_t datagram_channel = 253;
+constexpr uint16_t datagram_generation = 0x1234;
+constexpr uint16_t datagram_header_size = 5;
+
+zlink_quic_client_stats datagram_stats ()
+{
+    zlink_quic_client_stats stats = {};
+    stats.size = sizeof stats;
+    TEST_ASSERT_EQUAL_INT (0, zlink_quic_client_get_stats (client, &stats));
+    return stats;
+}
+
+void submit_datagram (const bytes_t &body_, uint8_t channel_ = datagram_channel,
+                      uint16_t generation_ = datagram_generation)
+{
+    TEST_ASSERT_EQUAL_INT (ZLINK_QUIC_SUBMIT_OK, zlink_quic_client_send_unreliable (
+      client, channel_, generation_, datagram_header_size, body_.data (), body_.size ()));
+}
+
+bytes_t datagram_packet (const bytes_t &body_)
+{
+    return packet_for (bytes_t (body_.begin () + datagram_header_size, body_.end ()),
+                       bytes_t (body_.begin (), body_.begin () + datagram_header_size));
+}
+
+void receive_server_datagram (const zlink_routing_id_t &rid_, const bytes_t &body_, uint32_t sequence_,
+                              uint8_t channel_ = datagram_channel,
+                              uint16_t generation_ = datagram_generation)
+{
+    zlink_stream_udp_message_info_t info = {};
+    receive_server_packet (rid_, datagram_packet (body_), &info);
+    TEST_ASSERT_EQUAL_UINT (1, info.unreliable);
+    TEST_ASSERT_EQUAL_UINT (channel_, info.channel);
+    TEST_ASSERT_EQUAL_UINT (generation_, info.binding_generation);
+    TEST_ASSERT_EQUAL_UINT32 (sequence_, info.sequence);
+}
+
+void receive_client_datagram (const bytes_t &body_, uint32_t sequence_)
+{
+    const auto end = clock_type::now () + std::chrono::milliseconds (wait_ms);
+    do {
+        zlink_quic_packet_event packet;
+        const auto count = zlink_quic_client_poll_packet (client, &packet, 1);
+        if (count == 1) {
+            const auto expected = datagram_packet (body_);
+            TEST_ASSERT_EQUAL_INT (ZLINK_QUIC_MESSAGE, packet.event.type);
+            TEST_ASSERT_EQUAL_INT (1, packet.event.channel);
+            TEST_ASSERT_EQUAL_UINT64 (expected.size (), packet.event.len);
+            TEST_ASSERT_EQUAL_MEMORY (expected.data (), packet.event.data, expected.size ());
+            TEST_ASSERT_EQUAL_UINT (1, packet.info.unreliable);
+            TEST_ASSERT_EQUAL_UINT (datagram_channel, packet.info.channel);
+            TEST_ASSERT_EQUAL_UINT (datagram_generation, packet.info.binding_generation);
+            TEST_ASSERT_EQUAL_UINT32 (sequence_, packet.info.sequence);
+            zlink_quic_event_release (&packet.event);
+            return;
+        }
+        TEST_ASSERT_EQUAL_UINT (0, count);
+        msleep (1);
+    } while (clock_type::now () < end);
+    TEST_FAIL_MESSAGE ("Expected DATAGRAM in poll_packet");
+}
+
+template <typename Pred> void wait_for_datagram_stats (Pred ready_)
+{
+    const auto end = clock_type::now () + std::chrono::milliseconds (wait_ms);
+    do {
+        if (ready_ (datagram_stats ()))
+            return;
+        msleep (1);
+    } while (clock_type::now () < end);
+    TEST_FAIL_MESSAGE ("Expected DATAGRAM counters to advance");
+}
+
+void test_datagram_echo ()
+{
+    const auto rid = connect_reliable (bind_core_listener ());
+    uint32_t sequence = 0;
+    for (const size_t size : {64, 890}) {
+        const auto body = payload (size, 42);
+        submit_datagram (body);
+        receive_server_datagram (rid, body, sequence);
+        TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, zlink_stream_send_unreliable (
+          server, &rid, datagram_channel, datagram_generation, datagram_header_size,
+          body.data (), body.size ()));
+        receive_client_datagram (body, sequence);
+        ++sequence;
+    }
+
+    wait_for_datagram_stats ([] (const zlink_quic_client_stats &stats) { return stats.udp_sent == 2; });
+    const auto stats = datagram_stats ();
+    TEST_ASSERT_EQUAL_UINT64 (2, stats.unreliable_queued);
+    TEST_ASSERT_EQUAL_UINT64 (2, stats.datagram_accepted);
+    TEST_ASSERT_EQUAL_UINT64 (0, stats.unreliable_dropped);
+}
+
+#ifdef ZLINK_QUIC_CLIENT_INTEROP_TEST
+void expect_no_server_packet ()
+{
+    zlink_msg_t header, body;
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init (&header));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init (&body));
+    const zlink_routing_id_t *source = nullptr;
+    TEST_ASSERT_EQUAL_INT (ZLINK_RECV_NO_DATA, zlink_stream_recv_packet (
+      server, &source, &header, &body, ZLINK_RECV_FLAGS_DONTWAIT));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&header));
+    TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&body));
+}
+
+void test_datagram_replacement ()
+{
+    const auto rid = connect_reliable (bind_core_listener ());
+    zlink_quic_test_datagram_mode (client, 1, 0);
+    submit_datagram (payload (64, 10));
+    const auto newest = payload (64, 20);
+    submit_datagram (newest, datagram_channel, datagram_generation + 1);
+    TEST_ASSERT_EQUAL_UINT64 (0, datagram_stats ().datagram_accepted);
+
+    TEST_ASSERT_EQUAL_UINT64 (1, zlink_quic_test_datagram_mode (client, 0, 0));
+    receive_server_datagram (rid, newest, 1, datagram_channel, datagram_generation + 1);
+    wait_for_datagram_stats ([] (const zlink_quic_client_stats &stats) { return stats.udp_sent == 1; });
+    expect_no_server_packet ();
+    const auto stats = datagram_stats ();
+    TEST_ASSERT_EQUAL_UINT64 (2, stats.unreliable_queued);
+    TEST_ASSERT_EQUAL_UINT64 (1, stats.datagram_accepted);
+    TEST_ASSERT_EQUAL_UINT64 (0, stats.unreliable_dropped);
+}
+
+void test_datagram_blocked ()
+{
+    const auto rid = connect_reliable (bind_core_listener ());
+    zlink_quic_test_datagram_mode (client, 1, 1);
+    submit_datagram (payload (64, 10));
+    submit_datagram (payload (64, 20));
+    submit_datagram (payload (64, 30), 0);
+    zlink_quic_test_datagram_mode (client, 0, 1);
+
+    wait_for_datagram_stats ([] (const zlink_quic_client_stats &stats) {
+        return stats.unreliable_dropped == 2;
+    });
+    const auto blocked = datagram_stats ();
+    TEST_ASSERT_EQUAL_UINT64 (3, blocked.unreliable_queued);
+    TEST_ASSERT_EQUAL_UINT64 (0, blocked.datagram_accepted);
+    TEST_ASSERT_EQUAL_UINT64 (0, blocked.udp_sent);
+    expect_no_server_packet ();
+
+    TEST_ASSERT_EQUAL_UINT64 (0, zlink_quic_test_datagram_mode (client, 0, 0));
+    const auto newest = payload (64, 40);
+    submit_datagram (newest);
+    receive_server_datagram (rid, newest, 2);
+    wait_for_datagram_stats ([] (const zlink_quic_client_stats &stats) { return stats.udp_sent == 1; });
+    expect_no_server_packet ();
+    const auto unblocked = datagram_stats ();
+    TEST_ASSERT_EQUAL_UINT64 (1, unblocked.datagram_accepted);
+    TEST_ASSERT_EQUAL_UINT64 (2, unblocked.unreliable_dropped);
+
+    zlink_quic_test_datagram_mode (client, 1, 0);
+    submit_datagram (payload (64, 50));
+    TEST_ASSERT_EQUAL_INT (0, zlink_quic_client_close (client));
+    expect_client_event (ZLINK_QUIC_DISCONNECTED, ZLINK_QUIC_CLOSED_BY_APP);
+    const auto closed = datagram_stats ();
+    TEST_ASSERT_EQUAL_UINT64 (3, closed.unreliable_dropped);
+    TEST_ASSERT_EQUAL_UINT64 (1, closed.udp_sent);
+}
+#endif
 
 void test_server_read_resumes_client ()
 {
@@ -571,6 +746,11 @@ int main ()
     UNITY_BEGIN ();
     RUN_TEST (test_first_packet);
     RUN_TEST (test_reliable_echo);
+    RUN_TEST (test_datagram_echo);
+#ifdef ZLINK_QUIC_CLIENT_INTEROP_TEST
+    RUN_TEST (test_datagram_replacement);
+    RUN_TEST (test_datagram_blocked);
+#endif
     RUN_TEST (test_large_echo);
     RUN_TEST (test_server_read_resumes_client);
     RUN_TEST (test_client_poll_resumes_server);

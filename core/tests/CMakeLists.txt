@@ -1432,19 +1432,27 @@ endif()
 
 set(ZLINK_QUIC_TEST_CLIENT_LIBRARY "" CACHE FILEPATH
   "Standalone QUIC client shared library for the Core interop test")
-if(ZLINK_WITH_QUIC_SERVER AND ZLINK_QUIC_TEST_CLIENT_LIBRARY)
-  add_executable(test_zlink_quic_client_interop
+set(ZLINK_QUIC_TEST_CLIENT_SEAM_LIBRARY "" CACHE FILEPATH
+  "Standalone QUIC client fixture library for DATAGRAM replacement and congestion tests")
+function(add_quic_client_interop_test target client_library)
+  add_executable(${target}
     "${ZLINK_CORE_SOURCE_DIR}/quic-client/test_zlink_quic_client_interop.cpp"
     "${ZLINK_MSQUIC_OBJECT}")
-  target_include_directories(test_zlink_quic_client_interop PRIVATE
+  target_include_directories(${target} PRIVATE
     "${ZLINK_CORE_SOURCE_DIR}/quic-client" "${CMAKE_CURRENT_SOURCE_DIR}/integration")
-  target_include_directories(test_zlink_quic_client_interop SYSTEM PRIVATE
+  target_include_directories(${target} SYSTEM PRIVATE
     "${ZLINK_CORE_SOURCE_DIR}/third_party/msquic/src/inc")
-  add_dependencies(test_zlink_quic_client_interop zlink-msquic-embedded)
-  target_link_libraries(test_zlink_quic_client_interop PRIVATE
-    testutil "${ZLINK_QUIC_TEST_CLIENT_LIBRARY}" ${ZLINK_MSQUIC_PLATFORM_LIBRARIES})
-  add_test(NAME test_zlink_quic_client_interop COMMAND test_zlink_quic_client_interop)
-  set_tests_properties(test_zlink_quic_client_interop PROPERTIES TIMEOUT 45)
+  add_dependencies(${target} zlink-msquic-embedded)
+  target_link_libraries(${target} PRIVATE testutil "${client_library}" ${ZLINK_MSQUIC_PLATFORM_LIBRARIES})
+  add_test(NAME ${target} COMMAND ${target})
+  set_tests_properties(${target} PROPERTIES TIMEOUT 45)
+endfunction()
+if(ZLINK_WITH_QUIC_SERVER AND ZLINK_QUIC_TEST_CLIENT_LIBRARY)
+  add_quic_client_interop_test(test_zlink_quic_client_interop "${ZLINK_QUIC_TEST_CLIENT_LIBRARY}")
+endif()
+if(ZLINK_WITH_QUIC_SERVER AND ZLINK_QUIC_TEST_CLIENT_SEAM_LIBRARY)
+  add_quic_client_interop_test(test_zlink_quic_client_datagram_seams "${ZLINK_QUIC_TEST_CLIENT_SEAM_LIBRARY}")
+  target_compile_definitions(test_zlink_quic_client_datagram_seams PRIVATE ZLINK_QUIC_CLIENT_INTEROP_TEST)
 endif()
 
 # Applied last so that every deadline set above is scaled.

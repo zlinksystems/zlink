@@ -42,6 +42,16 @@ typedef struct zlink_quic_event {
     size_t len;
 } zlink_quic_event;
 
+/* §5.1 (4): Values match the UDP client submit results. */
+typedef enum zlink_quic_submit_result {
+    ZLINK_QUIC_SUBMIT_OK = 0,
+    ZLINK_QUIC_SUBMIT_NOT_CONNECTED = 2,
+    ZLINK_QUIC_SUBMIT_INVALID_HANDLE = 5,
+    ZLINK_QUIC_SUBMIT_INVALID_ARGUMENT = 6,
+    ZLINK_QUIC_SUBMIT_OUT_OF_MEMORY = 10,
+    ZLINK_QUIC_SUBMIT_MESSAGE_TOO_LARGE = 14
+} zlink_quic_submit_result;
+
 /* §5.1 (5): Reliable messages and status events have zeroed packet info. */
 typedef struct zlink_quic_packet_info {
     uint32_t sequence;
@@ -54,6 +64,24 @@ typedef struct zlink_quic_packet_event {
     zlink_quic_event event;
     zlink_quic_packet_info info;
 } zlink_quic_packet_event;
+
+/* §5.1 (8): Receive drops accumulated over the handle's lifetime. */
+typedef struct zlink_quic_receive_drops {
+    uint64_t stale_sequence;
+    uint64_t invalid_frame;
+    uint64_t oversized_frame;
+    uint64_t discarded_by_legacy_poll;
+    uint64_t receive_queue_full;     /* Queue full because the app did not poll, or no memory for the event. */
+} zlink_quic_receive_drops;
+
+typedef struct zlink_quic_client_stats {
+    size_t size;
+    zlink_quic_receive_drops receive_drops;
+    uint64_t unreliable_queued;     /* Successful submissions, including replacements. */
+    uint64_t datagram_accepted;     /* DATAGRAMs included by ngtcp2. */
+    uint64_t unreliable_dropped;    /* Not included (paccepted=0 or peer DATAGRAM limit), included but the UDP write blocked, or pending at disconnect. */
+    uint64_t udp_sent;              /* DATAGRAMs handed to the UDP socket. */
+} zlink_quic_client_stats;
 
 /* §5.1 (6): DISCONNECTED occurs once per attempt. Before CONNECTED it
  * reports a connection failure. */
@@ -92,6 +120,15 @@ int zlink_quic_client_connect(zlink_quic_client *client, const uint8_t *token, s
  * nothing is pending; the client adds no frame size limit of its own. */
 int zlink_quic_client_send(zlink_quic_client *client, const uint8_t *data, size_t len);
 
+/* §5.1 (4, 7, 9): Copies header | payload into the channel's latest slot.
+ * OK preserves errno. Errors are INVALID_HANDLE (EFAULT), NOT_CONNECTED
+ * (ENOTCONN), INVALID_ARGUMENT (EINVAL, NULL body or invalid header length),
+ * MESSAGE_TOO_LARGE (EMSGSIZE, body exceeds the current path limit capped at
+ * 890 bytes), and OUT_OF_MEMORY (ENOMEM). Observe asynchronous drops via stats. */
+zlink_quic_submit_result zlink_quic_client_send_unreliable(
+    zlink_quic_client *client, uint8_t channel, uint16_t binding_generation,
+    uint16_t header_length, const uint8_t *body, size_t body_size);
+
 /* §5.1 (7, 9): The I/O thread sends CONNECTION_CLOSE and reports
  * DISCONNECTED(CLOSED_BY_APP) after the closing period, also when the attempt
  * had not reported CONNECTED yet. Without an attempt it does nothing. Returns
@@ -106,13 +143,22 @@ void zlink_quic_client_destroy(zlink_quic_client **client);
 /* §5.1 (5, 7, 9): Reads up to max_events queued events and returns the
  * count. Returns (size_t)-1 with errno EFAULT on a released or unknown handle,
  * or EINVAL when events is NULL and max_events is nonzero. Calls are serialized within the module,
- * and the connection's I/O thread drives receive, timers and transmit. */
+ * and the connection's I/O thread drives receive, timers and transmit.
+ * Unreliable messages consumed by poll are discarded and counted. */
 size_t zlink_quic_client_poll(zlink_quic_client *client, zlink_quic_event *events, size_t max_events);
 
 /* §5.1 (5, 7, 9): Consumes the same queue as poll, with the same return and
- * errno rules. Release each embedded event with zlink_quic_event_release. */
+ * errno rules. Unreliable messages have a complete PACKET in event.data and
+ * channel, binding generation and sequence in info with unreliable set to 1.
+ * Release each embedded event with zlink_quic_event_release. */
 size_t zlink_quic_client_poll_packet(zlink_quic_client *client,
                                      zlink_quic_packet_event *events, size_t max_events);
+
+/* §5.1 (8, 7): Returns a snapshot and preserves errno on success. The
+ * caller sets stats->size to its structure size. On success, size reports
+ * the bytes written. Returns -1 with EFAULT for an invalid handle or EINVAL
+ * for NULL stats or an insufficient size. */
+int zlink_quic_client_get_stats(zlink_quic_client *client, zlink_quic_client_stats *stats);
 
 /* §5.1 (5): Releases the memory of a returned event. */
 void zlink_quic_event_release(zlink_quic_event *event);
