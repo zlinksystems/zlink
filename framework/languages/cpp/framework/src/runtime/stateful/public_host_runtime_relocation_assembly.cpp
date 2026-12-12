@@ -201,7 +201,7 @@ void public_host_runtime_t::complete_relocation_assembly (
         }
 
         auto materialized =
-          stateful::maintenance_runtime_t::materialize_envelope (*envelope, std::move (inventory));
+          stateful::maintenance_runtime_t::materialize_envelope (std::move (*envelope), std::move (inventory));
         if (!materialized) {
             trace_mesh_host ("relocation-assembly-failed", "stage=materialize");
             reply_failure ();

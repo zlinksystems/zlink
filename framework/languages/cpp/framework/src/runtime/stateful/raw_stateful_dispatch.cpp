@@ -324,8 +324,12 @@ auto raw_stateful_dispatch_t::admit_accepted_ingress (const object_ref_t &owner,
 {
     admission.trace_admitted = detail::message_flow_tracer_t (_transport->dispatch_options ())
                                  .enabled_for (message_flow_outcome_t::admitted);
-    if (admission.trace_admitted && turn.frozen_record)
-        pending.frozen.application = protocol::project_saved_record (*turn.frozen_record).application;
+    if (admission.trace_admitted && turn.frozen_record) {
+        const auto &saved = *turn.frozen_record;
+        if (const auto *descriptor = protocol::saved_application_descriptor (saved.record))
+            pending.frozen.application = protocol::application_payload_t::from_service_frame (
+              descriptor->packet_name (), descriptor->content_type (), saved.payload.copy ());
+    }
     // The state lane places the turn in the same turn that takes its original, so a cut
     // of the owner's seal is wholly before or after both (relocation flow §4.2).
     return [this, &owner, &turn, &pending, &take, &admission,
@@ -1362,11 +1366,11 @@ task_t<stateful_error_t> raw_stateful_dispatch_t::stage_relocated (
               : protocol::decode_saved_record (turn.payload);
         turn.application_record.reset ();
         turn.payload.clear ();
-        frozen = protocol::project_saved_record (*turn.frozen_record);
-        if (!frozen.application)
+        if (!turn.application_payload_bytes)
+            turn.application_payload_bytes = protocol::saved_application_payload_bytes (*turn.frozen_record);
+        if (!turn.application_payload_bytes)
             co_return stateful_error_t::invalid;
-        turn.application_payload_bytes =
-          protocol::application_payload_hwm_bytes (*frozen.application);
+        frozen = protocol::project_saved_record_header (turn.frozen_record->record);
         frozen.application.reset ();
     }
     catch (...) {

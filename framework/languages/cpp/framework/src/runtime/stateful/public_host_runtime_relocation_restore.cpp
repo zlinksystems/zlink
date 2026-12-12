@@ -73,7 +73,7 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
                                                        0,
                                                        staging->targets.front ().mesh_name,
                                                        staging->targets.front ().node_id};
-        auto restored_state = staging->frozen;
+        auto restored_state = std::move (staging->frozen);
         std::vector<std::tuple<stateful::object_ref_t, protocol::relocation_data_t,
                                std::uint64_t>> saved_application;
         for (std::size_t index = 0; index < restored_state.size (); ++index) {
@@ -83,16 +83,15 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
             auto &work = restored_state[index].pending_application;
             std::vector<stateful::turn_record_t> other;
             for (auto &turn : work) {
-                auto projection = turn.frozen_record
-                                    ? protocol::project_saved_record (*turn.frozen_record)
-                                    : protocol::frozen_record_t{};
-                if (!projection.application) {
+                if (!turn.frozen_record
+                    || !protocol::saved_application_descriptor (turn.frozen_record->record)) {
                     other.push_back (std::move (turn));
                     continue;
                 }
                 if (target.kind == stateful::object_kind_t::instance_spot
                     && !stateful::frozen_matches_relocation_participant (
-                      projection, staging->wire_objects[index]))
+                      protocol::project_saved_record_header (turn.frozen_record->record),
+                      staging->wire_objects[index]))
                     throw framework_exception_t (framework_error_kind_t::protocol_error,
                                                  "Saved Instance Spot participant is stale");
                 saved_application.emplace_back (
@@ -108,9 +107,9 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
         restored = co_await (
           staging->targets.size () == 1
             ? _objects.restore_relocation (
-                restored_state.front (), staging->targets.front (), staging->restore_identity,
+                std::move (restored_state.front ()), staging->targets.front (), staging->restore_identity,
                 pending->cancellation->get_token (), std::move (actor_target_spot))
-            : _objects.restore_relocation_aggregate (restored_state, staging->targets,
+            : _objects.restore_relocation_aggregate (std::move (restored_state), staging->targets,
                                                      staging->restore_identity,
                                                      pending->cancellation->get_token ()));
         // The Kernel restores object state; canonical raw intake installs each

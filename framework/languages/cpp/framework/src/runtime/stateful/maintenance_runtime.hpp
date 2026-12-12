@@ -658,7 +658,7 @@ class maintenance_runtime_t
      * participant inventory (authority rows), which this method sorts by
      * UTF-8 authority-key bytes to assign participantId = index + 1. */
     static std::optional<std::vector<frozen_object_state_t>>
-    materialize_envelope (const protocol::relocation_envelope_t &envelope,
+    materialize_envelope (protocol::relocation_envelope_t envelope,
                           std::vector<relocation_participant_identity_t> inventory) noexcept;
     // Source registration and target relay use this canonical terminal identity.
     static protocol::reply_relay_t
