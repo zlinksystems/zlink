@@ -549,7 +549,10 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                 message_dispatch_error_event_t event{
                   dispatch_error_surface_t::stream_session, dispatch_message_kind_t::control,
                   dispatch_error_reason_t::invalid_frame, dispatch_error_action_t::drop};
-                event.packet_name = "sessionRelocationSeal";
+                const auto &record = service_ingress.record;
+                const auto &command = protocol::service_record_command (record);
+                event.packet_name =
+                  record.GetDescriptor ()->FindFieldByName (std::string (command.field))->json_name ();
                 if (reply_source)
                     event.source_rid = reply_source->to_string ();
                 event.exception = std::current_exception ();
