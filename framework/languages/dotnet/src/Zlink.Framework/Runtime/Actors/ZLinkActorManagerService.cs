@@ -574,7 +574,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                             deadlineToken
                         )
                         .ConfigureAwait(false);
-                    return DecodeRemoteResult(local.Completion, local.Reply);
+                    return ProjectCreateResult(local.Completion, local.Reply);
                 }
 
                 var remaining = timeout - Stopwatch.GetElapsedTime(started);
@@ -824,7 +824,11 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         {
             ZLinkMessageParts.DisposeAll(replyParts);
         }
-        return completion.Result switch
+        return ProjectCreateResult(completion, reply);
+    }
+
+    private static ZLinkActorCreateResult ProjectCreateResult(ActorCreateCompletion completion, ZLinkMessage? reply) =>
+        completion.Result switch
         {
             ActorCreateResult.Existing => new ZLinkActorCreateResult.Existing(completion.Actor),
             ActorCreateResult.Created => new ZLinkActorCreateResult.Created(
@@ -833,7 +837,6 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             ),
             _ => new ZLinkActorCreateResult.Rejected(reply),
         };
-    }
 
     private ZLinkActorCreateResult DecodeCreationTerminal(
         ZLinkCreationTerminalRecord record,
@@ -844,7 +847,6 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
         if (
             !ZLinkActorCreationTerminalCodec.TryDecode(
                 record.TerminalEnvelope,
-                runtime.Registration.Codecs,
                 out var terminal
             )
         )
@@ -853,16 +855,15 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                 "The retained Actor creation terminal is invalid.",
                 ZLinkRetryAdvice.DoNotRetry
             );
-        if (terminal.Result != RequestResult.Ok || terminal.Completion is not { } retained)
+        var result = ZLinkActorCreationTerminalCodec.Result(terminal);
+        if (result != RequestResult.Ok
+            || ZLinkActorCreationTerminalCodec.ProjectCompletion(terminal.Creation) is not { } retained)
         {
-            var kind = ZLinkBackendSpotNodeWrapper.MapLifecycleFailure(
-                (int)terminal.Result,
-                (int)terminal.FailureCode
-            );
+            var failure = ZLinkActorCreationTerminalCodec.FailureCode(terminal);
+            var kind = ZLinkBackendSpotNodeWrapper.MapLifecycleFailure((int)result, (int)failure);
             throw new ZLinkFrameworkException(
                 kind,
-                $"Remote Actor create failed. result={(int)terminal.Result}; "
-                    + $"failure={terminal.FailureCode}.",
+                $"Remote Actor create failed. result={(int)result}; failure={failure}.",
                 ZLinkBackendSpotNodeWrapper.RetryAdviceFor(kind)
             );
         }
@@ -872,10 +873,10 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                 ? default
                 : new ActorRef(retained.ActorId, retained.ObjectGeneration, meshName, targetNodeRid)
         );
-        var reply = terminal.ReplyParts is null
-            ? Array.Empty<Message>()
-            : ZLinkRawRouterServicePort.CreateMessages(terminal.ReplyParts);
-        return DecodeRemoteResult(completion, reply);
+        var reply = terminal.PayloadDescriptor is { } descriptor
+            ? ZLinkMessage.FromEncoded(descriptor.ContentType, terminal.Payload.Memory, runtime.Registration.Codecs)
+            : null;
+        return ProjectCreateResult(completion, reply);
     }
 
     private async ValueTask<ZLinkActorCreateResult?> ReadCreationTerminalAsync(

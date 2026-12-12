@@ -1,4 +1,5 @@
-using System.Globalization;
+using Google.Protobuf;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Service;
 
@@ -158,7 +159,7 @@ internal sealed class ZLinkActorOperationTarget(
                             RequestResult.Ok,
                             ServiceWireConstants.FrameworkErrorCode.None,
                             new ActorCreateCompletion(ActorCreateResult.Rejected, default),
-                            EncodeReply(operation.Correlation, rejected.Reply)
+                            EncodeReply(rejected.Reply)
                         ),
                         readyPayload: null,
                         cancellationToken
@@ -187,7 +188,7 @@ internal sealed class ZLinkActorOperationTarget(
                 RequestResult.Ok,
                 ServiceWireConstants.FrameworkErrorCode.None,
                 new ActorCreateCompletion(ActorCreateResult.Created, published),
-                EncodeReply(operation.Correlation, prepared.Response?.Reply)
+                EncodeReply(prepared.Response?.Reply)
             );
             ActorCreateOperationTerminal completed;
             try
@@ -386,7 +387,7 @@ internal sealed class ZLinkActorOperationTarget(
         {
             case ZLinkObjectCreationCompleteResult.Created created:
             {
-                var createdTerminal = DecodeTerminal(created.Terminal);
+                var createdTerminal = terminal;
                 await PublishCreatedActorAsync(
                         operation,
                         createdTerminal,
@@ -396,10 +397,9 @@ internal sealed class ZLinkActorOperationTarget(
                     .ConfigureAwait(false);
                 return createdTerminal;
             }
-            case ZLinkObjectCreationCompleteResult.Rejected rejected:
-                return DecodeTerminal(rejected.Terminal);
-            case ZLinkObjectCreationCompleteResult.Failed failed:
-                return DecodeTerminal(failed.Terminal);
+            case ZLinkObjectCreationCompleteResult.Rejected:
+            case ZLinkObjectCreationCompleteResult.Failed:
+                return terminal;
             case ZLinkObjectCreationCompleteResult.AlreadyCompleted existing:
             {
                 var existingTerminal = DecodeTerminal(existing.Terminal);
@@ -436,13 +436,12 @@ internal sealed class ZLinkActorOperationTarget(
         if (
             !ZLinkActorCreationTerminalCodec.TryDecode(
                 record.TerminalEnvelope,
-                codecs,
                 out var decoded
             )
         )
             throw Protocol(string.Empty, "The retained Actor creation terminal is invalid.");
         ActorCreateCompletion? completion = null;
-        if (decoded.Completion is { } retained)
+        if (ZLinkActorCreationTerminalCodec.ProjectCompletion(decoded.Creation) is { } retained)
             completion = new ActorCreateCompletion(
                 retained.Result,
                 retained.Result == ActorCreateResult.Rejected
@@ -455,43 +454,26 @@ internal sealed class ZLinkActorOperationTarget(
                     )
             );
         return new ActorCreateOperationTerminal(
-            decoded.Result,
-            decoded.FailureCode,
+            ZLinkActorCreationTerminalCodec.Result(decoded),
+            ZLinkActorCreationTerminalCodec.FailureCode(decoded),
             completion,
-            decoded.ReplyParts
+            decoded.PayloadDescriptor is { } descriptor ? (descriptor, decoded.Payload) : null
         );
     }
 
-    private IReadOnlyList<ReadOnlyMemory<byte>>? EncodeReply(ulong correlation, ZLinkMessage? reply)
+    private (Pb.PayloadDescriptor, ByteString)? EncodeReply(ZLinkMessage? reply)
     {
         if (reply is null)
             return null;
-        var parts = ZLinkEnvelopeCodec.EncodeParts(
-            new ZLinkEnvelopeHeader(
-                ZLinkMessageKind.Response,
-                string.Empty,
-                string.Empty,
-                ZLinkEnvelopeCodec.DefaultContentType,
-                correlation.ToString(CultureInfo.InvariantCulture),
-                null,
-                null,
-                null,
-                null
-            ),
-            reply,
-            typeof(ZLinkMessage),
-            codecs
+        var encoded = reply.Encode(codecs);
+        return (
+            new()
+            {
+                PacketName = ZLinkApplicationPayloadEnvelopeCodec.CreationPacketName,
+                ContentType = encoded.ContentType,
+            },
+            UnsafeByteOperations.UnsafeWrap(encoded.Payload.Bytes)
         );
-        try
-        {
-            return parts
-                .Select(static part => (ReadOnlyMemory<byte>)part.AsReadOnlyMemory().ToArray())
-                .ToArray();
-        }
-        finally
-        {
-            ZLinkMessageParts.DisposeAll(parts);
-        }
     }
 
     private static ZLinkObjectReservation Reservation(
