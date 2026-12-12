@@ -40,7 +40,7 @@
 #include <typeinfo>
 #include <vector>
 
-namespace wire_pb = ::zlink::framework::service::v2;
+namespace wire_pb = ::zlink::framework::service::v1;
 
 
 namespace
