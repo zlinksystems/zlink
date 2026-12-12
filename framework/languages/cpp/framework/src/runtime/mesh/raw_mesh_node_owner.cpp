@@ -1387,8 +1387,9 @@ raw_mesh_node_owner_t::send_relocation_control (const std::vector<std::uint8_t> 
             parts.push_back (part.copy ());
         co_return co_await send_control_parts (target_routing_id, std::move (parts));
     }
-    co_return co_await send_control (target_routing_id,
-                                     {protocol::encode_relocation_service_record (control)});
+    detail::backend::raw_message_t frames;
+    frames.push_back (protocol::encode_relocation_service_record (control));
+    co_return co_await send_control (target_routing_id, std::move (frames));
 }
 
 task_t<relocation_prepare_response_t> raw_mesh_node_owner_t::request_relocation_prepare (
