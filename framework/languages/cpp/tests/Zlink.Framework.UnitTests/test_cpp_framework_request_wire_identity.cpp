@@ -8,6 +8,7 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <array>
 #include <memory>
 #include <string>
 
@@ -71,7 +72,23 @@ TEST_P (RequestWireIdentity, ServiceAndRoutePreserveHeaderAndBody)
 {
     const auto scenario = GetParam ();
     const auto expected_header = request_header (scenario);
-    const auto canonical = messaging::envelope_codec_t{}.encode_header (expected_header);
+    // ChannelHeader fixtures encoded from channel-header-v1.proto independently of the request codec.
+    constexpr std::array<std::string_view, 6> canonical{
+      "0801120562656e63681a0c42656e63685061796c6f616422166170706c69636174696f6e2f782d70726f746f6275"
+      "662a063132336162633214323032362d31312d30375431323a33343a35365a",
+      "08011207625c22656e63681a0c42656e63685061796c6f616422166170706c69636174696f6e2f782d70726f746f"
+      "6275662a063132336162633214323032362d31312d30375431323a33343a35365a",
+      "0801120562656e63681a0c42656e63685061796c6f616422166170706c69636174696f6e2f782d70726f746f6275"
+      "662a063132336162633214323032362d31312d30375431323a33343a35365a6a0f0a076573636170650a1204765c"
+      "22096a0e0a04757466381206ed959ceab880",
+      "0801120562656e63681a0c42656e63685061796c6f616422166170706c69636174696f6e2f782d70726f746f6275"
+      "662a063132336162633214323032362d31312d30375431323a33343a35365a4a2430313961353564352d30303030"
+      "2d373030302d383030302d3030303030303030303030315003",
+      "0801120562656e63681a0c42656e63685061796c6f616422166170706c69636174696f6e2f782d70726f746f6275"
+      "662a063132336162633214323032362d31312d30375431323a33343a35365a5a06736f757263656205746f706963",
+      "0801120562656e63681a0c42656e63685061796c6f616422166170706c69636174696f6e2f782d70726f746f6275"
+      "662a06313233616263"};
+
     SCOPED_TRACE (scenario);
     for (const bool service : {false, true}) {
         SCOPED_TRACE (service ? "MeshNode" : "RouteChannel");
@@ -80,7 +97,7 @@ TEST_P (RequestWireIdentity, ServiceAndRoutePreserveHeaderAndBody)
         auto frame = protocol::encode_service_payload_frame (application);
         const auto decoded_parts = protocol::decode_service_multipart (std::move (frame));
         ASSERT_EQ (decoded_parts.size (), 2u);
-        EXPECT_TRUE (std::ranges::equal (decoded_parts[0].bytes (), canonical.bytes ()));
+        EXPECT_EQ (fw::detail::encode_hex (decoded_parts[0].bytes ()), canonical.at (scenario));
         const auto decoded_header = messaging::envelope_codec_t{}.decode_header (decoded_parts[0]);
         ASSERT_TRUE (decoded_header);
         EXPECT_EQ (decoded_header.value ().kind, expected_header.kind);
