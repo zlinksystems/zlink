@@ -134,6 +134,11 @@
         "blocking": "submit_sync",
         "yield": "yield"
       },
+      "callTypeFilter": {
+        "namePrefix": "ZLink",
+        "nameSuffix": "Call",
+        "description": "zlink-framework-core 모듈이 비한정 export하는 package의 공개 interface 이름에 적용한다."
+      },
       "callTypes": [
         {
           "type": "systems.zlink.framework.actors.ZLinkActorCreateCall",
@@ -236,6 +241,24 @@
         "yield": "yield"
       },
       "blockingSurface": "submit_sync는 Java 경로를 사용한다. javaBlockingType이 있는 행에서는 해당 Java call type의 종결자를 확인한다.",
+      "callTypeFilter": {
+        "namePrefix": "ZLinkKotlin",
+        "nameSuffix": "Call",
+        "description": "zlink-framework-kotlin main 출력 전체에서 서버 계약의 공개 interface 이름에 적용한다."
+      },
+      "excludedTypes": [
+        {"type": "systems.zlink.framework.kotlin.ZLinkKotlinLifecycleCall", "reason": "Stream Connector는 서버 §16 gate 범위 밖(.NET gate #188과 같은 범위); §1의 Connector 행은 Connector gate가 맡는다."},
+        {"type": "systems.zlink.framework.kotlin.ZLinkKotlinRawRequestCall", "reason": "Stream Connector는 서버 §16 gate 범위 밖(.NET gate #188과 같은 범위); §1의 Connector 행은 Connector gate가 맡는다."},
+        {"type": "systems.zlink.framework.kotlin.ZLinkKotlinSendCall", "reason": "Stream Connector는 서버 §16 gate 범위 밖(.NET gate #188과 같은 범위); §1의 Connector 행은 Connector gate가 맡는다."},
+        {"type": "systems.zlink.framework.kotlin.ZLinkStreamTypedExpectNoneCall", "reason": "Stream Connector는 서버 §16 gate 범위 밖(.NET gate #188과 같은 범위); §1의 Connector 행은 Connector gate가 맡는다."},
+        {"type": "systems.zlink.framework.kotlin.ZLinkStreamTypedSequenceCall", "reason": "Stream Connector는 서버 §16 gate 범위 밖(.NET gate #188과 같은 범위); §1의 Connector 행은 Connector gate가 맡는다."},
+        {"type": "systems.zlink.framework.kotlin.ZLinkStreamTypedWaitCall", "reason": "Stream Connector는 서버 §16 gate 범위 밖(.NET gate #188과 같은 범위); §1의 Connector 행은 Connector gate가 맡는다."},
+        {"type": "systems.zlink.framework.kotlin.stream.ZLinkKotlinRequestCall", "reason": "Stream Connector는 서버 §16 gate 범위 밖(.NET gate #188과 같은 범위); §1의 Connector 행은 Connector gate가 맡는다."}
+      ],
+      "facadeTerminatorFunctions": [
+        {"facade": "systems.zlink.framework.kotlin.ZLinkCoroutineTurnAwaitKt", "name": "await", "receiver": "CompletionStage", "reason": "일반 CompletionStage helper로 ZLink call type API 밖이다."},
+        {"facade": "systems.zlink.framework.kotlin.ZLinkConnectorExtensionsKt", "name": "await", "receiver": "ZLinkStreamRequestCall", "reason": "Stream Connector convenience extension으로 서버 §16 gate 범위 밖이다."}
+      ],
       "callTypes": [
         {
           "type": "systems.zlink.framework.kotlin.ZLinkKotlinActorCreateCall",

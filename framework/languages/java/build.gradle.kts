@@ -159,6 +159,14 @@ subprojects {
 
         tasks.withType<Test>().configureEach {
             useJUnitPlatform()
+            if (name == "test" && project.name in setOf("zlink-framework-core", "zlink-framework-kotlin")) {
+                inputs.files(
+                    rootProject.file("../../doc/contract-inventory/terminators.json"),
+                    rootProject.file(
+                        "../../doc/framework/common/spec/server/01-execution/01-submit-and-completion.ko.md",
+                    ),
+                )
+            }
             systemProperty("zlink.wire.dir", zlinkWireDir.path)
             jvmArgs("--enable-native-access=ALL-UNNAMED")
             val testEvents = layout.buildDirectory.file("test-events/$name.log").get().asFile
