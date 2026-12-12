@@ -7,6 +7,19 @@
 namespace zlink::framework::runtime::protocol
 {
 
+struct actor_join_recovery_record_t
+{
+    service_wire::pb::FrozenRecord header;
+    service_wire::pb::JoinRelocationSavedWorkPayload payload;
+
+    friend bool operator== (const actor_join_recovery_record_t &, const actor_join_recovery_record_t &);
+};
+
+actor_join_recovery_record_t make_actor_join_recovery_record (
+  const relocation_id_t &relocation, const relocation_id_t &handoff,
+  const wire_operation_id_t &operation, bool completion_requested,
+  const request_source_fence_t &source, const relocation_coordinator_fence_t &coordinator);
+
 bool write_join_relocation_record (const frozen_record_t &record,
                                    service_wire::pb::FrozenRecord &header,
                                    service_wire::pb::JoinRelocationSavedWorkPayload &payload);

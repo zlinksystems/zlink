@@ -728,40 +728,42 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
             "canonical Actor Join relocation runtime is unavailable"),
           "canonical Actor Join relocation runtime is unavailable");
     }
-    runtime::protocol::actor_join_recovery_t recovery{
-      .actor_id = std::string (s->actor.actor_id ().value ()),
-      .actor_type =
-        std::string (::zlink::framework::detail::actor_ref_access_t::actor_type (s->actor)),
-      .handoff_id = s->transfer_id,
-      .source_spot_id = std::string (*s->source_spot),
-      .source_node_routing_id = s->source_node_rid,
-      .actor_generation = s->actor.object_generation (),
-      .actor_authority_owner_generation = s->actor_authority_owner_generation,
-      .actor_node_generation = s->source_node_generation,
-      .expected_owner_lease_generation = s->source_owner_lease_generation,
-      .relocation = s->relocation,
-      .relocation_content_type = s->relocation_content_type,
-      .request_content_type = s->application_content_type.empty ()
-                                ? std::string (stream_content_type (stream_codec_t::raw))
-                                : s->application_content_type,
-      .request = s->request.to_bytes (),
-      .reservation_token = s->transfer_id,
-      .reserved_payload_bytes = runtime::protocol::actor_join_reserved_payload_bytes (
-        s->request.size (), s->relocation_content_type),
-      .target_spot_id = s->target.spot_id,
-      .target_node_routing_id = s->target.node_rid.to_bytes (),
-      .target_node_generation = s->target.node_generation,
-      .target_spot_generation = s->target.object_generation,
-      .target_authority_owner_generation = s->actor_authority_owner_generation,
-      .target_spot_authority_owner_generation = s->target.authority_owner_generation,
-      .coordinator = s->relocation_coordinator,
-      .operation = {s->completion_operation_id_high, s->completion_operation_id_low},
-      .completion_requested = s->completion_requested,
-      .reply_content_type = s->admission_reply_content_type,
-      .reply = s->admission_payload};
+    auto recovery = runtime::protocol::make_actor_join_recovery_record (
+      s->relocation, runtime::protocol::actor_join_relocation_id (s->transfer_id),
+      {s->completion_operation_id_high, s->completion_operation_id_low}, s->completion_requested,
+      {s->relocation_coordinator.owner_id, s->relocation_coordinator.lease_generation,
+       s->source_node_rid, s->source_node_generation},
+      s->relocation_coordinator);
+    auto &metadata = *recovery.payload.mutable_metadata ();
+    metadata.set_actor_id (s->actor.actor_id ().value ());
+    metadata.set_actor_type (::zlink::framework::detail::actor_ref_access_t::actor_type (s->actor));
+    metadata.set_source_spot_id (std::string (*s->source_spot));
+    metadata.set_actor_generation (s->actor.object_generation ());
+    metadata.set_actor_authority_owner_generation (s->actor_authority_owner_generation);
+    metadata.set_actor_node_generation (s->source_node_generation);
+    metadata.set_expected_owner_lease_generation (s->source_owner_lease_generation);
+    metadata.set_relocation_content_type (s->relocation_content_type);
+    metadata.set_request_content_type (
+      s->application_content_type.empty () ? std::string (stream_content_type (stream_codec_t::raw))
+                                           : s->application_content_type);
+    metadata.set_reservation_token (s->transfer_id);
+    metadata.set_reserved_payload_bytes (runtime::protocol::actor_join_reserved_payload_bytes (
+      s->request.size (), s->relocation_content_type));
+    metadata.set_target_spot_id (s->target.spot_id);
+    const auto target_rid = s->target.node_rid.to_bytes ();
+    metadata.set_target_node_rid (target_rid.data (), target_rid.size ());
+    metadata.set_target_node_generation (s->target.node_generation);
+    metadata.set_target_spot_generation (s->target.object_generation);
+    metadata.set_target_authority_owner_generation (s->actor_authority_owner_generation);
+    metadata.set_target_spot_authority_owner_generation (s->target.authority_owner_generation);
+    recovery.payload.set_request (s->request.data (), s->request.size ());
+    if (!s->admission_reply_content_type.empty ())
+        recovery.payload.set_reply_content_type (s->admission_reply_content_type);
+    if (!s->admission_payload.empty ())
+        recovery.payload.set_reply (s->admission_payload.data (), s->admission_payload.size ());
     const runtime::protocol::relocation_object_t object{
-      runtime::protocol::relocation_object_kind_t::actor, recovery.actor_type, recovery.actor_id,
-      recovery.actor_generation, recovery.actor_authority_owner_generation};
+      runtime::protocol::relocation_object_kind_t::actor, metadata.actor_type (),
+      metadata.actor_id (), metadata.actor_generation (), metadata.actor_authority_owner_generation ()};
     runtime::protocol::frozen_record_t recovery_frozen;
     std::string recovery_encode_error;
     try {

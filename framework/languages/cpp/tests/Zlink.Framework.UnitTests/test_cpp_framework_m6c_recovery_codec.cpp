@@ -3,7 +3,7 @@
 #include "service-wire-v1.pb.h"
 
 #include "../support/m6c_runtime_cases.hpp"
-#include "runtime/protocol/actor_join_recovery_codec.hpp"
+#include "runtime/protocol/actor_join_recovery_record.hpp"
 #include "runtime/stateful/maintenance_runtime.hpp"
 
 #include <cstddef>
@@ -170,80 +170,71 @@ void test_actor_join_recovery_round_trip (test_context_t &test)
     namespace protocol = zlink::framework::runtime::protocol;
     const std::string handoff_id = "00112233445566778899aabbccddeeff";
     const auto relocation = protocol::actor_join_relocation_id (handoff_id);
-    protocol::actor_join_recovery_t recovery{
-      .actor_id = "actor-a",
-      .actor_type = "sample.Actor",
-      .handoff_id = handoff_id,
-      .source_spot_id = "source-spot",
-      .source_node_routing_id = {'s', 'r', 'c'},
-      .actor_generation = 7,
-      .actor_authority_owner_generation = 11,
-      .actor_node_generation = 13,
-      .expected_owner_lease_generation = 17,
-      .relocation = relocation,
-      .relocation_content_type = std::string (protocol::actor_join_snapshot_content_type),
-      .request_content_type = "application/json",
-      .request = {'{', '}'},
-      .reservation_token = handoff_id,
-      .reserved_payload_bytes =
-        protocol::actor_join_reserved_payload_bytes (2, protocol::actor_join_snapshot_content_type),
-      .target_spot_id = "target-spot",
-      .target_node_routing_id = {'d', 's', 't'},
-      .target_node_generation = 19,
-      .target_spot_generation = 23,
-      .target_authority_owner_generation = 12,
-      .target_spot_authority_owner_generation = 29,
-      .coordinator = {"owner-a", 17, {'s', 'r', 'c'}, 13, "store-v1"},
-      .operation = {31, 37},
-      .reply_content_type = "application/json",
-      .reply = {'[', ']'}};
+    auto recovery = protocol::make_actor_join_recovery_record (
+      relocation, relocation, {31, 37}, false, {"owner-a", 17, {'s', 'r', 'c'}, 13},
+      {"owner-a", 17, {'s', 'r', 'c'}, 13, "store-v1"});
+    auto &metadata = *recovery.payload.mutable_metadata ();
+    metadata.set_actor_id ("actor-a");
+    metadata.set_actor_type ("sample.Actor");
+    metadata.set_source_spot_id ("source-spot");
+    metadata.set_actor_generation (7);
+    metadata.set_actor_authority_owner_generation (11);
+    metadata.set_actor_node_generation (13);
+    metadata.set_expected_owner_lease_generation (17);
+    metadata.set_relocation_content_type (protocol::actor_join_snapshot_content_type);
+    metadata.set_request_content_type ("application/json");
+    metadata.set_reservation_token (handoff_id);
+    metadata.set_reserved_payload_bytes (
+      protocol::actor_join_reserved_payload_bytes (2, protocol::actor_join_snapshot_content_type));
+    metadata.set_target_spot_id ("target-spot");
+    metadata.set_target_node_rid ("dst");
+    metadata.set_target_node_generation (19);
+    metadata.set_target_spot_generation (23);
+    metadata.set_target_authority_owner_generation (12);
+    metadata.set_target_spot_authority_owner_generation (29);
+    recovery.payload.set_request ("{}");
+    recovery.payload.set_reply_content_type ("application/json");
+    recovery.payload.set_reply ("[]");
+
     auto empty_reply = recovery;
-    empty_reply.reply.clear ();
-    empty_reply.reply_content_type.clear ();
+    empty_reply.payload.clear_reply ();
+    empty_reply.payload.clear_reply_content_type ();
     const auto empty_restored = protocol::decode_actor_join_recovery_saved_work (
-      protocol::encode_actor_join_recovery_saved_work (empty_reply));
-    test.require (empty_restored && empty_restored->reply_content_type.empty ()
-                    && empty_restored->reply.empty ()
-                    && empty_restored->operation.high == recovery.operation.high
-                    && empty_restored->operation.low == recovery.operation.low,
+      protocol::encode_actor_join_recovery_saved_work (std::move (empty_reply)));
+    test.require (empty_restored && empty_restored->payload.reply_content_type ().empty ()
+                    && empty_restored->payload.reply ().empty ()
+                    && empty_restored->header.body ().join_relocation_saved_work ().operation ().high () == 31
+                    && empty_restored->header.body ().join_relocation_saved_work ().operation ().low () == 37,
                   "empty Join reply must preserve absent metadata and its completion operation");
     auto typed_reply = recovery;
-    typed_reply.reply_content_type = protocol::framework_multipart_content_type;
+    typed_reply.payload.set_reply_content_type (protocol::framework_multipart_content_type);
     const auto typed_restored = protocol::decode_actor_join_recovery_saved_work (
-      protocol::encode_actor_join_recovery_saved_work (typed_reply));
+      protocol::encode_actor_join_recovery_saved_work (std::move (typed_reply)));
     test.require (typed_restored
-                    && typed_restored->reply_content_type
+                    && typed_restored->payload.reply_content_type ()
                          == protocol::framework_multipart_content_type
-                    && typed_restored->reply == recovery.reply,
+                    && typed_restored->payload.reply () == "[]",
                   "typed Join reply must preserve the fixed outer profile through recovery");
     const auto frozen = protocol::encode_actor_join_recovery_saved_work (recovery);
     test.require (frozen.kind == protocol::frozen_record_kind_t::join_relocation_saved_work,
                   "Actor Join recovery must use saved-work case 15");
     const auto decoded = protocol::decode_actor_join_recovery_saved_work (frozen);
-    test.require (decoded && decoded->actor_id == recovery.actor_id
-                    && decoded->actor_type == recovery.actor_type
-                    && decoded->handoff_id == handoff_id && decoded->relocation == relocation
-                    && decoded->source_spot_id == recovery.source_spot_id
-                    && decoded->source_node_routing_id == recovery.source_node_routing_id
-                    && decoded->target_spot_id == recovery.target_spot_id
-                    && decoded->target_node_routing_id == recovery.target_node_routing_id
-                    && decoded->coordinator == recovery.coordinator
-                    && decoded->request == recovery.request && decoded->reply == recovery.reply,
+    test.require (decoded && *decoded == recovery,
                   "Join saved work must preserve the recovery identity fields");
 
     auto independent_recovery = recovery;
-    independent_recovery.handoff_id = "00112233445566778899aabbccddeefe";
-    independent_recovery.reservation_token = "target-issued-reservation";
-    independent_recovery.reserved_payload_bytes = 97;
+    const auto independent_handoff =
+      protocol::actor_join_relocation_id ("00112233445566778899aabbccddeefe");
+    auto *independent_body =
+      independent_recovery.header.mutable_body ()->mutable_join_relocation_saved_work ();
+    independent_body->mutable_handoff_id ()->set_high (independent_handoff.high);
+    independent_body->mutable_handoff_id ()->set_low (independent_handoff.low);
+    independent_recovery.payload.mutable_metadata ()->set_reservation_token ("target-issued-reservation");
+    independent_recovery.payload.mutable_metadata ()->set_reserved_payload_bytes (97);
     const auto independently_issued = protocol::decode_actor_join_recovery_saved_work (
       protocol::encode_actor_join_recovery_saved_work (independent_recovery));
-    test.require (
-      independently_issued && independently_issued->relocation == independent_recovery.relocation
-        && independently_issued->handoff_id == independent_recovery.handoff_id
-        && independently_issued->reservation_token == independent_recovery.reservation_token
-        && independently_issued->reserved_payload_bytes
-             == independent_recovery.reserved_payload_bytes,
-      "ZLJR must preserve independently issued handoff and admission values");
+    test.require (independently_issued && *independently_issued == independent_recovery,
+                  "ZLJR must preserve independently issued handoff and admission values");
 
     frozen_object_state_t actor{.owner = {object_kind_t::actor, "actor-a", 7, 11, "mesh", "src"},
                                 .stable_type = "sample.Actor",

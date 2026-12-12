@@ -543,48 +543,13 @@ struct frozen_metadata_entry_t
                             const frozen_metadata_entry_t &) = default;
 };
 
-struct actor_join_recovery_t
-{
-    std::string actor_id;
-    std::string actor_type;
-    std::string handoff_id;
-    std::string source_spot_id;
-    std::vector<std::uint8_t> source_node_routing_id;
-    std::uint64_t actor_generation = 0;
-    std::uint64_t actor_authority_owner_generation = 0;
-    std::uint64_t actor_node_generation = 0;
-    std::uint64_t expected_owner_lease_generation = 0;
-    relocation_id_t relocation;
-    std::string relocation_content_type;
-    std::string request_content_type;
-    std::vector<std::uint8_t> request;
-    std::string reservation_token;
-    std::uint64_t reserved_payload_bytes = 0;
-    std::string target_spot_id;
-    std::vector<std::uint8_t> target_node_routing_id;
-    std::uint64_t target_node_generation = 0;
-    std::uint64_t target_spot_generation = 0;
-    std::uint64_t target_authority_owner_generation = 0;
-    std::uint64_t target_spot_authority_owner_generation = 0;
-    relocation_coordinator_fence_t coordinator;
-    wire_operation_id_t operation;
-    bool completion_requested = false;
-    std::string reply_content_type;
-    std::vector<std::uint8_t> reply;
-
-    friend bool operator== (const actor_join_recovery_t &, const actor_join_recovery_t &) = default;
-};
+struct actor_join_recovery_record_t;
 
 struct join_relocation_saved_work_t
 {
-    std::shared_ptr<const actor_join_recovery_t> recovery;
+    std::shared_ptr<const actor_join_recovery_record_t> recovery;
 
-    friend bool operator== (const join_relocation_saved_work_t &left,
-                            const join_relocation_saved_work_t &right)
-    {
-        return left.recovery == right.recovery
-               || (left.recovery && right.recovery && *left.recovery == *right.recovery);
-    }
+    friend bool operator== (const join_relocation_saved_work_t &, const join_relocation_saved_work_t &);
 };
 
 struct frozen_control_body_t
