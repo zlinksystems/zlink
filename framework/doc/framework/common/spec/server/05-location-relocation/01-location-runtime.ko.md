@@ -1854,6 +1854,9 @@ object owner를 바꿔도 이전 relocation의 row writer는 바뀌지 않는다
 **보관 기한.** Row는 Location Store expiry로 보관한다. `accepted`와 `pending` row는 24시간이며 writer가 만료 전에 같은 값으로
 다시 써서 연장한다. Terminal 상태 row는 그 CAS에서 5분으로 줄인다(creation terminal과 같다). Store가 만료한 row를 지우므로
 별도 삭제 주체를 두지 않는다.
+읽을 수 없는 row(값 해석 실패·key와 다른 field)는 `DataLost`로 관측만 하고 writer가 연장하지 않는다. 상태를 알 수 없어
+연장 기한(24시간·5분)을 고를 수 없기 때문이다. 그 row는 마지막으로 쓴 expiry에 Store가 지운다. Runtime은 그 row를 지우거나
+덮어쓰지 않으며, scan은 그 row만 건너뛰고 나머지 row를 계속 처리한다.
 
 **Relocation 종료와 다음 relocation.** Dispatch가 열리면 relocation publication을 해제하고 `Completed`를 기록한다. `Completed`는
 row 상태를 기다리지 않는다. `pending` row가 남아 있어도 그 object의 다음 `Relocate`를 막지 않는다. 다음 relocation은 진행 중인
