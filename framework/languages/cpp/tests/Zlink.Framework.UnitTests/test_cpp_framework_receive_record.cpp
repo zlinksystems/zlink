@@ -651,16 +651,15 @@ TEST_F (ReceiveRecord, ReplyCompletionUsesTheOriginalRequestContext)
 {
     namespace foundation = zlink::framework::runtime::foundation;
     using completion_t =
-      std::pair<foundation::operation_terminal_t, std::optional<wire::reply_header_t>>;
-    auto promise = std::make_shared<std::promise<completion_t>> ();
-    auto completion = promise->get_future ();
+      std::pair<foundation::operation_terminal_t, foundation::completion_payload_t>;
+    std::promise<completion_t> promise;
+    auto completion = promise.get_future ();
     ASSERT_TRUE (source.request_to_node (
                          target.startup_descriptor ().node_routing_id, payload (), 3s,
                          foundation::completion_sink_t::with_reply (
-                           [promise] (auto terminal, foundation::completion_payload_t reply) {
-                               const auto *status = reply.reply_status ();
-                               promise->set_value ({terminal, status ? std::optional{*status}
-                                                                    : std::nullopt});
+                           [promise = std::move (promise)] (
+                             auto terminal, foundation::completion_payload_t reply) mutable {
+                               promise.set_value ({terminal, std::move (reply)});
                            }))
                    .result ().value ());
     const auto turn = target.begin_receive_turn ();
@@ -679,8 +678,10 @@ TEST_F (ReceiveRecord, ReplyCompletionUsesTheOriginalRequestContext)
     while (completion.wait_for (0ms) != std::future_status::ready && now () < deadline)
         progress (source);
     ASSERT_EQ (completion.wait_for (0ms), std::future_status::ready);
-    const auto [terminal, reply] = completion.get ();
+    const auto [terminal, payload] = completion.get ();
     EXPECT_EQ (terminal, foundation::operation_terminal_t::transport_failed);
+    EXPECT_EQ (payload.application (), nullptr);
+    const auto *reply = payload.reply_status ();
     ASSERT_TRUE (reply);
     EXPECT_EQ (reply->correlation, correlation);
     EXPECT_EQ (reply->terminal_result, wire::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR);
