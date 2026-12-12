@@ -77,6 +77,8 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepositor
 import systems.zlink.framework.runtime.internal.metrics.ZLinkMeshMessageMetrics;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
+import systems.zlink.framework.runtime.internal.service.ServiceWireValidator.CommandInfo;
+import systems.zlink.framework.runtime.internal.service.ServiceWireValidator.CommandTransfer;
 import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceAdmissionGuard;
@@ -157,6 +159,9 @@ import java.util.stream.Collectors;
  */
 final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     private static final Logger LOGGER = Logger.getLogger(ZLinkJavaRawMeshNode.class.getName());
+    private static final Map<CommandCase, CommandTransfer> COMMAND_TRANSFERS =
+            ServiceWireValidator.COMMANDS.stream().collect(Collectors.toUnmodifiableMap(
+                    command -> CommandCase.forNumber(command.id()), CommandInfo::transfer));
     final List<StateObserver> stateListeners = new CopyOnWriteArrayList<>();
     private static final int MAX_INGRESS_BATCH = 64;
     private static final long MAX_INGRESS_BATCH_BYTES = 4L * 1024 * 1024;
@@ -6060,11 +6065,9 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     violation = ZLinkServiceM6AWireCodec.recordViolation(
                             wireRecord, frames.size(), inbound.payloadFrameSize(), ServiceWireValidator.NO_CONTEXT);
                     CommandCase command = wireRecord.getCommandCase();
-                    boolean request = inbound.requestSequence() != null;
-                    if (request == requiresRouteMeshRequest(wireRecord)
-                            && !wireRecord.hasReply() && command != CommandCase.COMMAND_NOT_SET
-                            && command != CommandCase.RELOCATION_READY
-                            && command != CommandCase.RELOCATION_FAILED
+                    var receivedTransfer = inbound.requestSequence() == null
+                            ? CommandTransfer.SEND : CommandTransfer.REQUEST;
+                    if (receivedTransfer == ingressTransfer(wireRecord)
                             && (violation == null || wireRecord.hasHello()
                                     || wireRecord.hasAdmit() || wireRecord.hasUpdate())) {
                         acceptedCommand = command;
@@ -6144,15 +6147,14 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         }
     }
 
-    private static boolean requiresRouteMeshRequest(ServiceWireV1.ServiceRecord record) {
-        return switch (record.getCommandCase()) {
-            case NODE_REQUEST, CHANNEL_REQUEST, SPOT_REQUEST, ACTOR_REQUEST,
-                    ACTOR_JOIN, BOUND_SESSION_BIND, BOUND_SESSION_CLOSE, USER_SPOT_CREATE,
-                    USER_SPOT_CLOSE, ACTOR_CREATE, RELOCATION_PREPARE -> true;
-            case INSTANCE_SPOT -> record.getInstanceSpot().getOperationKind()
-                    == ServiceWireV1.InstanceOperationKind.INSTANCE_OPERATION_KIND_REQUEST;
-            default -> false;
-        };
+    static CommandTransfer ingressTransfer(ServiceWireV1.ServiceRecord record) {
+        var transfer = COMMAND_TRANSFERS.get(record.getCommandCase());
+        if (transfer != CommandTransfer.OPERATION_KIND) {
+            return transfer;
+        }
+        return record.getInstanceSpot().getOperationKind()
+                        == ServiceWireV1.InstanceOperationKind.INSTANCE_OPERATION_KIND_REQUEST
+                ? CommandTransfer.REQUEST : CommandTransfer.SEND;
     }
 
     // Application commands in wire protocol §3. Infrastructure keeps its current-route fence.
@@ -6635,7 +6637,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     List.of(ZLinkServiceM6AWireCodec.encodeGenericReply(correlation,
                             RequestResult.PROTOCOL_ERROR.value(),
                             FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR_VALUE)));
-        } else if (inbound.requestSequence() != null || correlation != 0 || !requiresRouteMeshRequest(record)) {
+        } else if (inbound.requestSequence() != null || correlation != 0
+                || ingressTransfer(record) != CommandTransfer.REQUEST) {
             messageMetrics.dropped(surface, "decode_error");
         }
     }
