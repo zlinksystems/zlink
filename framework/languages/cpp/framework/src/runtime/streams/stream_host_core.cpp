@@ -214,9 +214,13 @@ task_t<void> stream_host_service_t::listener_t::send_core_frame (
                                              "Core STREAM socket is stopped");
             }
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-            if (header.kind () == stream_message_kind_t::send && header.actor_slot ()
-                && stream_host_core_test_faults ().backpressure_next_actor_push.exchange (false))
-                throw zlink::submit_error_t (zlink::submit_result_t::backpressured, EAGAIN);
+            if (header.kind () == stream_message_kind_t::send && header.actor_slot ()) {
+                const auto target = _test_actor_push_backpressure.lock ();
+                if (target && *target == rid) {
+                    _test_actor_push_backpressure.reset ();
+                    throw zlink::submit_error_t (zlink::submit_result_t::backpressured, EAGAIN);
+                }
+            }
 #endif
             if (header.unreliable) {
                 using codec = detail::stream_runtime_t;
