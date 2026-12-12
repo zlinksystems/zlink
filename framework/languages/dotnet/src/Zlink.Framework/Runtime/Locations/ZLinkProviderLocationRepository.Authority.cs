@@ -1398,15 +1398,24 @@ internal sealed partial class ZLinkProviderLocationRepository
         CancellationToken cancellationToken
     ) => ZLinkAggregateInventory.ReadAsync(_provider, Prefix, fence, digest, cancellationToken);
 
-    public ValueTask DiscardUnclaimedAggregateInventoryAsync(
+    public async ValueTask DiscardUnclaimedAggregateInventoryAsync(
         ZLinkAggregateFence fence,
         CancellationToken cancellationToken
-    ) =>
-        CleanupAggregateChildrenAsync(
-            fence,
-            new ZLinkStoreCondition.Missing(AggregateKey(Prefix, fence)),
-            cancellationToken
-        );
+    )
+    {
+        var key = AggregateKey(Prefix, fence);
+        if (await _provider.ReadAsync(key, cancellationToken).ConfigureAwait(false)
+            is ZLinkStoreReadResult.Found)
+            return;
+        var verifiedRecords = new Dictionary<ZLinkStoreKey, ZLinkStoreVersion>();
+        if (await ReadInventoryForCleanupAsync(
+            fence, null, cancellationToken, verifiedRecords
+        ).ConfigureAwait(false) is null)
+            return;
+        await CleanupAggregateChildrenAsync(
+            fence, new ZLinkStoreCondition.Missing(key), cancellationToken, verifiedRecords
+        ).ConfigureAwait(false);
+    }
 
     public async ValueTask<ZLinkAggregatePrepareResult> PrepareAggregateAsync(
         ZLinkAggregatePrepareRequest request,
@@ -1997,8 +2006,9 @@ internal sealed partial class ZLinkProviderLocationRepository
         AggregateMarkerCandidates? markerCandidates = null
     )
     {
-        var entries = await ReadTerminalEntriesAsync(
-            fence, aggregate, cancellationToken, markerCandidates
+        var verifiedRecords = new Dictionary<ZLinkStoreKey, ZLinkStoreVersion>();
+        var entries = await ReadInventoryForCleanupAsync(
+            fence, aggregate, cancellationToken, verifiedRecords, markerCandidates
         ).ConfigureAwait(false);
         if (entries is null)
             return;
@@ -2089,7 +2099,8 @@ internal sealed partial class ZLinkProviderLocationRepository
                 }
             )
             .ConfigureAwait(false);
-        await CleanupAggregateChildrenAsync(fence, cancellationToken).ConfigureAwait(false);
+        await CleanupAggregateChildrenAsync(fence, cancellationToken, verifiedRecords)
+            .ConfigureAwait(false);
     }
 
     private static AuthorityMeta ProjectCommittedParticipant(
@@ -2174,50 +2185,54 @@ internal sealed partial class ZLinkProviderLocationRepository
     private delegate IAsyncEnumerable<(ZLinkStoreKey Key, ZLinkAggregateFence Fence)>
         AggregateMarkerCandidates(ZLinkAggregateFence fence, CancellationToken cancellationToken);
 
-    private async ValueTask<IReadOnlyList<ZLinkAggregateInventory.Entry>?> ReadTerminalEntriesAsync(
+    private async ValueTask<IReadOnlyList<ZLinkAggregateInventory.Entry>?> ReadInventoryForCleanupAsync(
         ZLinkAggregateFence fence,
-        Aggregate aggregate,
+        Aggregate? aggregate,
         CancellationToken cancellationToken,
-        AggregateMarkerCandidates? markerCandidates
+        Dictionary<ZLinkStoreKey, ZLinkStoreVersion> verifiedRecords,
+        AggregateMarkerCandidates? markerCandidates = null
     )
     {
-        var root = ZLinkAggregateInventory.RootKey(Prefix, fence);
-        var rootRead = await _provider.ReadAsync(root, cancellationToken).ConfigureAwait(false);
         try
         {
-            return await ReadInventoryEntriesAsync(fence, aggregate, cancellationToken)
-                .ConfigureAwait(false);
+            var entries = await ReadInventoryEntriesAsync(
+                fence, aggregate, cancellationToken, verifiedRecords
+            ).ConfigureAwait(false);
+            await ZLinkAggregateInventory.VerifyParticipantRecordsAsync(
+                _provider, Prefix, fence, entries, MaximumStoreConcurrency, cancellationToken, verifiedRecords
+            ).ConfigureAwait(false);
+            return entries;
         }
         catch (ZLinkRelocationDataLostException error) when (error.IsMissingInventoryRecord)
         {
-            // Missing records indicate finished cleanup only when no children or
-            // authority markers remain. A lone root can then be removed by version.
+            // A lone, verified root can remain after all children were deleted.
+            var root = ZLinkAggregateInventory.RootKey(Prefix, fence);
             var prefix = ZLinkAggregateInventory.KeyPrefix(Prefix, fence);
             var scan = await _provider.ScanAsync(new(prefix, null, 2), cancellationToken)
                 .ConfigureAwait(false);
             if (
                 scan is not ZLinkStoreScanResult.Page { Value.NextCursor: null } page
                 || page.Value.Items.Any(item => item.Key != root)
-                || await HasAggregateMarkersAsync(fence, cancellationToken, markerCandidates)
-                    .ConfigureAwait(false)
+                || (aggregate is not null
+                    && await HasAggregateMarkersAsync(fence, cancellationToken, markerCandidates)
+                        .ConfigureAwait(false))
             )
                 throw;
 
-            if (rootRead is not ZLinkStoreReadResult.Found rootRow)
+            if (page.Value.Items.Count == 0)
                 return null;
+
             var key = AggregateKey(Prefix, fence);
-            var terminal = await ReadAggregateAsync(key, cancellationToken).ConfigureAwait(false);
-            if (terminal?.Record.State is "aborted" or "committed")
-                await _provider.WriteAsync(
-                    new(
-                        [
-                            new ZLinkStoreCondition.Version(key, terminal.Version),
-                            new ZLinkStoreCondition.Version(root, rootRow.Value.Version),
-                        ],
-                        [new ZLinkStoreMutation.Delete(root)]
-                    ),
-                    cancellationToken
-                ).ConfigureAwait(false);
+            ZLinkStoreCondition condition = new ZLinkStoreCondition.Missing(key);
+            if (aggregate is not null)
+            {
+                var terminal = await ReadAggregateAsync(key, cancellationToken).ConfigureAwait(false);
+                if (terminal?.Record.State is not ("aborted" or "committed"))
+                    return null;
+                condition = new ZLinkStoreCondition.Version(key, terminal.Version);
+            }
+            await DeleteInventoryRowsAsync(page.Value.Items, condition, verifiedRecords, cancellationToken)
+                .ConfigureAwait(false);
             return null;
         }
     }
@@ -2281,7 +2296,7 @@ internal sealed partial class ZLinkProviderLocationRepository
     private async ValueTask CleanupAggregateChildrenAsync(
         ZLinkAggregateFence fence,
         CancellationToken cancellationToken,
-        IReadOnlyDictionary<ZLinkStoreKey, ZLinkStoreVersion>? verifiedParticipants = null
+        IReadOnlyDictionary<ZLinkStoreKey, ZLinkStoreVersion> verifiedRecords
     )
     {
         var aggregateKey = AggregateKey(Prefix, fence);
@@ -2293,7 +2308,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                 fence,
                 new ZLinkStoreCondition.Version(aggregateKey, terminal.Version),
                 cancellationToken,
-                verifiedParticipants
+                verifiedRecords
             )
             .ConfigureAwait(false);
     }
@@ -2302,12 +2317,11 @@ internal sealed partial class ZLinkProviderLocationRepository
         ZLinkAggregateFence fence,
         ZLinkStoreCondition fenceCondition,
         CancellationToken cancellationToken,
-        IReadOnlyDictionary<ZLinkStoreKey, ZLinkStoreVersion>? verifiedParticipants = null
+        IReadOnlyDictionary<ZLinkStoreKey, ZLinkStoreVersion> verifiedRecords
     )
     {
         var prefix = ZLinkAggregateInventory.KeyPrefix(Prefix, fence);
         var root = ZLinkAggregateInventory.RootKey(Prefix, fence);
-        var participantPrefix = ZLinkAggregateInventory.ParticipantPrefix(Prefix, fence);
         ZLinkStoreScanCursor? cursor = null;
         for (var restart = 0; ; )
         {
@@ -2316,8 +2330,11 @@ internal sealed partial class ZLinkProviderLocationRepository
                 .ConfigureAwait(false);
             if (scan is ZLinkStoreScanResult.Page result)
             {
-                var children = result.Value.Items.Where(item => item.Key != root).ToArray();
-                if (await DeleteAsync(children).ConfigureAwait(false))
+                if (
+                    await DeleteInventoryRowsAsync(
+                        result.Value.Items, fenceCondition, verifiedRecords, cancellationToken, keep: root
+                    ).ConfigureAwait(false)
+                )
                 {
                     cursor = result.Value.NextCursor;
                     if (cursor is not null)
@@ -2327,7 +2344,11 @@ internal sealed partial class ZLinkProviderLocationRepository
                         is not ZLinkStoreReadResult.Found rootRow
                     )
                         return;
-                    if (await DeleteAsync([new(root, rootRow.Value)]).ConfigureAwait(false))
+                    if (
+                        await DeleteInventoryRowsAsync(
+                            [new(root, rootRow.Value)], fenceCondition, verifiedRecords, cancellationToken
+                        ).ConfigureAwait(false)
+                    )
                         return;
                 }
                 if (!await MatchesAsync(fenceCondition, cancellationToken).ConfigureAwait(false))
@@ -2339,33 +2360,37 @@ internal sealed partial class ZLinkProviderLocationRepository
                 );
             cursor = null;
         }
+    }
 
-        async ValueTask<bool> DeleteAsync(
-            IReadOnlyList<KeyValuePair<ZLinkStoreKey, ZLinkStoreValue>> rows
-        )
+    private async ValueTask<bool> DeleteInventoryRowsAsync(
+        IReadOnlyList<KeyValuePair<ZLinkStoreKey, ZLinkStoreValue>> rows,
+        ZLinkStoreCondition fenceCondition,
+        IReadOnlyDictionary<ZLinkStoreKey, ZLinkStoreVersion> verifiedRecords,
+        CancellationToken cancellationToken,
+        ZLinkStoreKey? keep = null
+    )
+    {
+        if (rows.Count == 0)
+            return true;
+        var conditions = new List<ZLinkStoreCondition>(rows.Count + 1) { fenceCondition };
+        var mutations = new List<ZLinkStoreMutation>(rows.Count);
+        foreach (var row in rows)
         {
-            if (rows.Count == 0)
-                return true;
-            var conditions = new List<ZLinkStoreCondition>(rows.Count + 1) { fenceCondition };
-            var mutations = new List<ZLinkStoreMutation>(rows.Count);
-            foreach (var row in rows)
-            {
-                if (
-                    verifiedParticipants is not null
-                    && row.Key.Value.StartsWith(participantPrefix, StringComparison.Ordinal)
-                    && (!verifiedParticipants.TryGetValue(row.Key, out var version)
-                        || version != row.Value.Version)
-                )
-                    throw new ZLinkRelocationDataLostException(
-                        $"Aggregate inventory participant record '{row.Key.Value}' was not verified."
-                    );
-                conditions.Add(new ZLinkStoreCondition.Version(row.Key, row.Value.Version));
-                mutations.Add(new ZLinkStoreMutation.Delete(row.Key));
-            }
-            return await _provider
-                    .WriteAsync(new(conditions, mutations), cancellationToken)
-                    .ConfigureAwait(false) is ZLinkStoreWriteResult.Applied;
+            if (
+                !verifiedRecords.TryGetValue(row.Key, out var version)
+                || version != row.Value.Version
+            )
+                throw new ZLinkRelocationDataLostException(
+                    $"Aggregate inventory record '{row.Key.Value}' was not verified."
+                );
+            if (row.Key == keep)
+                continue;
+            conditions.Add(new ZLinkStoreCondition.Version(row.Key, version));
+            mutations.Add(new ZLinkStoreMutation.Delete(row.Key));
         }
+        return mutations.Count == 0 || await _provider
+            .WriteAsync(new(conditions, mutations), cancellationToken)
+            .ConfigureAwait(false) is ZLinkStoreWriteResult.Applied;
     }
 
     private async ValueTask<StoredRecord<Aggregate>?> ClaimAggregateStagingAsync(
@@ -2544,14 +2569,12 @@ internal sealed partial class ZLinkProviderLocationRepository
         AggregateMarkerCandidates? markerCandidates = null
     )
     {
-        var inventory = await ReadTerminalEntriesAsync(
-            fence, aggregate, cancellationToken, markerCandidates
+        var verifiedRecords = new Dictionary<ZLinkStoreKey, ZLinkStoreVersion>();
+        var inventory = await ReadInventoryForCleanupAsync(
+            fence, aggregate, cancellationToken, verifiedRecords, markerCandidates
         ).ConfigureAwait(false);
         if (inventory is null)
             return;
-        var verifiedParticipants = await ZLinkAggregateInventory.ReadTerminalParticipantVersionsAsync(
-            _provider, Prefix, fence, inventory, MaximumStoreConcurrency, cancellationToken
-        ).ConfigureAwait(false);
         await Parallel
             .ForEachAsync(
                 inventory,
@@ -2607,7 +2630,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                 }
             )
             .ConfigureAwait(false);
-        await CleanupAggregateChildrenAsync(fence, cancellationToken, verifiedParticipants)
+        await CleanupAggregateChildrenAsync(fence, cancellationToken, verifiedRecords)
             .ConfigureAwait(false);
     }
 
@@ -2795,8 +2818,9 @@ internal sealed partial class ZLinkProviderLocationRepository
 
     private async ValueTask<IReadOnlyList<ZLinkAggregateInventory.Entry>> ReadInventoryEntriesAsync(
         ZLinkAggregateFence fence,
-        Aggregate aggregate,
-        CancellationToken cancellationToken
+        Aggregate? aggregate,
+        CancellationToken cancellationToken,
+        Dictionary<ZLinkStoreKey, ZLinkStoreVersion>? verifiedRecords = null
     )
     {
         var entries = await ZLinkAggregateInventory
@@ -2804,11 +2828,12 @@ internal sealed partial class ZLinkProviderLocationRepository
                 _provider,
                 Prefix,
                 fence,
-                aggregate.InventoryDigestSha256,
-                cancellationToken
+                aggregate?.InventoryDigestSha256,
+                cancellationToken,
+                verifiedRecords
             )
             .ConfigureAwait(false);
-        if (entries.Count != aggregate.ParticipantCount)
+        if (aggregate is not null && entries.Count != aggregate.ParticipantCount)
             throw new ZLinkRelocationDataLostException(
                 "Aggregate inventory participant count differs from the aggregate record."
             );
