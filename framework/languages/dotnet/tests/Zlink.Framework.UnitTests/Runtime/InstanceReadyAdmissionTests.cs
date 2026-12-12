@@ -1,3 +1,4 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.Runtime.Locations;
@@ -97,7 +98,7 @@ public sealed partial class StatefulServiceRuntimeTests
                 TimeSpan.FromSeconds(5),
                 CancellationToken.None,
                 readyRoute
-                    ? Assert.IsType<ServiceWireCodec.InstanceRouteV1Case0>(
+                    ? Assert.IsType<Pb.InstanceRouteV1.Types.Case1>(
                         ZLinkServiceWireCodec.CreateInstanceReadyRoute(snapshot, true)
                     )
                     : null

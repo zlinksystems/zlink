@@ -370,7 +370,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         IReadOnlyList<Message> parts,
         CancellationToken cancellationToken,
         Pb.MetadataFrame? metadata = default,
-        Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.InstanceRouteV1Case0? readyRoute =
+        Pb.InstanceRouteV1.Types.Case1? readyRoute =
             null
     )
     {
@@ -458,7 +458,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         TimeSpan timeout,
         CancellationToken cancellationToken,
         Pb.MetadataFrame? metadata = default,
-        Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.InstanceRouteV1Case0? readyRoute =
+        Pb.InstanceRouteV1.Types.Case1? readyRoute =
             null,
         ZLinkRequestAdmission? requestAdmission = null
     )

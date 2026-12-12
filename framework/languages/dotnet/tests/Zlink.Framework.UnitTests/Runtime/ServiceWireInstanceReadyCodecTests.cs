@@ -1,3 +1,4 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Google.Protobuf;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Spots;
@@ -26,7 +27,7 @@ public sealed class ServiceWireInstanceReadyCodecTests
             "owner",
             "version"
         );
-        var route = Assert.IsType<ServiceWireCodec.InstanceRouteV1Case0>(
+        var route = Assert.IsType<Pb.InstanceRouteV1.Types.Case1>(
             ZLinkServiceWireCodec.CreateInstanceReadyRoute(snapshot, instanceIntent)
         );
         var head = ZLinkServiceWireCodec.EncodeInstanceSpotReady(
@@ -77,7 +78,7 @@ public sealed class ServiceWireInstanceReadyCodecTests
             "owner",
             "version"
         );
-        var route = Assert.IsType<ServiceWireCodec.InstanceRouteV1Case0>(
+        var route = Assert.IsType<Pb.InstanceRouteV1.Types.Case1>(
             ZLinkServiceWireCodec.CreateInstanceReadyRoute(snapshot, true)
         );
         var head = ZLinkServiceWireCodec.EncodeInstanceSpotReady(

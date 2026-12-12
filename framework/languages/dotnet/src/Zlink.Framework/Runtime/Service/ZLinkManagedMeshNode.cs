@@ -5012,7 +5012,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         SendFlags flags,
         Pb.MetadataFrame? metadata,
         CancellationToken cancellationToken,
-        ServiceWireCodec.InstanceRouteV1Case0? readyRoute = null
+        Pb.InstanceRouteV1.Types.Case1? readyRoute = null
     )
     {
         if (IsLocalTarget(targetRid))
@@ -5078,7 +5078,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         Pb.MetadataFrame? metadata,
         TimeSpan timeout,
         CancellationToken cancellationToken,
-        ServiceWireCodec.InstanceRouteV1Case0? readyRoute = null,
+        Pb.InstanceRouteV1.Types.Case1? readyRoute = null,
         ZLinkRequestAdmission? requestAdmission = null
     )
     {
@@ -5278,7 +5278,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         SendFlags flags,
         Pb.MetadataFrame? metadata,
         SpotMessageFollowRoute? messageFollowRoute = null,
-        ServiceWireCodec.InstanceRouteV1Case0? readyRoute = null,
+        Pb.InstanceRouteV1.Types.Case1? readyRoute = null,
         ZLinkRequestAdmission? requestAdmission = null
     )
     {
@@ -5333,7 +5333,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 targetSpotId,
                 targetSpotGeneration,
                 hasLocalAuthority ? localAuthority : null,
-                readyRoute?.Authority.OwnerId.Value,
+                readyRoute?.Authority.OwnerId,
                 out var spot
             )
         )
@@ -8886,7 +8886,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             );
             var instanceOwnerId =
                 stateful.MessageFollowHopCount == 0
-                    ? stateful.ReadyInstanceRoute?.Authority.OwnerId.Value
+                    ? stateful.ReadyInstanceRoute?.Authority.OwnerId
                     : null;
             var accepted = TryAcceptDirectSpot(
                 stateful.TargetSpotId,

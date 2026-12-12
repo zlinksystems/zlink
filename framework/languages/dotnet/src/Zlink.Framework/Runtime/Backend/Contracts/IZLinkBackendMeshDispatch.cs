@@ -1,3 +1,4 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Streams;
 using Zlink.Framework.Runtime.Dispatch;
@@ -48,7 +49,7 @@ internal sealed class ZLinkBackendRouteReceived : IDisposable
         IDisposable? payloadOwner = null,
         ZLinkMultipartPayloadView? applicationPayloadView = null,
         bool instanceIntent = false,
-        ServiceWireCodec.InstanceRouteV1Case0? readyInstanceRoute = null,
+        Pb.InstanceRouteV1.Types.Case1? readyInstanceRoute = null,
         DateTimeOffset? receivedAt = null,
         TimeProvider? timeProvider = null,
         ZLinkManagedMeshNode.NativeApplicationReply? nativeApplicationReply = null
@@ -74,7 +75,7 @@ internal sealed class ZLinkBackendRouteReceived : IDisposable
         ReadyInstanceRoute = readyInstanceRoute;
         InstanceIntent = readyInstanceRoute is null
             ? instanceIntent
-            : readyInstanceRoute.InstanceIntent == ServiceWireCodec.Bool8.True;
+            : readyInstanceRoute.InstanceIntent;
         ReceivedAt = (
             receivedAt ?? (timeProvider ?? TimeProvider.System).GetUtcNow()
         ).ToUniversalTime();
@@ -93,7 +94,7 @@ internal sealed class ZLinkBackendRouteReceived : IDisposable
 
     internal Protocol.ServiceWireV1.MetadataFrame? WireMetadata { get; }
 
-    internal ServiceWireCodec.InstanceRouteV1Case0? ReadyInstanceRoute { get; }
+    internal Pb.InstanceRouteV1.Types.Case1? ReadyInstanceRoute { get; }
 
     public RoutingId? SourceNodeRid { get; }
 

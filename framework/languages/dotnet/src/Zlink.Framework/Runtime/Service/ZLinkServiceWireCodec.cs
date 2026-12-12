@@ -51,13 +51,13 @@ internal static partial class ZLinkServiceWireCodec
         byte MessageFollowHopCount,
         bool HasMetadata,
         ulong SourceNodeGeneration = 0,
-        ServiceWireCodec.InstanceRouteV1Case0? ReadyInstanceRoute = null,
+        Pb.InstanceRouteV1.Types.Case1? ReadyInstanceRoute = null,
         (string ActorId, ulong Generation)? SourceActor = null,
         Pb.BoundSessionTail? BoundSession = null
     )
     {
         internal bool InstanceIntent =>
-            ReadyInstanceRoute?.InstanceIntent == ServiceWireCodec.Bool8.True;
+            ReadyInstanceRoute?.InstanceIntent == true;
     }
 
     internal readonly record struct UserSpotOperationRecord(
@@ -282,29 +282,30 @@ internal static partial class ZLinkServiceWireCodec
         return wire.ToByteArray();
     }
 
-    internal static ServiceWireCodec.InstanceRouteV1Case0? CreateInstanceReadyRoute(
+    internal static Pb.InstanceRouteV1.Types.Case1? CreateInstanceReadyRoute(
         ZLinkSpotHandleSnapshot snapshot,
         bool instanceIntent
     ) =>
         snapshot.SpotKind != ZLinkSpotKind.Instance
             ? null
-            : new(
-                ServiceWireCodec.InstanceRouteKind.Ready,
-                new(snapshot.NodeRid),
-                new(snapshot.NodeGeneration),
-                new(snapshot.SpotId),
-                new(
-                    new(snapshot.Generation),
-                    new(snapshot.OwnerId),
-                    new(snapshot.AuthorityOwnerGeneration),
-                    new(snapshot.OwnerLeaseGeneration),
-                    new(snapshot.StoreVersion)
-                ),
-                instanceIntent ? ServiceWireCodec.Bool8.True : ServiceWireCodec.Bool8.False
-            );
+            : new()
+            {
+                TargetNodeRid = ByteString.CopyFrom(snapshot.NodeRid.ToBytes()),
+                TargetNodeGeneration = snapshot.NodeGeneration,
+                TargetSpotId = snapshot.SpotId,
+                Authority = new()
+                {
+                    ObjectGeneration = snapshot.Generation,
+                    OwnerId = snapshot.OwnerId,
+                    AuthorityOwnerGeneration = snapshot.AuthorityOwnerGeneration,
+                    LeaseGeneration = snapshot.OwnerLeaseGeneration,
+                    StoreVersion = snapshot.StoreVersion,
+                },
+                InstanceIntent = instanceIntent,
+            };
 
     internal static byte[] EncodeInstanceSpotReady(
-        ServiceWireCodec.InstanceRouteV1Case0 route,
+        Pb.InstanceRouteV1.Types.Case1 route,
         ulong sourceNodeGeneration,
         RoutingId sourceNodeRid,
         string sourceSpotId,
@@ -313,24 +314,7 @@ internal static partial class ZLinkServiceWireCodec
         Pb.MetadataFrame? metadata,
         long payloadBytes
     ) => EncodeInstanceSpot(
-        new Pb.InstanceRouteV1
-        {
-            Case1 = new()
-            {
-                TargetNodeRid = ByteString.CopyFrom(route.TargetNodeRid.RoutingId.ToBytes()),
-                TargetNodeGeneration = route.TargetNodeGeneration.Value,
-                TargetSpotId = route.TargetSpotId.Value,
-                Authority = new()
-                {
-                    ObjectGeneration = route.Authority.ObjectGeneration.Value,
-                    OwnerId = route.Authority.OwnerId.Value,
-                    AuthorityOwnerGeneration = route.Authority.AuthorityOwnerGeneration.Value,
-                    LeaseGeneration = route.Authority.LeaseGeneration.Value,
-                    StoreVersion = route.Authority.StoreVersion.Value,
-                },
-                InstanceIntent = route.InstanceIntent == ServiceWireCodec.Bool8.True,
-            },
-        },
+        new Pb.InstanceRouteV1 { Case1 = route },
         sourceNodeGeneration,
         sourceNodeRid,
         sourceSpotId,
@@ -352,20 +336,6 @@ internal static partial class ZLinkServiceWireCodec
         if (wire.Route.Case1 is not { } target)
             return false;
 
-        var route = new ServiceWireCodec.InstanceRouteV1Case0(
-            ServiceWireCodec.InstanceRouteKind.Ready,
-            new(RoutingId.From(target.TargetNodeRid.Span)),
-            new(target.TargetNodeGeneration),
-            new(target.TargetSpotId),
-            new(
-                new(target.Authority.ObjectGeneration),
-                new(target.Authority.OwnerId),
-                new(target.Authority.AuthorityOwnerGeneration),
-                new(target.Authority.LeaseGeneration),
-                new(target.Authority.StoreVersion)
-            ),
-            target.InstanceIntent ? ServiceWireCodec.Bool8.True : ServiceWireCodec.Bool8.False
-        );
         var request = wire.OperationKind == Pb.InstanceOperationKind.Request;
         sourceNodeRid = RoutingId.From(wire.SourceNodeRid.Span);
         record = new StatefulRecord(
@@ -373,17 +343,17 @@ internal static partial class ZLinkServiceWireCodec
             wire.ReplyRoute?.ReplyRouteId ?? 0,
             wire.Operation is { } operation ? new(operation.High, operation.Low) : default,
             wire.SourceSpotId,
-            route.TargetSpotId.Value,
-            route.Authority.ObjectGeneration.Value,
+            target.TargetSpotId,
+            target.Authority.ObjectGeneration,
             default,
-            route.TargetNodeRid.RoutingId,
-            route.TargetNodeGeneration.Value,
-            route.Authority.AuthorityOwnerGeneration.Value,
-            route.Authority.LeaseGeneration.Value,
+            RoutingId.From(target.TargetNodeRid.Span),
+            target.TargetNodeGeneration,
+            target.Authority.AuthorityOwnerGeneration,
+            target.Authority.LeaseGeneration,
             0,
             wire.Metadata is not null,
             wire.SourceNodeGeneration,
-            route
+            target
         );
         return true;
     }
