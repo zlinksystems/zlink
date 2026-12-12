@@ -1743,6 +1743,9 @@ public sealed partial class ClientServerChannelRuntimeTests(
     [InlineData("send", 512, 4096, 512)]
     [InlineData("request", 512, 4096, 512)]
     [InlineData("ingress", 512, 4096, 512)]
+    [InlineData("send", 1_048_576, 1_048_576, 2_097_152)]
+    [InlineData("request", 1_048_576, 1_048_576, 2_097_152)]
+    [InlineData("ingress", 1_048_576, 1_048_576, 2_097_152)]
     public async Task NegotiatedCompleteMessageBoundaryIsEnforcedByClientAndServer(
         string path, int bound, int serverLimit, int clientLimit)
     {

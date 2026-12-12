@@ -604,7 +604,48 @@ public sealed class ServiceWireV1ProtoTests
     }
 
     [Theory]
+    [InlineData(null, true)]
+    [InlineData(4_294_966_775L, true)]
+    [InlineData(1_048_576L, true)]
+    [InlineData(1_048_575L, false)]
+    public void V2_payload_sender_and_receiver_agree_at_the_one_mib_context_boundary(
+        long? maximum, bool accepted)
+    {
+        const int length = 1_048_576;
+        var header = Convert.FromHexString("82010a12080a01501203782f79");
+        var body = new byte[length];
+        body.AsSpan().Fill(0x5a);
+        var wire = ServiceRecord.Parser.ParseFrom(header);
+        var validation = ServiceWireValidator.Validate(wire, new ValidatorContext
+        {
+            FrameCount = 2,
+            PayloadBytes = length,
+            MaxPayloadBytes = maximum,
+        });
+
+        if (accepted)
+        {
+            Assert.Null(validation);
+            using var receivedHead = Message.From(header);
+            using var receivedBody = Message.From(body);
+            Assert.True(ZLinkManagedMeshNode.TryDecodeIngressRecord([receivedHead, receivedBody], out var decoded));
+            var outgoing = ZLinkServiceWireCodec.EncodeApplicationFrames(decoded, body, maximum);
+            Assert.Equal(2, outgoing.Length);
+            Assert.Equal(header, outgoing[0].ToArray());
+            Assert.True(outgoing[1].Span.SequenceEqual(body));
+        }
+        else
+        {
+            Assert.Equal("payload-frame-size", validation?.Rule);
+            var failure = Assert.Throws<ArgumentException>(() =>
+                ZLinkServiceWireCodec.EncodeApplicationFrames(wire, body, maximum));
+            Assert.Contains("(payload-frame-size)", failure.Message);
+        }
+    }
+
+    [Theory]
     [InlineData(65_536)]
+    [InlineData(1_048_576)]
     [InlineData(16_777_216)]
     public void V2_application_payload_preserves_independent_large_raw_frames(int length)
     {
