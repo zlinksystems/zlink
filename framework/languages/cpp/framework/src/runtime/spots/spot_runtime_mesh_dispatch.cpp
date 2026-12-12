@@ -673,7 +673,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
             if (has_bound_session_source && targets_exact_incarnation) {
                 session_relay_admission.emplace (actor_gateway.admit_session_relay_context (
                   actor, direct_source_node_rid, *record.source_session_rid,
-                  record.source_binding_generation, record.source_session_sequence));
+                  record.source_binding_generation, record.source_session_sequence, &route));
             }
             // Binding admission owns its terminal error. Its result on the exact
             // Actor route must reach the session terminal path below instead of

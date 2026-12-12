@@ -208,13 +208,19 @@ admit_session_relay_unlocked (actor_gateway_state_t &state,
                               const zlink::routing_id_t *direct_source_node_rid,
                               const zlink::routing_id_t &session_rid,
                               std::uint64_t binding_generation,
-                              std::uint64_t session_sequence)
+                              std::uint64_t session_sequence,
+                              const runtime::protocol::actor_route_fence_t *target = nullptr)
 {
     const auto exact = exact_session_relay_route (state, actor_ref, direct_source_node_rid,
                                                   session_rid, binding_generation);
     if (!exact)
         return detail::propagate_failure<void> (exact, "bound Session relay admission failed");
     auto &route = *exact.value ();
+    if (target && (target->authority_owner_generation != route.authority_owner_generation
+                   || target->owner_lease_generation != route.owner_lease_generation)) {
+        return result_t<void>::failure (framework_error_kind_t::invalid_operation,
+                                        "Bound Session relay target owner fence is stale");
+    }
     if (route.session_sequence_baseline_unknown) {
         // Relocation-target routes learn the source's relay high-water from
         // the first sequence admitted on the exact route (spec 20 keeps
@@ -972,17 +978,18 @@ result_t<actor_context_t> actor_gateway_runtime_t::admit_session_relay_context (
   const zlink::routing_id_t *direct_source_node_rid,
   const zlink::routing_id_t &session_rid,
   std::uint64_t binding_generation,
-  std::uint64_t session_sequence)
+  std::uint64_t session_sequence,
+  const runtime::protocol::actor_route_fence_t *target)
 {
     if (binding_generation == 0 || session_sequence == 0) {
         return result_t<actor_context_t>::failure (framework_error_kind_t::protocol_error,
                                                    "bound Session relay sequence fence is invalid");
     }
     return _state->sync ([this, &actor_ref, direct_source_node_rid, &session_rid, binding_generation,
-                          session_sequence] {
+                          session_sequence, target] {
         const auto admitted =
           admit_session_relay_unlocked (*_state, actor_ref, direct_source_node_rid, session_rid,
-                                        binding_generation, session_sequence);
+                                        binding_generation, session_sequence, target);
         if (!admitted) {
             return detail::propagate_failure<actor_context_t> (
               admitted, "bound Session relay admission failed");
