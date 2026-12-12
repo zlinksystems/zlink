@@ -2,6 +2,7 @@
 
 #include "service-wire-v1.pb.h"
 
+#include "../support/frozen_record_fixture.hpp"
 #include "runtime/protocol/relocation_envelope_codec.hpp"
 #include "runtime/stateful/maintenance_runtime.hpp"
 
@@ -129,6 +130,44 @@ int main ()
                                  stream.begin () + coded.CurrentPosition ());
     require (protocol::encode_relocation_envelope (saved_source) == stream,
              "stored SavedWork must match the independent v2 golden bytes");
+    const auto payload = std::span<const std::uint8_t> (stream).subspan (
+      coded.CurrentPosition () - saved_header.payload_length (), saved_header.payload_length ());
+    auto remapped = saved_header;
+    remapped.mutable_saved_work ()->set_participant_id (1);
+    remapped.mutable_saved_work ()->set_order (2);
+    saved_source.saved_work.front ().record =
+      zlink::framework::tests::frame_relocation_record (remapped, payload);
+    require (protocol::encode_relocation_envelope (saved_source) == stream,
+             "valid original SavedWork can be assigned to the envelope participant and order");
+    auto invalid_destination = saved_source;
+    invalid_destination.saved_work.front ().order = 0;
+    try {
+        (void) protocol::encode_relocation_envelope (invalid_destination);
+        require (false, "SavedWork writer must reject a zero destination order");
+    }
+    catch (const protocol::service_wire_error_t &) {
+    }
+    for (const bool corrupt_order : {false, true}) {
+        auto invalid = saved_header;
+        if (corrupt_order)
+            invalid.mutable_saved_work ()->clear_order ();
+        else
+            invalid.mutable_saved_work ()->clear_participant_id ();
+        auto bytes = zlink::framework::tests::frame_relocation_record (invalid, payload);
+        try {
+            (void) protocol::decode_saved_record (bytes);
+            require (false, "SavedWork reader must reject the original zero identity");
+        }
+        catch (const protocol::service_wire_error_t &) {
+        }
+        saved_source.saved_work.front ().record = std::move (bytes);
+        try {
+            (void) protocol::encode_relocation_envelope (saved_source);
+            require (false, "SavedWork writer must reject the original zero identity");
+        }
+        catch (const protocol::service_wire_error_t &) {
+        }
+    }
     for (std::size_t split = 0; split <= stream.size (); ++split) {
         protocol::relocation_stream_reader_t reader (length, crc);
         const std::span<const std::uint8_t> view (stream);

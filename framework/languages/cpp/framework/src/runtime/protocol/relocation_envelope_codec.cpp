@@ -518,25 +518,21 @@ constexpr std::pair<std::uint8_t, pb::TimerOverrunPolicyKind> timer_overrun_poli
   {3, pb::TIMER_OVERRUN_POLICY_KIND_DELAY_NEXT_TICK}
 };
 
+void require_valid_record_payload (const pb::RelocationRecordHeader &header,
+                                   std::span<const std::uint8_t> payload)
+{
+    service_wire::RelocationAttachment attachment;
+    require_valid (service_wire::validate_relocation_record_payload (
+      header, std::as_bytes (payload), attachment));
+}
+
 std::span<const std::uint8_t>
-append_record (std::vector<std::uint8_t> &stream, pb::RelocationRecordHeader &header,
-               std::span<const std::uint8_t> payload = {},
-               const pb::JoinRelocationSavedWorkPayload *join = nullptr)
+write_record (std::vector<std::uint8_t> &stream, const pb::RelocationRecordHeader &header,
+              std::span<const std::uint8_t> payload,
+              const pb::JoinRelocationSavedWorkPayload *new_join)
 {
     using google::protobuf::io::CodedOutputStream;
-    const auto *new_join = payload.empty () ? join : nullptr;
-    const auto payload_size = new_join ? new_join->ByteSizeLong () : payload.size ();
-    header.set_payload_length (payload_size);
-    const auto validate_payload = [&] (std::span<const std::uint8_t> bytes) {
-        service_wire::RelocationAttachment attachment;
-        require_valid (service_wire::validate_relocation_record_payload (
-          header, std::as_bytes (bytes), attachment));
-    };
-    if (!join)
-        validate_payload (payload);
-    else if (!new_join)
-        // A read Join's attachment was already validated against its FrozenRecord.
-        require_valid (service_wire::validate (header));
+    const auto payload_size = header.payload_length ();
     // The stream bounds apply to the serialized header and cumulative frame extent.
     const auto serialized_size = header.ByteSizeLong ();
     if (serialized_size > service_wire::BOUNDS.relocationRecordHeaderBytes)
@@ -556,11 +552,26 @@ append_record (std::vector<std::uint8_t> &stream, pb::RelocationRecordHeader &he
         auto bytes = std::span (stream).subspan (payload_offset);
         if (!new_join->SerializeToArray (bytes.data (), static_cast<int> (bytes.size ())))
             throw service_wire_error_t ("cannot serialize saved Join relocation attachment");
-        validate_payload (bytes);
+        require_valid_record_payload (header, bytes);
     } else {
         stream.insert (stream.end (), payload.begin (), payload.end ());
     }
     return std::span<const std::uint8_t> (stream).subspan (offset);
+}
+
+std::span<const std::uint8_t>
+append_record (std::vector<std::uint8_t> &stream, pb::RelocationRecordHeader &header,
+               std::span<const std::uint8_t> payload = {},
+               const pb::JoinRelocationSavedWorkPayload *join = nullptr)
+{
+    const auto *new_join = payload.empty () ? join : nullptr;
+    header.set_payload_length (new_join ? new_join->ByteSizeLong () : payload.size ());
+    if (!join)
+        require_valid_record_payload (header, payload);
+    else if (!new_join)
+        // A read Join's attachment was already validated against its FrozenRecord.
+        require_valid (service_wire::validate (header));
+    return write_record (stream, header, payload, new_join);
 }
 
 } // namespace
@@ -791,21 +802,26 @@ std::vector<std::uint8_t> encode_relocation_envelope (const relocation_envelope_
     }
     for (const auto &work : envelope.saved_work) {
         header.Clear ();
-        const auto *record = std::get_if<stored_frozen_record_t> (&work.record);
-        const auto payload = record
-                               ? message_bytes (record->payload)
-                               : parse_saved_record_header (
-                                   std::get<std::vector<std::uint8_t>> (work.record), header);
-        if (!record && header.payload_length () != payload.size ())
-            throw service_wire_error_t ("saved turn payload length does not match its frame");
-        auto &value = *header.mutable_saved_work ();
-        value.set_participant_id (work.participant_id);
-        value.set_order (work.order);
-        if (record)
+        if (const auto *record = std::get_if<stored_frozen_record_t> (&work.record)) {
+            auto &value = *header.mutable_saved_work ();
+            value.set_participant_id (work.participant_id);
+            value.set_order (work.order);
             value.mutable_record ()->CopyFrom (record->record);
-        accumulate (append_record (
-          stream, header, payload, record && record->join_attachment ? &*record->join_attachment
-                                                                     : nullptr));
+            accumulate (append_record (
+              stream, header, message_bytes (record->payload),
+              record->join_attachment ? &*record->join_attachment : nullptr));
+        } else {
+            const auto payload =
+              parse_saved_record_header (std::get<std::vector<std::uint8_t>> (work.record), header);
+            require_valid_record_payload (header, payload);
+            // The referenced ApplicationState already validated the destination participant ID.
+            if (work.order == 0 || work.order > service_wire::BOUNDS.signed64Max)
+                throw service_wire_error_t ("Relocation saved work order is out of range");
+            auto &value = *header.mutable_saved_work ();
+            value.set_participant_id (work.participant_id);
+            value.set_order (work.order);
+            accumulate (write_record (stream, header, payload, nullptr));
+        }
     }
     for (const auto &timer : envelope.timer_registrations) {
         header.Clear ();
