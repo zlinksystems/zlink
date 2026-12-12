@@ -15,14 +15,15 @@ Aligned Node bindings for `libzlink`.
   `RouterSocket`, `PubSocket`, `SubSocket`
 - publisher sockets: `publish(topic).message(...).submit()` (synchronous
   void-or-throw)
-- message sockets: async `send().message(...).submit()` (event-loop-managed
-  backpressure retry Promise) and blocking `submit_sync()`,
+- message sockets: `send().message(...).submit()` returns a `SendSubmission`
+  (`result`, `admitted`) and blocking `submit_sync()`,
   `recv(flags?)`
-- routed sockets: async `send(routingId).message(...).submit()`
-  (event-loop-managed backpressure retry Promise) and blocking
-  `submit_sync()`, `recv(flags?)`
-- requests: async `request(...).message(...).submit()` returns
-  `Promise<Message[]>`; `submit_sync()` returns `Message[]`. The sync terminal
+- routed sockets: `send(routingId).message(...).submit()` returns a
+  `SendSubmission` (`result`, `admitted`) and blocking `submit_sync()`,
+  `recv(flags?)`
+- requests: `request(...).message(...).submit()` returns a
+  `RequestSubmission` (`result`, `admitted`, `reply`); `submit_sync()` returns
+  `Message[]`. The sync terminal
   can block the Node event loop, so use it only when another execution context
   can make reply progress.
 - subscriber sockets: `setSubscription(topicOrPattern)`,
@@ -94,11 +95,14 @@ Core retains only the nonzero wait token, user context, and target; the binding
 retains the submit-time packet snapshot. Later caller-side buffer mutation does
 not change a pending retry. A `Message` input is consumed immediately after the
 binding takes that snapshot, so the retry does not keep the caller's wrapper
-alive until the Promise resolves. When no public poller owns completion
-draining, the runtime watches the socket notification descriptor and pulls the
-socket-local completion queue until no more completion data is available. A
+alive until `admitted` settles. The binding has no background completion
+drain: `admitted` and a request `reply` progress only while a public poller
+registered for `PollEventFlag.PollCompletion` is driven by `poller.wait(...)`.
+A backpressured async send or an async request on a socket without that owner
+fails with `SubmitResult.InvalidState` instead of waiting
+([async execution model](../doc/spec/async-execution-model.ko.md)). A
 `CompletionKind.Writable` record must match the token, user context, and target
-routing ID before the runtime submits the same packet again. The Promise
+routing ID before the binding submits the same packet again. `admitted`
 resolves only after that retry is admitted. This path does not use a worker
 thread, sleep, or timer.
 

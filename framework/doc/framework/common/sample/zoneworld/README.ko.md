@@ -411,6 +411,7 @@ message DeliverZoneStateMsg {
 message DeliverWorldAnnounceMsg {
   announcementId: string
   text: string
+  zoneId: string
 }
 ```
 
@@ -489,6 +490,10 @@ ZoneMaintenance로 거부한다. 허용 범위는 같은 zone 내부 이동뿐�
 이동도 신규 admission이므로 거부한다). fanout cache가 stale해도 target admission이 유일한
 최종 판정자이며 source/Entry cache는 terminal을 만들지 않는다. Ops는 desired state를
 maintenance store에 기록하므로 ZoneNode 재시작 뒤 같은 NodeId의 maintenance state를 복원한다.
+
+전 node 공지는 각 Zone Spot이 주민 Actor에게 DeliverWorldAnnounceMsg를 보내며 보낸 zone의 ZoneId를 싣는다. Actor는 그 ZoneId가
+자기 현재 zone과 같을 때만 game client에 push한다. zone을 옮긴 직후에는 이전 Zone Spot의 주민 목록에 아직 남아 있어(source leave는
+비동기) 두 Zone Spot이 같은 공지를 보낼 수 있는데, 수신 자격은 Actor 한 곳이 이 ZoneId로 판정한다.
 
 이 maintenance는 application admission desired state이며 [Host relocation flow](../../spec/server/05-location-relocation/05-host-relocation-flow.ko.md)의 `Relocate(PlannedMaintenance)`를 호출하지
 않는다 — ZW-E는 Spec 30 host relocation의 검증 대상이 아니다(그 커버리지는 별도 harness가

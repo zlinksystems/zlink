@@ -8,6 +8,14 @@ export const fixturePath = fileURLToPath(
     import.meta.url,
   ),
 );
+export function selectEtcdFixture(fixture) {
+  return {
+    ...fixture,
+    cases: fixture.cases.filter(({ infrastructure }) =>
+      infrastructure.includes("etcd-cluster"),
+    ),
+  };
+}
 export const hostClockIds = new Set([
   "etcd.provider-clock-independent",
   "etcd.manager-wall-clock-jumps",
@@ -114,7 +122,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
       throw new Error(
         "usage: check-conformance-coverage.mjs [--language cpp] result.json ...; defaults to all four languages",
       );
-    const fixture = await readJson(fixturePath);
+    const fixture = selectEtcdFixture(await readJson(fixturePath));
     const reports = await Promise.all(options.positionals.map(readJson));
     const failures = checkCoverage(
       fixture,

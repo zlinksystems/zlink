@@ -36,6 +36,7 @@ object Rules {
     const val NOT_SEATED = "not-seated"
     const val INTEGER_OUT_OF_RANGE = "integer-out-of-range"
     const val PACKET_NOT_ALLOWED = "packet-not-allowed"
+    const val ACTOR_UNAVAILABLE = "actor-unavailable"
 
     const val MAX_CONTRACT_INTEGER = 9_007_199_254_740_991L
 

@@ -3,6 +3,7 @@
 using System;
 using System.Text.Json;
 using Systems.Zlink.Stream.Connector.Contracts;
+using Zlink.NetworkSync.Wire;
 
 namespace Zlink.NetworkSync
 {
@@ -21,8 +22,10 @@ namespace Zlink.NetworkSync
 
         public byte[] Encode<T>(T value) => _codec.Encode(value).Payload.ToArray();
 
-        public T Decode<T>(JsonElement element) =>
-            _codec.Decode<T>(new ZlinkStreamEncodedPayload(_registration.Codec, ReadBytes(element)));
+        public T Decode<T>(JsonElement element) => Decode<T>(ReadBytes(element));
+
+        public T Decode<T>(ReadOnlyMemory<byte> bytes) =>
+            _codec.Decode<T>(new ZlinkStreamEncodedPayload(_registration.Codec, bytes));
 
         public void ValidateGameType(Type type, string parameterName)
         {
@@ -45,11 +48,10 @@ namespace Zlink.NetworkSync
             return bytes;
         }
 
-        // Network Sync wire v1 assigns these content types to the two supported STREAM codec IDs.
         public static ZlinkStreamCodec? CodecForContentType(string? contentType) => contentType switch
         {
-            "application/x-protobuf" => ZlinkStreamCodec.Protobuf,
-            "application/x-msgpack" => ZlinkStreamCodec.MessagePack,
+            ObjectWire.Protobuf => ZlinkStreamCodec.Protobuf,
+            ObjectWire.MessagePack => ZlinkStreamCodec.MessagePack,
             _ => null,
         };
     }

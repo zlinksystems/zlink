@@ -5,12 +5,12 @@
 
 ## Usage
 
-- A match Spot derives from `NetworkSyncSpot<TSpot, TActor, TInput, TAction, TState>` and overrides `OnActorJoinAsync`, `Step(in NetworkSyncStep)` and `Capture()` (or implements `INetworkSyncInterest<TState>` instead of `Capture()`). Override `Options` to set `NetworkSyncOptions` (tick rate, snapshot rate, `InputHold`, late-action and rewind-failure policies, codec). The Framework lifecycle names (`Configure`, `OnInitializeAsync`, `OnJoinedActorAsync`, `OnLeaveActorAsync`, `OnDisconnectActorAsync`, `OnClosingAsync`) are protected virtual and run after the base class's own work. Register the Spot with SpotWide execution and relocation disabled.
-- `Options.Codec` accepts `application/json` (default), `application/x-protobuf`, and `application/x-msgpack` without regard to case. Use generated Protobuf message types or MessagePack-serializable types for the input, action, state and delta. Configure the client for the same codec. The match packets use the [Network Sync wire profile](../protocol/README.md).
-- **Session dispatch must go through `NetworkSyncSession.TryRelayAsync`.** The input byte limit is checked only at the Session ingress against the original payload length, because the typed Spot handler does not receive the original bytes. Input forwarded to the Actor without this call skips the size check.
-- Each recipient holds at most one send admission in progress and the newest snapshot not yet sent. Ticks never wait for an admission, so a slow client does not block the Spot.
-- If the simulation (`Step` or `Capture`) throws, the timer stops and the Spot closes.
-- Implement `INetworkSyncDeltaEncoder<TState, TDelta>` on the Spot to send deltas against the snapshot a client acknowledged with `last_snapshot_tick`; the first snapshot, a missing or unknown baseline, a new epoch and a delta not smaller than the full state are sent as full state.
+- Register the Spot with SpotWide execution and relocation disabled. Call `options.Codecs.Use(new NetworkSyncWireCodec())` once in the host configuration.
+- Derive from `NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>`. Implement `OnActorJoinAsync`, `Step(in NetworkSyncStep)` and `CaptureObjects(writer)`. At each snapshot opportunity, call `writer.Put(id, value)` for every live object. An ID omitted from the next capture is removed. Treat captured values as immutable.
+- Implement `INetworkSyncInterest<TObject>.Select` to provide recipient-specific visibility and weights. Override `Options` to configure the tick rate, snapshot rate, fragment budget, input hold, action policies and game-value codec. The accepted codecs are JSON, Protobuf and MessagePack.
+- Route session packets through `NetworkSyncSession.TryRelayAsync`. It checks the original input payload length before typed Actor dispatch.
+- The snapshot selector spends each recipient's fragment budget on newly visible objects and accumulated priority. Initial state and removals use reliable Send. Core size rejection controls unreliable fragment splitting.
+- A simulation, capture or interest-selection exception stops the tick handler and closes the Spot.
 
 ### Rewinding action views
 
@@ -36,7 +36,7 @@ The game chooses which state to capture and how to interpolate it. The plugin ow
 
 ## Metrics
 
-The server plugin owns the `zlink.network_sync` meter (versioned with the plugin assembly). Its `zlink.network_sync.actions.late_dropped` counter, unit `{action}`, counts one-time actions dropped under `LateActionPolicy.Drop` when their input arrives after the target tick. It has no tags. Subscribe with `MeterListener` or OpenTelemetry `AddMeter("zlink.network_sync")`.
+The server plugin owns the `zlink.network_sync` meter (versioned with the plugin assembly). Its `zlink.network_sync.actions.late_dropped` counter, unit `{action}`, counts one-time actions dropped under `LateActionPolicy.Drop` when their input arrives after the target tick. `zlink.network_sync.objects.too_large` counts records redirected to reliable Send after Core rejects the single-object unreliable fragment. Subscribe with `MeterListener` or OpenTelemetry `AddMeter("zlink.network_sync")`.
 
 ## Verification
 

@@ -2,7 +2,12 @@ package MyGame.session;
 
 import MyGame.*;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import systems.zlink.framework.actors.*;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.streams.*;
 
@@ -11,6 +16,7 @@ import java.util.UUID;
 import java.util.concurrent.*;
 
 public final class GameSession implements ZLinkSession {
+    private static final Logger LOG = LoggerFactory.getLogger(GameSession.class);
     private static final Set<String> CLIENT_PACKETS =
             Set.of(
                     JoinTableRequest.class.getSimpleName(),
@@ -60,6 +66,28 @@ public final class GameSession implements ZLinkSession {
                                     actor.ref().objectGeneration()))
                     .submit();
         }
+        return forward(dispatch, payload)
+                .exceptionallyCompose(
+                        failure -> {
+                            Throwable cause = failure;
+                            while (cause instanceof CompletionException && cause.getCause() != null)
+                                cause = cause.getCause();
+                            if (!(cause instanceof ZLinkFrameworkException error)
+                                    || error.kind() != ZLinkFrameworkErrorKind.UNAVAILABLE)
+                                return CompletableFuture.failedFuture(failure);
+
+                            LOG.warn(
+                                    "Player Actor is unavailable for {}", dispatch.packetName(), error);
+                            var rejection = new ActionRejected(Rules.ACTOR_UNAVAILABLE, 0);
+                            var client = context.client();
+                            return dispatch.canReply()
+                                    ? client.reply(rejection).submit()
+                                    : client.send(rejection).submit();
+                        });
+    }
+
+    private CompletionStage<Void> forward(
+            ZLinkSessionDispatchContext dispatch, ZLinkMessage payload) {
         if (dispatch.packetName().equals(JoinTableRequest.class.getSimpleName())) {
             var request = payload.decode(JoinTableRequest.class);
             if (request.playerId() == null

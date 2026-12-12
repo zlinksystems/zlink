@@ -175,7 +175,9 @@ Go:     PublishOp -> PublishSubmitOp.Flags(SendFlags).Submit(context.Context) (b
 Python: PublishOp.flags(flags).submit() -> None
 ```
 
-나머지 고수준 binding은 분리된 publish operation type과 publish terminal을 사용한다.
+나머지 고수준 binding은 분리된 publish operation type과 publish terminal을 사용한다. .NET은 그 위에
+즉시 backpressure를 예외 없이 `false`로 돌려주는 `TryPublishOperation`(`TryPublish(topic)` → `bool Submit()`)을 하나 더 둔다
+([.NET binding 규범](dotnet/README.ko.md)). 다른 binding은 이 nonblocking 표면을 두지 않는다.
 
 ## 7. 구현 및 contract test 검증 요구
 

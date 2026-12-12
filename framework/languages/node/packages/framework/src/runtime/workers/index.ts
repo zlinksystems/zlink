@@ -1,3 +1,4 @@
+import { scheduleDeadline } from '../execution/deadline-timer';
 import { Worker } from 'node:worker_threads';
 import { type ZLinkWorkerCall, ZLinkFrameworkException } from '../../contracts';
 
@@ -58,7 +59,7 @@ interface ZLinkCpuJob<T> {
   running: boolean;
   abortListener?: () => void;
   activeAbortListener?: () => void;
-  timeout?: ReturnType<typeof setTimeout>;
+  timeout?: ReturnType<typeof scheduleDeadline>;
   slot?: ZLinkCpuWorkerSlot;
   abortState?: Int32Array;
 }
@@ -66,7 +67,7 @@ interface ZLinkCpuJob<T> {
 interface ZLinkCpuWorkerSlot {
   readonly worker: Worker;
   job?: ZLinkCpuJob<unknown>;
-  idleTimer?: ReturnType<typeof setTimeout>;
+  idleTimer?: ReturnType<typeof scheduleDeadline>;
   terminating: boolean;
 }
 
@@ -189,11 +190,11 @@ class ZLinkCpuWorkerPool {
     job.abortState = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
     this.inFlight += 1;
     if (slot.idleTimer !== undefined) {
-      clearTimeout(slot.idleTimer);
+      slot.idleTimer.cancel();
       slot.idleTimer = undefined;
     }
     if (job.timeoutMs !== undefined) {
-      job.timeout = setTimeout(() => {
+      job.timeout = scheduleDeadline(() => {
         this.cancelRunningJob(slot, job, workerTimedOut(job.timeoutMs as number));
       }, job.timeoutMs);
     }
@@ -242,7 +243,7 @@ class ZLinkCpuWorkerPool {
   }
 
   private onWorkerExit(slot: ZLinkCpuWorkerSlot, code: number): void {
-    if (slot.idleTimer !== undefined) clearTimeout(slot.idleTimer);
+    if (slot.idleTimer !== undefined) slot.idleTimer.cancel();
     slot.idleTimer = undefined;
     this.slots.delete(slot);
     const job = slot.job;
@@ -283,7 +284,7 @@ class ZLinkCpuWorkerPool {
     if (job.settled) return;
     job.settled = true;
     job.running = false;
-    if (job.timeout !== undefined) clearTimeout(job.timeout);
+    if (job.timeout !== undefined) job.timeout.cancel();
     if (job.signal !== undefined) {
       if (job.abortListener !== undefined)
         job.signal.removeEventListener('abort', job.abortListener);
@@ -307,8 +308,8 @@ class ZLinkCpuWorkerPool {
   private scheduleIdleTermination(slot: ZLinkCpuWorkerSlot): void {
     if (slot.terminating || slot.job !== undefined || this.slots.size <= this.options.minThreads)
       return;
-    if (slot.idleTimer !== undefined) clearTimeout(slot.idleTimer);
-    slot.idleTimer = setTimeout(() => {
+    if (slot.idleTimer !== undefined) slot.idleTimer.cancel();
+    slot.idleTimer = scheduleDeadline(() => {
       slot.idleTimer = undefined;
       if (
         slot.job === undefined &&
@@ -409,19 +410,19 @@ class ZLinkIoWorkerRuntime {
     return new Promise<T>((resolve, reject) => {
       const controller = new AbortController();
       let settled = false;
-      let timeout: ReturnType<typeof setTimeout> | undefined;
+      let timeout: ReturnType<typeof scheduleDeadline> | undefined;
       let abortListener: (() => void) | undefined;
       const settle = (complete: () => void): void => {
         if (settled) return;
         settled = true;
-        if (timeout !== undefined) clearTimeout(timeout);
+        if (timeout !== undefined) timeout.cancel();
         if (signal !== undefined && abortListener !== undefined) {
           signal.removeEventListener('abort', abortListener);
         }
         complete();
       };
       if (timeoutMs !== undefined) {
-        timeout = setTimeout(() => {
+        timeout = scheduleDeadline(() => {
           controller.abort();
           settle(() => reject(workerTimedOut(timeoutMs)));
         }, timeoutMs);

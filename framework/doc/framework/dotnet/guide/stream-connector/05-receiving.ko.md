@@ -91,6 +91,21 @@ Protobuf에는 `ZLinkProtobufCodec.Default`를 `PayloadCodec` 옵션에 지정�
 --8<-- "framework/languages/dotnet/tutorial/StreamClient/Receiving.cs:receiving-pump"
 ```
 
+#### 이벤트 기반 UI의 dispatch
+
+게임의 frame loop에서 직접 dispatch할 때는 `Manual`을 사용한다.
+MAUI·Blazor처럼 UI 이벤트를 중심으로 동작하는 앱에는 pump가 필요 없는 `Immediate`를 사용한다.
+수신 handler는 UI 갱신을 UI 실행 문맥에 게시하고 신속히 반환한다.
+MAUI는 `MainThread.BeginInvokeOnMainThread`로, Blazor 컴포넌트는 `InvokeAsync`로 상태 변경과 화면 갱신을 전달한다.
+
+```csharp
+var options = new ZlinkStreamConnectorOptions
+{
+    Endpoint = new Uri("tcp://127.0.0.1:7301"),
+    DispatchMode = ZlinkStreamDispatchMode.Immediate
+};
+```
+
 아래 대기 표면은 등록된 handler가 아니라 수신 큐를 직접 관측한다. 그래서 pump를 호출하지 않는
 구성에서도 그대로 동작한다.
 

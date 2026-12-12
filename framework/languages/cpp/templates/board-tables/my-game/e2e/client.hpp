@@ -98,6 +98,12 @@ class Client
         healthy ();
         connector_.send (message).submit ();
     }
+    template <class Reply, class Request> Reply request (const Request &message)
+    {
+        healthy ();
+        return checked (
+          connector_.request (message).timeout (Limits::packet).template submit<Reply> ());
+    }
     template <class T, class Predicate> T next (Predicate predicate)
     {
         std::unique_lock lock (mutex_);

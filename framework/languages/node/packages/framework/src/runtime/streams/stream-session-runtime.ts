@@ -1,3 +1,4 @@
+import { NODE_MAX_TIMER_DELAY_MS } from '../execution/deadline-timer';
 import type { ZLinkTelemetryLease } from '../diagnostics/message-flow-delivery';
 import { requireOneWayCompletion } from '../messaging/submission-result';
 import { diag } from '@opentelemetry/api';
@@ -138,12 +139,11 @@ interface ZLinkStreamLivenessOptions {
   readonly claimApplicationWork?: () => ZLinkApplicationWorkClaim;
 }
 
-const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const STREAM_RUNTIME_LOGGER = logs.getLogger(TELEMETRY_INSTRUMENTATION_NAME);
 
 const systemLivenessClock: ZLinkStreamLivenessClock = {
   now: () => performance.now(),
-  setTimer: (callback, delayMs) => setTimeout(callback, Math.min(delayMs, MAX_TIMER_DELAY_MS)),
+  setTimer: (callback, delayMs) => setTimeout(callback, Math.min(delayMs, NODE_MAX_TIMER_DELAY_MS)),
   clearTimer: (timer) => clearTimeout(timer as ReturnType<typeof setTimeout>)
 };
 

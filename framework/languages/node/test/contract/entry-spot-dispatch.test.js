@@ -13,6 +13,7 @@ const { encodeChannelHeader } = require('./helpers/protobuf-channel-header');
 const framework = require('../../packages/framework/dist/internal');
 const spots = require('../../packages/framework/dist/runtime/spots');
 const protocol = require('../../packages/framework/dist/runtime/streams/protocol');
+const { ZLinkSubmitStatus } = require('../../packages/framework/dist/runtime/messaging/submission-result');
 const {
   ZLinkInMemoryProviderLocationStore
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
@@ -737,6 +738,131 @@ test('runtime host legacy remote actor join admits the actor', async () => {
   });
 
   assert.equal(result.accepted, true);
+});
+
+test('remote Entry Spot Actor send reports the node submit failure kind', async (t) => {
+  const { host: runtime, relay: runtimeRelay } = createRelayHost({
+    registration: framework.createFrameworkRegistration({
+      locations: { useInMemoryStores: true },
+      routeChannels: ['bingo.room.route']
+    })
+  });
+  const actor = {
+    actorId: 'player-2',
+    ref: {
+      nodeRid: 'play-node-1',
+      actorId: 'player-2',
+      objectGeneration: 1n,
+      meshName: 'bingo.room.route'
+    }
+  };
+  const header = {
+    kind: protocol.ZLinkStreamMessageKind.Send,
+    codec: protocol.ZLinkStreamCodec.Json,
+    flags: protocol.ZLinkStreamHeaderFlags.None,
+    name: 'Match',
+    metadata: { values: new Map() }
+  };
+  const { ZLinkFrameworkException, ZLinkFrameworkErrorKind } = publicFramework;
+  const payload = zlink.Message.from(Buffer.from(JSON.stringify({ value: 'ping' })));
+  t.after(() => payload.close());
+
+  for (const [status, kind] of [
+    [ZLinkSubmitStatus.RouteNotConnected, ZLinkFrameworkErrorKind.Unavailable],
+    [ZLinkSubmitStatus.Backpressured, ZLinkFrameworkErrorKind.Unavailable],
+    [ZLinkSubmitStatus.TargetNotFound, ZLinkFrameworkErrorKind.NotFound],
+    [ZLinkSubmitStatus.Shutdown, ZLinkFrameworkErrorKind.ShuttingDown]
+  ]) {
+    await t.test(status, async () => {
+      runtime.routeTransport.submit = async (channel, nodeRid) => {
+        assert.equal(channel, actor.ref.meshName);
+        assert.equal(nodeRid, actor.ref.nodeRid);
+        return { status };
+      };
+
+      await assert.rejects(
+        runtimeRelay.actorPackets.relayRemoteActorPacket(actor, header, payload),
+        (error) => {
+          assert.ok(error instanceof ZLinkFrameworkException, String(error));
+          assert.equal(error.kind, kind);
+          return true;
+        }
+      );
+    });
+  }
+});
+
+test('remote User Spot Actor send reports the direct Spot submit outcome', async (t) => {
+  const { host: runtime, relay: runtimeRelay } = createRelayHost({
+    registration: framework.createFrameworkRegistration({
+      locations: { useInMemoryStores: true },
+      routeChannels: ['bingo.room.route']
+    })
+  });
+  const actor = {
+    actorId: 'player-2',
+    ref: {
+      nodeRid: 'play-node-1',
+      actorId: 'player-2',
+      objectGeneration: 1n,
+      meshName: 'bingo.room.route'
+    }
+  };
+  const state = new framework.ZLinkActorRuntimeState(actor.actorId);
+  state.setRemoteActorPacketTarget({
+    routerChannelId: actor.ref.meshName,
+    targetNodeRid: actor.ref.nodeRid,
+    spotId: 'bingo-room-1',
+    spotKind: framework.ZLinkSpotKind.User
+  });
+  runtime.setActorManager({
+    getState(actorId) {
+      assert.equal(actorId, actor.actorId);
+      return state;
+    }
+  });
+  runtime.routeTransport.submit = async () => {
+    assert.fail('User Spot relay must use direct Spot submission');
+  };
+  const header = {
+    kind: protocol.ZLinkStreamMessageKind.Send,
+    codec: protocol.ZLinkStreamCodec.Json,
+    flags: protocol.ZLinkStreamHeaderFlags.None,
+    name: 'Match',
+    metadata: { values: new Map() }
+  };
+  const { ZLinkFrameworkException, ZLinkFrameworkErrorKind } = publicFramework;
+  const payload = zlink.Message.from(Buffer.from(JSON.stringify({ value: 'ping' })));
+  t.after(() => payload.close());
+
+  for (const [status, kind] of [
+    [ZLinkSubmitStatus.Submitted, undefined],
+    [ZLinkSubmitStatus.RouteNotConnected, ZLinkFrameworkErrorKind.Unavailable],
+    [ZLinkSubmitStatus.Backpressured, ZLinkFrameworkErrorKind.Unavailable],
+    [ZLinkSubmitStatus.TargetNotFound, ZLinkFrameworkErrorKind.NotFound],
+    [ZLinkSubmitStatus.Shutdown, ZLinkFrameworkErrorKind.ShuttingDown]
+  ]) {
+    await t.test(status, async () => {
+      runtime.routeTransport.sendToSpot = async (target) => {
+        assert.equal(target.routerChannelId, actor.ref.meshName);
+        assert.equal(target.targetNodeRid, actor.ref.nodeRid);
+        assert.equal(target.spotId, 'bingo-room-1');
+        assert.equal(target.spotKind, framework.ZLinkSpotKind.User);
+        return { status };
+      };
+
+      const relay = runtimeRelay.actorPackets.relayRemoteActorPacket(actor, header, payload);
+      if (kind === undefined) {
+        assert.equal(await relay, true);
+      } else {
+        await assert.rejects(relay, (error) => {
+          assert.ok(error instanceof ZLinkFrameworkException, String(error));
+          assert.equal(error.kind, kind);
+          return true;
+        });
+      }
+    });
+  }
 });
 
 test('runtime host remembers routed packet target for stream-bound actors without actor manager', async () => {

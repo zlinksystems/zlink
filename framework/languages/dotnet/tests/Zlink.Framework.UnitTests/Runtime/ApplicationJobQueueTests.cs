@@ -1,7 +1,9 @@
+using System.Runtime.CompilerServices;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Runtime.Backend.DotNet;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Dispatch;
+using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Handlers;
 using Zlink.Framework.Runtime.Service;
 
@@ -9,6 +11,86 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed class ApplicationJobQueueContractTests(Xunit.Abstractions.ITestOutputHelper output)
 {
+    [Fact]
+    public async Task UncontendedAcquireAndHandlerRelease_AllocateAtMostOneLease()
+    {
+        const int iterations = 10_000;
+        Task<long> measurement;
+        using (ExecutionContext.SuppressFlow())
+            measurement = Task.Run(Measure);
+
+        var bytes = await measurement;
+        var bytesPerOperation = bytes / (double)iterations;
+        output.WriteLine(
+            $"Uncontended acquire and handler-start release: {bytesPerOperation:F2} B/op"
+        );
+        Assert.True(
+            bytes <= 32L * iterations,
+            $"Expected at most 32 B/op, measured {bytesPerOperation:F2} B/op."
+        );
+
+        static long Measure()
+        {
+            using var queue = new ZLinkApplicationJobQueue(
+                new(ZLinkApplicationJobQueueProfile.Balanced, 4_000, 1, 4_000)
+            );
+            var minimum = PerCallAllocation.MinWindow(
+                RoundTrip,
+                iterations,
+                windows: 5,
+                warmup: 2_000
+            );
+            Assert.Equal(0UL, queue.GetStatus().PermitsInUse);
+            return minimum;
+
+            void RoundTrip()
+            {
+                var acquire = queue.AcquireAsync(
+                    CancellationToken.None,
+                    ZLinkApplicationJobOrigin.Remote
+                );
+                Assert.True(acquire.IsCompletedSuccessfully);
+                var release = acquire.GetAwaiter().GetResult().ReleaseForHandlerStartAsync();
+                Assert.True(release.IsCompletedSuccessfully);
+                release.GetAwaiter().GetResult();
+            }
+        }
+    }
+
+    [Fact]
+    public async Task HandlerStartReleaseFromQueueLaneReturnsPermitAfterTheTurn()
+    {
+        using var queue = new ZLinkApplicationJobQueue(
+            new(ZLinkApplicationJobQueueProfile.Balanced, 1, 1, 1)
+        );
+        using var lease = await queue.AcquireAsync(
+            CancellationToken.None,
+            ZLinkApplicationJobOrigin.Remote
+        );
+
+        var lane = GetQueueLane(queue);
+        var turn = await lane.RunAsync(() =>
+        {
+            Assert.True(lane.IsOnLane);
+            var release = lease.ReleaseForHandlerStartAsync();
+            return (Release: release, Completed: release.IsCompleted, Released: lease.IsReleased);
+        });
+
+        var failure = await Record.ExceptionAsync(async () => await turn.Release);
+        var permitsInUse = queue.GetStatus().PermitsInUse;
+        output.WriteLine(
+            $"Inside turn: completed={turn.Completed}, released={turn.Released}. "
+                + $"After turn: permits in use={permitsInUse}, completion error={failure}"
+        );
+        Assert.Null(failure);
+        Assert.False(turn.Completed);
+        Assert.False(turn.Released);
+        Assert.Equal(0UL, permitsInUse);
+    }
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_lane")]
+    private static extern ref ZLinkStateLane GetQueueLane(ZLinkApplicationJobQueue queue);
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -75,6 +157,7 @@ public sealed class ApplicationJobQueueContractTests(Xunit.Abstractions.ITestOut
         using var queue = new ZLinkApplicationJobQueue(
             new(ZLinkApplicationJobQueueProfile.Balanced, 4000, 1, 4000)
         );
+        var lane = GetQueueLane(queue);
         var leases = new ZLinkApplicationJobQueueLease[iterations];
         for (var index = 0; index < 128; index++)
         {
@@ -98,13 +181,17 @@ public sealed class ApplicationJobQueueContractTests(Xunit.Abstractions.ITestOut
         var baseline = PerCallAllocation.MinWindow(
             index =>
             {
-                _ = queue.TryReserveBatch(1);
+                if (batch)
+                    Assert.True(lane.TryRunSynchronously(static _ => true, 0, out _));
+                else
+                    Assert.True(lane.RunAsync(static () => true).GetAwaiter().GetResult());
                 leases[index] = new ZLinkApplicationJobQueueLease(
                     queue,
                     ZLinkApplicationJobOrigin.Remote
                 );
             },
             iterations,
+            beforeWindow: _ => Assert.Equal(iterations, queue.TryReserveBatch(iterations)),
             afterWindow: ReleaseWindow
         );
         output.WriteLine(

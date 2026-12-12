@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: LicenseRef-Zlink
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Nodes;
 using Systems.Zlink.Stream.Connector;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Xunit;
-using Xunit.Abstractions;
 
 namespace Zlink.NetworkSync.Tests;
 
@@ -14,12 +12,10 @@ public sealed class ClientApiTests : IDisposable
 {
     private readonly TestConnector _transport;
     private readonly NetworkSyncClient<int, int, JsonNode> _client;
-    private readonly ITestOutputHelper _output;
     private ulong _now;
 
-    public ClientApiTests(ITestOutputHelper output)
+    public ClientApiTests()
     {
-        _output = output;
         var (connector, transport) = TestConnector.Create();
         _transport = transport;
         _client = new(() => _now);
@@ -53,106 +49,33 @@ public sealed class ClientApiTests : IDisposable
     }
 
     [Theory]
-    [InlineData("application/x-protobuf", "Bw==", false)]
-    [InlineData("application/x-unknown", "Bw==", false)]
-    [InlineData("APPLICATION/X-MSGPACK", "Bw==", false)]
-    [InlineData("application/x-msgpack", null, false)]
-    [InlineData("application/x-msgpack", "/w==", false)]
-    [InlineData("application/x-msgpack", "@=", false)]
-    [InlineData("application/x-msgpack", null, true)]
-    public async Task InvalidBinarySnapshotIsDroppedAndTheNextSnapshotIsAccepted(
-        string contentType, string? gameValue, bool delta)
+    [InlineData("application/x-protobuf", "Bw==")]
+    [InlineData("application/x-msgpack", "/w==")]
+    [InlineData("application/x-msgpack", null)]
+    public async Task InvalidBinaryObjectIsDroppedAndTheNextObjectIsAccepted(string contentType, string? gameValue)
     {
-        var (connector, transport) = TestConnector.Create(new RegisteredCodec("application/x-msgpack", ZlinkStreamCodec.MessagePack));
+        var codec = new RegisteredCodec("application/x-msgpack", ZlinkStreamCodec.MessagePack);
+        var (connector, transport) = TestConnector.Create(codec);
         using var client = new NetworkSyncClient<int, int, int>(() => _now);
         client.Attach(connector, "match-1");
         var errors = new List<Exception>();
         client.SnapshotRejected += errors.Add;
-        var snapshot = Fixture("snapshot-null");
+        var snapshot = ObjectPacketTestData.Snapshot();
         SetAnchor(snapshot, 50, null);
         snapshot["anchor"]!["epoch"] = "2";
-        if (delta)
-        {
-            snapshot.AsObject().Remove("state");
-            snapshot["base_tick"] = "49";
-            snapshot["delta"] = gameValue;
-        }
-        else
-        {
-            snapshot["state"] = gameValue;
-        }
+        snapshot["state"] = gameValue;
         snapshot["payload_codec"] = contentType;
-
-        await transport.Receive(NetworkSyncPackets.Snapshot, snapshot.ToJsonString());
+        await transport.ReceiveObjects(snapshot);
         Assert.Single(errors);
         Assert.Equal(ZlinkStreamConnectionState.Connected, transport.State);
 
-        snapshot = Fixture("snapshot-null");
-        SetAnchor(snapshot, 50, null);
+        snapshot["anchor"]!["epoch"] = "1";
         snapshot["payload_codec"] = "application/x-msgpack";
         snapshot["state"] = "Bw==";
-        await transport.Receive(NetworkSyncPackets.Snapshot, snapshot.ToJsonString());
+        await transport.ReceiveObjects(snapshot);
         Assert.Single(errors);
-        Assert.Equal(1, ((RegisteredCodec)connector.Options.PayloadCodec!).Decoded);
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task InvalidDeltaOmitsBaselineFromNextInput(bool binary)
-    {
-        var (connector, transport) = TestConnector.Create(binary
-            ? new RegisteredCodec("application/x-msgpack", ZlinkStreamCodec.MessagePack)
-            : null);
-        using var client = new NetworkSyncClient<int, int, int>(() => _now);
-        client.WithDeltaDecoder(new IntDeltaDecoder());
-        client.Attach(connector, "match-1");
-        var missing = new List<ulong>();
-        var errors = new List<Exception>();
-        client.BaselineMissing += missing.Add;
-        client.SnapshotRejected += errors.Add;
-
-        await client.Advance(TimeSpan.Zero, 0);
-        _now = 1000;
-        var pong = Fixture("pong");
-        SetAnchor(pong, 42, null);
-        pong["probe_id"] = "0";
-        pong["t1_us"] = "0";
-        pong["hold_us"] = "5";
-        await transport.Receive(NetworkSyncPackets.Pong, pong.ToJsonString());
-
-        var snapshot = Fixture("snapshot-null");
-        if (binary)
-            snapshot["payload_codec"] = "application/x-msgpack";
-        snapshot["state"] = binary ? JsonValue.Create("Bw==") : JsonValue.Create(7);
-        SetAnchor(snapshot, 42, null);
-        await transport.Receive(NetworkSyncPackets.Snapshot, snapshot.ToJsonString());
-        SetAnchor(snapshot, 47, null);
-        await transport.Receive(NetworkSyncPackets.Snapshot, snapshot.ToJsonString());
-
-        _now = 124_000;
-        await client.Advance(TimeSpan.Zero, 7);
-        var before = Assert.Single(Inputs());
-        Assert.Equal(47UL, ReadInput(before).LastSnapshotTick);
-
-        SetAnchor(snapshot, 50, null);
-        snapshot.AsObject().Remove("state");
-        snapshot["base_tick"] = "47";
-        snapshot["delta"] = binary ? "/w==" : "invalid integer";
-        await transport.Receive(NetworkSyncPackets.Snapshot, snapshot.ToJsonString());
-
-        _now += 50_000;
-        await client.Advance(TimeSpan.FromMilliseconds(50), 7);
-        Assert.Null(ReadInput(Inputs().Skip(1).First()).LastSnapshotTick);
-        Assert.True(client.FullSnapshotRequired);
-        Assert.Equal(new[] { 47UL }, missing);
-        Assert.Single(errors);
-
-        IEnumerable<ZlinkStreamEncodedPayload> Inputs() =>
-            transport.Sent.Where(packet => packet.Name == NetworkSyncPackets.Input).Select(packet => packet.Payload);
-
-        static NetworkSyncInputV1<JsonElement, JsonElement> ReadInput(ZlinkStreamEncodedPayload payload) =>
-            payload.FromJson<NetworkSyncInputV1<JsonElement, JsonElement>>();
+        Assert.True(client.Objects.TryGet(new NetworkSyncObjectId(0), out var sample));
+        Assert.Equal(7, sample.To);
     }
 
     [Theory]
@@ -173,43 +96,20 @@ public sealed class ClientApiTests : IDisposable
     }
 
     [Fact]
-    public void JsonSnapshotDeserializesStateInTheEnvelopeWithoutExtraAllocation()
+    public async Task JsonObjectValueIsDecodedOnceFromTheRawEnvelope()
     {
-        var snapshot = Fixture("snapshot-null");
+        var snapshot = ObjectPacketTestData.Snapshot();
         SetAnchor(snapshot, 50, null);
         snapshot["state"] = new string('x', 1024);
-        var bytes = Encoding.UTF8.GetBytes(snapshot.ToJsonString());
-        var payload = new ZlinkStreamEncodedPayload(ZlinkStreamCodec.Json, bytes);
         var (connector, transport) = TestConnector.Create();
         using var client = new NetworkSyncClient<int, int, MeasuredState>(() => 0);
         client.Attach(connector, "match-1");
 
-        var message = new ZlinkStreamMessage<ZlinkStreamEncodedPayload>(NetworkSyncPackets.Snapshot, default!, payload);
-        void Receive() => transport.Receive(message).GetAwaiter().GetResult();
-        void DeserializeEnvelope() => payload.FromJson<NetworkSyncSnapshotV1<MeasuredState>>();
-        var direct = MeasureAllocation(DeserializeEnvelope);
-        var received = MeasureAllocation(Receive);
-        var (reads, depth) = MeasuredStateConverter.LastMeasurement;
-
-        _output.WriteLine("Snapshot: {0} UTF-8 bytes; typed envelope: {1} B/snapshot; received: {2} B/snapshot; state reads: {3}; reader depth: {4}.",
-            bytes.Length, direct, received, reads, depth);
-        Assert.True(reads == 1 && depth == 1 && received == direct,
-            $"Expected one state read within the envelope and {direct} B/snapshot, got {reads} read(s) at depth {depth} and {received} B/snapshot.");
-
-        static long MeasureAllocation(Action read)
-        {
-            const int iterations = 256;
-            for (var i = 0; i < iterations; i++)
-                read();
-            MeasuredStateConverter.LastMeasurement = (0, -1);
-            var before = GC.GetAllocatedBytesForCurrentThread();
-            for (var i = 0; i < iterations; i++)
-                read();
-            var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-            var (reads, depth) = MeasuredStateConverter.LastMeasurement;
-            MeasuredStateConverter.LastMeasurement = (reads / iterations, depth);
-            return allocated / iterations;
-        }
+        MeasuredStateConverter.LastMeasurement = (0, -1);
+        await transport.ReceiveObjects(snapshot);
+        Assert.Equal((1, 0), MeasuredStateConverter.LastMeasurement);
+        Assert.True(client.Objects.TryGet(new NetworkSyncObjectId(0), out var sample));
+        Assert.Equal(1024, sample.To.Value.Length);
     }
 
     [JsonConverter(typeof(MeasuredStateConverter))]
@@ -258,42 +158,6 @@ public sealed class ClientApiTests : IDisposable
 
         bool Report(ulong offset, out long count) =>
             warnings.TryReport(unchecked((long)(start + offset)), 1_000_000, out count);
-    }
-
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task MissingDeltaDecoderReportsTheSameRejectionForBothCodecs(bool binary)
-    {
-        var (connector, transport) = TestConnector.Create(binary
-            ? new RegisteredCodec("application/x-msgpack", ZlinkStreamCodec.MessagePack)
-            : null);
-        using var client = new NetworkSyncClient<int, int, int>(() => _now);
-        client.Attach(connector, "match-1");
-        var errors = new List<Exception>();
-        var missing = new List<ulong>();
-        client.SnapshotRejected += errors.Add;
-        client.BaselineMissing += missing.Add;
-        var snapshot = Fixture("snapshot-null");
-        SetAnchor(snapshot, 50, null);
-        snapshot.AsObject().Remove("state");
-        snapshot["base_tick"] = "49";
-        snapshot["delta"] = binary ? JsonValue.Create("@=") : JsonValue.Create(7);
-        if (binary)
-            snapshot["payload_codec"] = "application/x-msgpack";
-
-        await transport.Receive(NetworkSyncPackets.Snapshot, snapshot.ToJsonString());
-
-        var error = Assert.IsType<InvalidOperationException>(Assert.Single(errors));
-        Assert.Equal("A snapshot delta requires a registered delta decoder.", error.Message);
-        Assert.Equal(49UL, Assert.Single(missing));
-        Assert.True(client.FullSnapshotRequired);
-        Assert.Equal(ZlinkStreamConnectionState.Connected, transport.State);
-    }
-
-    private sealed class IntDeltaDecoder : INetworkSyncDeltaDecoder<int, int>
-    {
-        public int Apply(int baseline, int delta) => baseline + delta;
     }
 
     private class UnregisteredCodec : IZlinkStreamPayloadCodec
@@ -371,9 +235,10 @@ public sealed class ClientApiTests : IDisposable
         _now = 124_000;
         var frame = await _client.Advance(TimeSpan.FromMilliseconds(16), 7);
         Assert.True(frame.HasState);
-        Assert.Equal((42UL, 47UL), (frame.FromTick, frame.ToTick));
-        Assert.Equal(0.5, frame.Ratio, 8);
-        Assert.False(frame.IsHolding);
+        Assert.True(_client.Objects.TryGet(new NetworkSyncObjectId(0), out var sample));
+        Assert.Equal((42UL, 47UL), (sample.FromTick, sample.ToTick));
+        Assert.Equal(0.5, sample.Ratio, 8);
+        Assert.False(sample.IsHolding);
         var inputs = SentInputs();
         Assert.Single(inputs);
         Assert.Equal(7, (int)inputs[0]["input"]!);
@@ -422,9 +287,10 @@ public sealed class ClientApiTests : IDisposable
         _now = 248_999;
         var frame = await _client.Advance(TimeSpan.Zero, 0);
         Assert.True(frame.HasState);
-        Assert.True(frame.IsHolding);
-        Assert.Equal(47UL, frame.FromTick);
-        Assert.Equal(0, frame.Ratio);
+        Assert.True(_client.Objects.TryGet(new NetworkSyncObjectId(0), out var sample));
+        Assert.True(sample.IsHolding);
+        Assert.Equal(47UL, sample.FromTick);
+        Assert.Equal(0, sample.Ratio);
         _now = 249_000;
         Assert.False((await _client.Advance(TimeSpan.Zero, 0)).HasState);
     }
@@ -525,10 +391,10 @@ public sealed class ClientApiTests : IDisposable
     {
         await PrepareAsync();
         _client.Fire(5);
-        var snapshot = Fixture("snapshot-null");
+        var snapshot = ObjectPacketTestData.Snapshot();
         SetAnchor(snapshot, 50, null);
         snapshot["anchor"]!["epoch"] = "2";
-        await _transport.Receive("NetworkSyncSnapshotV1", snapshot.ToJsonString());
+        await _transport.ReceiveObjects(snapshot.ToJsonString());
         Assert.Equal(0, _client.PendingActionCount);
     }
 
@@ -537,10 +403,10 @@ public sealed class ClientApiTests : IDisposable
     {
         await PrepareAsync();
         _client.Fire(5);   // got id 0 before the server said it had accepted up to 9
-        var snapshot = Fixture("snapshot-null");
+        var snapshot = ObjectPacketTestData.Snapshot();
         SetAnchor(snapshot, 50, null);
         snapshot["last_action_id"] = "9";
-        await _transport.Receive("NetworkSyncSnapshotV1", snapshot.ToJsonString());
+        await _transport.ReceiveObjects(snapshot.ToJsonString());
         _now = 124_000;
         await _client.Advance(TimeSpan.FromMilliseconds(16), 1);
         Assert.Equal("10", (string)Assert.Single(SentInputs())["actions"]![0]!["action_id"]!);
@@ -580,106 +446,9 @@ public sealed class ClientApiTests : IDisposable
     }
 
     [Fact]
-    public async Task DeltaSnapshotIsAppliedToTheBaselineTick()
-    {
-        _client.WithDeltaDecoder(new MergeDecoder());
-        await PrepareAsync();
-        await StateSnapshotAsync(50, """{"hp":10,"x":1}""");
-        await DeltaSnapshotAsync(55, baseTick: 50, delta: """{"x":9}""");
-
-        Assert.False(_client.FullSnapshotRequired);
-        // The newest retained snapshot (tick 55) is the delta applied on tick 50's state.
-        var frame = await HoldingFrameAsync(55);
-        Assert.Equal(10, (int)frame.To!["hp"]!);
-        Assert.Equal(9, (int)frame.To["x"]!);
-    }
-
-    [Fact]
-    public async Task DeltaWithoutBaselineIsDroppedAndSignaled()
-    {
-        _client.WithDeltaDecoder(new MergeDecoder());
-        var missing = new List<ulong>();
-        _client.BaselineMissing += missing.Add;
-        await PrepareAsync();
-        await DeltaSnapshotAsync(55, baseTick: 49, delta: """{"x":9}""");
-
-        Assert.Equal(new[] { 49UL }, missing);
-        Assert.True(_client.FullSnapshotRequired);
-        Assert.Equal(47UL, (await HoldingFrameAsync(47)).ToTick);   // the dropped delta was not stored
-
-        await StateSnapshotAsync(60, """{"hp":1}""");
-        Assert.False(_client.FullSnapshotRequired);
-        Assert.Equal(60UL, (await HoldingFrameAsync(60)).ToTick);
-    }
-
-    [Fact]
-    public async Task ThrowingDecoderDropsOneSnapshotAndStillReportsFeedbackAndReady()
-    {
-        _client.WithDeltaDecoder(new ThrowingDecoder());
-        var missing = new List<ulong>();
-        var errors = new List<Exception>();
-        _client.BaselineMissing += missing.Add;
-        _client.SnapshotRejected += errors.Add;
-        await PrepareAsync();
-        await StateSnapshotAsync(50, """{"hp":10}""");
-
-        // Does not throw into the connector dispatch; the snapshot is dropped and the signals are raised.
-        await DeltaSnapshotAsync(55, baseTick: 50, delta: """{"x":9}""");
-        Assert.Equal(new[] { 50UL }, missing);
-        Assert.Single(errors);
-        Assert.True(_client.FullSnapshotRequired);
-        Assert.Equal(50UL, (await HoldingFrameAsync(50)).ToTick);
-
-        // Later snapshots are still accepted.
-        await StateSnapshotAsync(60, """{"hp":1}""");
-        Assert.False(_client.FullSnapshotRequired);
-        Assert.Equal(60UL, (await HoldingFrameAsync(60)).ToTick);
-    }
-
-    [Theory]
-    [InlineData("base_tick")]
-    [InlineData("snapshot_us")]
-    public async Task ExplicitNullIsRejectedForOptionalNumbers(string field)
-    {
-        var snapshot = Fixture("snapshot-null");
-        SetAnchor(snapshot, 42, null);
-        if (field == "base_tick")
-        {
-            snapshot.AsObject().Remove("state");
-            snapshot["delta"] = JsonNode.Parse("{}");
-            snapshot["base_tick"] = null;
-        }
-        else
-            snapshot["anchor"]!["snapshot_us"] = null;
-        var errors = new List<Exception>();
-        _client.SnapshotRejected += errors.Add;
-        await _transport.Receive(NetworkSyncPackets.Snapshot, snapshot.ToJsonString());
-        Assert.IsAssignableFrom<JsonException>(Assert.Single(errors));
-        Assert.Equal(ZlinkStreamConnectionState.Connected, _transport.State);
-    }
-
-    [Fact]
-    public async Task DeltaWithoutRegisteredDecoderIsDroppedAndSignaled()
-    {
-        await PrepareAsync();
-        await StateSnapshotAsync(50, """{"hp":10}""");
-        await DeltaSnapshotAsync(55, baseTick: 50, delta: """{"x":9}""");
-        Assert.True(_client.FullSnapshotRequired);
-        Assert.Equal(50UL, (await HoldingFrameAsync(50)).ToTick);
-    }
-
-    [Fact]
-    public void WithDeltaDecoderRejectsNullAndSecondRegistration()
-    {
-        Assert.Throws<ArgumentNullException>(() => _client.WithDeltaDecoder<JsonNode>(null!));
-        _client.WithDeltaDecoder(new MergeDecoder());
-        Assert.Throws<InvalidOperationException>(() => _client.WithDeltaDecoder(new MergeDecoder()));
-    }
-
-    [Fact]
     public void SetupCallsChainAndReturnTheSameClient()
     {
-        var chained = _client.WithPrediction(new NoopPredictor(), 2048).WithDeltaDecoder(new MergeDecoder());
+        var chained = _client.WithPrediction(new NoopPredictor(), 2048);
         Assert.Same(_client, chained);
     }
 
@@ -739,6 +508,9 @@ public sealed class ClientApiTests : IDisposable
         });
 
         await StateSnapshotAsync(sim.Ticks[0], "{}");
+        _transport.State = ZlinkStreamConnectionState.Reconnecting;
+        await _client.Advance(TimeSpan.Zero, 0);
+        _transport.State = ZlinkStreamConnectionState.Connected;
 
         var replay = sim.TickData.Skip(live.Length).ToArray();
         Assert.Equal(4, replay.Length);
@@ -767,22 +539,6 @@ public sealed class ClientApiTests : IDisposable
     }
 
     [Fact]
-    public async Task DeltaFailureDoesNotAcknowledgeDroppedSnapshotAndFullSnapshotRecovers()
-    {
-        await PrepareAsync();
-        await DeltaSnapshotAsync(55, baseTick: 49, delta: "{}");
-        _now = 124_000;
-        await _client.Advance(TimeSpan.FromMilliseconds(16), 1);
-        var input = Assert.Single(SentInputs());
-        Assert.Null(input["last_snapshot_tick"]);
-
-        await StateSnapshotAsync(60, "{}");
-        _now = 160_000;
-        await _client.Advance(TimeSpan.FromMilliseconds(40), 1);
-        Assert.Equal("60", (string?)SentInputs()[1]["last_snapshot_tick"]);
-    }
-
-    [Fact]
     public async Task AdvanceRejectsOverlapAndCallsAfterDispose()
     {
         var started = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -806,15 +562,16 @@ public sealed class ClientApiTests : IDisposable
     private IReadOnlyList<ulong> FiredIds() => _client.PendingActionIds;
 
     // Moves the clock so the render target is just past the newest snapshot: Advance then holds on it,
-    // and frame.To is that snapshot's state. This reads the retained snapshot through the public frame.
+    // and the object sample holds the newest value.
     // The render target is TickAt(now) minus the 100 ms hold delay (about 10 ticks), clock anchored at tick 42 at 1000 us.
-    private async Task<NetworkSyncFrame<JsonNode>> HoldingFrameAsync(ulong latestTick)
+    private async Task<NetworkSyncObjectSample<JsonNode>> HoldingFrameAsync(ulong latestTick)
     {
         _now = 1000 + (latestTick + 15 - 42) * 10_000;
         var frame = await _client.Advance(TimeSpan.Zero, 0);
         Assert.True(frame.HasState);
-        Assert.True(frame.IsHolding);
-        return frame;
+        Assert.True(_client.Objects.TryGet(new NetworkSyncObjectId(0), out var sample));
+        Assert.True(sample.IsHolding);
+        return sample;
     }
 
     private async Task PrepareAsync(ulong? snapshotUs = null)
@@ -838,27 +595,17 @@ public sealed class ClientApiTests : IDisposable
 
     private ValueTask SnapshotAsync(ulong tick, ulong? snapshotUs = null)
     {
-        var snapshot = Fixture("snapshot-null");
+        var snapshot = ObjectPacketTestData.Snapshot();
         SetAnchor(snapshot, tick, snapshotUs);
-        return _transport.Receive("NetworkSyncSnapshotV1", snapshot.ToJsonString());
+        return _transport.ReceiveObjects(snapshot.ToJsonString());
     }
 
     private ValueTask StateSnapshotAsync(ulong tick, string state)
     {
-        var snapshot = Fixture("snapshot-null");
+        var snapshot = ObjectPacketTestData.Snapshot();
         SetAnchor(snapshot, tick, null);
         snapshot["state"] = JsonNode.Parse(state);
-        return _transport.Receive("NetworkSyncSnapshotV1", snapshot.ToJsonString());
-    }
-
-    private ValueTask DeltaSnapshotAsync(ulong tick, ulong baseTick, string delta)
-    {
-        var snapshot = Fixture("snapshot-null");
-        SetAnchor(snapshot, tick, null);
-        snapshot.AsObject().Remove("state");
-        snapshot["base_tick"] = baseTick.ToString();
-        snapshot["delta"] = JsonNode.Parse(delta);
-        return _transport.Receive("NetworkSyncSnapshotV1", snapshot.ToJsonString());
+        return _transport.ReceiveObjects(snapshot.ToJsonString());
     }
 
     private static void SetAnchor(JsonNode packet, ulong tick, ulong? snapshotUs)
@@ -877,22 +624,6 @@ public sealed class ClientApiTests : IDisposable
         JsonNode.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "fixtures.json")))!
             .AsArray().Single(row => (string?)row!["name"] == name)!["payload"]!.GetValue<string>())!;
 
-    private sealed class MergeDecoder : INetworkSyncDeltaDecoder<JsonNode, JsonNode>
-    {
-        public JsonNode Apply(JsonNode baseline, JsonNode delta)
-        {
-            var result = baseline.DeepClone().AsObject();
-            foreach (var (key, value) in delta.AsObject())
-                result[key] = value?.DeepClone();
-            return result;
-        }
-    }
-
-    private sealed class ThrowingDecoder : INetworkSyncDeltaDecoder<JsonNode, JsonNode>
-    {
-        public JsonNode Apply(JsonNode baseline, JsonNode delta) => throw new InvalidOperationException("bad delta");
-    }
-
     private sealed class NoopPredictor : INetworkSyncPredictor<int, int, JsonNode>
     {
         public int Restores;
@@ -902,7 +633,7 @@ public sealed class ClientApiTests : IDisposable
         public bool MatchState { get; init; } = true;
         public Action? OnTick { get; init; }
         public byte[] Save() => new byte[] { 1 };
-        public void Restore(JsonNode? server) => Restores++;
+        public void Restore(NetworkSyncObjectId id, JsonNode? server) => Restores++;
         public void RunTick(in NetworkSyncPredictionTick<int, int> tick)
         {
             OnTick?.Invoke();
@@ -910,6 +641,6 @@ public sealed class ClientApiTests : IDisposable
             LastInput = tick.Input;
             TickData.Add((tick.Tick, tick.Input, tick.Actions.ToArray(), tick.DeltaTime, tick.IsReplay));
         }
-        public bool Matches(JsonNode? server, byte[] predicted) => MatchState;
+        public bool Matches(NetworkSyncObjectId id, JsonNode? server, byte[] predicted) => MatchState;
     }
 }

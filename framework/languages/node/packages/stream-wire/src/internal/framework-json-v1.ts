@@ -391,7 +391,8 @@ function visitJsonWireValue(
     }
     case 'object': {
       const input = value as Record<string, unknown>;
-      const { properties, required } = schema;
+      const properties = schema.properties;
+      const required = schema.required;
       for (let index = 0; index < required.length; index++) {
         const name = required[index]!;
         if (!Object.prototype.hasOwnProperty.call(input, name)) {

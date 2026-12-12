@@ -405,10 +405,9 @@ internal sealed class ZLinkActorMessageFollower
     {
         try
         {
-            var remaining = (pending.Deadline - Stopwatch.GetElapsedTime(0)).TotalMilliseconds;
-            if (remaining > 0)
-                await Task.Delay(TimeSpan.FromMilliseconds(remaining), cancellationToken)
-                    .ConfigureAwait(false);
+            await ZLinkDeadlineDelay
+                .WaitAsync(pending.Deadline, TimeProvider.System, cancellationToken)
+                .ConfigureAwait(false);
             // Keep the expired route claimable during terminal retention. The
             // first late reply observes IsExpired and completes it without
             // invoking the callback; a route with no reply is retired below.

@@ -21,7 +21,8 @@ public final class Rules {
             INVALID_AMOUNT = "invalid-amount",
             NOT_SEATED = "not-seated",
             INTEGER_OUT_OF_RANGE = "integer-out-of-range",
-            PACKET_NOT_ALLOWED = "packet-not-allowed";
+            PACKET_NOT_ALLOWED = "packet-not-allowed",
+            ACTOR_UNAVAILABLE = "actor-unavailable";
 
     public static boolean isContractInteger(long value) {
         return value >= 0 && value <= MAX_CONTRACT_INTEGER;
