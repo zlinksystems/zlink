@@ -863,7 +863,7 @@ public final class ZLinkActorCreationCoordinator
                             == FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE) {
                 return retry.get();
             }
-            if (terminal.terminalResult() != 0 || terminal.creation() == null) {
+            if (terminal.terminalResult() != RequestResult.OK.value() || terminal.creation() == null) {
                 //  Classify the create terminal + fine failure code via the
                 //  shared translator instead of collapsing to InternalFailure
                 //  (spec 32:81-118).
