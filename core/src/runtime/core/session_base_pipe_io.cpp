@@ -2,6 +2,8 @@
 
 #include "utils/precompiled.hpp"
 
+#include "core/wake_trace.hpp"
+
 #include "core/session_base.hpp"
 #include "core/ctx_physical_queue_registry.hpp"
 #include "protocol/zmp_decoder.hpp"
@@ -74,6 +76,12 @@ int zlink::session_base_t::reserve_decoder_frame (
     const int rc = self->_pipe->reserve_inbound_decoder_frame (
       payload_bytes_, msg_flags_, track_multipart,
       &self->_decoder_frame_reservation, &reservation);
+    ZLINK_WAKE_RECORD ("decoder_reservation session pipe payload charge rc errno reserved queue_id generation",
+                       self, self->_pipe, payload_bytes_,
+                       uint64_t (payload_bytes_) + sizeof (msg_t), rc,
+                       rc != 0 ? errno : 0, reservation != NULL,
+                       reservation ? reservation->queue_id : 0,
+                       reservation ? reservation->generation : 0);
     *reservation_out_ = reservation;
     return rc;
 }
@@ -117,6 +125,8 @@ int zlink::session_base_t::push_msg_internal (msg_t *msg_,
           static_cast<decoder_frame_reservation_t *> (*reservation_);
         const int write_rc = _pipe->write_reserved_decoder_frame (
           msg_, &decoder_reservation);
+        ZLINK_WAKE_RECORD ("decoder_commit session pipe rc errno", this, _pipe,
+                           write_rc, write_rc != 0 ? errno : 0);
         *reservation_ = decoder_reservation;
         if (write_rc == 0) {
             const int rc = msg_->init ();

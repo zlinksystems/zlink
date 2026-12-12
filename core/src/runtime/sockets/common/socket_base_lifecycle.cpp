@@ -2,6 +2,8 @@
 
 #include "utils/precompiled.hpp"
 
+#include "core/wake_trace.hpp"
+
 #include <boost/asio.hpp>
 
 #include "core/control_runtime.hpp"
@@ -1830,6 +1832,9 @@ void zlink::socket_base_t::process_async_mailbox ()
 void zlink::socket_base_t::notify_receive_progress ()
 {
     receive_runtime ().publish_receive_progress ();
+    ZLINK_WAKE_RECORD ("receive_epoch socket epoch waiters", this,
+                       receive_runtime ().progress_epoch.load (std::memory_order_relaxed),
+                       receive_runtime ().waiters.load (std::memory_order_relaxed));
     // A blocking receiver asleep on the mailbox is woken here for every
     // progress that enqueues no command (e.g. reply-slot redrive, completion
     // requeue); one place instead of per-caller signals.

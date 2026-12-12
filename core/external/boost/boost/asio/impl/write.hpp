@@ -29,6 +29,10 @@
 #include <boost/asio/detail/non_const_lvalue.hpp>
 #include <boost/asio/detail/throw_error.hpp>
 
+#if defined(ZLINK_WAKE_TRACE_PROBE)
+# include "core/wake_trace.hpp"
+#endif
+
 #include <boost/asio/detail/push_options.hpp>
 
 namespace boost {
@@ -298,6 +302,9 @@ namespace detail
         stream_(stream),
         buffers_(buffers),
         start_(0),
+#if defined(ZLINK_WAKE_TRACE_PROBE)
+        wake_write_id_(::zlink::wake_trace::composed_write_id()),
+#endif
         handler_(static_cast<WriteHandler&&>(handler))
     {
     }
@@ -308,6 +315,9 @@ namespace detail
         stream_(other.stream_),
         buffers_(other.buffers_),
         start_(other.start_),
+#if defined(ZLINK_WAKE_TRACE_PROBE)
+        wake_write_id_(other.wake_write_id_),
+#endif
         handler_(other.handler_)
     {
     }
@@ -320,6 +330,9 @@ namespace detail
         stream_(other.stream_),
         buffers_(static_cast<buffers_type&&>(other.buffers_)),
         start_(other.start_),
+#if defined(ZLINK_WAKE_TRACE_PROBE)
+        wake_write_id_(other.wake_write_id_),
+#endif
         handler_(static_cast<WriteHandler&&>(other.handler_))
     {
     }
@@ -327,6 +340,11 @@ namespace detail
     void operator()(boost::system::error_code ec,
         std::size_t bytes_transferred, int start = 0)
     {
+#if defined(ZLINK_WAKE_TRACE_PROBE)
+      const ::zlink::wake_trace::composed_write_step_t wake_step(
+          start == 0 ? wake_write_id_ : 0, bytes_transferred, ec.value(),
+          buffers_.total_consumed());
+#endif
       std::size_t max_size;
       switch (start_ = start)
       {
@@ -366,6 +384,9 @@ namespace detail
     AsyncWriteStream& stream_;
     buffers_type buffers_;
     int start_;
+#if defined(ZLINK_WAKE_TRACE_PROBE)
+    uint64_t wake_write_id_;
+#endif
     WriteHandler handler_;
   };
 
