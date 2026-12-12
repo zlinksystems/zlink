@@ -245,62 +245,6 @@ internal static partial class ZLinkServiceWireCodec
         return payload is { } bytes ? [head, bytes] : [head];
     }
 
-    internal static ServiceWireCodec.RelocationObjectIdentity ToCanonicalObject(
-        RelocationObjectRecord value
-    ) =>
-        (ServiceWireCodec.StatefulObjectKind)value.Kind switch
-        {
-            ServiceWireCodec.StatefulObjectKind.Actor =>
-                new ServiceWireCodec.RelocationObjectIdentityCase0(
-                    ServiceWireCodec.StatefulObjectKind.Actor,
-                    new(new(value.ObjectId), new(value.ObjectGeneration)),
-                    new(value.ExpectedAuthorityOwnerGeneration)
-                ),
-            ServiceWireCodec.StatefulObjectKind.UserSpot =>
-                new ServiceWireCodec.RelocationObjectIdentityCase1(
-                    ServiceWireCodec.StatefulObjectKind.UserSpot,
-                    new(new(value.ObjectId), new(value.ObjectGeneration)),
-                    new(value.ExpectedAuthorityOwnerGeneration)
-                ),
-            ServiceWireCodec.StatefulObjectKind.InstanceSpot =>
-                new ServiceWireCodec.RelocationObjectIdentityCase2(
-                    ServiceWireCodec.StatefulObjectKind.InstanceSpot,
-                    new(value.StableType),
-                    new(value.ObjectId),
-                    new(value.ObjectGeneration)
-                ),
-            _ => throw new InvalidDataException("Unknown relocation object identity."),
-        };
-
-    internal static RelocationObjectRecord FromCanonicalObject(
-        ServiceWireCodec.RelocationObjectIdentity value
-    ) =>
-        value switch
-        {
-            ServiceWireCodec.RelocationObjectIdentityCase0 actor => new(
-                (byte)actor.ObjectKind,
-                string.Empty,
-                actor.Actor.ActorId.Value,
-                actor.Actor.ObjectGeneration.Value,
-                actor.ExpectedAuthorityOwnerGeneration.Value
-            ),
-            ServiceWireCodec.RelocationObjectIdentityCase1 spot => new(
-                (byte)spot.ObjectKind,
-                string.Empty,
-                spot.Spot.SpotId.Value,
-                spot.Spot.ObjectGeneration.Value,
-                spot.ExpectedAuthorityOwnerGeneration.Value
-            ),
-            ServiceWireCodec.RelocationObjectIdentityCase2 spot => new(
-                (byte)spot.ObjectKind,
-                spot.InstanceType.Value,
-                spot.SpotId.Value,
-                spot.ObjectGeneration.Value,
-                0
-            ),
-            _ => throw new InvalidDataException("Unknown relocation object identity."),
-        };
-
     internal static byte[] EncodeRelocationCutover(RelocationCutoverRecord record)
     {
         var wire = new Pb.ServiceRecord
