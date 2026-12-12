@@ -202,24 +202,49 @@ std::size_t retained_bytes (const raw_relocation_terminal_target_registration_t 
 
 }
 
-bool frozen_matches_relocation_participant (const protocol::frozen_record_t &frozen,
+bool frozen_matches_relocation_participant (const service::v1::FrozenRecord &frozen,
                                             const protocol::relocation_object_t &participant)
 {
-    if (!frozen.target)
-        return false;
-    const auto &target = *frozen.target;
-    // Direct Spot records carry a common Spot fence for both kinds of Spot.
-    const bool direct_spot = frozen.kind == protocol::frozen_record_kind_t::spot_send
-                             || frozen.kind == protocol::frozen_record_kind_t::spot_request;
-    const auto expected_kind =
-      participant.kind == protocol::relocation_object_kind_t::instance_spot && direct_spot
-        ? protocol::relocation_object_kind_t::user_spot
-        : participant.kind;
-    return target.kind == expected_kind && target.object_id == participant.object_id
-           && target.object_generation == participant.object_generation
-           && target.authority_owner_generation == participant.expected_authority_owner_generation;
+    using kind_t = protocol::relocation_object_kind_t;
+    using body_t = service::v1::FrozenRecordBody;
+    const auto matches = [&] (std::string_view id, std::uint64_t generation,
+                              std::uint64_t authority_generation) {
+        return id == participant.object_id && generation == participant.object_generation
+               && authority_generation == participant.expected_authority_owner_generation;
+    };
+    const auto matches_spot = [&] (const service::v1::SpotRouteFence &spot) {
+        return participant.kind != kind_t::actor
+               && matches (spot.spot_id (), spot.spot_object_generation (),
+                           spot.expected_authority_owner_generation ());
+    };
+    const auto matches_actor = [&] (const service::v1::ActorRouteFence &actor) {
+        return participant.kind == kind_t::actor
+               && matches (actor.actor_id (), actor.actor_object_generation (),
+                           actor.expected_authority_owner_generation ());
+    };
+    const auto &body = frozen.body ();
+    switch (body.selected_case_case ()) {
+        case body_t::kCase5:
+            return matches_spot (body.case_5 ().target_spot ());
+        case body_t::kCase6:
+            return matches_spot (body.case_6 ().target_spot ());
+        case body_t::kCase9:
+            return matches_actor (body.case_9 ().target_actor ());
+        case body_t::kCase10:
+            return matches_actor (body.case_10 ().target_actor ());
+        case body_t::kCase14: {
+            const auto &route = body.case_14 ().route ();
+            const auto &spot = route.case_1 ();
+            const auto &authority = spot.authority ();
+            return participant.kind == kind_t::instance_spot && route.has_case_1 ()
+                   && authority.authority_owner_generation () != 0
+                   && matches (spot.target_spot_id (), authority.object_generation (),
+                               authority.authority_owner_generation ());
+        }
+        default:
+            return false;
+    }
 }
-
 
 namespace
 {
@@ -1853,7 +1878,7 @@ raw_relocation_replay_coordinator_t::process_data (const mesh::service_mailbox_r
                 || record.source_routing_id != registration.relocation_source_node_routing_id
                 || record.source_node_generation != registration.relocation_source_node_generation
                 || !frozen_matches_relocation_participant (
-                     protocol::project_saved_record_header (data.record.record), registration.object)) {
+                     data.record.record, registration.object)) {
                 work.result = raw_relocation_replay_result_t::stale_fence;
                 return work;
             }

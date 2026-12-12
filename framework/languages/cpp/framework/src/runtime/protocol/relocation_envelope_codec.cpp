@@ -131,41 +131,47 @@ void write_source (const Record &record, pb::FrozenSourceIdentity &wire)
     }
 }
 
-void read_source (const pb::FrozenSourceIdentity &wire, frozen_record_t &record)
+template <typename Visit>
+decltype(auto) visit_frozen_source (const pb::FrozenSourceIdentity &wire, Visit visit)
 {
     switch (wire.selected_case_case ()) {
         case pb::FrozenSourceIdentity::kCase1:
-            record.source_kind = frozen_source_kind_t::node;
-            record.source = read_source_fence (wire.case_1 ());
-            break;
+            return visit (wire.case_1 ());
         case pb::FrozenSourceIdentity::kCase2:
-            record.source_kind = frozen_source_kind_t::spot;
-            record.source = read_source_fence (wire.case_2 ());
-            record.source_spot_id = wire.case_2 ().source_spot_id ();
-            break;
-        case pb::FrozenSourceIdentity::kCase3: {
-            const auto &source = wire.case_3 ();
-            record.source_kind = frozen_source_kind_t::actor;
-            record.source = read_source_fence (source);
-            record.source_actor.emplace (source.source_actor_id (),
-                                         source.source_actor_object_generation ());
-            break;
-        }
-        case pb::FrozenSourceIdentity::kCase4: {
-            const auto &source = wire.case_4 ();
-            record.source_kind = frozen_source_kind_t::bound_session;
-            record.source = read_source_fence (source);
-            record.source_actor.emplace (source.source_actor_id (),
-                                         source.source_actor_object_generation ());
-            record.source_session_routing_id.emplace (source.source_session_rid ().begin (),
-                                                      source.source_session_rid ().end ());
-            record.source_binding_generation = source.source_binding_generation ();
-            record.source_session_sequence = source.source_session_sequence ();
-            break;
-        }
+            return visit (wire.case_2 ());
+        case pb::FrozenSourceIdentity::kCase3:
+            return visit (wire.case_3 ());
+        case pb::FrozenSourceIdentity::kCase4:
+            return visit (wire.case_4 ());
         default:
             throw service_wire_error_t ("missing frozen source");
     }
+}
+
+void read_source (const pb::FrozenSourceIdentity &wire, frozen_record_t &record)
+{
+    visit_frozen_source (wire, [&] (const auto &source) {
+        using source_t = std::decay_t<decltype (source)>;
+        record.source = read_source_fence (source);
+        if constexpr (std::is_same_v<source_t, pb::FrozenSourceIdentity::Case1>) {
+            record.source_kind = frozen_source_kind_t::node;
+        } else if constexpr (std::is_same_v<source_t, pb::FrozenSourceIdentity::Case2>) {
+            record.source_kind = frozen_source_kind_t::spot;
+            record.source_spot_id = source.source_spot_id ();
+        } else {
+            record.source_actor.emplace (source.source_actor_id (),
+                                         source.source_actor_object_generation ());
+            if constexpr (std::is_same_v<source_t, pb::FrozenSourceIdentity::Case3>) {
+                record.source_kind = frozen_source_kind_t::actor;
+            } else {
+                record.source_kind = frozen_source_kind_t::bound_session;
+                record.source_session_routing_id.emplace (source.source_session_rid ().begin (),
+                                                          source.source_session_rid ().end ());
+                record.source_binding_generation = source.source_binding_generation ();
+                record.source_session_sequence = source.source_session_sequence ();
+            }
+        }
+    });
 }
 
 template <typename Fence, typename Target>
@@ -580,7 +586,7 @@ frozen_record_t read_frozen_service_record (const pb::FrozenRecord &wire,
     if (wire.has_operation_kind ())
         record.operation_kind = wire.operation_kind ();
     record.operation = {wire.operation_id ().high (), wire.operation_id ().low ()};
-    record.reply_route_id = read_reply_route (wire.reply_route ());
+    record.reply_route_id = saved_reply_route_id (wire);
     if (const auto *descriptor = read_saved_body (wire.body (), &record)) {
         if (payload_frame)
             record.application = application_payload_t::from_service_frame (
@@ -663,6 +669,18 @@ std::span<const std::uint8_t> frozen_source_node_rid (const pb::FrozenRecord &re
         default:
             return {};
     }
+}
+
+request_source_fence_t saved_request_source (const pb::FrozenRecord &record)
+{
+    return visit_frozen_source (record.source (), [] (const auto &source) {
+        return read_source_fence (source);
+    });
+}
+
+std::optional<std::uint64_t> saved_reply_route_id (const pb::FrozenRecord &record)
+{
+    return read_reply_route (record.reply_route ());
 }
 
 const pb::PayloadDescriptor *saved_application_descriptor (const pb::FrozenRecord &record)

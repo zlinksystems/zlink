@@ -29,7 +29,7 @@
 namespace zlink::framework::runtime::stateful
 {
 
-bool frozen_matches_relocation_participant (const protocol::frozen_record_t &frozen,
+bool frozen_matches_relocation_participant (const service::v1::FrozenRecord &frozen,
                                             const protocol::relocation_object_t &participant);
 void report_instance_spot_follow_drop (mesh::raw_mesh_node_owner_t &transport,
                                        const protocol::instance_spot_activation_header_t &header,

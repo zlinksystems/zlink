@@ -900,14 +900,16 @@ TEST (FrameworkRelocationSealContract, committed_payload_release_keeps_later_fol
     dispatch.release_relocated_payloads (spot, captured_requests);
     auto forwarded = protocol::decode_frozen_record (turn (2).payload);
     const auto relay = stateful::maintenance_runtime_t::terminal_identity (
-      {2119, 7}, 1, {"source", 3, {1}, 1, "committed-authority"}, 1, forwarded);
+      {2119, 7}, 1, {"source", 3, {1}, 1, "committed-authority"}, 1, forwarded.operation,
+      forwarded.reply_route_id.value ());
     EXPECT_TRUE (dispatch.complete_relocated_source_async (spot, 2, relay, forwarded.application)
                    .result ()
                    .value ());
     EXPECT_EQ (follow_completions, 1);
     const auto captured = protocol::decode_frozen_record (turn (1).payload);
     const auto retired = stateful::maintenance_runtime_t::terminal_identity (
-      {2119, 7}, 1, {"source", 3, {1}, 1, "committed-authority"}, 1, captured);
+      {2119, 7}, 1, {"source", 3, {1}, 1, "committed-authority"}, 1, captured.operation,
+      captured.reply_route_id.value ());
     EXPECT_FALSE (dispatch.complete_relocated_source_async (spot, 1, retired, captured.application)
                     .result ()
                     .value ());

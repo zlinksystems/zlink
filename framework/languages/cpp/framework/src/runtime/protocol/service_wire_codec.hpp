@@ -530,6 +530,8 @@ struct stored_frozen_record_t
 stored_frozen_record_t freeze_saved_record (const frozen_record_t &record);
 stored_frozen_record_t decode_saved_record (std::span<const std::uint8_t> bytes);
 std::span<const std::uint8_t> frozen_source_node_rid (const service::v1::FrozenRecord &record);
+request_source_fence_t saved_request_source (const service::v1::FrozenRecord &record);
+std::optional<std::uint64_t> saved_reply_route_id (const service::v1::FrozenRecord &record);
 const service::v1::PayloadDescriptor *saved_application_descriptor (const service::v1::FrozenRecord &record);
 std::optional<std::size_t> saved_application_payload_bytes (const stored_frozen_record_t &record);
 frozen_record_t project_saved_record_header (const service::v1::FrozenRecord &record);

@@ -90,7 +90,7 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
                 }
                 if (target.kind == stateful::object_kind_t::instance_spot
                     && !stateful::frozen_matches_relocation_participant (
-                      protocol::project_saved_record_header (turn.frozen_record->record),
+                      turn.frozen_record->record,
                       staging->wire_objects[index]))
                     throw framework_exception_t (framework_error_kind_t::protocol_error,
                                                  "Saved Instance Spot participant is stale");
