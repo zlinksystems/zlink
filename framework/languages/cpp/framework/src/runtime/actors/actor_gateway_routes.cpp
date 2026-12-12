@@ -272,11 +272,9 @@ result_t<void> bind_session_components (
     return state->sync ([&] {
         auto found = state->actors_by_id.find (actor_id);
         const auto install_sink = [&] {
-            const bool supports_unreliable = sink.is_native ();
             state->bound_session_sinks[actor_id] =
               std::make_shared<bound_session_sink_t> (std::move (sink));
             found->second.bound_session_stream_sink = false;
-            found->second.bound_session_supports_unreliable = supports_unreliable;
         };
         bool keep_existing_sink = false;
         if (found == state->actors_by_id.end ()) {
@@ -638,7 +636,6 @@ actor_session_binding_snapshot_t actor_gateway_runtime_t::bind_session_stream_ow
     found->second.disconnected.reset ();
     found->second.bound_session_codec = codec;
     found->second.bound_session_stream_sink = true;
-    found->second.bound_session_supports_unreliable = true;
     found->second.binding_session_id = session_id;
     found->second.binding_token = binding_token;
     found->second.next_session_relay_sequence = 1;
@@ -932,16 +929,8 @@ record_bound_session_route_on_lane (const std::shared_ptr<actor_gateway_state_t>
     found->second.bound = true;
     found->second.disconnected.reset ();
     found->second.bound_session_route = std::move (route);
-    //  publish () may bind the direct STREAM owner of this Actor. That sink and its
-    //  unreliable capability own delivery, so the route owner sink built above is
-    //  installed only while no direct STREAM sink is bound (check after publish).
-    const bool install_route_sink = sink && !found->second.bound_session_stream_sink;
-    if (install_route_sink) {
-        const auto &published = *found->second.bound_session_route;
-        found->second.bound_session_supports_unreliable =
-          published.session_rid.has_value () && published.binding_generation != 0;
-    }
-    if (install_route_sink)
+    // publish () can install the direct STREAM sink, which owns delivery for this Actor.
+    if (sink && !found->second.bound_session_stream_sink)
         state->bound_session_sinks.at (actor_id) = std::move (sink);
     if (found->second.bound_session_stream_sink)
         found->second.bound_session_route->binding_token = found->second.binding_token;
@@ -1064,7 +1053,6 @@ actor_gateway_runtime_t::retire_bound_session_route (const actor_ref_t &actor_re
                                             "bound Session route fence is stale");
         }
         found->second.bound_session_route.reset ();
-        found->second.bound_session_supports_unreliable = false;
         found->second.bound = false;
         found->second.disconnected = actor_disconnect_terminal (found->second.disconnected);
         _state->bound_session_sinks.erase (actor_id);
@@ -1195,7 +1183,6 @@ void actor_gateway_runtime_t::unbind_session_stream (std::string actor_id,
             stream = found->second.bound_stream;
             actor_slot = found->second.actor_slot;
             found->second.bound_session_stream_sink = false;
-            found->second.bound_session_supports_unreliable = false;
             found->second.bound_session_route.reset ();
             found->second.binding_session_id.clear ();
             found->second.binding_token = 0;

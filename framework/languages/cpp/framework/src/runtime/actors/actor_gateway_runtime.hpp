@@ -160,9 +160,12 @@ class bound_session_sink_t
                              std::optional<std::uint8_t> channel,
                              std::optional<message_flow_reason_t> *drop_reason) const
     {
-        if (!channel) {
-            if (const auto *reliable = std::get_if<bound_session_reliable_sink_t> (&_sink))
-                return (*reliable) (std::move (name), codec, payload);
+        if (const auto *reliable = std::get_if<bound_session_reliable_sink_t> (&_sink)) {
+            if (channel)
+                return task_t<void> (
+                  result_t<void>::failure (framework_error_kind_t::invalid_operation,
+                                           "actor bound Session sink only supports reliable push"));
+            return (*reliable) (std::move (name), codec, payload);
         }
         return std::get<bound_session_native_sink_t> (_sink) (std::move (name), codec, payload,
                                                               channel, drop_reason);
@@ -182,7 +185,6 @@ struct actor_record_t
     std::shared_ptr<task_completion_source_t<void>> disconnected;
     stream_codec_t bound_session_codec = stream_codec_t::message_pack;
     bool bound_session_stream_sink = false;
-    bool bound_session_supports_unreliable = false;
     std::optional<zlink::message_t> create_payload;
     std::optional<actor_bound_session_route_t> bound_session_route;
     std::string binding_session_id;

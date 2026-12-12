@@ -2131,6 +2131,19 @@ TEST (RoutePayloadOwnership, NativeBoundSessionWithoutRouteIsUnavailableAtSubmis
     }));
 }
 
+TEST (RoutePayloadOwnership, BoundSessionReliableSinkReturnsInvalidOperationForChannel)
+{
+    detail::bound_session_sink_t sink (detail::bound_session_reliable_sink_t (
+      [] (std::string, stream_codec_t, const zlink::message_t &) {
+          ADD_FAILURE () << "unreliable push invoked a reliable sink";
+          return task_t<void> (result_t<void>::success ());
+      }));
+
+    const auto result =
+      sink ("push", stream_codec_t::json, zlink::message_t::from ("42"), 3, nullptr).result ();
+    EXPECT_EQ (result.error_kind (), framework_error_kind_t::invalid_operation);
+}
+
 TEST (RoutePayloadOwnership, BoundSessionUnreliablePushLosingRouteAfterAdmissionIsUnavailable)
 {
     // 01-submit-and-completion.ko.md section 7: a route lost after submit admission and before
