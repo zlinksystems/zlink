@@ -2229,12 +2229,17 @@ TEST (RoutePayloadOwnership, BoundSessionUnreliablePushQueuedAtShutdownCompletes
     EXPECT_EQ (sender_calls->load (), 1u);
 }
 
-TEST (RoutePayloadOwnership, BoundSessionUnreliablePushLosingRouteAfterAdmissionIsUnavailable)
+namespace
 {
-    // 01-submit-and-completion.ko.md section 7: a route lost after submit admission and before
-    // Core admission ends the push with Unavailable. A held reliable push owns the barrier on the
-    // Actor FIFO, so the unreliable push is admitted and queued behind it; the route is retired
-    // before the FIFO may dispatch it.
+enum class binding_loss_t
+{
+    unbind,
+    replace,
+    retire
+};
+
+void expect_queued_push_unavailable (binding_loss_t loss)
+{
     serializer_registry_t serializers;
     detail::actor_gateway_runtime_t gateway;
     gateway.bind_serializers (serializers);
@@ -2266,6 +2271,8 @@ TEST (RoutePayloadOwnership, BoundSessionUnreliablePushLosingRouteAfterAdmission
     ASSERT_TRUE (gateway.record_bound_session_route (actor, owner, session_rid, 1, 1, 1, 1));
 
     auto session = gateway.actor_context (actor).bound_session ();
+    test::scope_exit_t release_gate (
+      [&] { gate->complete (result_t<result_t<void>>::success (result_t<void>::success ())); });
     auto held = session.send (std::string ("held")).async ();
     const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (5);
     while (!held_entered->load () && std::chrono::steady_clock::now () < deadline)
@@ -2276,7 +2283,19 @@ TEST (RoutePayloadOwnership, BoundSessionUnreliablePushLosingRouteAfterAdmission
     EXPECT_FALSE (submission.await_ready ());
     EXPECT_EQ (sender_calls->load (), 1u);
 
-    ASSERT_TRUE (gateway.retire_bound_session_route (actor, owner, session_rid, 1));
+    switch (loss) {
+    case binding_loss_t::unbind:
+        gateway.unbind_session_stream (std::string (actor.actor_id ().value ()));
+        break;
+    case binding_loss_t::replace:
+        ASSERT_TRUE (gateway.record_bound_session_route (
+          actor, owner, zlink::routing_id_t::from ("replacement-session"), 1, 1, 1, 2));
+        break;
+    case binding_loss_t::retire:
+        ASSERT_TRUE (gateway.retire_bound_session_route (actor, owner, session_rid, 1));
+        break;
+    }
+    EXPECT_TRUE (submission.await_ready ()) << "queued push remains pending after binding loss";
     EXPECT_TRUE (gate->complete (result_t<result_t<void>>::success (result_t<void>::success ())));
 
     EXPECT_TRUE (held.result ());
@@ -2287,6 +2306,74 @@ TEST (RoutePayloadOwnership, BoundSessionUnreliablePushLosingRouteAfterAdmission
     EXPECT_EQ (unreliable_frames->load (), 0u);
     test::acknowledge_delivery (std::chrono::steady_clock::now () + std::chrono::seconds (2));
     EXPECT_EQ (count_dropped_pushes (observations->snapshot ()), 0u);
+}
+
+} // namespace
+
+TEST (RoutePayloadOwnership, BoundSessionUnreliablePushQueuedAtUnbindIsUnavailable)
+{
+    expect_queued_push_unavailable (binding_loss_t::unbind);
+}
+
+TEST (RoutePayloadOwnership, BoundSessionUnreliablePushQueuedAtReplacementIsUnavailable)
+{
+    expect_queued_push_unavailable (binding_loss_t::replace);
+}
+
+TEST (RoutePayloadOwnership, BoundSessionUnreliablePushLosingRouteAfterAdmissionIsUnavailable)
+{
+    expect_queued_push_unavailable (binding_loss_t::retire);
+}
+
+TEST (RoutePayloadOwnership, BoundSessionUnreliablePushQueuedAtStreamCloseCompletes)
+{
+    serializer_registry_t serializers;
+    auto state = std::make_shared<detail::actor_gateway_state_t> ();
+    detail::actor_gateway_runtime_t gateway (state);
+    gateway.bind_serializers (serializers);
+    auto manager = gateway.manager ();
+    auto builder = test::runtime_failure_builder ();
+    builder.stream ("fifo-close").bind ("tcp://127.0.0.1:0");
+    auto streams = detail::stream_runtime_t::from (builder);
+    auto stream = streams.open_session ("fifo-close");
+    detail::session_actor_manager_access_t::attach (manager, stream);
+    const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("actor-node"),
+                                                         "player", "fifo-close-actor", 1);
+    std::promise<void> entered;
+    std::promise<void> release;
+    auto release_writer = release.get_future ();
+    std::atomic_size_t writer_calls{0};
+    streams.attach_transport_writer (
+      stream, [&] (const detail::stream_header_t &header, const zlink::message_t &) {
+          if (header.kind () == detail::stream_message_kind_t::send && writer_calls++ == 0) {
+              entered.set_value ();
+              release_writer.wait ();
+          }
+          return task_t<void> (result_t<void>::success ());
+      });
+    ASSERT_TRUE (manager.bind (actor).async ().result ());
+    auto held = std::async (std::launch::async, [&] {
+        return gateway.actor_context (actor).bound_session ().send (42).async ().result ();
+    });
+    test::scope_exit_t unblock_writer ([&] { release.set_value (); });
+    ASSERT_EQ (entered.get_future ().wait_for (std::chrono::seconds (5)), std::future_status::ready);
+    auto queued = gateway.actor_context (actor).bound_session ().send (43).unreliable (3).async ();
+    ASSERT_FALSE (queued.await_ready ());
+
+    auto disconnect_terminal = std::make_shared<task_completion_source_t<void>> ();
+    state->disconnect_dispatcher =
+      [disconnect_terminal] (const actor_ref_t &,
+                             const std::optional<runtime::stateful::stream_binding_t> &) {
+          return disconnect_terminal->task ();
+      };
+    streams.mark_disconnected (stream);
+    auto disconnected = detail::session_actor_manager_access_t::disconnect_async (manager);
+    EXPECT_TRUE (queued.await_ready ()) << "queued push remains pending during STREAM close";
+    disconnect_terminal->complete (result_t<void>::success ());
+    ASSERT_TRUE (disconnected.result ());
+    ASSERT_TRUE (queued.await_ready ());
+    EXPECT_EQ (queued.result ().error_kind (), framework_error_kind_t::shutting_down);
+    EXPECT_EQ (writer_calls.load (), 1u);
 }
 
 TEST (RoutePayloadOwnership, UnconnectedObjectClientNodeDirectTargetIsNotFound)

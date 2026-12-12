@@ -311,7 +311,8 @@ result_t<session_actor_t> session_actor_manager_t::get_or_create_erased (
         }
         return std::nullopt;
     });
-    detail::actor_gateway_state_t::finish_bound_session_sends (cancelled);
+    detail::actor_gateway_state_t::finish_bound_session_sends (
+      cancelled, detail::actor_gateway_state_t::bound_session_stop_reason_t::binding_lost);
     if (existing)
         return std::move (*existing);
     return create_erased (std::move (actor_type), std::move (actor_id), std::move (request));
@@ -415,6 +416,7 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
     std::weak_ptr<detail::stream_state_t> previous_stream;
     struct publication_t
     {
+        detail::actor_gateway_state_t::bound_session_send_queues_t cancelled;
         std::optional<detail::actor_session_binding_snapshot_t> previous;
         std::optional<task_t<void>> submitted;
         std::optional<task_t<void>> generation_submitted;
@@ -526,13 +528,17 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
                       .write_packet_with_header (std::move (generation_header),
                                                  zlink::message_t::from (generation))
                       .async ());
-              });
+              },
+              publication->cancelled);
         };
         if (native_binder)
             co_await detail::request_submission (
               native_binder (actor_ref, token, actor_slot, std::move (publish_stream)));
         else
             state->sync (publish_stream);
+        detail::actor_gateway_state_t::finish_bound_session_sends (
+          std::exchange (publication->cancelled, {}),
+          detail::actor_gateway_state_t::bound_session_stop_reason_t::binding_lost);
         const auto disconnect_binding = [state, actor_ref, token, binding_context] {
             return session_actor_t (state, actor_ref, token, binding_context)
               .notify_disconnected ();
@@ -574,6 +580,9 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
                 detail::restore_session_stream_on_lane (state, actor_id, session_id, token,
                                                         std::move (*publication->previous));
         });
+        detail::actor_gateway_state_t::finish_bound_session_sends (
+          publication->cancelled,
+          detail::actor_gateway_state_t::bound_session_stop_reason_t::binding_lost);
         throw;
     }
     co_return bound_actor ();
@@ -769,6 +778,7 @@ task_t<void> detail::session_actor_manager_access_t::disconnect_async (
         bool notify;
     };
     std::vector<issued_disconnect_t> issued;
+    actor_gateway_state_t::bound_session_send_queues_t cancelled;
     issued.reserve (bindings.size ());
     state->sync ([&] {
         bindings = binding_context->actor_tokens;
@@ -792,10 +802,13 @@ task_t<void> detail::session_actor_manager_access_t::disconnect_async (
                 || found->second.binding_token != token)
                 continue;
             const bool notify = admit_actor_disconnect (found->second);
+            cancelled.merge (state->take_bound_session_sends_on_lane (actor_id));
             issued.push_back ({found->second.actor_slot, actor_id, token, found->second.ref,
                                state->disconnect_dispatcher, found->second.disconnected, notify});
         }
     });
+    constexpr auto reason = actor_gateway_state_t::bound_session_stop_reason_t::shutdown;
+    actor_gateway_state_t::finish_bound_session_sends (cancelled, reason);
     std::sort (issued.begin (), issued.end (), [] (const auto &left, const auto &right) {
         return std::tie (left.slot, left.actor_id, left.token)
                < std::tie (right.slot, right.actor_id, right.token);
@@ -824,7 +837,7 @@ task_t<void> detail::session_actor_manager_access_t::disconnect_async (
     for (const auto &notification : issued) {
         (void) co_await runtime::await_result (notification.terminal->task ());
         detail::actor_gateway_runtime_t (state).unbind_session_stream (
-          notification.actor_id, session_id, notification.token);
+          notification.actor_id, session_id, notification.token, reason);
     }
 }
 

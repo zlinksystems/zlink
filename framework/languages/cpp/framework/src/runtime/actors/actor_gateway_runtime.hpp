@@ -356,9 +356,16 @@ class actor_gateway_state_t
       std::map<bound_session_send_queue_key_t,
                std::deque<std::shared_ptr<pending_bound_session_send_t>>>;
 
+    enum class bound_session_stop_reason_t
+    {
+        binding_lost,
+        shutdown
+    };
+
     ~actor_gateway_state_t ();
     bound_session_send_queues_t take_bound_session_sends_on_lane (const std::string &actor_id);
-    static void finish_bound_session_sends (const bound_session_send_queues_t &queues);
+    static void finish_bound_session_sends (const bound_session_send_queues_t &queues,
+                                            bound_session_stop_reason_t reason);
 
     mutable runtime::state_lane_t lane;
     std::map<std::string, actor_record_t> actors_by_id;
@@ -434,7 +441,8 @@ class actor_gateway_runtime_t
                                     const std::string &session_id,
                                     std::uint64_t binding_token,
                                     const std::optional<actor_ref_t> &actor_ref,
-                                    std::uint16_t actor_slot);
+                                    std::uint16_t actor_slot,
+                                    actor_gateway_state_t::bound_session_send_queues_t &cancelled);
 
     actor_gateway_runtime_t ();
     explicit actor_gateway_runtime_t (std::shared_ptr<actor_gateway_state_t> state);
@@ -466,7 +474,8 @@ class actor_gateway_runtime_t
                                std::uint64_t binding_token,
                                const std::optional<actor_ref_t> &actor_ref,
                                std::uint16_t actor_slot,
-                               const std::function<void ()> &publish);
+                               const std::function<void ()> &publish,
+                               actor_gateway_state_t::bound_session_send_queues_t &cancelled);
     actor_session_binding_snapshot_t
     bind_session_stream (std::string actor_id,
                          stream_t stream,
@@ -555,7 +564,9 @@ class actor_gateway_runtime_t
     void stop_bound_session_sends ();
     void unbind_session_stream (std::string actor_id,
                                 std::string session_id = {},
-                                std::uint64_t binding_token = 0);
+                                std::uint64_t binding_token = 0,
+                                actor_gateway_state_t::bound_session_stop_reason_t reason =
+                                  actor_gateway_state_t::bound_session_stop_reason_t::binding_lost);
     void restore_session_stream (std::string actor_id,
                                  const std::string &session_id,
                                  std::uint64_t binding_token,
