@@ -7,7 +7,7 @@
 //  test_wake_invariants.cpp:
 //    - 100 client connections to one listener   (test_wake_invariants.cpp:706)
 //    - 64 KiB messages                          (test_wake_invariants.cpp:707)
-//    - SO_SNDBUF = SO_RCVBUF = 4096 and TCP_NODELAY on both ends
+//    - TCP_NODELAY (probe 11: SO_SNDBUF/SO_RCVBUF left at OS default) on both ends
 //                                               (test_wake_invariants.cpp:736-753)
 //    - 8 messages per client drained            (test_wake_invariants.cpp:709)
 //  Senders (one thread, all 100 client fds) and the receiver (one thread, all
@@ -51,7 +51,7 @@ namespace
 {
 const size_t message_size = 64 * 1024;
 const size_t messages_per_client = 8;
-const int socket_buffer = 4096;
+const int socket_buffer = -1; //  probe 11: not set, OS default
 const int wait_timeout_ms = 1000;
 const uint64_t slow_ns = 100ull * 1000000ull;
 const int total_timeout_s = 120;
@@ -103,8 +103,6 @@ struct stats_t
 void set_buffers (int fd_)
 {
     const int one = 1;
-    setsockopt (fd_, SOL_SOCKET, SO_SNDBUF, &socket_buffer, sizeof (socket_buffer));
-    setsockopt (fd_, SOL_SOCKET, SO_RCVBUF, &socket_buffer, sizeof (socket_buffer));
     setsockopt (fd_, IPPROTO_TCP, TCP_NODELAY, &one, sizeof (one));
 }
 
