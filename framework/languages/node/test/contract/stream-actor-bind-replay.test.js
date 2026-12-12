@@ -1,3 +1,4 @@
+const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { parseServiceWireMessage } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -185,7 +186,7 @@ for (const phase of ['request', 'submit']) {
 
 test('STREAM actor bind stops on a received failure envelope or malformed reply', async () => {
   for (const [reply, expectedKind] of [
-    [a => [encodeStatefulReply(a.record.correlation, RequestResult.Rejected, 15, {
+    [a => [encodeStatefulReply(a.record.correlation, RequestResult.Rejected, code.requestRejected, {
       kind: 'streamBindRejected', rejectionMessage: 'duplicate Session binding rejected'
     })],
       framework.ZLinkFrameworkErrorKind.Rejected],

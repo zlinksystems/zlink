@@ -1,3 +1,4 @@
+const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
 const { goldenPath } = require('../../scripts/wire-paths');
 const { parseServiceWireMessage } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
@@ -883,7 +884,7 @@ test('managed stream treats an actor-destroy stale unbind as idempotent cleanup'
       const kind = operations.get(id.low);
       return {
         terminalResult: kind === 'unbind' ? RequestResult.NotFound : RequestResult.Ok,
-        failureErrno: kind === 'unbind' ? 21 : 0,
+        failureErrno: kind === 'unbind' ? code.actorLocationStale : code.none,
         operationKind: 0,
         kindData:
           kind === 'lookup'
@@ -1335,7 +1336,7 @@ test('managed stream accepts an internal unbind result after the exact delivery 
       const kind = operations.get(id.low);
       return {
         terminalResult: kind === 'unbind' ? RequestResult.InternalError : 0,
-        failureErrno: kind === 'unbind' ? 17 : 0,
+        failureErrno: kind === 'unbind' ? code.requestFailed : code.none,
         operationKind: 0,
         kindData:
           kind === 'lookup'

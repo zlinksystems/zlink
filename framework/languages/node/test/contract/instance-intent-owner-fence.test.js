@@ -1,3 +1,4 @@
+const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { RequestResult } = require('@zlink-systems/zlink');
@@ -98,11 +99,11 @@ for (const scenario of fixture.authorityFollowCases) {
         const refused = scenario.refusals < 0 || attempts <= scenario.refusals;
         receiver.operationCompleted(entry.id, {
           terminalResult: refused
-            ? scenario.failureCode === 18
+            ? scenario.failureCode === code.workerQueueFull
               ? RequestResult.Rejected
               : RequestResult.Conflict
             : RequestResult.Ok,
-          failureErrno: refused ? (scenario.failureCode ?? 34) : 0,
+          failureErrno: refused ? (scenario.failureCode ?? code.spotMoving) : 0,
           parts: refused ? [] : replyParts
         });
       }
@@ -241,7 +242,7 @@ for (const scenario of fixture.authorityFollowCases) {
         assert.equal(reads, scenario.terminal === 'reply' ? scenario.refusals + 1 : 1);
         assert.equal(
           invalidations,
-          scenario.failureCode === 18 ? 0 : scenario.intent ? scenario.refusals : 1
+          scenario.failureCode === code.workerQueueFull ? 0 : scenario.intent ? scenario.refusals : 1
         );
       } else assert.ok(reads > 2);
       assert.equal(activations, scenario.authority === 'Missing' ? 1 : 0);

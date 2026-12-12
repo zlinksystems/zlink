@@ -1,3 +1,4 @@
+const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 'use strict';
 
 const assert = require('node:assert/strict');
@@ -60,7 +61,7 @@ test('ingress wire golden: node/channel routing headers and terminal reply', () 
   assert.equal(service.encodeChannelSendHeader('echo', descriptor).toString('hex'), serviceGolden.channelSend);
   assert.equal(service.encodeChannelRequestHeader(1n, 'echo', descriptor).toString('hex'), serviceGolden.channelRequest);
   assert.equal(service.encodeReplyHeader(1n, 0, 0, descriptor).toString('hex'), serviceGolden.successReply);
-  assert.equal(service.encodeReplyHeader(1n, 104, 16).toString('hex'), serviceGolden.protocolErrorReply);
+  assert.equal(service.encodeReplyHeader(1n, 104, code.requestProtocolError).toString('hex'), serviceGolden.protocolErrorReply);
 });
 
 test('ingress wire golden: multipart packing and direct packing produce identical bytes', () => {

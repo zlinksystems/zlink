@@ -1,6 +1,10 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
+const { goldenPath } = require('../../scripts/wire-paths');
+const { readFileSync } = require('node:fs');
+const { ServiceWireFrameworkErrorCode: code, fromWireFailureCode, toWireFailureCode } =
+  require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const framework = require('../../packages/framework/dist/internal');
 const { encodeStatefulReply, decodeStatefulReply } =
   require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
@@ -11,6 +15,19 @@ function decodeTerminal(terminal, failure) {
   return decodeStatefulReply([encodeStatefulReply(1n, terminal, failure)], 1n, 'nodeRequest');
 }
 
+test('Framework failure codes use the generated v2 values throughout the runtime', () => {
+  const { canonical } = JSON.parse(readFileSync(goldenPath('service-decoder-fixtures-v2.json'), 'utf8'));
+  const { values } = canonical.find(({ name }) => name === 'frameworkErrorCodes');
+  for (const { name, number } of values) {
+    assert.equal(code[name], number, name);
+    assert.equal(fromWireFailureCode(number), number, name);
+    assert.equal(toWireFailureCode(number), number, name);
+    assert.equal(framework.internalFrameworkErrorKindFromWireFailureCode(number), name);
+  }
+  assert.equal(fromWireFailureCode(undefined), code.none);
+  assert.equal(toWireFailureCode(code.none), undefined);
+});
+
 test('plain NotFound uses the C++ general and Actor Join wire representative', () => {
   const reply = framework.internalFrameworkWireReply(
     new framework.ZLinkFrameworkException(
@@ -18,7 +35,7 @@ test('plain NotFound uses the C++ general and Actor Join wire representative', (
       'missing target'
     )
   );
-  assert.deepEqual(reply, { terminalResult: 102, failureCode: 14 });
+  assert.deepEqual(reply, { terminalResult: 102, failureCode: code.requestTargetNotFound });
   assert.equal(
     framework.wireReplyFailureException(reply.terminalResult, reply.failureCode, 'missing target')
       .kind,
@@ -31,7 +48,7 @@ test('plain NotFound uses the C++ general and Actor Join wire representative', (
         'missing actor route'
       )
     ).failureCode,
-    1
+    code.actorRouteNotFound
   );
 });
 
@@ -57,9 +74,9 @@ test('Unavailable errors round-trip through the generated wire schema', () => {
   assert.equal(framework.isCanonicalWireReplyTerminal(105, 42), false);
 });
 
-test('fine details retain their internal ABI value and generic receive aliases', () => {
+test('fine details retain their internal names and generic receive aliases', () => {
   const k = framework.ZLinkFrameworkInternalErrorKind;
-  const ordered = [
+  const detailedKinds = [
     k.ActorRouteNotFound,
     k.ActorCreateFailed,
     k.ActorAlreadyExists,
@@ -102,17 +119,14 @@ test('fine details retain their internal ABI value and generic receive aliases',
     k.RelocationFailed,
     k.InvalidOperation
   ];
-  for (let value = 0; value < ordered.length; ++value) {
-    const error = framework.createInternalFrameworkException(ordered[value], 'fine failure');
-    assert.equal(framework.internalFrameworkErrorCode(error), value);
+  for (const kind of detailedKinds) {
+    const error = framework.createInternalFrameworkException(kind, 'fine failure');
+    assert.equal(framework.internalFrameworkErrorKind(error), kind);
   }
-  assert.equal(
-    framework.internalFrameworkErrorCode(
-      framework.createInternalFrameworkException(k.ActorRouteUnavailable, 'route')
-    ),
-    12
-  );
-  assert.equal(framework.internalFrameworkErrorKindFromWireFailureCode(0), undefined);
+  const unavailable = framework.createInternalFrameworkException(k.ActorRouteUnavailable, 'route');
+  assert.equal(framework.internalFrameworkErrorKind(unavailable), k.ActorRouteUnavailable);
+  assert.equal(framework.internalFrameworkWireReply(unavailable).failureCode, code.routeNotConnected);
+  assert.equal(framework.internalFrameworkErrorKindFromWireFailureCode(code.none), undefined);
   assert.equal(framework.internalFrameworkErrorKindFromWireFailureCode(999), undefined);
 });
 
@@ -123,7 +137,7 @@ test('stateful wire replies preserve supported detail and mask unsupported detai
       'missing actor route'
     )
   );
-  assert.deepEqual(missing, { terminalResult: 102, failureCode: 1 });
+  assert.deepEqual(missing, { terminalResult: 102, failureCode: code.actorRouteNotFound });
 
   const shutdown = framework.internalFrameworkWireReply(
     framework.createInternalFrameworkException(
@@ -131,38 +145,37 @@ test('stateful wire replies preserve supported detail and mask unsupported detai
       'runtime stopped'
     )
   );
-  assert.deepEqual(shutdown, { terminalResult: 103, failureCode: 0 });
+  assert.deepEqual(shutdown, { terminalResult: 103, failureCode: code.none });
 });
 
 test('terminal-failure integrity predicate matches the schema exact pairs (round-14)', () => {
-  //  Valid: success, boundary+none, and exact typed pairs — including the
-  //  formerly-rejected defined codes 33/34.
+  // Success, boundary terminals without a failure code, and defined typed pairs.
   for (const [terminal, failure] of [
-    [0, 0],
-    [108, 0],
-    [113, 0],
-    [101, 0],
-    [103, 0],
-    [102, 9],
-    [105, 17],
-    [106, 18],
-    [104, 16],
-    [107, 33],
-    [107, 34],
-    [105, 35]
+    [0, code.none],
+    [108, code.none],
+    [113, code.none],
+    [101, code.none],
+    [103, code.none],
+    [102, code.handlerNotFound],
+    [105, code.requestFailed],
+    [106, code.workerQueueFull],
+    [104, code.requestProtocolError],
+    [107, code.spotGenerationStale],
+    [107, code.spotMoving],
+    [105, code.relocationDataLost]
   ]) {
     assert.equal(decodeTerminal(terminal, failure).failureCode, failure);
   }
   //  Invalid: mismatched typed pairs, typed terminal with none, boundary with
   //  a code, success with a code, reserved/unknown codes.
   for (const [terminal, failure] of [
-    [104, 3],
-    [102, 18],
-    [102, 17],
-    [107, 0],
-    [108, 5],
-    [0, 3],
-    [105, 23],
+    [104, code.actorAlreadyExists],
+    [102, code.workerQueueFull],
+    [102, code.requestFailed],
+    [107, code.none],
+    [108, code.spotCreateFailed],
+    [0, code.actorAlreadyExists],
+    [105, 1],
     [105, 99]
   ]) {
     assert.throws(() => decodeTerminal(terminal, failure), ServiceWireValidationError);
@@ -171,9 +184,9 @@ test('terminal-failure integrity predicate matches the schema exact pairs (round
 
 test('v2 reply completion rejects non-canonical terminal/failure pairs', () => {
   const { encodeReplyHeader } = require('./helpers/route-mesh-wire');
-  const legal = encodeReplyHeader(1n, 107, 33);
-  assert.equal(decodeStatefulReply([legal], 1n, 'nodeRequest').failureCode, 33);
-  for (const [terminal, failure] of [[104, 3], [107, 18]]) {
+  const legal = encodeReplyHeader(1n, 107, code.spotGenerationStale);
+  assert.equal(decodeStatefulReply([legal], 1n, 'nodeRequest').failureCode, code.spotGenerationStale);
+  for (const [terminal, failure] of [[104, code.actorAlreadyExists], [107, code.workerQueueFull]]) {
     assert.equal(framework.isCanonicalWireReplyTerminal(terminal, failure), false);
     const invalid = encodeReplyHeader(1n, terminal, failure);
     assert.throws(

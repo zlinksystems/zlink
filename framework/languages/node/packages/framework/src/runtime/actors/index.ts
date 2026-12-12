@@ -264,7 +264,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
           throw wireReplyFailureException(
             completion.terminalResult,
             completion.failureErrno,
-            `Actor '${state.actorId}' destroy failed with result '${completion.terminalResult}' and errno '${completion.failureErrno}'.`
+            `Actor '${state.actorId}' destroy failed with result '${completion.terminalResult}' and failure code '${completion.failureErrno}'.`
           );
         }
       } finally {

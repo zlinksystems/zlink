@@ -433,7 +433,7 @@ export class ZLinkLocalNativeActorJoin {
     const control = admission.kindData;
     if (control?.kind !== 'actorJoinCompletion' || control.actor === null) {
       closeMeshCompletion(admission);
-      const message = `Actor admission failed for '${actor.context.actorId}' with result '${admission.terminalResult}' and errno '${admission.failureErrno}'.`;
+      const message = `Actor admission failed for '${actor.context.actorId}' with result '${admission.terminalResult}' and failure code '${admission.failureErrno}'.`;
       //  Classify the (terminal, fine) pair instead of collapsing to NotFound
       //  (spec 32-framework-error-model:83-118); an OK terminal with no join
       //  control is a protocol violation.
@@ -463,7 +463,7 @@ export class ZLinkLocalNativeActorJoin {
       throw wireReplyFailureException(
         admission.terminalResult,
         admission.failureErrno,
-        `Actor admission failed for '${actor.context.actorId}' with result '${admission.terminalResult}' and errno '${admission.failureErrno}'.`
+        `Actor admission failed for '${actor.context.actorId}' with result '${admission.terminalResult}' and failure code '${admission.failureErrno}'.`
       );
     }
     disposeParts(admission.parts.slice(1));

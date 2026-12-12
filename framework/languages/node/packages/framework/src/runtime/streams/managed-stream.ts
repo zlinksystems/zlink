@@ -604,7 +604,7 @@ export class ZLinkManagedStream implements ZLinkStream {
           completion.terminalResult,
           completion.failureErrno,
           completion.failureMessage ??
-            `${operationName} failed with result ${completion.terminalResult} (errno ${completion.failureErrno}).`
+            `${operationName} failed with result ${completion.terminalResult} (failure code ${completion.failureErrno}).`
         );
       }
     } finally {

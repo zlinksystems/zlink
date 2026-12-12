@@ -1,3 +1,4 @@
+import { ServiceWireFrameworkErrorCode as code } from '../../packages/framework/src/runtime/foundation/service-wire-constants';
 import { ConnectError, ConnectResult, ConnectionAttemptState } from '@zlink-systems/zlink';
 import { disconnectSocketPeer } from '../../packages/framework/src/runtime/backend/node/node-socket-backend-adapter';
 import { inspectRuntime } from '../../packages/framework/src/runtime/internal-observation';
@@ -341,7 +342,7 @@ test('RouteMesh admission rejects malformed UTF-8 instead of replacing bytes', (
 test('golden: RouteMesh reply records carry the selected protobuf tail', () => {
   const ok = encodeStatefulReply(7n, RequestResult.Ok, 0);
   assert.equal(ok.toString('hex'), 'a201080807100122024200');
-  const denied = encodeStatefulReply(8n, 106, 15, {
+  const denied = encodeStatefulReply(8n, 106, code.requestRejected, {
     kind: 'streamBindRejected', rejectionMessage: 'denied'
   });
   assert.equal(denied.toString('hex'), 'a201120808106b1810220a22080a0664656e696564');
@@ -352,13 +353,13 @@ test('reply headers round-trip a typed Stream bind rejection and reject the wron
   assert.deepEqual(decodeStatefulReply([ok], 7n, 'nodeRequest'), {
     correlation: 7n, terminalResult: RequestResult.Ok, failureCode: 0
   });
-  const denied = encodeStatefulReply(8n, 106, 15, {
+  const denied = encodeStatefulReply(8n, 106, code.requestRejected, {
     kind: 'streamBindRejected', rejectionMessage: 'denied'
   });
   assert.deepEqual(decodeStatefulReply([denied], 8n, 'streamBind'), {
     correlation: 8n,
     terminalResult: 106,
-    failureCode: 15,
+    failureCode: code.requestRejected,
     tail: { kind: 'streamBindRejected', rejectionMessage: 'denied' }
   });
   assert.throws(() => decodeStatefulReply([denied], 8n, 'nodeRequest'), {
@@ -1246,7 +1247,7 @@ test('raw protocol errors reply when correlation is recoverable and always repor
     }, 0, owner), 'protocolError');
     assert.ok(reply);
     assert.deepEqual(decodeStatefulReply(reply, 9n, 'nodeRequest'), {
-      correlation: 9n, terminalResult: 104, failureCode: 16
+      correlation: 9n, terminalResult: 104, failureCode: code.requestProtocolError
     });
     assert.equal(await runtime.processReceived({
       sourceRid: 'peer-send',
@@ -1327,7 +1328,7 @@ test('#2512 malformed requests recover only schema correlations and original rep
                   ++replies;
                   assert.ok(parts.every((part) => part instanceof Uint8Array));
                   assert.deepEqual(decodeStatefulReply(parts, correlation, operation), {
-                    correlation, terminalResult: 104, failureCode: 16
+                    correlation, terminalResult: 104, failureCode: code.requestProtocolError
                   });
                 }
               }),
@@ -2276,7 +2277,7 @@ test('remote channel requests preserve successful and failed terminal results', 
     assert.equal(peer.mailbox.release(failureClaim), true);
     const failureResult = await failure.promise;
     assert.equal(failureResult.terminalResult, RequestResult.NotFound);
-    assert.equal(failureResult.failureCode, 14);
+    assert.equal(failureResult.failureCode, code.requestTargetNotFound);
     assert.equal(failureResult.payload, undefined);
   } finally {
     source.close();
@@ -2298,7 +2299,7 @@ test('channel send and request report no advertised member as NotFound', async (
     assert.equal(await runtime.sendToChannel('alpha', payload), SubmitResult.NotFound);
     const request = await runtime.requestToChannel('alpha', payload, 2_000).promise;
     assert.equal(request.terminalResult, RequestResult.NotFound);
-    assert.equal(request.failureCode, 14);
+    assert.equal(request.failureCode, code.requestTargetNotFound);
   } finally {
     runtime.close();
   }

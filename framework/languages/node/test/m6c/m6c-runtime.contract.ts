@@ -1,3 +1,4 @@
+import { ServiceWireFrameworkErrorCode as code } from '../../packages/framework/src/runtime/foundation/service-wire-constants';
 import { readRelocationStream, readSavedWork, encodeSavedWork } from './relocation-stream-fixture';
 import { goldenPath } from '../../scripts/wire-paths';
 import { encodeServiceUserSpotAuthorityPayload } from '../../packages/framework/src/runtime/foundation/service-authority-payload-codec';
@@ -398,7 +399,7 @@ test('canonical command 33 and 46 match the shared reply-relay byte fixture', ()
       encodeMaintenanceReplyRelay({
         ...relay,
         terminalResult: 105,
-        failureCode: 1
+        failureCode: code.actorRouteNotFound
       }),
     /terminal-failure-integrity/
   );

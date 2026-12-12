@@ -1,3 +1,4 @@
+const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { prepareZLinkRequestReply, identityRequestReply } = require('../../packages/framework/dist/runtime/messaging/request-result');
 const { liveUserSpotAuthority } = require('../helpers/live-user-spot-authority');
 const assert = require('node:assert/strict');
@@ -5094,7 +5095,7 @@ function createMockSpotNode(overrides) {
 function legacyJoinCompletion(result, parts, spotId) {
   return {
     terminalResult: result.result,
-    failureErrno: result.failureErrno ?? (result.result === 0 ? 0 : 1),
+    failureErrno: result.failureErrno ?? (result.result === 0 ? code.none : code.actorRouteNotFound),
     operationKind: 7,
     kindData: {
       kind: 'actorJoinCompletion',

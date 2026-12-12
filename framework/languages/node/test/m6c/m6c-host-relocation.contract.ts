@@ -1,3 +1,4 @@
+import { ServiceWireFrameworkErrorCode as code } from '../../packages/framework/src/runtime/foundation/service-wire-constants';
 import { decodeServiceWireRecord, type ServiceWireValue } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 import { goldenPath } from '../../scripts/wire-paths';
 import {
@@ -669,7 +670,7 @@ test('exact duplicate Prepare shares restore while Data and Cutover stay one-way
     const conflicts = await harness.deliverPrepareAgain(undefined, true, true);
     const conflict = decodeServiceRelocationControlResponse(conflicts[0]!);
     assert.equal(conflict.kind, 'failed');
-    if (conflict.kind === 'failed') assert.equal(conflict.failureCode, 35);
+    if (conflict.kind === 'failed') assert.equal(conflict.failureCode, code.relocationDataLost);
     await turn();
     assert.equal(materializations, 1);
     assert.equal(replies.length, 0, 'duplicate awaits the same in-flight restore');
@@ -788,7 +789,7 @@ for (const restoreOutcome of ['ready', 'failed'] as const) {
       await waitUntil(() => sent.length === 1);
       const conflict = decodeServiceRelocationControlResponse(sent[0]!);
       assert.equal(conflict.kind, 'failed');
-      assert.equal((conflict as ServiceMaintenanceRelocationFailed).failureCode, 35);
+      assert.equal((conflict as ServiceMaintenanceRelocationFailed).failureCode, code.relocationDataLost);
       assert.equal(prepareCalls, 1, 'conflict must not restart the existing restore');
       release();
       await waitUntil(() => sent.length === 2);
@@ -859,7 +860,7 @@ test('the integrity fault gate fails the original Prepare with replayable DataLo
     await waitUntil(() => sent.length === 1);
     const terminal = decodeServiceRelocationControlResponse(sent[0]!);
     assert.equal(terminal.kind, 'failed');
-    assert.equal((terminal as ServiceMaintenanceRelocationFailed).failureCode, 35);
+    assert.equal((terminal as ServiceMaintenanceRelocationFailed).failureCode, code.relocationDataLost);
     await dispatch();
     assert.equal(sent.length, 2);
     assert.deepEqual(sent[1], sent[0], 'fault terminal must replay without attempting Restore');
@@ -1605,7 +1606,7 @@ function createHostRelocationBatchHarness() {
             ...prepare,
             kind: 'failed',
             senderRole: 'target',
-            failureCode: 17
+            failureCode: code.requestFailed
           })
         ];
       }
