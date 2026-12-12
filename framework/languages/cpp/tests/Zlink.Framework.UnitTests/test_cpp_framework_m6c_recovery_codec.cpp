@@ -311,7 +311,8 @@ void test_actor_join_recovery_round_trip (test_context_t &test)
     test.require (
       envelope && envelope->application_version == 42 && envelope->saved_work.size () == 1
         && protocol::decode_actor_join_recovery_saved_work (
-             protocol::project_saved_record (envelope->saved_work.front ().record)),
+             protocol::project_saved_record (std::get<protocol::stored_frozen_record_t> (
+               envelope->saved_work.front ().record))),
       "Join relocation must carry descriptor applicationVersion and one canonical ZLJR record");
     test.require (envelope && protocol::encode_relocation_envelope (*envelope) == envelope_bytes,
                   "the stream writer must preserve the validated Join frame bytes");
@@ -362,12 +363,13 @@ void test_actor_join_recovery_round_trip (test_context_t &test)
       std::span (reordered_join_stream).last (reordered_join_attachment_size);
     const std::string_view original_attachment_bytes{
       reinterpret_cast<const char *> (original_attachment.data ()), original_attachment.size ()};
+    const auto *saved = received && received->saved_work.size () == 1
+                          ? std::get_if<protocol::stored_frozen_record_t> (
+                              &received->saved_work.front ().record)
+                          : nullptr;
     test.require (
-      received && received->saved_work.size () == 1
-        && received->saved_work.front ().record.join_attachment
-        && received->saved_work.front ().record.join_attachment->reply () == "[]"
-        && received->saved_work.front ().record.join_attachment->SerializeAsString ()
-             != original_attachment_bytes,
+      saved && saved->join_attachment && saved->join_attachment->reply () == "[]"
+        && saved->join_attachment->SerializeAsString () != original_attachment_bytes,
       "the received Join attachment must parse and differ from its protobuf reserialization");
     const std::vector<std::uint8_t> original_stream (std::begin (reordered_join_stream),
                                                      std::end (reordered_join_stream));
