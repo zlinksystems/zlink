@@ -128,30 +128,30 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     [Fact]
     public void Bounded_generation_rejects_high_bit_after_optimized_decode()
     {
-        using var fixture = ReadJson("golden/stateful-message-v1.json");
-        var frames = fixture
-            .RootElement.GetProperty("valid")[0]
-            .GetProperty("framesHex")
-            .EnumerateArray()
+        using var fixture = ReadJson("golden/stateful-message-v2.json");
+        var vector = fixture.RootElement.GetProperty("canonical").EnumerateArray()
+            .Single(row => row.GetProperty("name").GetString() == "spotSend-plain");
+        var frames = vector.GetProperty("framesHex").EnumerateArray()
             .Select(value => Convert.FromHexString(value.GetString()!))
             .ToArray();
+        var validHead = frames[0];
+        var badRecord = Pb.ServiceRecord.Parser.ParseFrom(validHead);
+        badRecord.SpotSend.TargetSpot.SpotObjectGeneration = 0x8000000000000000UL;
+        var invalidHead = badRecord.ToByteArray();
+
         for (var index = 0; index < 100000; index++)
         {
-            var generation = index % 2 == 0 ? 5UL : 0x8000000000000000UL;
-            System.Buffers.Binary.BinaryPrimitives.WriteUInt64BigEndian(
-                frames[0].AsSpan(frames[0].Length - 36),
-                generation
-            );
-            try
+            if (index % 2 == 0)
             {
-                var decoded = ServiceWireCodec.DecodeSpotSend21(frames, Context);
-                Assert.Equal(5UL, decoded.TargetSpot.Spot.ObjectGeneration.Value);
-                Assert.Equal(5UL, generation);
+                Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                    validHead, 2, out var wire, out _, frames[1].Length
+                ));
+                Assert.Equal(5UL, wire.SpotSend.TargetSpot.SpotObjectGeneration);
             }
-            catch (InvalidDataException)
-            {
-                Assert.NotEqual(5UL, generation);
-            }
+            else
+                Assert.False(ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                    invalidHead, 2, out _, out _, frames[1].Length
+                ));
         }
     }
 
@@ -316,25 +316,29 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     [Fact]
     public void Bound_session_close_uses_the_shared_cross_language_bytes()
     {
-        using var fixture = ReadJson("golden/bound-session-close-v1.json");
+        using var fixture = ReadJson("golden/bound-session-close-v2.json");
         var bytes = Convert.FromHexString(
-            fixture.RootElement.GetProperty("canonical").GetProperty("hex").GetString()!
+            fixture.RootElement.GetProperty("canonical")[0].GetProperty("framesHex")[0].GetString()!
         );
-        var decoded = ServiceWireCodec.DecodeBoundSessionClose54([bytes], Context);
-        Assert.Equal("player", decoded.Actor.ActorId.Value);
-        Assert.Equal(bytes, ServiceWireCodec.EncodeBoundSessionClose54(decoded, Context)[0]);
-        foreach (var malformed in fixture.RootElement.GetProperty("malformed").EnumerateArray())
-            Assert.NotNull(
-                Record.Exception(() =>
-                    ServiceWireCodec.DecodeBoundSessionClose54(
-                        [Convert.FromHexString(malformed.GetProperty("hex").GetString()!)],
-                        Context
-                    )
-                )
-            );
-        Assert.NotNull(
-            Record.Exception(() => ServiceWireCodec.DecodeBoundSessionClose54([bytes, []], Context))
-        );
+        Assert.True(ZLinkServiceWireCodec.TryDecodeServiceRecord(bytes, 1, out var wire, out _));
+        var decoded = wire.BoundSessionClose;
+        Assert.NotNull(decoded);
+        Assert.Equal("player", decoded.ActorId);
+        Assert.Equal(bytes, ZLinkServiceWireCodec.EncodeBoundSessionClose(decoded));
+        foreach (var malformed in fixture.RootElement.GetProperty("reject").EnumerateArray())
+            Assert.False(ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                Convert.FromHexString(malformed.GetProperty("framesHex")[0].GetString()!),
+                1, out _, out _
+            ));
+
+        // The legacy flags byte has no protobuf field. Reject the old header at ingress.
+        using var legacy = ReadJson("golden/bound-session-close-v1.json");
+        var unknownFlag = legacy.RootElement.GetProperty("malformed").EnumerateArray()
+            .Single(row => row.GetProperty("name").GetString() == "unknown-flag");
+        Assert.False(ZLinkServiceWireCodec.TryDecodeServiceRecord(
+            Convert.FromHexString(unknownFlag.GetProperty("hex").GetString()!), 1, out _, out _
+        ));
+        Assert.False(ZLinkServiceWireCodec.TryDecodeServiceRecord(bytes, 2, out _, out _, payloadBytes: 0));
     }
 
     [Fact]
