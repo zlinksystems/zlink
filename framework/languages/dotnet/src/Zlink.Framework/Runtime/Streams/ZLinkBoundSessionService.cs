@@ -39,6 +39,14 @@ internal sealed class ZLinkBoundSessionService(ZLinkFrameworkRuntime runtime)
         using var operation = (await runtime.AdmitOperationAsync().ConfigureAwait(false)).Enter();
         cancellationToken.ThrowIfCancellationRequested();
         var route = ResolveSessionRoute(actorId);
+        // A native binding can outlive its Framework delivery path. Remember a
+        // selected local entry before invoking application serialization.
+        var selectedLocalBinding =
+            unreliableChannel.HasValue
+            && ZLinkActorBoundSessionBindingToken.IsNative(route.BindingToken)
+            && runtime.TryGetSessionActorBinding(actorId, route.BindingToken, out var entry)
+            && entry.BindingGeneration == route.BindingGeneration
+            && entry.ObjectGeneration == route.ObjectGeneration;
         using var flow = ZLinkFlowContext.EnterCurrentOrCreate(
             ZLinkFlowOrigin.Application,
             runtime.Flow.CaptureEnabled
@@ -54,6 +62,7 @@ internal sealed class ZLinkBoundSessionService(ZLinkFrameworkRuntime runtime)
                 route,
                 frame,
                 unreliableChannel,
+                selectedLocalBinding,
                 cancellationToken
             )
             .ConfigureAwait(false);
@@ -90,6 +99,7 @@ internal sealed class ZLinkBoundSessionService(ZLinkFrameworkRuntime runtime)
         ZLinkActorBoundSession route,
         byte[] frame,
         byte? unreliableChannel,
+        bool selectedLocalBinding,
         CancellationToken cancellationToken
     )
     {
@@ -107,7 +117,8 @@ internal sealed class ZLinkBoundSessionService(ZLinkFrameworkRuntime runtime)
                     route.BindingToken,
                     [message],
                     terminal.Token,
-                    unreliableChannel
+                    unreliableChannel,
+                    selectedLocalBinding
                 )
                 .ConfigureAwait(false);
         }

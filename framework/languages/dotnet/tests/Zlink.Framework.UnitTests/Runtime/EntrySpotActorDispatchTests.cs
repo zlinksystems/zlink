@@ -1038,7 +1038,7 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Fact]
-    public async Task SelectedNativeBoundSession_UnreliableSendWithoutLocalSession_IsUnavailable()
+    public async Task NativeBoundSession_UnreliableSendWithoutLocalSession_IsRejected()
     {
         var node = new CapturingSpotNode();
         node.SetRoutingId(RoutingId.From("native-bound-send-node"));
@@ -1065,15 +1065,21 @@ public sealed partial class EntrySpotActorDispatchTests
         );
         using var frame = Message.From("unreliable-payload");
 
-        var result = await coordinator.SendIfBoundToAsync(
-            state.ActorId,
-            bindingToken,
-            [frame],
-            CancellationToken.None,
-            unreliableChannel: 3
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await coordinator.SendIfBoundToAsync(
+                state.ActorId,
+                bindingToken,
+                [frame],
+                CancellationToken.None,
+                unreliableChannel: 3
+            )
         );
 
-        Assert.Equal(ZLinkOneWaySubmitStatus.RouteNotConnected, result.Status);
+        Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, failure.Kind);
+        Assert.Equal(
+            "A native Actor bound-session send does not support unreliable delivery.",
+            failure.Message
+        );
         Assert.Equal(0, node.BoundSessionSendAttempts);
     }
 

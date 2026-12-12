@@ -5043,14 +5043,16 @@ internal sealed partial class ZLinkFrameworkRuntime
         string expectedBindingToken,
         IReadOnlyList<Message> parts,
         CancellationToken cancellationToken,
-        byte? unreliableChannel = null
+        byte? unreliableChannel = null,
+        bool selectedLocalBinding = false
     ) =>
         _actorBoundSessionCoordinator.SendIfBoundToAsync(
             actorId,
             expectedBindingToken,
             parts,
             cancellationToken,
-            unreliableChannel
+            unreliableChannel,
+            selectedLocalBinding
         );
 
     internal async ValueTask ReplyActorNoBindAsync(

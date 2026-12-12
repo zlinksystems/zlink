@@ -884,7 +884,8 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         string expectedBindingToken,
         IReadOnlyList<Message> parts,
         CancellationToken cancellationToken,
-        byte? unreliableChannel = null
+        byte? unreliableChannel = null,
+        bool selectedLocalBinding = false
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -950,12 +951,19 @@ internal sealed class ZLinkActorBoundSessionCoordinator
             // A reliable legacy Native send can still use its Core binding when
             // the Framework binding table has no entry. Core checks its generation.
             if (
-                unreliableChannel is null
+                !selectedLocalBinding
                 && localAdmission == ZLinkSessionOutboundAdmissionKind.NoBinding
                 && ZLinkActorBoundSessionBindingToken.IsNative(session.BindingToken)
                 && _getNodeForMesh(session.MeshName.Value) is { } node
             )
             {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (unreliableChannel.HasValue)
+                    throw Error(
+                        ZLinkFrameworkErrorKind.InvalidOperation,
+                        "A native Actor bound-session send does not support unreliable delivery.",
+                        ZLinkRetryAdvice.DoNotRetry
+                    );
                 var nativeActorRef =
                     state.NativeActorRef
                     ?? throw Error(

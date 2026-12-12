@@ -352,6 +352,35 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Fact]
+    public async Task Native_reliable_only_binding_rejects_unreliable_push_without_drop()
+    {
+        var node = new CapturingSpotNode { BoundSessionSendAccepted = true };
+        using var observer = new CapturingMessageFlowObserver();
+        var (runtime, actor) = await CreateStartedRuntimeAsync(
+            node, observer, ZLinkDiagnosticsLevel.Errors
+        );
+        try
+        {
+            var bound = CreateNativeBoundSession(runtime, actor);
+            var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                bound.Send(new ProbeRouteMessage("unsupported")).Unreliable(7).Async().AsTask()
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, failure.Kind);
+            Assert.Equal(0, node.BoundSessionSendAttempts);
+            Assert.Empty(node.BoundSessionPushes);
+            MessageFlowDeliveryTests.WaitForDelivery();
+            Assert.DoesNotContain(observer.Events, flow => flow.Action == "drop");
+
+            await bound.Send(new ProbeRouteMessage("reliable")).Async();
+            Assert.Equal(1, node.BoundSessionSendAttempts);
+        }
+        finally
+        {
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
     public async Task Ready_binding_without_an_unreliable_route_rejects_only_unreliable_push()
     {
         var node = new CapturingSpotNode();
