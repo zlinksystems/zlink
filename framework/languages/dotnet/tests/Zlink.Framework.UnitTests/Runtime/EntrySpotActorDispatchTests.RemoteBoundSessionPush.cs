@@ -5,6 +5,7 @@ using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Identifiers;
+using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Streams;
 
 namespace Zlink.Framework.UnitTests.Runtime;
@@ -234,10 +235,19 @@ public sealed partial class EntrySpotActorDispatchTests
         }
     }
 
+    [Fact]
+    public void Client_close_reason_is_unavailable_for_bound_session_egress()
+    {
+        Assert.Equal(
+            ZLinkMessageFlowReason.StaleTarget,
+            ZLinkStreamSessionRuntime.GetEgressStopReason(ZlinkStreamCloseReason.ClientClose)
+        );
+    }
+
     [Theory]
     [InlineData("unbind", ZLinkFrameworkErrorKind.Unavailable)]
     [InlineData("replace", ZLinkFrameworkErrorKind.Unavailable)]
-    [InlineData("peer retire", ZLinkFrameworkErrorKind.Unavailable)]
+    [InlineData("STREAM disconnect", ZLinkFrameworkErrorKind.Unavailable)]
     [InlineData("runtime stop", ZLinkFrameworkErrorKind.ShuttingDown)]
     [InlineData("STREAM close", ZLinkFrameworkErrorKind.ShuttingDown)]
     public async Task Queued_unreliable_bound_push_completes_when_binding_ends(
@@ -318,9 +328,9 @@ public sealed partial class EntrySpotActorDispatchTests
                         new ZLinkManagedStream(socket, replacement, runtime.Registration.Codecs)
                     );
                     break;
-                case "peer retire":
+                case "STREAM disconnect":
                     sessionRuntime.EnqueueDisconnected(
-                        new ZLinkStreamError(ZLinkStreamSessionError.TransportError, "peer retired")
+                        new ZLinkStreamError(ZLinkStreamSessionError.TransportError, "peer disconnected")
                     );
                     break;
                 case "runtime stop":
