@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 const { schemaPath } = require('../../scripts/wire-paths');
+const { v2Code } = require('./helpers/framework-error-mapping-fixture');
 const {
   ZLinkRequestSourceResolver
 } = require('../../packages/framework/dist/runtime/locations/request-source-resolver');
@@ -100,7 +101,7 @@ for (const scenario of fixture.cases) {
         ),
         {
           terminalResult: wireValue(fixture.unavailable.terminalResult),
-          failureCode: wireValue(fixture.unavailable.failureCode)
+          failureCode: v2Code(wireValue(fixture.unavailable.failureCode))
         }
       );
     }
