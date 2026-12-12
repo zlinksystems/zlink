@@ -1426,6 +1426,37 @@ int main (int argc, char **argv)
         assert (rejected);
     }
     {
+        const auto expected_header = [] (frozen_pb::MeshOperationKind operation, std::uint64_t route) {
+            frozen_pb::FrozenRecord wire;
+            auto &source = *wire.mutable_source ()->mutable_case_3 ();
+            source.set_source_owner_id ("source-owner");
+            source.set_source_owner_lease_generation (7);
+            source.set_source_node_rid ("1");
+            source.set_source_node_generation (9);
+            source.set_source_actor_id ("source-actor");
+            source.set_source_actor_object_generation (3);
+            wire.mutable_operation_id ()->set_high (11);
+            wire.mutable_operation_id ()->set_low (12);
+            if (operation != frozen_pb::MESH_OPERATION_KIND_UNSPECIFIED)
+                wire.set_operation_kind (operation);
+            if (operation == frozen_pb::MESH_OPERATION_KIND_SPOT_REQUEST)
+                wire.mutable_reply_route ()->mutable_case_3 ()->set_reply_route_id (route);
+            if (operation == frozen_pb::MESH_OPERATION_KIND_ACTOR_REQUEST)
+                wire.mutable_reply_route ()->mutable_case_4 ()->set_reply_route_id (route);
+            auto &entry = *wire.mutable_metadata ()->add_items ();
+            entry.set_key ("trace");
+            entry.set_value ("capture");
+            return wire;
+        };
+        const auto expected_body = [] (auto &body, auto &target) {
+            body.mutable_payload_descriptor ()->set_packet_name ("Packet");
+            body.mutable_payload_descriptor ()->set_content_type ("application/json");
+            target.set_target_node_rid ("A");
+            target.set_target_node_generation (5);
+            target.set_expected_authority_owner_generation (6);
+            target.set_expected_owner_lease_generation (7);
+        };
+        const std::array<std::uint8_t, 2> expected_payload{0x7b, 0x7d};
         protocol::frozen_application_record_t typed;
         typed.source_kind = protocol::frozen_source_kind_t::actor;
         typed.source = {.owner_id = "source-owner",
@@ -1450,14 +1481,20 @@ int main (int argc, char **argv)
             typed.operation_kind = operation_kind;
             typed.reply_route_id =
               operation_kind == frozen_pb::MESH_OPERATION_KIND_SPOT_REQUEST ? std::make_optional<std::uint64_t> (44) : std::nullopt;
-            const auto encoded = ::zlink::framework::tests::make_saved_application_fixture (typed);
-            assert (encoded.kind == kind);
-            assert (encoded.canonical_bytes == ::zlink::framework::tests::encode_saved_turn_fixture (encoded));
-            const auto summary = protocol::summarize_frozen_application_record (typed);
-            auto expected_summary = encoded;
-            expected_summary.canonical_bytes.clear ();
-            assert (summary.canonical_bytes.empty ());
-            assert (summary == expected_summary);
+            auto wire = expected_header (operation_kind, 44);
+            auto &body = kind == protocol::frozen_record_kind_t::spot_send
+                           ? *wire.mutable_body ()->mutable_case_5 ()
+                           : *wire.mutable_body ()->mutable_case_6 ();
+            auto &target = *body.mutable_target_spot ();
+            target.set_spot_id ("target-spot");
+            target.set_spot_object_generation (4);
+            expected_body (body, target);
+            const auto bytes = fixture::frame_saved_turn (wire, expected_payload);
+            const auto encoded = fixture::encode_saved_turn_fixture (typed);
+            const auto expected = protocol::decode_frozen_record (bytes);
+            assert (expected.kind == kind);
+            assert (encoded == bytes);
+            assert (protocol::summarize_frozen_application_record (typed) == expected);
         }
 
         typed.body = protocol::frozen_actor_application_body_t{
@@ -1475,14 +1512,21 @@ int main (int argc, char **argv)
             typed.operation_kind = operation_kind;
             typed.reply_route_id =
               operation_kind == frozen_pb::MESH_OPERATION_KIND_ACTOR_REQUEST ? std::make_optional<std::uint64_t> (45) : std::nullopt;
-            const auto encoded = ::zlink::framework::tests::make_saved_application_fixture (typed);
-            assert (encoded.kind == kind);
-            assert (protocol::decode_frozen_record (encoded.canonical_bytes) == encoded);
-            const auto summary = protocol::summarize_frozen_application_record (typed);
-            auto expected_summary = encoded;
-            expected_summary.canonical_bytes.clear ();
-            assert (summary.canonical_bytes.empty ());
-            assert (summary == expected_summary);
+            auto wire = expected_header (operation_kind, 45);
+            auto &body = kind == protocol::frozen_record_kind_t::actor_send
+                           ? *wire.mutable_body ()->mutable_case_9 ()
+                           : *wire.mutable_body ()->mutable_case_10 ();
+            auto &target = *body.mutable_target_actor ();
+            target.set_actor_id ("target-actor");
+            target.set_actor_object_generation (4);
+            expected_body (body, target);
+            const auto bytes = fixture::frame_saved_turn (wire, expected_payload);
+            const auto encoded = fixture::encode_saved_turn_fixture (typed);
+            const auto expected = protocol::decode_frozen_record (bytes);
+            assert (expected.kind == kind);
+            assert (encoded == bytes);
+            assert (protocol::decode_frozen_record (encoded) == expected);
+            assert (protocol::summarize_frozen_application_record (typed) == expected);
         }
 
         typed.kind = protocol::frozen_record_kind_t::actor_request;
@@ -1613,7 +1657,6 @@ int main (int argc, char **argv)
     {
         auto data = std::get<protocol::relocation_data_t> (decoded_controls[1]);
         auto frozen = protocol::decode_frozen_record (frozen_records[1]);
-        frozen.canonical_bytes.clear ();
         data.record = std::move (frozen);
         const auto encoded = protocol::encode_relocation_service_frames (data);
         const auto decoded = std::get<protocol::relocation_data_t> (decode_control (encoded));

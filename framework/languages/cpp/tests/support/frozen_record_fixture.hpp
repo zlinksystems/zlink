@@ -126,12 +126,16 @@ encode_saved_turn_fixture (const runtime::protocol::frozen_record_t &record)
     return encode_saved_turn_fixture (runtime::protocol::freeze_saved_record (record));
 }
 
-inline runtime::protocol::frozen_record_t
-make_saved_application_fixture (runtime::protocol::frozen_application_record_t record)
+inline std::vector<std::uint8_t>
+encode_saved_turn_fixture (const runtime::protocol::frozen_application_record_t &record)
 {
-    auto frozen = runtime::protocol::summarize_frozen_application_record (std::move (record));
-    frozen.canonical_bytes = encode_saved_turn_fixture (frozen);
-    return frozen;
+    return encode_saved_turn_fixture (runtime::protocol::summarize_frozen_application_record (record));
+}
+
+inline runtime::protocol::frozen_record_t
+make_saved_application_fixture (const runtime::protocol::frozen_application_record_t &record)
+{
+    return runtime::protocol::decode_frozen_record (encode_saved_turn_fixture (record));
 }
 
 inline std::uint32_t reference_boundary_crc32c (std::string_view bytes)

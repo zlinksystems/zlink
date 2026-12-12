@@ -577,8 +577,8 @@ TEST (FrameworkRelocationSealContract, accepted_follow_preserves_actor_and_spot_
     EXPECT_EQ (actor_record.message_follow_hop_count, 7);
     EXPECT_EQ (spot_record.message_follow_hop_count, 8);
     for (const auto &record : {actor_record, spot_record}) {
-        const auto frozen = ::zlink::framework::tests::make_saved_application_fixture (record);
-        const auto decoded = protocol::decode_frozen_record (frozen.canonical_bytes);
+        const auto bytes = ::zlink::framework::tests::encode_saved_turn_fixture (record);
+        const auto decoded = protocol::decode_frozen_record (bytes);
         EXPECT_EQ (decoded.message_follow_hop_count,
                    protocol::summarize_frozen_application_record (record).message_follow_hop_count);
         EXPECT_EQ (decoded.operation, record.operation);
@@ -860,9 +860,8 @@ TEST (FrameworkRelocationSealContract, committed_payload_release_keeps_later_fol
           route.packet_name, route.content_type, std::move (wire.body_parts ().back ()));
         stateful::turn_record_t record;
         record.sequence = operation;
-        record.payload = ::zlink::framework::tests::make_saved_application_fixture (
-                           stateful::accepted_spot_record (header, source, application, true))
-                           .canonical_bytes;
+        record.payload = ::zlink::framework::tests::encode_saved_turn_fixture (
+          stateful::accepted_spot_record (header, source, application, true));
         return record;
     };
     auto &dispatch = access_t::dispatch (*host);
