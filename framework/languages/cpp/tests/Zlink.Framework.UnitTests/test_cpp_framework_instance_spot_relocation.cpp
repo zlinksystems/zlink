@@ -415,6 +415,21 @@ void test_instance_spot_relocation (test_context_t &test)
                     && ::zlink::framework::tests::encode_saved_turn_fixture (staged[1]) == instance_saved_turn (true),
                   "only the ordered pair of matching records may enter the boundary batch");
 
+    auto fixture = wire::project_saved_record (send);
+    wire::frozen_application_record_t follow;
+    follow.kind = wire::frozen_record_kind_t::instance_spot_activation;
+    follow.source_kind = fixture.source_kind;
+    follow.source = fixture.source;
+    follow.source_spot_id = fixture.source_spot_id;
+    follow.body = wire::frozen_instance_spot_application_body_t{
+      *fixture.instance_route, false, *fixture.application};
+    auto invalid_follow = follow;
+    invalid_follow.source.owner_id.clear ();
+    test.require (await_task (dispatch.stage_relocated (
+                    target, {.application_record = std::move (invalid_follow)}, {}, &identity))
+                    == stateful::stateful_error_t::invalid,
+                  "live Instance Spot Follow with an invalid source must stay out of staging");
+
     unsigned replies = 0;
     const wire::application_payload_t reply{"room-reply", "application/octet-stream", {9}};
     for (const auto &record : {send, request}) {
@@ -431,6 +446,10 @@ void test_instance_spot_relocation (test_context_t &test)
                         == stateful::stateful_error_t::none,
                       "Instance Spot replay must stage each accepted application payload");
     }
+    test.require (await_task (dispatch.stage_relocated (
+                    target, {.application_record = std::move (follow)}, {}, &identity))
+                    == stateful::stateful_error_t::none,
+                  "a valid live Instance Spot Follow must enter staging");
     test.require (objects.try_claim (target, stateful::turn_domain_t::application).first
                     == stateful::stateful_error_t::moving,
                   "Instance Spot replay must wait for publication");
@@ -449,6 +468,13 @@ void test_instance_spot_relocation (test_context_t &test)
                 == stateful::stateful_error_t::none,
               "Instance Spot replay must settle each claim");
     }
+    const auto live = await_task (dispatch.try_claim_async (target));
+    test.require (live.delivery && !live.delivery->frozen.reply_route_id,
+                  "publication must expose the live Instance Spot Follow");
+    if (live.delivery)
+        test.require (await_task (dispatch.complete_async (*live.delivery, std::nullopt))
+                        == stateful::stateful_error_t::none,
+                      "the live Instance Spot Follow must settle once");
     test.require (replies == 1 && !await_task (dispatch.try_claim_async (target)).delivery,
                   "Instance Spot replay must execute one turn per acceptance and reply once");
 }
