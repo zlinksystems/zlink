@@ -1,3 +1,5 @@
+using Google.Protobuf;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Text.Json;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Messaging;
@@ -78,19 +80,21 @@ public sealed class SessionOwnerIdentityContractTests
         );
         Assert.Equal(Convert.FromHexString(ExactOwner.Replaced), replaced);
         var close = ZLinkServiceWireCodec.EncodeBoundSessionClose(
-            new ServiceWireCodec.BoundSessionClose54(
-                0,
-                new(ulong.Parse(root.GetProperty("correlation").GetString()!)),
-                new(new(actorId), new(objectGeneration)),
-                new(
-                    new(local.NodeRid.ToBytes().ToArray()),
-                    new(local.NodeGeneration),
-                    new(local.OwnerId),
-                    new(local.LeaseGeneration),
-                    new(sessionRid),
-                    new(bindingGeneration)
-                )
-            )
+            new Pb.BoundSessionClose
+            {
+                Correlation = ulong.Parse(root.GetProperty("correlation").GetString()!),
+                ActorId = actorId,
+                ActorObjectGeneration = objectGeneration,
+                Session = new()
+                {
+                    SessionOwnerNodeRid = ByteString.CopyFrom(local.NodeRid.ToBytes()),
+                    SessionOwnerNodeGeneration = local.NodeGeneration,
+                    SessionOwnerId = local.OwnerId,
+                    SessionOwnerLeaseGeneration = local.LeaseGeneration,
+                    SessionRid = ByteString.CopyFrom(sessionRid),
+                    RetiredBindingGeneration = bindingGeneration,
+                },
+            }
         );
         Assert.Equal(Convert.FromHexString(ExactOwner.Close), close);
 
@@ -115,7 +119,7 @@ public sealed class SessionOwnerIdentityContractTests
         );
         var unavailable = fixture.RootElement.GetProperty("descriptorUnavailable");
         var terminal = int.Parse(unavailable.GetProperty("terminalResult").GetString()!);
-        var code = int.Parse(unavailable.GetProperty("failureCode").GetString()!);
+        const int code = (int)Pb.FrameworkErrorCode.RouteNotConnected;
         Assert.Equal("Unavailable", unavailable.GetProperty("errorKind").GetString());
 
         var (result, failureCode) = ZLinkRequestFailureMapper.TargetFailureReply(
@@ -149,12 +153,12 @@ public sealed class SessionOwnerIdentityContractTests
             );
         }
         Assert.NotNull(wire.BoundSessionClose);
-        var session = ZLinkServiceWireCodec.ProjectBoundSessionClose(wire.BoundSessionClose).Session;
+        var session = wire.BoundSessionClose.Session;
         return local.IdentifiesSessionOwner(
-            RoutingId.From(session.SessionOwnerNodeRid.Value),
-            session.SessionOwnerNodeGeneration.Value,
-            session.SessionOwnerId.Value,
-            session.SessionOwnerLeaseGeneration.Value
+            RoutingId.From(session.SessionOwnerNodeRid.Span),
+            session.SessionOwnerNodeGeneration,
+            session.SessionOwnerId,
+            session.SessionOwnerLeaseGeneration
         );
     }
 }

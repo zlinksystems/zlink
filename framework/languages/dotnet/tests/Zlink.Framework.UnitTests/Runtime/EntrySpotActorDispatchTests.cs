@@ -3132,34 +3132,26 @@ public sealed partial class EntrySpotActorDispatchTests
             ];
     }
 
-    private static Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.BoundSessionBind38 CanonicalBind(
+    private static Pb.BoundSessionBind CanonicalBind(
         ZLinkBackendActorRef actor,
         string session,
         ulong generation
     ) =>
-        new(
-            0,
-            new(generation),
-            new(
-                new(new(actor.ActorId), new(actor.Generation)),
-                new(actor.NodeRid.ToBytes().ToArray()),
-                new(1),
-                new(41),
-                new(51)
-            ),
-            new(RoutingId.From(session).ToBytes().ToArray()),
-            new Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.BoundSessionBindingTransitionCase0(
-                Systems
-                    .Zlink
-                    .Framework
-                    .Runtime
-                    .Protocol
-                    .ServiceWireCodec
-                    .BoundSessionBindingState
-                    .Active,
-                new(generation)
-            )
-        );
+        new()
+        {
+            Correlation = generation,
+            Actor = new()
+            {
+                ActorId = actor.ActorId,
+                ActorObjectGeneration = actor.Generation,
+                TargetNodeRid = ByteString.CopyFrom(actor.NodeRid.ToBytes()),
+                TargetNodeGeneration = 1,
+                ExpectedAuthorityOwnerGeneration = 41,
+                ExpectedOwnerLeaseGeneration = 51,
+            },
+            SessionRid = ByteString.CopyFrom(RoutingId.From(session).ToBytes()),
+            Binding = new() { Case1 = new() { BindingGeneration = generation } },
+        };
 
     private static async Task<(
         ZLinkFrameworkRuntime Runtime,
@@ -3778,26 +3770,14 @@ public sealed partial class EntrySpotActorDispatchTests
                 using (ExecutionContext.SuppressFlow())
                     cleanup = Task.Run(() => state.UnbindSession(oldToken));
             };
+            var newRequest = request.Clone();
+            newRequest.SessionRid = ByteString.CopyFromUtf8("session-new");
+            newRequest.Binding.Case1.BindingGeneration = 2;
             await runtime.ApplyBoundSessionBindAsync(
                 actorRef.NodeRid,
                 sessionNode,
                 61,
-                request with
-                {
-                    SessionRid = new(RoutingId.From("session-new").ToBytes().ToArray()),
-                    Binding =
-                        new Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.BoundSessionBindingTransitionCase0(
-                            Systems
-                                .Zlink
-                                .Framework
-                                .Runtime
-                                .Protocol
-                                .ServiceWireCodec
-                                .BoundSessionBindingState
-                                .Active,
-                            new(2)
-                        ),
-                },
+                newRequest,
                 static (_, _, _) => { },
                 CancellationToken.None
             );
@@ -3954,27 +3934,15 @@ public sealed partial class EntrySpotActorDispatchTests
                 else
                     state.ClearAfterDestroy();
             };
+            var newRequest = request.Clone();
+            newRequest.Binding.Case1.BindingGeneration = 2;
             var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                 runtime
                     .ApplyBoundSessionBindAsync(
                         actorRef.NodeRid,
                         sessionNode,
                         61,
-                        request with
-                        {
-                            Binding =
-                                new Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.BoundSessionBindingTransitionCase0(
-                                    Systems
-                                        .Zlink
-                                        .Framework
-                                        .Runtime
-                                        .Protocol
-                                        .ServiceWireCodec
-                                        .BoundSessionBindingState
-                                        .Active,
-                                    new(2)
-                                ),
-                        },
+                        newRequest,
                         static (_, _, _) => { },
                         CancellationToken.None
                     )
@@ -5902,10 +5870,9 @@ public sealed partial class EntrySpotActorDispatchTests
                 attempts++;
                 submittedTimeout = timeout;
                 var active =
-                    (Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.BoundSessionBindingTransitionCase0)
-                        request.Binding;
+                    request.Binding.Case1;
                 return ValueTask.FromResult<Pb.RequestSpecificTail.Types.Case3?>(
-                    new() { BindingGeneration = active.BindingGeneration.Value, AuthorityOwnerGeneration = request.Actor.ExpectedAuthorityOwnerGeneration.Value }
+                    new() { BindingGeneration = active.BindingGeneration, AuthorityOwnerGeneration = request.Actor.ExpectedAuthorityOwnerGeneration }
                 );
             },
         };
@@ -16209,7 +16176,7 @@ public sealed partial class EntrySpotActorDispatchTests
         public int RuntimeContextDisposeCount;
 
         public Func<
-            Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.BoundSessionBind38,
+            Pb.BoundSessionBind,
             TimeSpan,
             CancellationToken,
             ValueTask<Pb.RequestSpecificTail.Types.Case3?>
@@ -16217,7 +16184,7 @@ public sealed partial class EntrySpotActorDispatchTests
         private Func<
             RoutingId,
             ulong,
-            Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.BoundSessionBind38,
+            Pb.BoundSessionBind,
             Action<RequestResult, uint, string?>,
             CancellationToken,
             ValueTask
@@ -16227,7 +16194,7 @@ public sealed partial class EntrySpotActorDispatchTests
             Func<
                 RoutingId,
                 ulong,
-                Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.BoundSessionBind38,
+                Pb.BoundSessionBind,
                 Action<RequestResult, uint, string?>,
                 CancellationToken,
                 ValueTask
@@ -16235,7 +16202,7 @@ public sealed partial class EntrySpotActorDispatchTests
         ) => _bindHandler = handler;
 
         public async ValueTask<Pb.RequestSpecificTail.Types.Case3?> BindBoundSessionAsync(
-            Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.BoundSessionBind38 request,
+            Pb.BoundSessionBind request,
             TimeSpan timeout,
             CancellationToken cancellationToken
         )
@@ -16250,9 +16217,8 @@ public sealed partial class EntrySpotActorDispatchTests
                 cancellationToken
             );
             return
-                request.Binding
-                    is Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.BoundSessionBindingTransitionCase0 active
-                ? new() { BindingGeneration = active.BindingGeneration.Value, AuthorityOwnerGeneration = request.Actor.ExpectedAuthorityOwnerGeneration.Value }
+                request.Binding.Case1 is { } active
+                ? new() { BindingGeneration = active.BindingGeneration, AuthorityOwnerGeneration = request.Actor.ExpectedAuthorityOwnerGeneration }
                 : null;
         }
 

@@ -1,3 +1,4 @@
+using Google.Protobuf;
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Collections.Concurrent;
@@ -1015,7 +1016,7 @@ public sealed partial class StatefulServiceRuntimeTests
                 attempts++;
                 Assert.Equal(source.RoutingId, sourceRid);
                 Assert.NotEqual(0UL, generation);
-                Assert.Equal("bind-actor", binding.Actor.Actor.ActorId.Value);
+                Assert.Equal("bind-actor", binding.Actor.ActorId);
                 if (rejected)
                     return ValueTask.FromException(
                         new ZLinkFrameworkException(
@@ -1054,24 +1055,23 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.Equal(0, ready.Count);
     }
 
-    private static ServiceWireCodec.BoundSessionBind38 CanonicalBindRequest(
+    private static Pb.BoundSessionBind CanonicalBindRequest(
         RoutingId target,
         ulong generation
     ) =>
-        new(
-            0,
-            new(1),
-            new(
-                new(new("bind-actor"), new(1)),
-                new(target.ToBytes().ToArray()),
-                new(generation),
-                new(3),
-                new(5)
-            ),
-            new(RoutingId.From("bind-session").ToBytes().ToArray()),
-            new ServiceWireCodec.BoundSessionBindingTransitionCase0(
-                ServiceWireCodec.BoundSessionBindingState.Active,
-                new(1)
-            )
-        );
+        new()
+        {
+            Correlation = 1,
+            Actor = new()
+            {
+                ActorId = "bind-actor",
+                ActorObjectGeneration = 1,
+                TargetNodeRid = ByteString.CopyFrom(target.ToBytes()),
+                TargetNodeGeneration = generation,
+                ExpectedAuthorityOwnerGeneration = 3,
+                ExpectedOwnerLeaseGeneration = 5,
+            },
+            SessionRid = ByteString.CopyFrom(RoutingId.From("bind-session").ToBytes()),
+            Binding = new() { Case1 = new() { BindingGeneration = 1 } },
+        };
 }
