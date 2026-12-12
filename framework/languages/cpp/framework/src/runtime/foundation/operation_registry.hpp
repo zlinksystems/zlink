@@ -21,6 +21,7 @@
 #include <optional>
 #include <stop_token>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace zlink::framework
@@ -105,10 +106,15 @@ struct completion_payload_t
         return value;
     }
 
+    const protocol::application_payload_t *application () const noexcept
+    {
+        const auto *reply = std::get_if<protocol::operation_reply_t> (&_value);
+        return reply && reply->application ? &*reply->application : nullptr;
+    }
+
     protocol::application_payload_t *application () noexcept
     {
-        auto *reply = std::get_if<protocol::operation_reply_t> (&_value);
-        return reply && reply->application ? &*reply->application : nullptr;
+        return const_cast<protocol::application_payload_t *> (std::as_const (*this).application ());
     }
 
     const sealed_t *sealed () const noexcept { return std::get_if<sealed_t> (&_value); }
