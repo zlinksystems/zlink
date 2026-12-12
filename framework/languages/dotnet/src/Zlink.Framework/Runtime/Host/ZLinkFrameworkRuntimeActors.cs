@@ -5060,10 +5060,12 @@ internal sealed partial class ZLinkFrameworkRuntime
                 selectedLocalBinding
             )
             .ConfigureAwait(false);
-        // Mesh lookup stops at the Stopping publication, before admission
-        // sealing finishes and the bound Session token cancels pending sends.
+        // A route can disappear before mesh lookup or while the native submit is
+        // pending. The Stopping publication precedes cancellation of pending sends.
         return
-            result.Status == ZLinkOneWaySubmitStatus.RouteNotConnected
+            result.Status
+                is ZLinkOneWaySubmitStatus.RouteNotConnected
+                    or ZLinkOneWaySubmitStatus.TargetNotFound
             && IsBoundSessionShutdownRequested
             ? new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown)
             : result;

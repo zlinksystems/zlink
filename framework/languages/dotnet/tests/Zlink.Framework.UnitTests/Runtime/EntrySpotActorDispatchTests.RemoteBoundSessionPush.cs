@@ -433,6 +433,14 @@ public sealed partial class EntrySpotActorDispatchTests
             Assert.Equal(expected, failure.Kind);
             Assert.Equal(0, entry.EgressLane.QueuedWorkCount);
             Assert.Empty(node.BoundSessionPushes);
+            if (teardown == "runtime stop")
+            {
+                Assert.True(runtime.BoundSessionShutdownToken.IsCancellationRequested);
+                release.SetResult();
+                await blocker;
+                await stop;
+                Assert.Equal(0, socket.UnreliableSendCount);
+            }
             if (teardown == "TCP peer FIN")
             {
                 var error = await capture.Error.Task.WaitAsync(TimeSpan.FromSeconds(3));
@@ -466,7 +474,9 @@ public sealed partial class EntrySpotActorDispatchTests
         var node = new CapturingSpotNode();
         var (runtime, actor) = await CreateStartedRuntimeAsync(node);
         using var releaseStop = new ManualResetEventSlim();
-        var beforeSeal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var beforeSeal = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         var timeout = TimeSpan.FromSeconds(5);
         Task? stop = null;
         try
@@ -506,7 +516,8 @@ public sealed partial class EntrySpotActorDispatchTests
             Assert.False(runtime.BoundSessionShutdownToken.IsCancellationRequested);
 
             var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
-                bound.Send(new ProbeRouteMessage("new-after-stopping"))
+                bound
+                    .Send(new ProbeRouteMessage("new-after-stopping"))
                     .Async()
                     .AsTask()
                     .WaitAsync(timeout)
@@ -523,6 +534,84 @@ public sealed partial class EntrySpotActorDispatchTests
         }
     }
 #endif
+
+    [Fact]
+    public async Task Pending_native_push_reports_shutting_down_when_its_target_disappears()
+    {
+        var sending = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var targetLost = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var node = new CapturingSpotNode
+        {
+            BoundSessionSendBeforeResult = () =>
+            {
+                sending.SetResult();
+                return new ValueTask(targetLost.Task);
+            },
+            BoundSessionSubmitFailure = ZlinkSubmitException.ErrorCode.NotFound,
+        };
+        var (runtime, actor) = await CreateStartedRuntimeAsync(node);
+        using var releaseStop = new ManualResetEventSlim();
+        var sealing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var timeout = TimeSpan.FromSeconds(5);
+        Task? push = null;
+        Task? stop = null;
+        try
+        {
+            var bound = CreateNativeBoundSession(runtime, actor);
+            Assert.True(runtime.DrainAdmission.TryBeginRelocationFence(static _ => true));
+            var rollback = runtime.DrainAdmission.TryAcquireRelocationRollbackLease(static () =>
+                true
+            );
+            using var lease = Assert.IsType<ZLinkRelocationRollbackLease>(rollback.Lease);
+            using var delaySeal = lease.CancellationToken.Register(() =>
+            {
+                sealing.TrySetResult();
+                releaseStop.Wait(timeout);
+            });
+
+            try
+            {
+                var shutdown = runtime.BoundSessionShutdownToken;
+                push = bound
+                    .Send(new ProbeRouteMessage("target-lost-during-stop"))
+                    .Async()
+                    .AsTask();
+                await sending.Task.WaitAsync(timeout);
+                Assert.True(runtime.IsStarted);
+                stop = Task.Run(() => runtime.StopAsync(CancellationToken.None).AsTask());
+                await sealing.Task.WaitAsync(timeout);
+                Assert.False(runtime.IsStarted);
+                Assert.False(shutdown.IsCancellationRequested);
+
+                targetLost.SetResult();
+                var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                    push.WaitAsync(timeout)
+                );
+                Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
+                Assert.False(shutdown.IsCancellationRequested);
+                Assert.Equal(1, node.BoundSessionSendAttempts);
+                Assert.Empty(node.BoundSessionReplies);
+            }
+            finally
+            {
+                releaseStop.Set();
+            }
+        }
+        finally
+        {
+            targetLost.TrySetResult();
+            if (push is not null)
+                await push.ConfigureAwait(
+                    ConfigureAwaitOptions.SuppressThrowing
+                        | ConfigureAwaitOptions.ContinueOnCapturedContext
+                );
+            if (stop is not null)
+                await stop;
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
 
     [Fact]
     public async Task Admitted_native_push_observes_stopping_before_bound_session_token_cancels()

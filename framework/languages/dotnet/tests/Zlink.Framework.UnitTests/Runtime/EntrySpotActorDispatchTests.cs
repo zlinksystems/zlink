@@ -16099,8 +16099,23 @@ public sealed partial class EntrySpotActorDispatchTests
     private sealed class CountingStreamSocket : IZLinkBackendStreamSocket
     {
         private int _sendCount;
+        private int _unreliableSendCount;
 
         internal int SendCount => Volatile.Read(ref _sendCount);
+
+        internal int UnreliableSendCount => Volatile.Read(ref _unreliableSendCount);
+
+        public bool TrySendUnreliable(
+            RoutingId routingId,
+            byte channel,
+            ushort bindingGeneration,
+            ushort headerLength,
+            ReadOnlySpan<byte> body
+        )
+        {
+            Interlocked.Increment(ref _unreliableSendCount);
+            return true;
+        }
 
         public void Bind(string endpoint) { }
 
@@ -16504,6 +16519,8 @@ public sealed partial class EntrySpotActorDispatchTests
         public int BoundSessionSendAttempts { get; private set; }
 
         public ZlinkSubmitException.ErrorCode? BoundSessionSubmitFailure { get; set; }
+
+        public Func<ValueTask>? BoundSessionSendBeforeResult { get; set; }
 
         public ulong LastBoundSessionBindingGeneration { get; private set; }
 
@@ -17381,6 +17398,8 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             BoundSessionSendAttempts++;
             LastBoundSessionBindingGeneration = expectedBindingGeneration;
+            if (BoundSessionSendBeforeResult is { } beforeResult)
+                await beforeResult().ConfigureAwait(false);
             if (BoundSessionSubmitFailure is { } failure)
                 throw new ZlinkSubmitException(failure);
             if (!BoundSessionSendAccepted)
