@@ -8,6 +8,7 @@ using Zlink.Framework.Runtime.Locations;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
+[Collection("ConsoleErrorCollection")]
 public sealed class ActorHandoffDrainTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     private static readonly TimeSpan AdmissionLifetime = TimeSpan.FromSeconds(30);
