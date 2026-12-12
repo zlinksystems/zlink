@@ -24,10 +24,10 @@ void mesh_node_host_service_detail::execute_actor_create_operation_target (
   const protocol::actor_create_header_t &request,
   host::actor_create_operation_target_completion_t completion)
 {
-    const auto failed = [request] {
+    const auto failed = [correlation = request.correlation] {
         host::actor_create_operation_result_t result;
         result.reply.header = {
-          request.correlation, protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+          correlation, protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
           static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED)};
         return result;
     };
@@ -62,27 +62,44 @@ void mesh_node_host_service_detail::execute_actor_create_operation_target (
            target.lifecycle_generation,
            {target.owner_id, target.lease_generation}},
           {.actor_slots = request.reservation.pending_capacity_delta}};
+        const auto failure_reply = [correlation = request.correlation, failed] (const auto &error) {
+            auto result = failed ();
+            if (const auto wire_failure =
+                  messaging::request_failure_mapper_t{}.target_failure_reply (error))
+                result.reply.header = {correlation, wire_failure->terminal_result,
+                                       wire_failure->failure_code};
+            return result;
+        };
+        // Location runtime §7: finish the fenced rollback before a pre-callback refusal.
+        const auto abort_before_reply = [&] (host::actor_create_operation_result_t result) {
+            auto aborted =
+              store->abort ({{placement_object_kind_t::actor, request.actor_id}, fence});
+            detail::observe_task_completion (
+              aborted, [store, completion, failed, failure_reply,
+                        result = std::move (result)] (
+                         const result_t<object_abort_result_t> &aborted) mutable {
+                  (void) store;
+                  if (!aborted) {
+                      completion (failure_reply (aborted.exception ()));
+                      return;
+                  }
+                  const auto &outcome = aborted.value ();
+                  const auto *conflict = std::get_if<object_abort_conflict_t> (&outcome);
+                  if ((conflict && std::holds_alternative<authority_snapshot_t> (conflict->current))
+                      || std::holds_alternative<authority_generation_exhausted_t> (outcome))
+                      result = failed ();
+                  completion (std::move (result));
+              });
+        };
         //  Actor model §6.3: without an Entry Spot accepting the type, the target ends
         //  the creation before the factory. It cancels the exact reservation, records
         //  no terminal and answers routeNotConnected, so the requester excludes this
         //  host execution generation.
         if (!accepting.value ()) {
-            auto aborted =
-              store->abort ({{placement_object_kind_t::actor, request.actor_id}, fence});
-            detail::observe_task_completion (
-              aborted, [completion, failed, correlation = request.correlation] (
-                         const result_t<object_abort_result_t> &aborted) {
-                  if (!aborted) {
-                      completion (failed ());
-                      return;
-                  }
-                  host::actor_create_operation_result_t result;
-                  result.reply.header = {correlation,
-                                         protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
-                                         static_cast<std::uint32_t> (
-                                           protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED)};
-                  completion (std::move (result));
-              });
+            auto result = failed ();
+            result.reply.header.failure_code =
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED);
+            abort_before_reply (std::move (result));
             return;
         }
         const auto publish =
@@ -151,12 +168,11 @@ void mesh_node_host_service_detail::execute_actor_create_operation_target (
             creation_bytes = read_actor_creation_request (store, request);
         }
         catch (const framework_exception_t &error) {
-            auto result = failed ();
-            if (const auto wire_failure =
-                  messaging::request_failure_mapper_t{}.target_failure_reply (error))
-                result.reply.header = {request.correlation, wire_failure->terminal_result,
-                                       wire_failure->failure_code};
-            completion (std::move (result));
+            auto result = failure_reply (error);
+            if (error.kind () == framework_error_kind_t::shutting_down)
+                abort_before_reply (std::move (result));
+            else
+                completion (std::move (result));
             return;
         }
         if (!creation_bytes) {
