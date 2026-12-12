@@ -540,10 +540,10 @@ endif()
 target_include_directories(zlink_framework PUBLIC
   $<BUILD_INTERFACE:${ZLINK_FRAMEWORK_CPP_DIR}/framework/include>
   $<BUILD_INTERFACE:${ZLINK_FRAMEWORK_CPP_DIR}/common/include>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_include_directories(zlink_framework PRIVATE
   ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
-  ${CMAKE_CURRENT_BINARY_DIR}
   ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/validators/cpp
   ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
 add_dependencies(zlink_framework zlink_framework_service_wire_proto)
@@ -552,7 +552,9 @@ target_link_libraries(zlink_framework PRIVATE yyjson::yyjson)
 target_compile_definitions(zlink_framework
   PRIVATE ZLINK_JSON_PROFILE_ENGINE_NS=framework_engine
   INTERFACE ZLINK_JSON_PROFILE_ENGINE_FRAMEWORK)
-target_link_libraries(zlink_framework PRIVATE protobuf::libprotobuf)
+target_link_libraries(zlink_framework
+  PRIVATE protobuf::libprotobuf
+  INTERFACE $<BUILD_INTERFACE:protobuf::libprotobuf>)
 # Applications own the SDK, reader and exporter for the supplied Metrics API provider.
 target_link_libraries(zlink_framework PUBLIC opentelemetry-cpp::api)
 if(WIN32)
