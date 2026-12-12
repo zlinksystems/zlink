@@ -12,6 +12,7 @@
 #include <fstream>
 #include <google/protobuf/io/coded_stream.h>
 #include <iostream>
+#include <limits>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <string_view>
@@ -139,13 +140,15 @@ int main ()
       zlink::framework::tests::frame_relocation_record (remapped, payload);
     require (protocol::encode_relocation_envelope (saved_source) == stream,
              "valid original SavedWork can be assigned to the envelope participant and order");
-    auto invalid_destination = saved_source;
-    invalid_destination.saved_work.front ().order = 0;
-    try {
-        (void) protocol::encode_relocation_envelope (invalid_destination);
-        require (false, "SavedWork writer must reject a zero destination order");
-    }
-    catch (const protocol::service_wire_error_t &) {
+    for (const auto order : {std::uint64_t{0}, std::numeric_limits<std::uint64_t>::max ()}) {
+        auto invalid_destination = saved_source;
+        invalid_destination.saved_work.front ().order = order;
+        try {
+            (void) protocol::encode_relocation_envelope (invalid_destination);
+            require (false, "SavedWork writer must reject an out-of-range destination order");
+        }
+        catch (const protocol::service_wire_error_t &) {
+        }
     }
     for (const bool corrupt_order : {false, true}) {
         auto invalid = saved_header;
