@@ -285,6 +285,42 @@ public sealed class ServiceWireV1ProtoTests
     }
 
     [Fact]
+    public void V2_relocation_stream_accepts_large_strictly_ordered_saved_work()
+    {
+        using var document = ReadGolden("relocation-envelope-v2");
+        var canonical = document.RootElement.GetProperty("canonical")[0];
+        var golden = Convert.FromHexString(canonical.GetProperty("streamHex").GetString()!);
+        using var stream = new MemoryStream();
+        stream.Write(golden.AsSpan(0, 62));
+        using (var bytes = new CodedOutputStream(stream, leaveOpen: true))
+        {
+            for (ulong order = 1; order <= 4096; order++)
+            {
+                var orderSize = CodedOutputStream.ComputeUInt64Size(order);
+                bytes.WriteUInt32((uint)(127 + orderSize));
+                bytes.WriteRawTag(8, 8, 34);
+                bytes.WriteUInt32((uint)(123 + orderSize));
+                bytes.WriteRawTag(8, 2, 16);
+                bytes.WriteUInt64(order);
+                bytes.Flush();
+                stream.Write(golden.AsSpan(72, 128));
+            }
+        }
+
+        ulong seen = 0;
+        using var validator = new ServiceWireValidator.RelocationStreamValidator(
+            569_279, 0x2b1e7019, onRecord: (header, _, _) =>
+            {
+                if (header.SavedWork is { } work)
+                    Assert.Equal(++seen, work.Order);
+            }
+        );
+        Assert.Null(validator.Push(stream.ToArray()));
+        Assert.Null(validator.Finish());
+        Assert.Equal(4096UL, seen);
+    }
+
+    [Fact]
     public void V2_operation_boundaries_keep_route_and_vector_validation()
     {
         // Independent ActorRouteFence with actor "a" and generations 1, 2, 3, 4.
@@ -369,6 +405,30 @@ public sealed class ServiceWireV1ProtoTests
         Assert.False(ZLinkManagedMeshNode.TryDecodeIngressRecord([truncatedDescriptor, body], out _));
         using var emptyMetadata = Message.From(Convert.FromHexString("82010c0a0012080a01501203782f79"));
         Assert.False(ZLinkManagedMeshNode.TryDecodeIngressRecord([emptyMetadata, body], out _));
+    }
+
+    [Fact]
+    public void V2_application_sender_rejects_a_lone_surrogate_and_absolute_payload_overflow()
+    {
+        // NodeSend with descriptor packet P, content type x/y.
+        var head = Convert.FromHexString("82010a12080a01501203782f79");
+        var wire = ServiceRecord.Parser.ParseFrom(head);
+        const long beyondAbsoluteLimit = 4_294_966_775;
+        Assert.Equal(head, ZLinkServiceWireCodec.EncodeApplicationRecord(wire, 4));
+        Assert.Equal(head, ZLinkServiceWireCodec.EncodeApplicationRecord(wire, 4, beyondAbsoluteLimit));
+        var overflow = Assert.Throws<ArgumentException>(() =>
+            ZLinkServiceWireCodec.EncodeApplicationRecord(wire, beyondAbsoluteLimit, beyondAbsoluteLimit));
+        Assert.Contains("(payload-frame-size)", overflow.Message);
+        Assert.False(ZLinkServiceWireCodec.TryDecodeServiceRecord(
+            head, 2, out _, out _, beyondAbsoluteLimit));
+
+        wire.NodeSend.Metadata = new MetadataFrame
+        {
+            Items = { new MetadataEntry { Key = "\ud800", Value = "value" } },
+        };
+        var surrogate = Assert.Throws<ArgumentException>(() =>
+            ZLinkServiceWireCodec.EncodeApplicationRecord(wire, 4));
+        Assert.Contains("(text8)", surrogate.Message);
     }
 
     [Theory]
