@@ -1,3 +1,4 @@
+const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { createPublisherRuntime } = require('./fixtures/publisher-runtime');
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -114,7 +115,7 @@ test('request failures retain the Core terminal and classify submit results by m
   //  schema terminal-failure-integrity rule makes that pair 104+16.
   assert.deepEqual(requestFailureResult(new ServiceWireProtocolError('Invalid reply parts.')), {
     terminalResult: RequestResult.ProtocolError,
-    failureCode: 16
+    failureCode: code.requestProtocolError
   });
   assert.deepEqual(requestFailureResult(new OperationTimeoutError(1n)), {
     terminalResult: RequestResult.TimedOut,
@@ -129,7 +130,7 @@ test('request failures retain the Core terminal and classify submit results by m
   const cause = new Error('socket closed');
   assert.deepEqual(requestFailureResult(cause), {
     terminalResult: RequestResult.InternalError,
-    failureCode: 17,
+    failureCode: code.requestFailed,
     cause
   });
 });

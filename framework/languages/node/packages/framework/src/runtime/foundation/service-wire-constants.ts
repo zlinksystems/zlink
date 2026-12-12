@@ -69,47 +69,38 @@ const terminalResultToWire = new Map<number, number>(
   Object.entries(terminalResults).map(([internal, wire]) => [Number(internal), wire])
 );
 
-const failureCodes = {
-  none: [0, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED],
-  actorRouteNotFound: [1, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_ROUTE_NOT_FOUND],
-  actorCreateFailed: [2, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED],
-  actorAlreadyExists: [3, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS],
-  actorTypeMismatch: [4, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_TYPE_MISMATCH],
-  spotCreateFailed: [5, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED],
-  spotRouteNotFound: [6, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_ROUTE_NOT_FOUND],
-  spotTypeMismatch: [7, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_TYPE_MISMATCH],
-  actorSessionNotBound: [8, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_SESSION_NOT_BOUND],
-  handlerNotFound: [9, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_HANDLER_NOT_FOUND],
-  routeHandlerNotFound: [10, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_HANDLER_NOT_FOUND],
-  actorDispatchHandlerNotFound: [11, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_DISPATCH_HANDLER_NOT_FOUND],
-  payloadDecodeFailed: [12, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_PAYLOAD_DECODE_FAILED],
-  routeNotConnected: [13, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED],
-  requestTargetNotFound: [14, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_TARGET_NOT_FOUND],
-  requestRejected: [15, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_REJECTED],
-  requestProtocolError: [16, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR],
-  requestFailed: [17, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_FAILED],
-  workerQueueFull: [18, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL],
-  workerTimedOut: [19, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_WORKER_TIMED_OUT],
-  workerFailed: [20, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_WORKER_FAILED],
-  actorLocationStale: [21, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE],
-  actorCreateRejected: [22, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_CREATE_REJECTED],
-  spotGenerationStale: [33, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE],
-  spotMoving: [34, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING],
-  relocationDataLost: [35, FrameworkErrorCode.FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST],
+export const ServiceWireFrameworkErrorCode = {
+  none: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED,
+  actorRouteNotFound: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_ROUTE_NOT_FOUND,
+  actorCreateFailed: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED,
+  actorAlreadyExists: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS,
+  actorTypeMismatch: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_TYPE_MISMATCH,
+  spotCreateFailed: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED,
+  spotRouteNotFound: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_ROUTE_NOT_FOUND,
+  spotTypeMismatch: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_TYPE_MISMATCH,
+  actorSessionNotBound: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_SESSION_NOT_BOUND,
+  handlerNotFound: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_HANDLER_NOT_FOUND,
+  routeHandlerNotFound: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_HANDLER_NOT_FOUND,
+  actorDispatchHandlerNotFound: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_DISPATCH_HANDLER_NOT_FOUND,
+  payloadDecodeFailed: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_PAYLOAD_DECODE_FAILED,
+  routeNotConnected: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED,
+  requestTargetNotFound: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_TARGET_NOT_FOUND,
+  requestRejected: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_REJECTED,
+  requestProtocolError: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR,
+  requestFailed: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_REQUEST_FAILED,
+  workerQueueFull: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL,
+  workerTimedOut: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_WORKER_TIMED_OUT,
+  workerFailed: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_WORKER_FAILED,
+  actorLocationStale: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE,
+  actorCreateRejected: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_CREATE_REJECTED,
+  spotGenerationStale: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE,
+  spotMoving: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING,
+  relocationDataLost: FrameworkErrorCode.FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST,
 } as const;
 
 const terminalResultFromWire = new Map<number, number>(
   Array.from(terminalResultToWire, ([internal, wire]) => [wire, internal])
 );
-const failureCodeToWire = new Map<number, zlink.framework.service.v1.FrameworkErrorCode>(Object.values(failureCodes));
-const failureCodeFromWire = new Map<number, number>(
-  Object.values(failureCodes).map(([internal, wire]) => [wire, internal])
-);
-
-export const ServiceWireFrameworkErrorCode = Object.fromEntries(
-  Object.entries(failureCodes).map(([name, [internal]]) => [name, internal])
-) as { readonly [Name in keyof typeof failureCodes]: (typeof failureCodes)[Name][0] };
-
 export function toWireTerminalResult(result: number): number {
   return terminalResultToWire.get(result) ?? RequestTerminalResult.REQUEST_TERMINAL_RESULT_UNSPECIFIED;
 }
@@ -119,13 +110,11 @@ export function fromWireTerminalResult(result: number): number {
 }
 
 export function toWireFailureCode(code: number): number | undefined {
-  if (code === ServiceWireFrameworkErrorCode.none) return undefined;
-  // Preserve an invalid enum field for the generated validator to reject.
-  return failureCodeToWire.get(code) ?? FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED;
+  return code === ServiceWireFrameworkErrorCode.none ? undefined : code;
 }
 
 export function fromWireFailureCode(code: number | undefined): number {
-  return code === undefined ? ServiceWireFrameworkErrorCode.none : failureCodeFromWire.get(code)!;
+  return code ?? ServiceWireFrameworkErrorCode.none;
 }
 
 export const ServiceWireBoundaryTerminalResults = [

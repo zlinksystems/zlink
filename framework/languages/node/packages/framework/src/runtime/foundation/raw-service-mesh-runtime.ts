@@ -997,7 +997,7 @@ export class RawServiceMeshRuntime {
     request: ServiceMailboxRecord,
     payload: ServiceApplicationPayloadInput,
     terminalResult = 0,
-    failureCode = 0
+    failureCode: number = ServiceWireFrameworkErrorCode.none
   ): void {
     if (request.localReply !== undefined) {
       request.localReply(

@@ -1791,7 +1791,7 @@ export function projectMaintenanceReplyRelayAck(wire: ServiceWireValue): Service
 }
 
 const { MeshOperationKind } = zlink.framework.service.v1;
-const operationKindToWire = {
+export const operationKindToWire = {
   [OperationKind.NodeRequest]: MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST,
   [OperationKind.ChannelRequest]: MeshOperationKind.MESH_OPERATION_KIND_CHANNEL_REQUEST,
   [OperationKind.SpotRequest]: MeshOperationKind.MESH_OPERATION_KIND_SPOT_REQUEST,

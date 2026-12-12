@@ -22,8 +22,7 @@ import {
 const MAX_RELOCATION_GENERATION = BOUNDS.signed64Max;
 
 const { RelocationPhase, TimerOverrunPolicyKind } = zlink.framework.service.v1;
-// ZLAU's durable phase ordinals precede the protobuf enum numbering.
-const zlauPhaseByWire = {
+export const zlauPhaseByWire = {
   [RelocationPhase.RELOCATION_PHASE_PREPARING]: Zlau.relocationPhase.preparing,
   [RelocationPhase.RELOCATION_PHASE_CAPTURED]: Zlau.relocationPhase.captured,
   [RelocationPhase.RELOCATION_PHASE_PREPARED]: Zlau.relocationPhase.prepared,

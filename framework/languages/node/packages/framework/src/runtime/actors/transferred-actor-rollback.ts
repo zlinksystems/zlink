@@ -58,7 +58,7 @@ export class ZLinkTransferredActorRollbackCoordinator {
     try {
       if (completion.terminalResult !== RequestResult.Ok) {
         throw new Error(
-          `Actor rollback destroy failed with '${completion.terminalResult}' (errno ${completion.failureErrno}).`
+          `Actor rollback destroy failed with '${completion.terminalResult}' (failure code ${completion.failureErrno}).`
         );
       }
     } finally {

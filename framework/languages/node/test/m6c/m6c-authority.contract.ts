@@ -1,3 +1,4 @@
+import { ServiceWireFrameworkErrorCode as code } from '../../packages/framework/src/runtime/foundation/service-wire-constants';
 import {
   createActive,
   reserveRequest,
@@ -4100,26 +4101,26 @@ test('command 48 target classifies generation as 33 and every owner fence or mov
     {
       name: 'objectGeneration+1',
       target: (ready) => ({ objectGeneration: ready.objectGeneration + 1n }),
-      failureCode: 33,
+      failureCode: code.spotGenerationStale,
       sourceKind: ZLinkFrameworkErrorKind.InvalidOperation
     },
     {
       name: 'allocation not active',
       target: () => ({}),
       allocationState: 'reserved',
-      failureCode: 34,
+      failureCode: code.spotMoving,
       sourceKind: ZLinkFrameworkErrorKind.Unavailable
     },
     {
       name: 'StoreVersion mismatch',
       target: () => ({ expectedStoreVersion: 'stale-store-version' }),
-      failureCode: 34,
+      failureCode: code.spotMoving,
       sourceKind: ZLinkFrameworkErrorKind.Unavailable
     },
     {
       name: 'AuthorityOwnerGeneration mismatch',
       target: (ready) => ({ authorityOwnerGeneration: ready.authorityOwnerGeneration + 1n }),
-      failureCode: 34,
+      failureCode: code.spotMoving,
       sourceKind: ZLinkFrameworkErrorKind.Unavailable
     }
   ];
@@ -4205,7 +4206,7 @@ test('local manager Close classifies an owner node change as 34 through the same
       (failure: unknown) => failure
     );
   assert.ok(error instanceof ZLinkFrameworkException);
-  assert.equal(internalFrameworkWireReply(error).failureCode, 34);
+  assert.equal(internalFrameworkWireReply(error).failureCode, code.spotMoving);
   assert.equal(error.kind, ZLinkFrameworkErrorKind.Unavailable);
 });
 

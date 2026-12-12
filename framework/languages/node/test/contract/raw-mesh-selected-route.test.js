@@ -1,3 +1,4 @@
+const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -517,14 +518,14 @@ test('a direct RID request selects only the logical target and leaves route acce
     // An RID that is not an admitted peer is no target: the requester's selection.
     assert.deepEqual(await runtime.requestToNode('unknown', payload, 1_000).promise, {
       terminalResult: RequestResult.NotFound,
-      failureCode: 14
+      failureCode: code.requestTargetNotFound
     });
     assert.equal(runtime.topology.admit(peer, 'route:20'), 'admitted');
     assert.equal(runtime.topology.disconnect('peer', 'route:20'), true);
     assert.notEqual(runtime.topology.knownDescriptor('peer'), undefined);
     assert.deepEqual(await runtime.requestToNode('peer', payload, 1_000).promise, {
       terminalResult: RequestResult.NotFound,
-      failureCode: 14
+      failureCode: code.requestTargetNotFound
     });
     assert.deepEqual(requested, []);
 

@@ -1,3 +1,4 @@
+const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { CanonicalRelocationAuthorityFixture } = require('./fixtures/canonical-relocation-authority');
 const {
   prepareZLinkRequestReply,
@@ -1431,7 +1432,7 @@ test('Missing Instance terminal NotFound is not resubmitted after completion', a
         operation();
         return {
           terminalResult: 102,
-          failureErrno: 21,
+          failureErrno: code.actorLocationStale,
           operationKind: 0,
           kindData: null,
           parts: []

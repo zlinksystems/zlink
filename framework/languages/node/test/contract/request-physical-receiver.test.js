@@ -1,3 +1,4 @@
+const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { parseServiceWireMessage, decodeServiceWireRecord } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const { relocationAuthorityStore } = require('./fixtures/relocation-authority-store');
 const { sessionBindingControlPorts } = require('./fixtures/session-binding-control');
@@ -3122,7 +3123,7 @@ for (const shared of [false, true]) {
             physical.resolve(
               codec === 'malformed'
                 ? [Buffer.from('malformed')]
-                : [wire.encodeStatefulReply(correlation, RequestResult.Rejected, 15)]
+                : [wire.encodeStatefulReply(correlation, RequestResult.Rejected, code.requestRejected)]
             );
             await barrier();
             assert.equal(codecCalls, 1, 'late physical reply reaches its original codec once');
@@ -3461,7 +3462,7 @@ for (const terminal of ['normal', 'hook-failure', 'cancel', 'deadline', 'shutdow
             ? [Buffer.from('malformed')]
             : [
                 control.encodeServiceRelocationControlResponse(
-                  codec === 'failed' ? { ...ready, kind: 'failed', failureCode: 17 } : ready
+                  codec === 'failed' ? { ...ready, kind: 'failed', failureCode: code.requestFailed } : ready
                 )
               ]
         );
@@ -3638,7 +3639,7 @@ for (const shared of [false, true]) {
               finish(
                 malformed
                   ? [Buffer.from('malformed')]
-                  : [wire.encodeStatefulReply(correlation, RequestResult.Rejected, 15)]
+                  : [wire.encodeStatefulReply(correlation, RequestResult.Rejected, code.requestRejected)]
               );
               await barrier();
               assert.equal(

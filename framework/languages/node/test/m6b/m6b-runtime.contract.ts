@@ -1,3 +1,4 @@
+import { ServiceWireFrameworkErrorCode as code } from '../../packages/framework/src/runtime/foundation/service-wire-constants';
 import { admittedRouteMesh } from '../helpers/admitted-route-mesh';
 import { goldenPath } from '../../scripts/wire-paths';
 import { ZLinkHostServiceRelocationRuntime } from '../../packages/framework/src/runtime/host/service-relocation-host-runtime';
@@ -1164,7 +1165,7 @@ test('remote User Spot target executes once and rewrites correlation on terminal
     'infrastructure'
   );
   assert.equal(executions, 1);
-  assert.equal(decodeStatefulReply(replies[4]![0]!, 36n, 'userSpotCreate').failureCode, 34);
+  assert.equal(decodeStatefulReply(replies[4]![0]!, 36n, 'userSpotCreate').failureCode, code.spotMoving);
   const terminalTable = (
     runtime as unknown as {
       admittedUserSpotOperations: Map<
@@ -1629,7 +1630,7 @@ test('stateful reply decoder rejects a non-canonical terminal and failure pair',
     decodeStatefulReply(validBoundary, 20n, 'instanceSpotRequest').terminalResult,
     RequestResult.TimedOut
   );
-  const validFailure = encodeStatefulReply(21n, RequestResult.NotFound, 21);
+  const validFailure = encodeStatefulReply(21n, RequestResult.NotFound, code.actorLocationStale);
   assert.throws(() => decodeStatefulReply(validFailure, 21n, 'instanceSpotRequest', true));
   const validSuccess = encodeStatefulReply(22n, RequestResult.Ok, 0, undefined, emptyFixturePayload);
   assert.equal(
@@ -1898,7 +1899,7 @@ test('remote Actor request is fenced as moving when the target mailbox rejects a
   assert.deepEqual(decodeStatefulReply(replies[0]![0]!, 91n, 'actorRequest'), {
     correlation: 91n,
     terminalResult: RequestResult.Conflict,
-    failureCode: 34
+    failureCode: code.spotMoving
   });
   runtime.close();
 });
@@ -2485,7 +2486,7 @@ test('direct Spot request maps an owner fence mismatch to Unavailable', async ()
   assert.deepEqual(decodeStatefulReply(replies[0]![0]!, 7n, 'spotRequest'), {
     correlation: 7n,
     terminalResult: RequestResult.Conflict,
-    failureCode: 34
+    failureCode: code.spotMoving
   });
   runtime.close();
 });
@@ -2544,7 +2545,7 @@ for (const scenario of spotCloseFixture.readyRouteCases) {
           );
           assert.equal(harness.replies.length, 1);
           const reply = decodeStatefulReply(harness.replies[0]![0]!, 2n, 'instanceSpotRequest');
-          assert.equal(reply.failureCode, 34);
+          assert.equal(reply.failureCode, code.spotMoving);
           assert.equal(outcome.terminal, scenario.expect.messageTerminal);
           assert.equal(outcome.terminalCount, scenario.expect.messageTerminalCount);
           assert.equal(
@@ -2797,7 +2798,7 @@ test('Ready Instance application admission preserves generation and owner error 
   assert.deepEqual(staleReply, {
     correlation: 2n,
     terminalResult: RequestResult.Conflict,
-    failureCode: 33
+    failureCode: code.spotGenerationStale
   });
   generationHarness.runtime.close();
 
@@ -2815,7 +2816,7 @@ test('Ready Instance application admission preserves generation and owner error 
   assert.deepEqual(movedReply, {
     correlation: 2n,
     terminalResult: RequestResult.Conflict,
-    failureCode: 34
+    failureCode: code.spotMoving
   });
   ownerHarness.runtime.close();
 
@@ -2834,7 +2835,7 @@ test('Ready Instance application admission preserves generation and owner error 
   assert.deepEqual(missingReply, {
     correlation: 2n,
     terminalResult: RequestResult.Conflict,
-    failureCode: 34
+    failureCode: code.spotMoving
   });
   missingHarness.runtime.close();
 
@@ -7267,7 +7268,7 @@ test('raw backend dispatches Spot requests and Actor sends through M6B owners', 
     const staleCompletion = await drainOne(backend, ReadyDomain.Infrastructure);
     assert.deepEqual(staleCompletion.operationId, staleOperation);
     assert.equal(staleCompletion.terminalResult, RequestResult.Conflict);
-    assert.equal(staleCompletion.failureErrno, 21);
+    assert.equal(staleCompletion.failureErrno, code.actorLocationStale);
   } finally {
     await backend.close();
   }
@@ -7656,7 +7657,7 @@ test('Missing Instance request classifies an actorLocationStale terminal as Unav
           operation();
           return {
             terminalResult: RequestResult.Conflict,
-            failureErrno: 21,
+            failureErrno: code.actorLocationStale,
             operationKind: 39,
             kindData: null,
             parts: []

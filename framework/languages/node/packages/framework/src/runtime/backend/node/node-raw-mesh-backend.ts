@@ -2843,7 +2843,7 @@ function decodeMultipartRecord(
       contentType: undefined,
       kindData: null,
       terminalResult: 0,
-      failureErrno: 0,
+      failureErrno: ServiceWireFrameworkErrorCode.none,
       ...receiveIngressLifecycle(record),
       commandId: record.ingress?.command,
       serviceIngress: record.ingress,
@@ -2910,7 +2910,7 @@ function decodeMultipartRecord(
     contentType: descriptor.contentType,
     kindData: null,
     terminalResult: 0,
-    failureErrno: 0,
+    failureErrno: ServiceWireFrameworkErrorCode.none,
     applicationJobPermit: applicationJob,
     releaseRetainedIngress: applicationJob === undefined ? undefined : releaseRecordApplicationJob,
     parts,
@@ -3034,7 +3034,7 @@ function decodeStatefulRecord(
         }),
     kindData: stateful.kindData ?? null,
     terminalResult: 0,
-    failureErrno: 0,
+    failureErrno: ServiceWireFrameworkErrorCode.none,
     ...ingressLifecycle,
     parts:
       application === undefined
@@ -3181,7 +3181,7 @@ function readyDomain(domain: ServiceMailboxDomain): number {
  * as is; a submit failure is classified from its submission or completion phase.
  * A reply that could not be decoded is a protocol
  * failure (spec 32-framework-error-model:91-92). The failure code is a wire
- * code, so a Core result carries 0.
+ * code, so a Core result carries no Framework failure code.
  */
 export function requestFailureResult(error: unknown): RawServiceRequestResult {
   const failure = translateBindingResultError(error);
@@ -3194,8 +3194,7 @@ export function requestFailureResult(error: unknown): RawServiceRequestResult {
       failureCode: ServiceWireFrameworkErrorCode.none
     };
   }
-  //  requestProtocolError(16): the schema terminal-failure-integrity rule
-  //  forbids a typed terminal (104) with failure none.
+  // The schema requires a Framework failure code for ProtocolError.
   if (failure instanceof ServiceWireProtocolError) {
     return {
       terminalResult: RequestResult.ProtocolError,
