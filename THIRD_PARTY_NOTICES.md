@@ -8,6 +8,11 @@ This file summarizes known components and where their license texts are located.
 These are vendored into `core/` and are part of what `core/` and its
 bindings build and distribute.
 
+- ngtcp2 v1.26.0
+  - Location: `core/third_party/ngtcp2/`
+  - License text: `core/third_party/ngtcp2/LICENSE`
+  - License type: MIT
+
 - Boost (header-only subset)
   - Location: `core/external/boost/`
   - License text: `core/external/boost/LICENSE_1_0.txt`
