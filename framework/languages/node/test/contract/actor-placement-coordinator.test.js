@@ -8,9 +8,6 @@ const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
 const {
   ZLinkActorPlacementCoordinator
 } = require('../../packages/framework/dist/runtime/host/actor-placement-coordinator');
-const {
-  encodeLocationCreationContent
-} = require('../../packages/framework/dist/runtime/host/user-spot-creation-coordinator');
 
 test('Actor create caller returns at its deadline while Ready commit reply is delayed', async () => {
   const timeoutMs = 40;
@@ -30,7 +27,7 @@ test('Actor create caller returns at its deadline while Ready commit reply is de
     storeVersion: { value: 'version-1' },
     pendingCreation: {
       reservationId: 'reservation-1',
-      requestContentReference: Buffer.alloc(0),
+      requestContentReference: 'record-v1',
       requestSha256: Buffer.alloc(32),
       requestEncodedSize: 0n
     }
@@ -147,7 +144,7 @@ test('remote Actor factory failure aborts the exact authority capacity reservati
     },
     pendingCreation: {
       reservationId: 'reservation-1',
-      requestContentReference: encodeLocationCreationContent(requestPayload),
+      requestContentReference: 'record-v1',
       requestSha256: createHash('sha256').update(requestPayload).digest(),
       requestEncodedSize: BigInt(requestPayload.length)
     }
@@ -157,6 +154,9 @@ test('remote Actor factory failure aborts the exact authority capacity reservati
     store: {
       async readAuthority() {
         return snapshot;
+      },
+      async readCreationRequest() {
+        return requestPayload;
       },
       async abort(request) {
         aborts.push(request);

@@ -118,48 +118,6 @@ test('store record golden fixture: key derivation and value byte vectors decode 
   }
 });
 
-// 21-location-runtime.md#2.4: pendingCreation.requestContentReference is
-// `inline-v1:{base64url}` and no other form is recognized; the node that runs
-// the creation verifies the decoded bytes against the same record's
-// requestEncodedSize and requestSha256. This drives the production codec with
-// the fixture's accepted and rejected vectors, so node demonstrates rejection
-// as well as acceptance.
-test('store record golden fixture: creation content references accept and reject as pinned', () => {
-  const fixture = JSON.parse(
-    fs.readFileSync(
-      goldenPath('store-record-v1.json'),
-      'utf8'
-    )
-  );
-  const codec = require('../../packages/framework/dist/runtime/host/user-spot-creation-coordinator');
-  const creation = fixture.creationContentReference;
-
-  assert.ok(creation.accepted.length > 0);
-  for (const item of creation.accepted) {
-    const expected = Buffer.from(item.payloadHex, 'hex');
-    const payload = codec.decodeLocationCreationContent(
-      item.reference,
-      Buffer.from(item.requestSha256, 'hex'),
-      BigInt(item.requestEncodedSize)
-    );
-    assert.deepEqual(payload, expected, item.name);
-    assert.equal(codec.encodeLocationCreationContent(expected), item.reference, item.name);
-  }
-
-  assert.ok(creation.rejected.length > 0);
-  for (const item of creation.rejected) {
-    assert.throws(
-      () =>
-        codec.decodeLocationCreationContent(
-          item.reference,
-          Buffer.from(item.requestSha256, 'hex'),
-          BigInt(item.requestEncodedSize)
-        ),
-      item.name
-    );
-  }
-});
-
 test('authority key codec consumes the shared fixture and rejects non-canonical input', () => {
   const fixture = JSON.parse(
     fs.readFileSync(
@@ -843,9 +801,7 @@ test('location runtime exact object queries preserve Ready rows as unavailable a
     key: { kind: 'user_spot', globalId: 'spot-query' },
     intent: {
       stableType: 'player',
-      requestContentReference: 'request:spot-query',
-      requestSha256: Buffer.alloc(32, 1),
-      requestEncodedSize: 1n
+      requestBytes: Buffer.alloc(1, 1)
     },
     target,
     creatingPayload: Buffer.from('creating'),
@@ -2953,9 +2909,7 @@ test('production repository persists owner lease and MeshNode records through on
     key: { kind: 'actor', globalId: 'canonical-actor' },
     intent: {
       stableType: 'Player',
-      requestContentReference: 'request:canonical-actor',
-      requestSha256: Buffer.alloc(32, 1),
-      requestEncodedSize: 16n
+      requestBytes: Buffer.alloc(16, 1)
     },
     target: {
       meshName: 'play',
@@ -2992,7 +2946,10 @@ test('production repository persists owner lease and MeshNode records through on
     descriptorLifecycleGeneration: '1',
     capacity: { actors: 1, spots: 0, spotType: null }
   });
-  assert.equal(envelope.pendingCreation.requestSha256, Buffer.alloc(32, 1).toString('hex'));
+  assert.equal(
+    envelope.pendingCreation.requestSha256,
+    crypto.createHash('sha256').update(Buffer.alloc(16, 1)).digest('hex')
+  );
 
   nowMs += 1_000;
   const renewed = await reader.renewOwnerLease(claimed.token, 30_000);
@@ -3508,9 +3465,7 @@ test('production repository leaves authority record and next-to-issue counters u
     key: { kind: 'actor', globalId: 'generation-ceiling' },
     intent: {
       stableType: 'Player',
-      requestContentReference: 'request:generation-ceiling',
-      requestSha256: Buffer.alloc(32, 1),
-      requestEncodedSize: 16n
+      requestBytes: Buffer.alloc(16, 1)
     },
     target,
     capacity: { actors: 1, spots: 0 },
@@ -3602,9 +3557,7 @@ test('production repository rejects non-canonical decimal bytes for every counte
           key: { kind: 'actor', globalId: globalId },
           intent: {
             stableType: 'Player',
-            requestContentReference: 'counter',
-            requestSha256: Buffer.alloc(32, 1),
-            requestEncodedSize: 1n
+            requestBytes: Buffer.alloc(1, 1)
           },
           target: {
             meshName: 'play',
@@ -4437,9 +4390,7 @@ function authorityReserveRequest(globalId, descriptor, owner) {
     key: { kind: 'actor', globalId },
     intent: {
       stableType: 'Player',
-      requestContentReference: `request:${globalId}`,
-      requestSha256: Buffer.alloc(32, 1),
-      requestEncodedSize: 16n
+      requestBytes: Buffer.alloc(16, 1)
     },
     target: {
       meshName: descriptor.meshName,
@@ -4558,12 +4509,7 @@ async function creationDescriptorFixture(objectKind = 'actor') {
   const payload = Buffer.from('{}');
   request.intent = {
     ...request.intent,
-    requestContentReference:
-      require('../../packages/framework/dist/runtime/host/user-spot-creation-coordinator').encodeLocationCreationContent(
-        payload
-      ),
-    requestSha256: crypto.createHash('sha256').update(payload).digest(),
-    requestEncodedSize: 2n
+    requestBytes: payload
   };
 
   request.key.kind = objectKind;
@@ -4639,7 +4585,7 @@ for (const objectKind of ['actor', 'user_spot']) {
       await applyCreationTransition(fixture, transition);
       const conditions = fixture.writes[0].conditions;
       const expectedLimits = objectKind === 'actor' ? 1 : 2;
-      assert.equal(conditions.length, transition === 'Reserve' ? 5 + expectedLimits : 3);
+      assert.equal(conditions.length, transition === 'Reserve' ? 6 + expectedLimits : 3);
       assert.equal(
         conditions.filter((condition) => condition.kind === 'sumAtMost').length,
         transition === 'Reserve' ? expectedLimits : 0

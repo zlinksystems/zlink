@@ -388,13 +388,7 @@ function clearCanonicalRelocationSlot(layout: CanonicalAuthorityLayout): Buffer 
     canonicalU32(body.byteLength),
     body
   ]);
-  const result = Buffer.concat([envelope, canonicalU32(crc32c(envelope))]);
-  if (result.byteLength > AUTHORITY_ENVELOPE_MAX_BYTES) {
-    throw new TypeError(
-      `Canonical authority payload exceeds ${AUTHORITY_ENVELOPE_MAX_BYTES / (1024 * 1024)} MiB.`
-    );
-  }
-  return result;
+  return Buffer.concat([envelope, canonicalU32(crc32c(envelope))]);
 }
 
 export function encodeServiceRelocationEnvelope(

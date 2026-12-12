@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import * as os from 'node:os';
+import { ZLINK_PROVIDER_MAX_VALUE_BYTES } from '../Locations/Stores';
 
 /** Default complete header plus payload size accepted by a StreamNode. */
 export const DEFAULT_STREAM_NODE_MAX_MESSAGE_SIZE = 64 * 1024;
@@ -24,9 +25,9 @@ export function defaultWorkerMaxThreads(): number {
 
 export const ZLINK_RELOCATION_MAX_BLOB_REFERENCE_BYTES = 4096;
 
-export const AUTHORITY_ENVELOPE_MAX_BYTES = 1024 * 1024;
-export const CREATION_INTENT_MAX_BYTES = 1024 * 1024;
-export const CREATION_TERMINAL_ENVELOPE_MAX_BYTES = 1024 * 1024;
+// Both values are stored as one Location Store value (spec 01-location-runtime §3.4, 02 §3).
+export const AUTHORITY_ENVELOPE_MAX_BYTES = ZLINK_PROVIDER_MAX_VALUE_BYTES;
+export const CREATION_TERMINAL_ENVELOPE_MAX_BYTES = ZLINK_PROVIDER_MAX_VALUE_BYTES;
 
 export const DEFAULT_STREAM_HEARTBEAT_INTERVAL_MS = 1_000;
 export const DEFAULT_STREAM_HEARTBEAT_TIMEOUT_MS = 5_000;

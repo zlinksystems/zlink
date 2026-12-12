@@ -142,7 +142,8 @@ async function fixture(t, provider, kind = 'actor', capacity = 10, onDiscard, re
       owner: originalOwner,
       spotId: String(rid),
       spotGeneration: 1n,
-      spotKind: internal.ZLinkSpotKind.Entry
+      spotKind: internal.ZLinkSpotKind.Entry,
+      requestBytes: Buffer.from('creation request')
     });
   } else {
     const spotId = id;
@@ -158,9 +159,13 @@ async function fixture(t, provider, kind = 'actor', capacity = 10, onDiscard, re
       key: { kind, globalId: id },
       intent: {
         stableType: 'game',
-        requestContentReference: 'recovery-test',
-        requestSha256: Buffer.alloc(32, 1),
-        requestEncodedSize: 1n
+        ...(kind === 'instance_spot'
+          ? {
+              requestContentReference: 'recovery-test',
+              requestSha256: Buffer.alloc(32, 1),
+              requestEncodedSize: 1n
+            }
+          : { requestBytes: Buffer.alloc(1, 1) })
       },
       target,
       capacity: { actors: 0, spots: 1 },
@@ -270,7 +275,8 @@ async function fixture(t, provider, kind = 'actor', capacity = 10, onDiscard, re
         owner: runtime.currentOwnerToken,
         spotId: String(rid),
         spotGeneration: 1n,
-        spotKind: internal.ZLinkSpotKind.Entry
+        spotKind: internal.ZLinkSpotKind.Entry,
+        requestBytes: Buffer.from('creation request')
       });
       const actorKey = encodeAuthorityKey('actor', actorId);
       lifecycle.confirmAuthority?.(actorKey, snapshot);
@@ -1025,9 +1031,13 @@ async function addScaleSpot(s, index, kind) {
     key: { kind, globalId: id },
     intent: {
       stableType: 'game',
-      requestContentReference: 'scale-test',
-      requestSha256: Buffer.alloc(32, 1),
-      requestEncodedSize: 1n
+      ...(kind === 'instance_spot'
+        ? {
+            requestContentReference: 'scale-test',
+            requestSha256: Buffer.alloc(32, 1),
+            requestEncodedSize: 1n
+          }
+        : { requestBytes: Buffer.alloc(1, 1) })
     },
     target,
     capacity: { actors: 0, spots: 1 },

@@ -481,7 +481,7 @@ test('redis Location Store persists and validates a 10,100-participant inventory
     const pages = values.filter(item => item.key.value.includes(':page:'));
     assert.ok(pages.length > 1);
     for (const item of pages) {
-      assert.ok(item.value.bytes.byteLength <= 1024 * 1024);
+      assert.ok(item.value.bytes.byteLength <= frameworkInternal.ZLINK_PROVIDER_MAX_VALUE_BYTES);
       const decoded = JSON.parse(Buffer.from(item.value.bytes).toString('utf8'));
       assert.ok(decoded.entries.length <= 1_024);
       assert.ok(decoded.children.length <= 1_024);
@@ -1207,7 +1207,7 @@ test('redis Store validates exact public bounds', async () => {
   await assert.rejects(
     location.write({
       conditions: [],
-      mutations: [{ kind: 'put', key: key('large'), bytes: new Uint8Array(1024 * 1024 + 1) }]
+      mutations: [{ kind: 'put', key: key('large'), bytes: new Uint8Array(frameworkInternal.ZLINK_PROVIDER_MAX_VALUE_BYTES + 1) }]
     }),
     /1 MiB/
   );
@@ -1290,9 +1290,7 @@ test('redis-backed repository writes the golden canonical authority allocation e
       key: { kind: 'actor', globalId: 'user:42' },
       intent: {
         stableType: vector.decoded.allocation.stableType,
-        requestContentReference: 'golden-authority-request',
-        requestSha256: Buffer.alloc(32, 1),
-        requestEncodedSize: 16n
+        requestBytes: Buffer.alloc(16, 1)
       },
       target,
       creatingPayload: Buffer.from(vector.decoded.payload, 'base64'),
@@ -1388,9 +1386,7 @@ test('redis-backed repository completes Actor creation from a canonical authorit
       key: { kind: 'actor', globalId: 'actor-canonical' },
       intent: {
         stableType: 'player',
-        requestContentReference: 'inline-v1:creation-request',
-        requestSha256: Buffer.alloc(32, 1),
-        requestEncodedSize: 16n
+        requestBytes: Buffer.alloc(16, 1)
       },
       target,
       creatingPayload: Buffer.from('creating'),
@@ -1539,9 +1535,7 @@ for (const liveMember of [false, true]) {
         key: { kind: 'user_spot', globalId: spotId },
         intent: {
           stableType: 'lobby',
-          requestContentReference: `request:${spotId}`,
-          requestSha256: Buffer.alloc(32, 1),
-          requestEncodedSize: 16n
+          requestBytes: Buffer.alloc(16, 1)
         },
         target,
         creatingPayload: Buffer.from('creating'),
@@ -1571,9 +1565,7 @@ for (const liveMember of [false, true]) {
         key: { kind: 'actor', globalId: 'member' },
         intent: {
           stableType: 'player',
-          requestContentReference: 'request:member',
-          requestSha256: Buffer.alloc(32, 2),
-          requestEncodedSize: 16n
+          requestBytes: Buffer.alloc(16, 2)
         },
         target: memberTarget,
         creatingPayload: Buffer.from('creating'),
@@ -1975,9 +1967,7 @@ test('immediately resolved capacity Conflict terminates at the original operatio
     key,
     intent: {
       stableType: 'lobby',
-      requestContentReference: 'request:1304-negative',
-      requestSha256: Buffer.alloc(32, 1),
-      requestEncodedSize: 16n
+      requestBytes: Buffer.alloc(16, 1)
     },
     target,
     creatingPayload: Buffer.from('creating'),
@@ -2041,9 +2031,7 @@ test('immediately resolved reservation Abort Conflict terminates at the original
     key,
     intent: {
       stableType: 'lobby',
-      requestContentReference: 'request:1304-negative',
-      requestSha256: Buffer.alloc(32, 1),
-      requestEncodedSize: 16n
+      requestBytes: Buffer.alloc(16, 1)
     },
     target,
     creatingPayload: Buffer.from('creating'),

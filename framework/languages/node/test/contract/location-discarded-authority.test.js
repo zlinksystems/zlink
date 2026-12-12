@@ -463,7 +463,8 @@ async function cleanupFixture(
       owner: originalOwner,
       spotId: String(rid),
       spotGeneration: 1n,
-      spotKind: internal.ZLinkSpotKind.Entry
+      spotKind: internal.ZLinkSpotKind.Entry,
+      requestBytes: Buffer.from('creation request')
     });
   } else {
     const spotId = id;
@@ -479,9 +480,13 @@ async function cleanupFixture(
       key: { kind, globalId: id },
       intent: {
         stableType: 'game',
-        requestContentReference: 'recovery-test',
-        requestSha256: Buffer.alloc(32, 1),
-        requestEncodedSize: 1n
+        ...(kind === 'instance_spot'
+          ? {
+              requestContentReference: 'recovery-test',
+              requestSha256: Buffer.alloc(32, 1),
+              requestEncodedSize: 1n
+            }
+          : { requestBytes: Buffer.alloc(1, 1) })
       },
       target,
       capacity: { actors: 0, spots: 1 },
@@ -578,7 +583,8 @@ async function cleanupFixture(
         owner: runtime.currentOwnerToken,
         spotId: String(rid),
         spotGeneration: 1n,
-        spotKind: internal.ZLinkSpotKind.Entry
+        spotKind: internal.ZLinkSpotKind.Entry,
+        requestBytes: Buffer.from('creation request')
       });
       const actorKey = encodeAuthorityKey('actor', actorId);
       lifecycle.confirmAuthority?.(actorKey, snapshot);
@@ -758,7 +764,8 @@ test('discarded User Spot retains another node member and does not treat failed 
     owner: remoteLease.token,
     spotId: 'recovery-spot',
     spotGeneration: s.authority.objectGeneration,
-    spotKind: internal.ZLinkSpotKind.User
+    spotKind: internal.ZLinkSpotKind.User,
+    requestBytes: Buffer.from('creation request')
   });
   s.runtime.discardExecution(s.execution);
   await s.runtime.reclaimOwnerAuthorities();
@@ -855,9 +862,7 @@ for (const pendingKind of ['local', 'target-admission'])
       key: { kind: 'user_spot', globalId: String(created.spotId) },
       intent: {
         stableType: 'room',
-        requestContentReference: 'join-test',
-        requestSha256: Buffer.alloc(32, 1),
-        requestEncodedSize: 1n
+        requestBytes: Buffer.alloc(1, 1)
       },
       target,
       capacity: { actors: 0, spots: 1 },
@@ -1103,9 +1108,7 @@ for (const pendingPhase of ['local', 'store'])
       key: { kind: 'user_spot', globalId: otherId },
       intent: {
         stableType: 'game',
-        requestContentReference: 'dependency-test',
-        requestSha256: Buffer.alloc(32, 1),
-        requestEncodedSize: 1n
+        requestBytes: Buffer.alloc(1, 1)
       },
       target,
       capacity: { actors: 0, spots: 1 },
