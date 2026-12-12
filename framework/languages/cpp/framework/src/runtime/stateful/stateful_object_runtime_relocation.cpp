@@ -275,6 +275,10 @@ stateful_object_runtime_t::try_seal_relocation_aggregate (
                     }
                     if (saved.application_record) {
                         saved.frozen_record = protocol::freeze_saved_record (*saved.application_record);
+                        // A failed conversion must abort while the source still owns its FIFO.
+                        if (const auto error = protocol::service_wire::validate (
+                              saved.frozen_record->record))
+                            throw protocol::service_wire_error_t (std::string (error->rule));
                         saved.application_record.reset ();
                     }
                     frozen.pending_application.push_back (std::move (saved));
