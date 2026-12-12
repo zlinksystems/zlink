@@ -270,12 +270,12 @@ public sealed class EnvelopeCodecAllocationRegressionTests(ITestOutputHelper out
                 null
             )
         );
-        using var frame = ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage([
+        using var frame = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage([
             header,
             body,
         ]);
         Assert.True(
-            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipartView(
+            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(
                 frame,
                 out var view
             )

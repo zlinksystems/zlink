@@ -47,11 +47,11 @@ public sealed class MessagingHotPathWireTests
     [Theory]
     [InlineData(
         "empty",
-        "0100000042175A4C696E6B4672616D65776F726B4D756C7469706172741D6170706C69636174696F6E2F782D7A6C696E6B2D6D756C746970617274000000080000000100000000"
+        "0000000100000000"
     )]
     [InlineData(
         "binary",
-        "0100000050175A4C696E6B4672616D65776F726B4D756C7469706172741D6170706C69636174696F6E2F782D7A6C696E6B2D6D756C7469706172740000001600000003000000030102030000000000000003FF0080"
+        "00000003000000030102030000000000000003FF0080"
     )]
     public void Framework_multipart_matches_literal_golden_bytes(string name, string goldenHex)
     {
@@ -69,13 +69,13 @@ public sealed class MessagingHotPathWireTests
                 ];
         var expected = Convert.FromHexString(goldenHex);
         var malformed = (byte[])expected.Clone();
-        malformed[5] = 22; // The schema packet name is 23 ASCII bytes.
+        malformed[3] = 0; // A multipart payload requires at least one part.
         Assert.False(
-            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipart(malformed, out _)
+            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipart(malformed, out _)
         );
         using var malformedNative = Message.From(malformed);
         Assert.False(
-            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipartView(
+            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(
                 malformedNative,
                 out _
             )
@@ -83,21 +83,21 @@ public sealed class MessagingHotPathWireTests
         var memories = parts.Select(static part => (ReadOnlyMemory<byte>)part).ToArray();
         Assert.Equal(
             expected,
-            ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(memories)
+            ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(memories)
         );
         var messages = parts.Select(static part => Message.From(part)).ToArray();
         try
         {
             Assert.Equal(
                 expected,
-                ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(messages)
+                ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(messages)
             );
-            using var native = ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage(
+            using var native = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage(
                 messages
             );
             Assert.Equal(expected, native.ToArray());
             Assert.True(
-                ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipartView(
+                ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(
                     native,
                     out var view
                 )
@@ -107,8 +107,8 @@ public sealed class MessagingHotPathWireTests
                 Assert.Equal(parts[index], view.GetSpan(index).ToArray());
             for (var length = 0; length < expected.Length; length++)
                 Assert.False(
-                    ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipart(
-                        expected.AsMemory(0, length),
+                    ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipart(
+                        expected.AsSpan(0, length),
                         out _
                     )
                 );
@@ -343,11 +343,11 @@ public sealed class MessagingHotPathWireTests
             .ToArray();
         try
         {
-            using var frame = ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage(
+            using var frame = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage(
                 parts
             );
             Assert.True(
-                ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipartView(
+                ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(
                     frame,
                     out var view
                 )
@@ -374,18 +374,18 @@ public sealed class MessagingHotPathWireTests
     {
         using var header = Message.From("header"u8);
         using var body = Message.From(new byte[1024]);
-        using var frame = ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage([
+        using var frame = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage([
             header,
             body,
         ]);
         for (var index = 0; index < 32; index++)
-            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipartView(frame, out _);
+            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(frame, out _);
 
         var allocated = PerCallAllocation.MinWindow(
             () =>
             {
                 if (
-                    !ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipartView(
+                    !ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(
                         frame,
                         out var view
                     )
@@ -458,22 +458,22 @@ public sealed class MessagingHotPathWireTests
         using var header = Message.From(headerBytes);
         using var body = Message.From(payload);
 
-        var encoded = ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart([header, body]);
+        var encoded = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload([header, body]);
 
-        Assert.Equal(ReferenceMultipartFrame(headerBytes, payload), encoded);
+        Assert.Equal(ReferenceMultipartPayload(headerBytes, payload), encoded);
         Assert.Equal(
-            ReferenceMultipartFrame(headerBytes, payload),
-            ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(
+            ReferenceMultipartPayload(headerBytes, payload),
+            ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(
                 new ReadOnlyMemory<byte>[] { headerBytes, payload }
             )
         );
-        using var native = ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage([
+        using var native = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage([
             header,
             body,
         ]);
         Assert.Equal(encoded, native.ToArray());
         Assert.True(
-            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipartView(
+            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(
                 native,
                 out var view
             )
@@ -481,7 +481,7 @@ public sealed class MessagingHotPathWireTests
         Assert.Equal(headerBytes, view.GetSpan(0).ToArray());
         Assert.Equal(payload, view.GetSpan(1).ToArray());
         Assert.True(
-            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipart(
+            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipart(
                 encoded,
                 out var decoded
             )
@@ -570,11 +570,11 @@ public sealed class MessagingHotPathWireTests
         {
             Assert.Equal(Convert.FromHexString(RequestHeader), parts[0].ToArray());
             Assert.Equal(expectedBody, parts[1].ToArray());
-            using var wire = ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage(
+            using var wire = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage(
                 parts
             );
             Assert.Equal(
-                ReferenceMultipartFrame(Convert.FromHexString(RequestHeader), expectedBody),
+                ReferenceMultipartPayload(Convert.FromHexString(RequestHeader), expectedBody),
                 wire.ToArray()
             );
         }
@@ -630,43 +630,6 @@ public sealed class MessagingHotPathWireTests
             errorCode,
             errorMessage
         );
-
-    // Independent reference framing for the generated M6A multipart profile.
-    // It intentionally does not call the production payload encoder.
-    private static byte[] ReferenceMultipartFrame(params byte[][] parts)
-    {
-        const string packetName = "ZLinkFrameworkMultipart";
-        const string contentType = "application/x-zlink-multipart";
-        var packetNameBytes = Encoding.UTF8.GetBytes(packetName);
-        var contentTypeBytes = Encoding.UTF8.GetBytes(contentType);
-        var multipart = ReferenceMultipartPayload(parts);
-        var multipartLength = multipart.Length;
-        var bodyLength =
-            1
-            + packetNameBytes.Length
-            + 1
-            + contentTypeBytes.Length
-            + sizeof(uint)
-            + multipartLength;
-        var result = new byte[sizeof(byte) + sizeof(uint) + bodyLength];
-        var offset = 0;
-        result[offset++] = 1;
-        BinaryPrimitives.WriteUInt32BigEndian(result.AsSpan(offset), checked((uint)bodyLength));
-        offset += sizeof(uint);
-        result[offset++] = checked((byte)packetNameBytes.Length);
-        packetNameBytes.CopyTo(result, offset);
-        offset += packetNameBytes.Length;
-        result[offset++] = checked((byte)contentTypeBytes.Length);
-        contentTypeBytes.CopyTo(result, offset);
-        offset += contentTypeBytes.Length;
-        BinaryPrimitives.WriteUInt32BigEndian(
-            result.AsSpan(offset),
-            checked((uint)multipartLength)
-        );
-        offset += sizeof(uint);
-        multipart.CopyTo(result, offset);
-        return result;
-    }
 
     internal static byte[] ReferenceMultipartPayload(params byte[][] parts)
     {

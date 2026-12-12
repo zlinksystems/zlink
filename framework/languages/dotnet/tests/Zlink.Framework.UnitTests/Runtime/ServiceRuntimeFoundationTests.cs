@@ -33,13 +33,12 @@ public sealed class ServiceRuntimeFoundationTests
     {
         var parts = new ReadOnlyMemory<byte>[] { new byte[partLength] };
 
-        var expectedLength =
-            ZLinkApplicationPayloadEnvelopeCodec.GetFrameworkMultipartEncodedLength(parts);
-        var encoded = ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(parts);
+        var expectedLength = 2L * sizeof(uint) + partLength;
+        var encoded = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(parts);
 
         Assert.Equal(expectedLength, encoded.LongLength);
         Assert.True(
-            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipart(
+            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipart(
                 encoded,
                 out var decoded
             )
@@ -60,15 +59,15 @@ public sealed class ServiceRuntimeFoundationTests
         using var header = Message.From(new byte[] { 1, 2, 3 });
         using var body = Message.From(new byte[] { 4, 5, 6, 7 });
         IReadOnlyList<Message> parts = [header, body];
-        var expectedWire = ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipart(parts);
+        var expectedWire = Convert.FromHexString("00000002000000030102030000000404050607");
 
-        using var encoded = ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage(
+        using var encoded = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage(
             parts
         );
 
         Assert.Equal(expectedWire, encoded.ToArray());
         Assert.True(
-            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipartView(
+            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(
                 encoded,
                 out var decoded
             )

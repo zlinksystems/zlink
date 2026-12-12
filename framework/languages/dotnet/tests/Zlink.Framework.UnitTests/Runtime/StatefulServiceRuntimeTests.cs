@@ -206,7 +206,7 @@ public sealed partial class StatefulServiceRuntimeTests
         var valid = document.RootElement.GetProperty("valid")[0];
         var encoded = Convert.FromHexString(valid.GetProperty("encodedHex").GetString()!);
         Assert.True(
-            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipart(encoded, out var parts)
+            TryDecodeFixture(encoded, out var parts)
         );
         try
         {
@@ -228,13 +228,25 @@ public sealed partial class StatefulServiceRuntimeTests
         {
             var bytes = Convert.FromHexString(invalid.GetProperty("encodedHex").GetString()!);
             Assert.False(
-                ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipart(
+                TryDecodeFixture(
                     bytes,
                     out var rejected
                 ),
                 invalid.GetProperty("name").GetString()
             );
             ZLinkMessageParts.DisposeAll(rejected);
+        }
+
+        static bool TryDecodeFixture(byte[] frame, out Message[] parts)
+        {
+            parts = [];
+            return ZLinkApplicationPayloadEnvelopeCodec.TryDecode(frame, out var envelope)
+                && ZLinkServiceWireCodec.IsFrameworkMultipartDescriptor(new()
+                {
+                    PacketName = envelope.PacketName,
+                    ContentType = envelope.ContentType,
+                })
+                && ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipart(envelope.Payload.Span, out parts);
         }
     }
 
