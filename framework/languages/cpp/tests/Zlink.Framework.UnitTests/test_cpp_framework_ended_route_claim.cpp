@@ -206,8 +206,7 @@ TEST_F (EndedRouteClaim, DispatchesChannelSendFromEndedAdmittedRoute)
       "orders", provider, serializers, handlers, no_internal, options, &filters,
       framework::handler_dispatch_kind_t::channel_send,
       framework::handler_dispatch_kind_t::channel_request);
-    auto parts = wire::decode_application_parts (
-      wire::decode_application_payload (wire::message_bytes (record.parts ().back ()), true));
+    auto parts = wire::decode_service_multipart (record.parts ().back ().copy ());
     messaging::message_parts_t encoded (std::move (parts));
     auto header = messaging::envelope_codec_t{}.decode_header (encoded, true).value ();
     order_handler_t::calls = 0;
