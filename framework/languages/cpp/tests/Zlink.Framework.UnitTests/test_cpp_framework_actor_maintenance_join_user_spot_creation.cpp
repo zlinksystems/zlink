@@ -294,6 +294,7 @@ void user_spot_authority_qualification (user_spot_authority_case_t scenario)
                      .status,
                    fw::location_write_status_t::stored);
         request.target.node_lifecycle_generation = 2;
+        request.creating_payload = zlink::framework::test::spot_authority_fixture (request, true);
         const auto next = original.reserve (request).result ();
         ASSERT_TRUE (next);
         const auto *fresh = std::get_if<fw::object_reserved_t> (&next.value ());

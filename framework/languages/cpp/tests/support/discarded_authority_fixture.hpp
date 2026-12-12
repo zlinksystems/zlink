@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include "spot_authority_fixture.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
@@ -125,6 +126,8 @@ class DiscardedAuthority : public ::testing::TestWithParam<bool>
                                              spot_type_capacity_delta_t{
                                                placement_object_kind_t::user_spot, "room", 1}}
                : placement_capacity_bundle_t{1, 0, std::nullopt};
+        if (spot)
+            r.creating_payload = zlink::framework::test::spot_authority_fixture (r, true);
         return r;
     }
 
@@ -136,14 +139,7 @@ class DiscardedAuthority : public ::testing::TestWithParam<bool>
           std::get<object_reserved_t> (repository->reserve (r).result ().value ());
         std::vector<std::byte> payload;
         if (user_spot)
-            payload = encode_user_spot_authority_payload (
-              {.stable_type = "room",
-               .spot_id = id,
-               .owner_id = owner.owner_id,
-               .owner_lease_generation = static_cast<std::uint64_t> (owner.lease_generation),
-               .mesh_name = descriptor.mesh_name,
-               .node_rid = r.target.node_rid,
-               .node_generation = 1});
+            payload = zlink::framework::test::spot_authority_fixture (r, false);
         else
             payload = encode_actor_authority_payload (
               {.stable_type = "player",

@@ -411,6 +411,9 @@ void CreationTerminalTest::verify_creation_descriptor_conflict (bool user_spot)
                 .value ()));
         if (transition == 2) {
             reserve_request.key.global_id = "abort-actor";
+            if (user_spot)
+                reserve_request.creating_payload =
+                  zlink::framework::test::spot_authority_fixture (reserve_request, true);
             fence =
               std::get<object_reserved_t> (repository.reserve (reserve_request).result ().value ())
                 .fence;
@@ -435,7 +438,10 @@ void CreationTerminalTest::verify_creation_descriptor_conflict (bool user_spot)
         else
             ASSERT_TRUE (std::holds_alternative<object_committed_t> (
               repository
-                .commit ({reserve_request.key, fence, bytes ("ready")}, {},
+                .commit ({reserve_request.key, fence,
+                          user_spot ? zlink::framework::test::spot_authority_fixture (
+                                        reserve_request, false)
+                                    : bytes ("ready")}, {},
                          publication.operation_deadline)
                 .result ()
                 .value ()));

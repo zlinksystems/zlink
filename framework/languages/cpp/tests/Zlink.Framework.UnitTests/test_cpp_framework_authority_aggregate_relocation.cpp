@@ -2,6 +2,7 @@
 
 #include "../support/spot_authority_fixture.hpp"
 #include "../support/authority_aggregate_relocation_case.hpp"
+#include "runtime/locations/base64.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/locations/provider_relocation_repository.hpp"
@@ -365,9 +366,20 @@ TEST (AuthorityAggregateRelocation, ForeignPrecommitHoldsItsOriginalSourceFence)
         provider_location_repository_t repository (provider);
         public_authority_store_adapter_t adapter (repository);
         const store_key_t key{std::string{"authority\0actor\0golden-actor", 28}};
+        const auto payload = encode_actor_authority_payload ({
+          .stable_type = "Game.Actor",
+          .actor_id = "golden-actor",
+          .current_spot_id = "entry",
+          .current_spot_generation = 3,
+          .current_spot_kind = actor_authority_spot_kind_t::entry,
+          .owner_id = "owner-src",
+          .owner_lease_generation = 7,
+          .mesh_name = "mesh",
+          .node_rid = node_rid_t::from_string (std::string ("\x0a\x0b", 2)),
+          .node_generation = 3});
         nlohmann::json row = {
           {"recordVersion", 1},
-          {"payload", ""},
+          {"payload", base64_encode (payload)},
           {"objectGeneration", "1"},
           {"authorityOwnerGeneration", "1"},
           {"ownerId", "owner-src"},
@@ -402,7 +414,7 @@ TEST (AuthorityAggregateRelocation, ForeignPrecommitHoldsItsOriginalSourceFence)
         const auto rewritten =
           repository
             .compare_exchange_authority (authority_key, authority->store_version,
-                                         authority_restore_t{{}, {"owner-src", 7}})
+                                         authority_restore_t{payload, {"owner-src", 7}})
             .result ()
             .value ();
         EXPECT_TRUE (std::holds_alternative<authority_stored_t> (rewritten));
