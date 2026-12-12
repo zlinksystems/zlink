@@ -36,10 +36,12 @@ test('Node service codecs use generated command, admission and named durable val
   const { resolve } = require('node:path');
   const ts = require('typescript');
   const { COMMANDS } = require('../../packages/framework/dist/runtime/protocol/generated/service_wire_validator.generated');
-  const { serviceWireCase } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+  const { serviceWireCase, ServiceWireFrameworkErrorCode } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
   const commandNames = new Set(Object.values(COMMANDS).map(serviceWireCase));
   const { Zlau } = require('../../packages/framework/dist/runtime/protocol/generated/zlau-enums.generated');
   const durableEnumMembers = new Set(Object.values(Zlau).flatMap(Object.keys));
+  const failureCodeNames = new Set(Object.keys(ServiceWireFrameworkErrorCode)
+    .map((name) => name.replace(/[A-Z]/g, (letter) => '_' + letter).toUpperCase()));
   const literals = [];
 
   const files = [
@@ -90,6 +92,11 @@ test('Node service codecs use generated command, admission and named durable val
       if ((property === 'failureCode' || (durableCodec &&
           (durableEnumMembers.has(property) || property === 'state' || property === 'operation'))) &&
           ts.isNumericLiteral(node.initializer)) {
+        literals.push(`${file}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1} ${node.getText(source)}`);
+      }
+      if (ts.isVariableDeclaration(node) && node.initializer &&
+          ts.isNumericLiteral(node.initializer) &&
+          failureCodeNames.has(node.name.getText(source).replace(/_FAILURE_CODE$/, ''))) {
         literals.push(`${file}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1} ${node.getText(source)}`);
       }
       if (durableCodec && ts.isCallExpression(node) &&

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { test } from 'node:test';
+import { wireDirectory } from '../../scripts/wire-paths';
 
 import { decodeRouteMeshIngress } from '../../packages/framework/src/runtime/foundation/route-mesh-service-wire';
 import { sessionOwnerFenceMatches } from '../../packages/framework/src/runtime/foundation/service-stateful-runtime';
@@ -49,6 +51,10 @@ interface SessionOwnerIdentityFixture {
     readonly failureCode: string;
   };
 }
+
+const { v2Code } = require(
+  resolve(wireDirectory, '../../languages/node/test/contract/helpers/framework-error-mapping-fixture')
+) as { v2Code: (previousNumber: number) => number };
 
 test('Session owner identity contract: commands 51 and 54 carry the descriptor identity and the Session owner compares it exactly', () => {
   const fixture = JSON.parse(
@@ -123,7 +129,7 @@ test('Session owner identity contract: a missing Session owner descriptor travel
   const wire = internalFrameworkWireReply(ZLinkFrameworkErrorKind.Unavailable);
   assert.deepEqual(wire, {
     terminalResult: Number(unavailable.terminalResult),
-    failureCode: Number(unavailable.failureCode)
+    failureCode: v2Code(Number(unavailable.failureCode))
   });
   assert.equal(
     wireReplyFailureException(wire.terminalResult, wire.failureCode, 'bind').kind,

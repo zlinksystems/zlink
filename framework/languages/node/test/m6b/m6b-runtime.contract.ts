@@ -8250,11 +8250,11 @@ test('stateful request failure codes preserve typed Instance route errors', asyn
   } as const;
   for (const [failureCode, expectedKind, expectedPublicKind] of [
     [
-      33,
+      code.spotGenerationStale,
       ZLinkFrameworkInternalErrorKind.SpotGenerationStale,
       ZLinkFrameworkErrorKind.InvalidOperation
     ],
-    [34, ZLinkFrameworkInternalErrorKind.SpotMoving, ZLinkFrameworkErrorKind.Unavailable]
+    [code.spotMoving, ZLinkFrameworkInternalErrorKind.SpotMoving, ZLinkFrameworkErrorKind.Unavailable]
   ] as const) {
     const node = {
       requestInstanceSpot() {
