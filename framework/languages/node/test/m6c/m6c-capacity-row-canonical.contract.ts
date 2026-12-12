@@ -72,7 +72,7 @@ test('capacity uses canonical v12 counter keys for each Spot type', async () => 
       key: { kind: 'user_spot', globalId: stableType.toLowerCase() },
       intent: {
         stableType,
-        requestContentReference: `request:${stableType}`,
+        requestContentReference: 'inline-v1:' + Buffer.from(`request:${stableType}`).toString('base64url'),
         requestSha256: Buffer.alloc(32, 1),
         requestEncodedSize: 1n
       },

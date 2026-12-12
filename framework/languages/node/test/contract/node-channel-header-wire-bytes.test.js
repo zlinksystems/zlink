@@ -9,11 +9,12 @@ const { buildCases, decodeHeader } = require('../helpers/channel-header-wire-cas
 // build with test/helpers/channel-header-wire-cases.js. Never regenerate it from
 // the code under test: a change in any encoded header or frame byte must fail.
 const golden = require('../fixtures/channel-header-wire-golden.json');
+const serviceGolden = require('../fixtures/service-record-v2-protoc.json');
 const dist = path.resolve(__dirname, '../../packages/framework/dist');
 const envelope = require(`${dist}/runtime/channels/channel-envelope`);
 const actual = buildCases(dist);
 
-test('channel header, application frame and request header bytes equal origin/main', () => {
+test('channel header and internal application frame bytes equal origin/main', () => {
   assert.equal(actual.cases.length, golden.cases.length);
   for (let index = 0; index < golden.cases.length; index += 1) {
     const expected = golden.cases[index];
@@ -21,9 +22,19 @@ test('channel header, application frame and request header bytes equal origin/ma
     assert.equal(got.name, expected.name);
     assert.equal(got.header, expected.header, `${expected.name}: channel header bytes`);
     assert.equal(got.frame, expected.frame, `${expected.name}: application frame bytes`);
-    assert.equal(got.requestHeader, expected.requestHeader, `${expected.name}: request header bytes`);
   }
-  assert.equal(actual.replyHeader, golden.replyHeader);
+});
+
+test('RouteMesh request and terminal header bytes match the v2 wire format', () => {
+  const { encodeServiceRecord } = require(`${dist}/runtime/foundation/service-wire-protobuf`);
+  const { encodeStatefulReply } = require(`${dist}/runtime/foundation/service-stateful-wire-codec`);
+  const correlation = 0x0102030405060708n;
+  const request = encodeServiceRecord('nodeRequest', {
+    correlation,
+    payloadDescriptor: { packetName: 'multipart', contentType: 'x' }
+  });
+  assert.equal(request.toString('hex'), serviceGolden.opaqueCorrelationRequest);
+  assert.equal(encodeStatefulReply(correlation, 0, 0).toString('hex'), serviceGolden.opaqueCorrelationReply);
 });
 
 test('direct service multipart writes match every stored channel wire case', () => {
@@ -71,10 +82,7 @@ test('service multipart keeps the generated header in scratch until the final fr
       1, 'echo', 'Echo', { body: '한글' }, 1000, undefined, undefined, 'c', false,
       undefined, forService
     );
-  const constants = require(`${dist}/runtime/foundation/service-wire-constants.generated`);
-  const expected = wire.encodeMultipartApplicationPayload(
-    encode(false), constants.SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME, constants.SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
-  );
+  const expected = wire.encodeMultipartPayload(encode(false));
   const original = Writer.prototype.finish;
   let ownedHeaderBuffers = 0;
   t.mock.method(Writer.prototype, 'finish', function (shared) {

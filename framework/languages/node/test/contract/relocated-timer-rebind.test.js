@@ -1,3 +1,4 @@
+const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
@@ -437,7 +438,7 @@ test('invalid registration arguments still fail before a restored key is reattac
 function isRelocationFailed(error) {
   return (
     internalFrameworkErrorKind(error) === ZLinkFrameworkInternalErrorKind.RelocationFailed &&
-    relocationFailedFailureCode(error) === 17
+    relocationFailedFailureCode(error) === code.requestFailed
   );
 }
 

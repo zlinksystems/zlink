@@ -1,20 +1,21 @@
 import { routingIdsEqual } from '../routing-id';
 import { createHash } from 'node:crypto';
 import type { ActorRef } from '../../contracts';
-import { ZLinkSpotKind } from '../../contracts';
+import { ZLinkFrameworkErrorKind, ZLinkFrameworkException, ZLinkSpotKind } from '../../contracts';
 import type { ZLinkLocationOwnerToken } from '../../contracts/Locations';
 import type { ZLinkAuthoritySnapshot } from '../locations/internal-location-contracts';
 import type { ZLinkObjectCreationStore } from '../locations/internal-store-contracts';
+import { encodeLocationCreationContent } from '../locations/creation-content-reference';
 import { randomOperationId } from '../locations/creation-operation-id';
 import {
-  actorRelocationAuthorityApplicationPayload,
   decodeActorAuthorityPayload,
   encodeActorAuthorityPayload,
-  relocatingActorAuthorityApplicationPayload,
   type ZLinkActorAuthorityState
 } from './actor-authority-payload-codec';
 import { serviceRelocationAuthorityApplicationPayload } from '../foundation/service-relocation-runtime';
-import { encodeCreationOperationTerminalV1 } from '../protocol/service_wire_codec.generated';
+import { encodeCreationOperationTerminal } from '../foundation/creation-operation-terminal-codec';
+import { ServiceWireFrameworkErrorCode } from '../foundation/service-wire-constants';
+import { RequestResult } from '../backend/runtime-values';
 
 const CREATION_OPERATION_TIMEOUT_MS = 30_000;
 
@@ -53,7 +54,7 @@ export async function publishInitialActorAuthority(
       key: { kind: 'actor', globalId: identity.actor.actorId },
       intent: {
         stableType: identity.actorType,
-        requestContentReference: `sha256:${digest.toString('hex')}`,
+        requestContentReference: encodeLocationCreationContent(readyPayload),
         requestSha256: digest,
         requestEncodedSize: BigInt(readyPayload.byteLength)
       },
@@ -74,24 +75,17 @@ export async function publishInitialActorAuthority(
   }
 
   try {
-    const terminalEnvelope = Buffer.from(
-      encodeCreationOperationTerminalV1(
-        {
-          terminalResult: 'ok',
-          failureCode: 'none',
-          hasCreation: 'true',
-          creation: {
-            createResult: 'created',
-            actor: {
-              actorId: identity.actor.actorId,
-              objectGeneration: identity.actor.objectGeneration
-            }
-          },
-          hasApplicationPayload: 'false'
-        },
-        {}
-      )
-    );
+    const terminalEnvelope = encodeCreationOperationTerminal({
+      terminalResult: RequestResult.Ok,
+      failureCode: ServiceWireFrameworkErrorCode.none,
+      creation: {
+        createResult: 'created',
+        actor: {
+          actorId: identity.actor.actorId,
+          objectGeneration: identity.actor.objectGeneration
+        }
+      }
+    });
     const operationId = randomOperationId();
     const completed = await store.completeCreation(
       {
@@ -123,6 +117,9 @@ export async function publishInitialActorAuthority(
     requireActorAuthority(completed.ready, identity);
     return completed.ready;
   } catch (error) {
+    if (error instanceof ZLinkFrameworkException && error.kind === ZLinkFrameworkErrorKind.DataLost) {
+      throw error;
+    }
     const aborted = await store.abort(
       {
         key: { kind: 'actor', globalId: identity.actor.actorId },
@@ -156,30 +153,14 @@ export function encodeActorAuthorityIdentity(identity: ZLinkActorAuthorityIdenti
 export function decodeActorAuthorityIdentity(
   payload: Uint8Array,
   objectGeneration: bigint
-): ZLinkActorAuthorityIdentity | undefined {
-  return decodeActorAuthorityIdentityCore(payload, objectGeneration, false);
-}
-
-export function decodeRelocatingActorAuthorityIdentity(
-  payload: Uint8Array,
-  objectGeneration: bigint
-): ZLinkActorAuthorityIdentity | undefined {
-  return decodeActorAuthorityIdentityCore(payload, objectGeneration, true);
-}
-
-function decodeActorAuthorityIdentityCore(
-  payload: Uint8Array,
-  objectGeneration: bigint,
-  relocating: boolean
-): ZLinkActorAuthorityIdentity | undefined {
-  if (objectGeneration <= 0n) return undefined;
-  const outerApplication = serviceRelocationAuthorityApplicationPayload(payload);
-  const actorApplication = relocating
-    ? relocatingActorAuthorityApplicationPayload(outerApplication)
-    : actorRelocationAuthorityApplicationPayload(outerApplication);
-  if (actorApplication === undefined) return undefined;
-  const value = decodeActorAuthorityPayload(actorApplication);
-  if (value === undefined) return undefined;
+): ZLinkActorAuthorityIdentity {
+  if (objectGeneration <= 0n) {
+    throw new ZLinkFrameworkException(
+      ZLinkFrameworkErrorKind.DataLost,
+      'Stored Actor authority object generation is invalid.'
+    );
+  }
+  const value = readActorAuthorityPayload(payload);
   return {
     actorType: value.stableType,
     actor: {
@@ -241,24 +222,24 @@ export function rewriteActorAuthorityOwner(
   );
 }
 
-export function isActorAuthorityPayload(payload: Uint8Array): boolean {
-  const outerApplication = serviceRelocationAuthorityApplicationPayload(payload);
-  return (
-    decodeActorAuthorityPayload(relocatingActorAuthorityApplicationPayload(outerApplication)) !==
-    undefined
-  );
-}
-
 function rewriteActorAuthorityPayload(
   payload: Uint8Array,
   rewrite: (value: NonNullable<ReturnType<typeof decodeActorAuthorityPayload>>) => Buffer
 ): Buffer {
-  const outerApplication = serviceRelocationAuthorityApplicationPayload(payload);
-  const actorApplication = relocatingActorAuthorityApplicationPayload(outerApplication);
-  const value = decodeActorAuthorityPayload(actorApplication);
-  if (value === undefined) throw new Error('Actor authority payload identity is invalid.');
-  const rewrittenActor = rewrite(value);
-  return rewrittenActor;
+  return rewrite(readActorAuthorityPayload(payload));
+}
+
+function readActorAuthorityPayload(
+  payload: Uint8Array
+): NonNullable<ReturnType<typeof decodeActorAuthorityPayload>> {
+  const value = decodeActorAuthorityPayload(serviceRelocationAuthorityApplicationPayload(payload));
+  if (value === undefined) {
+    throw new ZLinkFrameworkException(
+      ZLinkFrameworkErrorKind.DataLost,
+      'Stored Actor authority payload is invalid.'
+    );
+  }
+  return value;
 }
 
 function requireActorAuthority(
@@ -275,7 +256,6 @@ function requireActorAuthority(
     snapshot.allocation.descriptorLifecycleGeneration !== expected.ownerNodeGeneration ||
     snapshot.ownerId !== expected.owner.ownerId ||
     snapshot.ownerLeaseGeneration !== expected.owner.leaseGeneration ||
-    actual === undefined ||
     actual.actorType !== expected.actorType ||
     actual.actor.actorId !== expected.actor.actorId ||
     actual.actor.objectGeneration !== expected.actor.objectGeneration ||

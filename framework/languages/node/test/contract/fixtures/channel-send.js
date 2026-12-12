@@ -3,7 +3,10 @@ const path = require('node:path');
 async function channelSendFixture(dist, backend = false) {
   const load = (relative) => require(path.join(dist, relative));
   const { SubmitResult } = load('runtime/backend/runtime-values');
-  const wire = load('runtime/foundation/service-wire-m6a-codec');
+  const { encodeRouteMeshAdmission } = load('runtime/foundation/route-mesh-service-wire');
+  const { SERVICE_WIRE_REQUIRED_CAPABILITY, ServiceWireCommand } = load(
+    'runtime/foundation/service-wire-constants'
+  );
   const { ApplicationJobQueue, resolveApplicationJobQueueConfiguration } = load(
     'runtime/host/application-job-queue'
   );
@@ -21,7 +24,7 @@ async function channelSendFixture(dist, backend = false) {
     state: 'serving',
     securityIdentity: 'default',
     applicationVersion: 1n,
-    protocolCapabilities: [wire.M6A_SERVICE_WIRE_REQUIRED_CAPABILITY],
+    protocolCapabilities: [SERVICE_WIRE_REQUIRED_CAPABILITY],
     objectRole: 'none',
     placementWeight: 100,
     activeCapacityLimit: 100,
@@ -63,7 +66,7 @@ async function channelSendFixture(dist, backend = false) {
     sourceRid: 'peer',
     sourceRoute: Buffer.from('peer'),
     routeGeneration: 1n,
-    parts: [wire.encodeRouteMeshAdmission(wire.M6aServiceWireCommand.admit, descriptor('peer'))],
+    parts: [encodeRouteMeshAdmission(ServiceWireCommand.admit, descriptor('peer'))],
     close() {}
   });
   if (backend) {

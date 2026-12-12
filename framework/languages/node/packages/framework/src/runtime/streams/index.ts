@@ -154,7 +154,6 @@ export interface ZLinkStreamBindingRuntimeOptions {
     | undefined;
   readonly confirmRemoteActorSessionBinding?: (
     actor: ActorRef,
-    sessionRid: ActorRef['nodeRid'],
     signal?: AbortSignal,
     options?: ZLinkSessionBindingConfirmationOptions
   ) => Promise<void>;
@@ -163,11 +162,7 @@ export interface ZLinkStreamBindingRuntimeOptions {
         reportRuntimeTaskException(taskName: string, error: unknown): void;
       }
     | undefined;
-  readonly relay?: (
-    actor: ZLinkSessionActor,
-    header: ZLinkStreamFrameHeader,
-    payload: Message
-  ) => Promise<boolean>;
+  readonly relay?: ZLinkBoundActorRelaySenderOptions['relay'];
   readonly notifyDisconnected?: ZLinkBoundActorRelaySenderOptions['notifyDisconnected'];
   readonly flowCreationEnabled?: () => boolean;
   readonly metrics?: import('../diagnostics').ZLinkRuntimeMetrics;

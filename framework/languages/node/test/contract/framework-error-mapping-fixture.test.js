@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const fixture = require('../../../../runtime/conformance/framework-error-mapping-v1.json');
+const fixture = require('./helpers/framework-error-mapping-fixture');
 const f = {
   ...require('../../packages/framework/dist/contracts/Errors/ZLinkFrameworkException'),
   ...require('../../packages/framework/dist/runtime/framework-errors-internal')

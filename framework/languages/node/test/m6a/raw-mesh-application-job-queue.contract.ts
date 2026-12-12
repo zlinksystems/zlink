@@ -16,7 +16,7 @@ import { ServiceMailbox } from '../../packages/framework/src/runtime/foundation/
 import {
   SERVICE_WIRE_REQUIRED_CAPABILITY,
   ServiceWireCommand
-} from '../../packages/framework/src/runtime/foundation/service-wire-constants.generated';
+} from '../../packages/framework/src/runtime/foundation/service-wire-constants';
 import type { ServiceNodeDescriptor } from '../../packages/framework/src/runtime/foundation/service-topology-registry';
 
 function queue(limit = 1n): ApplicationJobQueue {

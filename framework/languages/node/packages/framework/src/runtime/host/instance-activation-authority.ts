@@ -45,9 +45,9 @@ import {
   decodeInstanceActivationRecoveryEnvelope,
   type ServiceInstanceActivationRecoveryEnvelope
 } from '../foundation/service-instance-activation-recovery-codec';
+import type { ServiceMetadataWire } from '../foundation/service-metadata-codec';
 
 const CREATION_REQUEST_RETENTION_MS = 24 * 60 * 60 * 1_000;
-const MAX_CREATION_REQUEST_BYTES = 1024 * 1024;
 
 interface PendingReservation {
   readonly reservationId: string;
@@ -84,7 +84,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
     const key = authorityKey(target.targetSpotId);
     const current = await this.options.store.readAuthority(key);
     if (current.kind !== 'snapshot') return { kind: 'missing' };
-    const ready = decodeServiceInstanceAuthorityPayload(current.payload);
+    const ready = readInstanceAuthorityPayload(current);
     const resolved = readyRead(current, target, ready);
     if (
       ready?.state === 'ready' &&
@@ -109,16 +109,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
             'Stored Instance activation is missing.'
           );
         }
-        let stored: ServiceInstanceActivationRecoveryEnvelope;
-        try {
-          stored = decodeInstanceActivationRecoveryEnvelope(root.bytes);
-        } catch (error) {
-          if (!(error instanceof TypeError || error instanceof RangeError)) throw error;
-          throw new ZLinkFrameworkException(
-            ZLinkFrameworkErrorKind.ProtocolError,
-            'Stored Instance activation is invalid.'
-          );
-        }
+        const stored = decodeInstanceActivationRecoveryEnvelope(root.bytes);
         if (
           stored.operation.high === activation.operation.high &&
           stored.operation.low === activation.operation.low &&
@@ -126,10 +117,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
             stored.target.stableType !== target.stableType ||
             stored.target.descriptorVersion !== target.descriptorVersion ||
             stored.deadlineUnixMs !== activation.deadlineUnixMs ||
-            (stored.metadataFrame === undefined) !== (activation.metadataFrame === undefined) ||
-            (stored.metadataFrame !== undefined &&
-              activation.metadataFrame !== undefined &&
-              Buffer.compare(stored.metadataFrame, activation.metadataFrame) !== 0))
+            !sameActivationMetadata(stored.metadataFrame, activation.metadataFrame))
         ) {
           throw new ZLinkFrameworkException(
             ZLinkFrameworkErrorKind.ProtocolError,
@@ -170,7 +158,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
       if (released === true) return { kind: 'missing' };
       const refreshed = await this.options.store.readAuthority(key);
       return refreshed.kind === 'snapshot'
-        ? readyRead(refreshed, target, decodeServiceInstanceAuthorityPayload(refreshed.payload))
+        ? readyRead(refreshed, target, readInstanceAuthorityPayload(refreshed))
         : { kind: 'missing' };
     }
     return resolved;
@@ -186,9 +174,6 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
       ...activation,
       targetMeshName: this.options.meshName
     });
-    if (requestBytes.byteLength > MAX_CREATION_REQUEST_BYTES) {
-      throw new RangeError('Encoded Instance activation request exceeds 1 MiB.');
-    }
     const relocationStore = this.options.relocationStore;
     if (relocationStore === undefined) {
       throw new Error('Instance activation requires a Relocation Store.');
@@ -411,7 +396,7 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
       const ready = readyRead(
         current,
         target,
-        decodeServiceInstanceAuthorityPayload(current.payload)
+        readInstanceAuthorityPayload(current)
       );
       if (ready.kind === 'ready') {
         this.pending.delete(reservation.token);
@@ -559,6 +544,20 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
   }
 }
 
+function readInstanceAuthorityPayload(
+  snapshot: ZLinkAuthoritySnapshot
+): ReturnType<typeof decodeServiceInstanceAuthorityPayload> {
+  if (snapshot.allocation.objectKind !== 'instance_spot') return undefined;
+  const decoded = decodeServiceInstanceAuthorityPayload(snapshot.payload);
+  if (decoded === undefined) {
+    throw new ZLinkFrameworkException(
+      ZLinkFrameworkErrorKind.DataLost,
+      'Stored Instance Spot authority payload is invalid.'
+    );
+  }
+  return decoded;
+}
+
 function readyRead(
   snapshot: ZLinkAuthoritySnapshot,
   target: ServiceInstanceActivationTarget,
@@ -647,4 +646,12 @@ function routeFromSnapshot(
 
 function authorityKey(spotId: string): ZLinkAuthorityKey {
   return encodeAuthorityKey('instance_spot', spotId);
+}
+
+function sameActivationMetadata(left: ServiceMetadataWire | undefined, right: ServiceMetadataWire | undefined): boolean {
+  const leftItems = left?.items ?? [];
+  const rightItems = right?.items ?? [];
+  const rightValues = new Map(rightItems.map(({ key, value }) => [key, value ?? '']));
+  return leftItems.length === rightItems.length &&
+    leftItems.every(({ key, value }) => rightValues.get(key) === (value ?? ''));
 }

@@ -1,13 +1,6 @@
-import { goldenPath } from '../../scripts/wire-paths';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
-import {
-  SERVICE_WIRE_MAGIC,
-  SERVICE_WIRE_MAJOR,
-  ServiceWireCommand
-} from '../../../../runtime/wire/generated/node/service_wire_constants';
 import { ZLinkNodeRawBindingPort } from '../../packages/framework/src/runtime/backend/node/node-raw-binding-port';
 import { EventLoopResourceStack } from '../../packages/framework/src/runtime/foundation/event-loop-resources';
 import {
@@ -17,21 +10,11 @@ import {
   type OperationClock
 } from '../../packages/framework/src/runtime/foundation/operation-registry';
 import {
-  createServiceWireCodec,
-  ServiceWireDecodeError
-} from '../../packages/framework/src/runtime/foundation/service-wire-codec';
-
-const wireCodec = createServiceWireCodec({
-  magic: SERVICE_WIRE_MAGIC,
-  major: SERVICE_WIRE_MAJOR,
-  commands: ServiceWireCommand
-});
-
-interface Fixture {
-  readonly probeId: string;
-  readonly canonical: ReadonlyArray<{ commandId: number; bytes: number[] }>;
-  readonly malformed: ReadonlyArray<{ bytes: number[]; error: string }>;
-}
+  decodeServiceWireRecord,
+  encodeServiceRecord,
+  ServiceWireParseError,
+  ServiceWireValidationError
+} from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 
 test('transport gateway uses only the public binding package and retains received bytes', async () => {
   const host = new ZLinkNodeRawBindingPort().createHost();
@@ -54,24 +37,21 @@ test('transport gateway uses only the public binding package and retains receive
   }
 });
 
-test('codec consumes canonical and malformed shared fixtures', async () => {
-  const fixture = JSON.parse(
-    await readFile(goldenPath('service-decoder-fixtures-v1.json'), 'utf8')
-  ) as Fixture;
-  for (const item of fixture.canonical) {
-    const decoded = wireCodec.decodeLivenessRecord(Uint8Array.from(item.bytes));
-    assert.equal(decoded.command, item.commandId);
-    assert.equal(decoded.probeId, BigInt(fixture.probeId));
-    assert.deepEqual([...wireCodec.encodeLivenessRecord(decoded)], item.bytes);
+test('liveness records retain their protobuf command and reject invalid frames', () => {
+  const canonical = [
+    ['livenessProbe', '2a020801'],
+    ['livenessAck', '32020801']
+  ] as const;
+  for (const [command, hex] of canonical) {
+    const frame = Buffer.from(hex, 'hex');
+    const { value } = decodeServiceWireRecord([frame]);
+    assert.equal(value.command, command);
+    assert.deepEqual(value[command], { probeId: 1n });
+    assert.deepEqual(encodeServiceRecord(command, { probeId: 1n }), frame);
+    assert.throws(() => decodeServiceWireRecord([frame, Buffer.alloc(0)]), ServiceWireValidationError);
+    assert.throws(() => decodeServiceWireRecord([frame.subarray(0, -1)]), ServiceWireParseError);
   }
-  for (const item of fixture.malformed) {
-    assert.throws(
-      () => wireCodec.decodeLivenessRecord(Uint8Array.from(item.bytes)),
-      (error: unknown) => error instanceof ServiceWireDecodeError && error.code === item.error
-    );
-  }
-  assert.equal(ServiceWireCommand.livenessProbe, fixture.canonical[0]?.commandId);
-  assert.equal(ServiceWireCommand.livenessAck, fixture.canonical[1]?.commandId);
+  assert.throws(() => decodeServiceWireRecord([Buffer.from('2a00', 'hex')]), ServiceWireValidationError);
 });
 
 class ManualClock implements OperationClock {

@@ -1,51 +1,30 @@
+import { createInternalFrameworkException, ZLinkFrameworkInternalErrorKind } from '../framework-errors-internal';
+import { decodeActorCompletion } from '../actors/actor-client';
+import { type ZLinkBackendMeshNode, type ZLinkMeshCompletion } from '../backend';
+import type { PendingOperation } from '../foundation/operation-registry';
+import type { ServiceActorRouteFence } from '../foundation/service-stateful-wire-codec';
+import type { ZLinkMessageSerializer } from '../../contracts';
 import type { ZLinkRuntimeAdmissionGate } from '../admission';
 import type { ZLinkActorSessionAuthorityFence } from '../streams/actor-session-binding-registry';
-import { mapZLinkRequestReply } from '../messaging/request-result';
-import {
-  ZLinkFrameworkInternalErrorKind,
-  createInternalFrameworkException,
-  internalFrameworkErrorKind,
-  internalFrameworkErrorKindFromWireFailureCode,
-  internalFrameworkWireReply
-} from '../framework-errors-internal';
 import { ZLinkBufferMessage as RuntimeMessage } from '../backend/runtime-message';
-import type {
-  ActorRef,
-  RoutingId,
-  ZLinkRouteMessageContext,
-  ZLinkSessionActor
-} from '../../contracts';
-import { ZLinkFrameworkException, ZLinkSpotKind } from '../../contracts';
+import type { ActorRef, RoutingId, ZLinkSessionActor } from '../../contracts';
 import { ZLinkConfigurationException } from '../../contracts/Configuration/ConfigurationException';
 import { throwIfAborted } from '../abort';
 import type { Message } from '../../contracts/Common/Message';
 import {
-  ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET,
   ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET,
-  type ZLinkActorRoutedJoinTransport,
+  type DefaultZLinkActorManager,
   type ZLinkRemoteActorPacketTarget,
   type ZLinkRemoteBoundSessionTarget
 } from '../actors';
-import type { DefaultZLinkActorManager } from '../actors';
-import {
-  decodeRemoteActorSessionBinding,
-  decodeRemoteActorPacketRelayPayload,
-  encodeRemoteActorSessionBinding,
-  encodeRemoteActorPacketRelayPayload,
-  encodeRemoteActorPacketTarget,
-  ZLINK_REMOTE_ACTOR_SESSION_BIND_PACKET
-} from '../actors/actor-packet-relay-wire';
-import { requestRoutedJsonReply } from '../actors/actor-routed-json-request';
 import {
   attachActorMessageFollowContext,
-  createInitialActorMessageFollowContext,
-  createMessageFollowId,
-  verifyActorMessageFollowPayload
+  createInitialActorMessageFollowContext
 } from '../actors/actor-message-follow-context';
 import { streamMetadataMap } from '../actors/bound-session-wire';
-import { decodeRoutingId, normalizeRoutingId, routingIdsEqual } from '../routing-id';
+import { routingIdsEqual } from '../routing-id';
 import { encodeSessionDisconnected } from '../actors/session-disconnected-wire';
-import { requireOneWayCompletion } from '../messaging/submission-result';
+import { classifySubmitResult, requireOneWayCompletion } from '../messaging/submission-result';
 import type { ZLinkSpotNodeRuntimeManager } from '../spots';
 import type { ZLinkDetachedTaskRunner } from '../spots/spot-actor-join-dispatch';
 import type { ZLinkBoundSessionResponseTarget } from '../streams';
@@ -68,29 +47,17 @@ import {
 } from '../streams/protocol';
 import type { MeshRouterResolver } from './mesh-router-resolver';
 import { ZLinkRemoteActorPacketTargetStore } from './remote-actor-packet-target-store';
-import type { ZLinkStoreLocationResolvers } from '../locations';
 
 export interface ZLinkActorPacketRelayOptions {
   readonly admission?: ZLinkRuntimeAdmissionGate;
+  readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
   readonly requestTimeoutMs?: number;
-  readonly routeTransport: ZLinkActorRoutedJoinTransport;
   readonly streamBindingRuntime: () => ZLinkBoundSessionResponsePort & ZLinkStreamActorLookupPort;
   readonly meshRouters: MeshRouterResolver;
   readonly actorManager: () => DefaultZLinkActorManager | undefined;
   readonly spotNodeRuntime: () => ZLinkSpotNodeRuntimeManager | undefined;
   readonly detachedTaskRunner: ZLinkDetachedTaskRunner;
-  readonly errorSink: () => { reportRuntimeTaskException(taskName: string, error: unknown): void };
-  readonly actorLocationResolver?: () => ZLinkStoreLocationResolvers | undefined;
-  readonly flowCreationEnabled?: () => boolean;
-  readonly actorErrorSender?: (
-    actorId: string,
-    packetName: string,
-    requestSeq: bigint,
-    error: unknown,
-    metadata: ReadonlyMap<string, string>,
-    fallbackBoundSessionTarget?: ZLinkRemoteBoundSessionTarget,
-    fallbackActorRef?: ActorRef
-  ) => Promise<void>;
+
 }
 
 export class ZLinkActorPacketRelay {
@@ -104,7 +71,6 @@ export class ZLinkActorPacketRelay {
     ).spotRouterChannelIdByMesh;
     this.targets = new ZLinkRemoteActorPacketTargetStore({
       actorManager: options.actorManager,
-      streamBindingRuntime: options.streamBindingRuntime,
       meshRouters: options.meshRouters,
       primaryNodeRid: () => {
         const node = options.spotNodeRuntime()?.primaryMeshNode;
@@ -148,7 +114,7 @@ export class ZLinkActorPacketRelay {
   }
 
   async updateRemoteActorPacketTarget(actorId: string, value: unknown): Promise<void> {
-    await this.targets.updateFromWire(actorId, value);
+    this.targets.updateFromWire(actorId, value);
   }
 
   actorPacketTargetForState(actorId: string): ZLinkRemoteActorPacketTarget | undefined {
@@ -191,270 +157,13 @@ export class ZLinkActorPacketRelay {
     }
   }
 
-  async receiveRemoteActorPacketRelay(
-    payload: unknown,
-    _routeContext: ZLinkRouteMessageContext
-  ): Promise<{
-    readonly ok: boolean;
-    readonly error?: unknown;
-    readonly errorKind?: ZLinkFrameworkInternalErrorKind;
-    readonly response?: unknown;
-    readonly deferredResponse?: boolean;
-    readonly actorPacketTarget?: unknown;
-  }> {
-    const relay = decodeRemoteActorPacketRelayPayload(payload);
-    const remoteBoundSessionTarget: ZLinkRemoteBoundSessionTarget | undefined =
-      relay.routerChannelId === undefined ||
-      relay.boundSessionTargetNodeRid === undefined ||
-      relay.boundSessionSpotId === undefined
-        ? undefined
-        : {
-            routerChannelId: relay.routerChannelId,
-            targetNodeRid: normalizeRoutingId(relay.boundSessionTargetNodeRid),
-            spotId: normalizeRoutingId(relay.boundSessionSpotId)
-          };
-    const header = RuntimeMessage.fromOwned(Buffer.from(relay.header, 'base64'));
-    const body = RuntimeMessage.fromOwned(Buffer.from(relay.payload, 'base64'));
-    let closeFrameMessages = true;
-    try {
-      const frameHeader = decodeStreamHeader(
-        messageToBytes(header),
-        this.options.flowCreationEnabled?.() ?? true
-      );
-      const messageFollowContext = relay.messageFollowContext;
-      if (messageFollowContext !== undefined) {
-        if (
-          messageFollowContext.deadlineUnixMs !== undefined &&
-          Date.now() >= messageFollowContext.deadlineUnixMs
-        ) {
-          throw createInternalFrameworkException(
-            ZLinkFrameworkInternalErrorKind.DeadlineExceeded,
-            `Actor request '${relay.actorId}' exceeded its Message Follow deadline.`
-          );
-        }
-        verifyActorMessageFollowPayload(messageFollowContext, [header, body]);
-      }
-      const relayNodeRid = relay.actorNodeRid ?? relay.bindingActorNodeRid;
-      const relayNodeRidHex =
-        relay.actorNodeRid === undefined ? relay.bindingActorNodeRidHex : relay.actorNodeRidHex;
-      const relayGeneration = relay.actorGeneration ?? relay.bindingActorGeneration;
-      const fallbackActorRef =
-        relayNodeRid === undefined || relayGeneration === undefined
-          ? undefined
-          : messageFollowContext === undefined
-            ? {
-                actorId: relay.actorId,
-                objectGeneration: BigInt(relayGeneration),
-                meshName: _routeContext.meshName,
-                nodeRid: decodeRoutingId(relayNodeRid, relayNodeRidHex),
-                ...(relay.bindingGeneration === undefined
-                  ? {}
-                  : { bindingGeneration: BigInt(relay.bindingGeneration) })
-              }
-            : attachActorMessageFollowContext(
-                {
-                  actorId: relay.actorId,
-                  objectGeneration: BigInt(relayGeneration),
-                  meshName: _routeContext.meshName,
-                  nodeRid: decodeRoutingId(relayNodeRid, relayNodeRidHex),
-                  ...(relay.bindingGeneration === undefined
-                    ? {}
-                    : { bindingGeneration: BigInt(relay.bindingGeneration) })
-                },
-                messageFollowContext
-              );
-      if (frameHeader.name === ZLINK_REMOTE_ACTOR_SESSION_BIND_PACKET) {
-        if (frameHeader.kind !== ZLinkStreamMessageKind.Send) {
-          throw new Error('Remote actor session binding requires a send frame.');
-        }
-        const { sessionNodeRid } = decodeRemoteActorSessionBinding(messageToBytes(body));
-        if (!routingIdsEqual(sessionNodeRid, _routeContext.sourceNodeRid)) {
-          throw new Error(
-            'Remote actor session binding source did not match the declared session node.'
-          );
-        }
-        // The Actor owner installs the binding from the Session owner's
-        // command 38 (Session–Actor binding §5); this relay confirmation only
-        // acknowledges that the Actor is still owned here.
-        const state = this.options.actorManager()?.getState(relay.actorId);
-        if (state?.nativeActorRef === undefined) {
-          throw new Error(`Actor '${relay.actorId}' does not have a concrete actor ref.`);
-        }
-        return { ok: true, response: { acknowledged: true } };
-      }
-      if (
-        remoteBoundSessionTarget !== undefined &&
-        frameHeader.name !== ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET
-      ) {
-        this.requireCurrentRemoteBinding(relay, _routeContext);
-      }
-      if (frameHeader.name !== ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET) {
-        this.options.admission
-          ?.claim(
-            _routeContext.meshName,
-            'Relayed Actor packet',
-            frameHeader.kind === ZLinkStreamMessageKind.Send
-              ? ReceiveKind.ActorSend
-              : ReceiveKind.ActorRequest
-          )
-          .close();
-      }
-      if (
-        frameHeader.kind === ZLinkStreamMessageKind.Send ||
-        frameHeader.name === ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET
-      ) {
-        const dispatch = this.requireSpotNodeRuntime().dispatchEntryActorPacket(
-          'remote',
-          relay.actorId,
-          [header, body],
-          false,
-          remoteBoundSessionTarget,
-          fallbackActorRef
-        );
-        if (frameHeader.name === ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET) {
-          await dispatch;
-          return {
-            ok: true,
-            actorPacketTarget: encodeRemoteActorPacketTarget(
-              this.actorPacketTargetForState(relay.actorId)
-            )
-          };
-        }
-        // Spec 05 §1.3: a one-way Session Actor relay completes at relay
-        // queue admission, not after the remote application turn. In
-        // particular, a handler may register a deferred Join whose relocation
-        // seal must drain the ingress frame that triggered this relay. Keeping
-        // the route send open until that Join finalizes makes command 42 wait
-        // on the very Actor turn that is waiting for relocation. The Actor
-        // queue already owns the accepted frame here, so retain its messages
-        // and observe the ordered handler terminal on a detached runtime task.
-        closeFrameMessages = false;
-        this.options.detachedTaskRunner.runDetached(
-          'remote actor one-way packet relay',
-          async () => {
-            try {
-              await dispatch;
-            } catch (error) {
-              this.options
-                .errorSink()
-                .reportRuntimeTaskException('remote actor packet relay', error);
-            } finally {
-              header.close();
-              body.close();
-            }
-          }
-        );
-        return {
-          ok: true,
-          actorPacketTarget: encodeRemoteActorPacketTarget(
-            this.actorPacketTargetForState(relay.actorId)
-          )
-        };
-      }
-      if (
-        frameHeader.kind === ZLinkStreamMessageKind.Request &&
-        frameHeader.requestSeq !== undefined &&
-        relay.returnResponse !== true
-      ) {
-        const dispatch = this.requireSpotNodeRuntime().dispatchEntryActorPacket(
-          'remote',
-          relay.actorId,
-          [header, body],
-          false,
-          remoteBoundSessionTarget,
-          fallbackActorRef
-        );
-        closeFrameMessages = false;
-        const deferredPacketName = frameHeader.name;
-        const deferredRequestSeq = frameHeader.requestSeq;
-        const deferredMetadata = frameHeader.metadata;
-        void dispatch
-          .catch(async (error) => {
-            //  Spec 32 §5 — an accepted Request must end in exactly one
-            //  terminal completion. deferredResponse already told the source
-            //  the reply will arrive on the bound-session route, so a routed
-            //  dispatch REJECTED BEFORE DISPATCH (a closing/missing Spot
-            //  throws ZLinkConfigurationException from activation resolution)
-            //  must send its error there instead of only sinking it. Failures
-            //  past that boundary already produce their own terminal through
-            //  the inner actorErrorSender path — also sending here would emit
-            //  a duplicate terminal for the same requestSeq.
-            if (
-              error instanceof ZLinkConfigurationException &&
-              this.options.actorErrorSender !== undefined
-            ) {
-              try {
-                await this.options.actorErrorSender(
-                  relay.actorId,
-                  deferredPacketName,
-                  deferredRequestSeq,
-                  error,
-                  deferredMetadata,
-                  remoteBoundSessionTarget,
-                  fallbackActorRef
-                );
-                return;
-              } catch (sendFailure) {
-                this.options
-                  .errorSink()
-                  .reportRuntimeTaskException('remote actor packet relay error reply', sendFailure);
-              }
-            }
-            this.options.errorSink().reportRuntimeTaskException('remote actor packet relay', error);
-          })
-          .finally(() => {
-            header.close();
-            body.close();
-          });
-        return {
-          ok: true,
-          deferredResponse: true,
-          actorPacketTarget: encodeRemoteActorPacketTarget(
-            this.actorPacketTargetForState(relay.actorId)
-          )
-        };
-      }
-      const response = await this.requireSpotNodeRuntime().dispatchEntryActorPacket(
-        'remote',
-        relay.actorId,
-        [header, body],
-        relay.returnResponse === true,
-        remoteBoundSessionTarget,
-        fallbackActorRef
-      );
-      return {
-        ok: true,
-        response,
-        actorPacketTarget: encodeRemoteActorPacketTarget(
-          this.actorPacketTargetForState(relay.actorId)
-        )
-      };
-    } catch (error) {
-      return {
-        ok: false,
-        error: error instanceof Error ? error.message : String(error),
-        errorKind:
-          error instanceof ZLinkFrameworkException
-            ? (internalFrameworkErrorKind(error) ??
-              internalFrameworkErrorKindFromWireFailureCode(
-                internalFrameworkWireReply(error).failureCode
-              ))
-            : ZLinkFrameworkInternalErrorKind.RequestFailed
-      };
-    } finally {
-      if (closeFrameMessages) {
-        header.close();
-        body.close();
-      }
-    }
-  }
-
   async relayActorPacket(
     actor: ZLinkSessionActor,
     frameHeader: ZLinkStreamFrameHeader,
-    payload: Message
+    payload: Message,
+    binding?: ServiceStreamSessionBinding
   ): Promise<boolean> {
-    if (await this.relayRemoteActorPacket(actor, frameHeader, payload)) {
+    if (await this.relayRemoteActorPacket(actor, frameHeader, payload, binding)) {
       return true;
     }
     return this.relayLocalActorPacket(actor, frameHeader, payload);
@@ -462,83 +171,15 @@ export class ZLinkActorPacketRelay {
 
   async confirmRemoteSessionBinding(
     actor: ActorRef,
-    sessionNodeRid: RoutingId,
-    sessionRid: RoutingId,
     signal?: AbortSignal,
     options?: ZLinkSessionBindingConfirmationOptions
   ): Promise<void> {
-    const target = this.targets.targetForActorRef(actor);
-    if (target === undefined) {
+    throwIfAborted(signal);
+    if (this.targets.targetForActorRef(actor) === undefined) {
       this.installSameNodeSessionBinding(actor.actorId, options?.binding);
-      return;
-    }
-    const header = encodeStreamHeader({
-      kind: ZLinkStreamMessageKind.Send,
-      codec: ZLinkStreamCodec.Json,
-      flags: ZLinkStreamHeaderFlags.None,
-      name: ZLINK_REMOTE_ACTOR_SESSION_BIND_PACKET,
-      metadata: new Map()
-    });
-    const request = encodeRemoteActorPacketRelayPayload({
-      actorId: actor.actorId,
-      routerChannelId: target.routerChannelId,
-      boundSessionTargetNodeRid: String(sessionNodeRid),
-      boundSessionSpotId: String(sessionNodeRid),
-      bindingActorRef: actor,
-      header,
-      payload: encodeRemoteActorSessionBinding({ sessionNodeRid, sessionRid })
-    });
-    if (options?.waitForAcknowledgement === false) {
-      requireOneWayCompletion(
-        await this.options.routeTransport.sendToSpot(withDefaultSpotKind(target), request, {
-          packetName: ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET
-        }),
-        `Actor '${actor.actorId}' remote session binding confirmation`
-      );
-      return;
-    }
-    const reply = await this.requestRemoteTarget<{
-      readonly ok?: boolean;
-      readonly error?: unknown;
-      readonly errorKind?: unknown;
-      readonly acknowledged?: boolean;
-      readonly response?: { readonly acknowledged?: boolean };
-    }>(
-      withDefaultSpotKind(target),
-      request,
-      `Remote actor session binding is not available for '${actor.actorId}'.`,
-      (parts) => JSON.parse(parts[0]?.getString('utf8') ?? '{}'),
-      signal
-    );
-    if (
-      reply.ok === false ||
-      (reply.response?.acknowledged !== true && reply.acknowledged !== true)
-    ) {
-      //  An {ok:false} (or unacknowledged) reply here is an immediate remote
-      //  rejection — the transport wait itself throws on timeout — so spec 32
-      //  reserves DeadlineExceeded for the deadline path and this reply
-      //  surfaces the remote failure's own classification instead: decode the
-      //  reply's errorKind when it carries a valid framework kind, else
-      //  RequestFailed, matching how other acknowledged relay replies map
-      //  {ok:false} (actorRelayError / remoteRelayErrorKind).
-      const remoteKind = Object.values(ZLinkFrameworkInternalErrorKind).includes(
-        reply.errorKind as ZLinkFrameworkInternalErrorKind
-      )
-        ? (reply.errorKind as ZLinkFrameworkInternalErrorKind)
-        : ZLinkFrameworkInternalErrorKind.RequestFailed;
-      throw createInternalFrameworkException(
-        remoteKind,
-        `Actor '${actor.actorId}' did not acknowledge its remote session binding: ${JSON.stringify(reply)}`,
-        reply.error
-      );
     }
   }
 
-  /**
-   * Session–Actor binding §5·§6 (.NET ZLinkSessionActorCoordinator rule): a
-   * same-node bind installs the Session owner's registry identity through the
-   * same install a remote command 38 uses, so relocation seals and carries it.
-   */
   private installSameNodeSessionBinding(
     actorId: string,
     binding: ServiceStreamSessionBinding | undefined
@@ -571,156 +212,112 @@ export class ZLinkActorPacketRelay {
   async relayRemoteActorPacket(
     actor: ZLinkSessionActor,
     frameHeader: ZLinkStreamFrameHeader,
-    payload: Message
+    payload: Message,
+    binding?: ServiceStreamSessionBinding
   ): Promise<boolean> {
+    if (binding === undefined) return false;
     const streamRuntime = this.options.streamBindingRuntime();
+    const route = await actorSessionBindingRuntimeOwnerIfRegistered(streamRuntime)
+      ?.committedRoute(actor.actorId);
+    const ref = route?.actor ?? (await streamRuntime.sessionRouteFence(actor.actorId))?.actor ?? actor.ref;
+    const node = this.options.spotNodeRuntime()?.meshNode(ref.meshName);
+    if (node === undefined || routingIdsEqual(ref.nodeRid, node.status().routingId)) return false;
+    const authority = route?.authorityFence;
+    const target = { actorId: ref.actorId, generation: ref.objectGeneration, nodeRid: ref.nodeRid };
+    const routeFence = authority?.ownerNodeGeneration === undefined ? undefined : {
+      actor: target,
+      targetNodeGeneration: authority.ownerNodeGeneration,
+      authorityOwnerGeneration: authority.authorityOwnerGeneration,
+      ownerLeaseGeneration: authority.ownerLeaseGeneration
+    };
+    const boundSession = {
+      sessionRid: binding.sessionRid,
+      bindingGeneration: binding.bindingGeneration
+    };
+    const parts = [encodeStreamHeader(frameHeader), messageToBytes(payload)];
+    if (frameHeader.kind !== ZLinkStreamMessageKind.Request || frameHeader.requestSeq === undefined) {
+      await this.submitActorSend(node, target, parts, { routeFence, boundSession });
+      return true;
+    }
     const responseTarget = await streamRuntime.captureBoundSessionResponseTarget(actor);
-    const localNode = this.options.spotNodeRuntime()?.primaryMeshNode;
-    const localNodeRid = localNode === undefined ? undefined : String(localNode.status().routingId);
-    const storedRoute = await streamRuntime.sessionRouteFence(actor.actorId);
-    const aggregateOwner = actorSessionBindingRuntimeOwnerIfRegistered(streamRuntime);
-    const aggregateRoute =
-      aggregateOwner === undefined ? undefined : await aggregateOwner.committedRoute(actor.actorId);
-    const storedActorRef = aggregateRoute?.actor ?? storedRoute?.actor ?? actor.ref;
-    const capturedTenureKey = this.targets.tenureKeyForActorRef(actor.actorId, storedActorRef);
-    if (
-      localNodeRid !== undefined &&
-      routingIdsEqual(storedActorRef.nodeRid, localNodeRid) &&
-      this.options.actorManager()?.getState(actor.actorId)?.actor !== undefined
-    ) {
-      return false;
-    }
-    const remoteTarget =
-      this.options.actorManager()?.getState(actor.actorId)?.remoteActorPacketTarget ??
-      this.targets.cachedTargetForActor(actor);
-    if (remoteTarget === undefined) {
-      return false;
-    }
-    // Session Actor relay is a one-way submit. The target sends a response or
-    // error through the bound-session route after its handler reaches a
-    // terminal state; the source stream must not wait for that handler.
-    const returnResponse = false;
-    const encodedHeader = encodeStreamHeader(frameHeader);
-    //  encodeStreamHeader returns a fresh, unaliased array; view it without re-copying.
-    const header = RuntimeMessage.fromOwned(
-      Buffer.from(encodedHeader.buffer, encodedHeader.byteOffset, encodedHeader.byteLength)
-    );
-    let request: Record<string, unknown>;
-    try {
-      const messageFollowContext = sessionActorFollowContext(
-        storedActorRef,
-        aggregateRoute?.authorityFence,
-        [header, payload],
-        returnResponse,
-        isValidMessageFollowId(frameHeader.correlationId)
-          ? frameHeader.correlationId
-          : createMessageFollowId()
+    let onAdmitted!: () => void;
+    const admission = new Promise<void>((resolve) => { onAdmitted = resolve; });
+    const terminal = this.submitActorRequest(ref.meshName, node, target, parts, frameHeader.name, {
+      routeFence, boundSession, onAdmitted
+    });
+    await Promise.race([admission, terminal]);
+    const { name, requestSeq, metadata } = frameHeader;
+    const responseMetadata = streamMetadataMap(metadata);
+    this.options.detachedTaskRunner.runDetached('remote bound Session Actor request', async () => {
+      const sent = await terminal.then(
+        (response) => this.sendCapturedOrCurrentBoundSessionResponse(
+          responseTarget, actor.actorId, name, requestSeq, response, responseMetadata
+        ),
+        (error) => this.sendCapturedOrCurrentBoundSessionError(
+          responseTarget, actor.actorId, name, requestSeq, error, responseMetadata
+        )
       );
-      request = encodeRemoteActorPacketRelayPayload({
-        actorId: actor.actorId,
-        routerChannelId: remoteTarget.routerChannelId,
-        boundSessionTargetNodeRid: localNodeRid === undefined ? undefined : String(localNodeRid),
-        boundSessionSpotId: localNodeRid === undefined ? undefined : String(localNodeRid),
-        bindingActorRef: storedActorRef,
-        header: messageToBytes(header),
-        payload: messageToBytes(payload),
-        returnResponse,
-        actorRef: storedActorRef,
-        messageFollowContext
-      });
-    } finally {
-      header.close();
-    }
-    const remoteAddress = {
-      ...remoteTarget,
-      routerChannelId: remoteTarget.routerChannelId,
-      targetNodeRid: remoteTarget.targetNodeRid,
-      spotId: remoteTarget.spotId,
-      spotKind: remoteTarget.spotKind ?? ZLinkSpotKind.User
-    };
-    if (frameHeader.kind === ZLinkStreamMessageKind.Send || frameHeader.requestSeq === undefined) {
-      const transport = this.options.routeTransport;
-      const result =
-        remoteAddress.spotKind === ZLinkSpotKind.Entry && transport.submit !== undefined
-          ? await transport.submit(
-              remoteAddress.routerChannelId,
-              String(remoteAddress.targetNodeRid),
-              ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET,
-              request
-            )
-          : await transport.sendToSpot(remoteAddress, request, {
-              packetName: ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET
-            });
-      requireOneWayCompletion(result, `Actor '${actor.actorId}' remote packet relay`);
-      return true;
-    }
-    let reply: {
-      readonly ok?: boolean;
-      readonly error?: unknown;
-      readonly response?: unknown;
-      readonly deferredResponse?: boolean;
-      readonly actorPacketTarget?: unknown;
-    };
-    reply = await this.requestRemoteTarget(
-      remoteAddress,
-      request,
-      `Remote actor packet relay raw request is not available for '${actor.actorId}'.`,
-      (parts) => {
-        if (parts.length === 0) {
-          throw new Error(`Remote actor packet relay reply was empty for '${actor.actorId}'.`);
-        }
-        return JSON.parse(parts[0].getString('utf8')) as typeof reply;
-      }
-    );
-    const actorPacketTarget = this.targets.decodeFromWire(reply.actorPacketTarget);
-    const currentStoredRoute = await streamRuntime.sessionRouteFence(actor.actorId);
-    const currentAggregateRoute =
-      aggregateOwner === undefined ? undefined : await aggregateOwner.committedRoute(actor.actorId);
-    const currentActorRef = currentAggregateRoute?.actor ?? currentStoredRoute?.actor ?? actor.ref;
-    const currentTenure =
-      this.targets.tenureKeyForActorRef(actor.actorId, currentActorRef) === capturedTenureKey;
-    if (
-      currentTenure &&
-      this.targets.tenureKeyForActor(actor) === capturedTenureKey &&
-      actorPacketTarget !== undefined &&
-      (localNodeRid === undefined ||
-        !routingIdsEqual(actorPacketTarget.targetNodeRid, localNodeRid))
-    ) {
-      this.targets.rememberActorTarget(actor, actorPacketTarget, capturedTenureKey);
-    } else if (currentTenure && reply.ok !== false) {
-      this.targets.clear(actor.actorId, capturedTenureKey, actor);
-    }
-    if (reply.deferredResponse === true && reply.ok !== false) {
-      return true;
-    }
-    if (reply.ok === false) {
-      const sent = await this.sendCapturedOrCurrentBoundSessionError(
-        responseTarget,
-        actor.actorId,
-        frameHeader.name,
-        frameHeader.requestSeq,
-        reply.error ?? 'Remote actor request failed.',
-        streamMetadataMap(frameHeader.metadata)
-      );
-      if (!sent) {
-        throw new Error(
-          `Actor '${actor.actorId}' local bound session error response route is not ready.`
-        );
-      }
-      return true;
-    }
-    const sent = await this.sendCapturedOrCurrentBoundSessionResponse(
-      responseTarget,
-      actor.actorId,
-      frameHeader.name,
-      frameHeader.requestSeq,
-      reply.response,
-      streamMetadataMap(frameHeader.metadata)
-    );
-    if (!sent) {
-      throw new Error(`Actor '${actor.actorId}' local bound session response route is not ready.`);
-    }
+      if (!sent) throw new Error('Bound Session Actor request response route is unavailable.');
+    });
     return true;
+  }
+
+  async relayMessageFollow(
+    ...[actor, routeFence, parts, wire, request]: Parameters<
+      import('../actors/actor-handoff').ZLinkActorHandoffCoordinatorOptions['relayMessageFollow']
+    >
+  ): Promise<unknown> {
+    const node = this.requireSpotNodeRuntime().meshNode(actor.meshName);
+    if (node === undefined) {
+      throw new ZLinkConfigurationException('Message Follow requires a running MeshNode.');
+    }
+    const options = { routeFence, relay: wire, boundSession: wire.boundSession };
+    if (wire.kind === 'actorSend') {
+      return this.submitActorSend(node, routeFence.actor, parts, options);
+    }
+    return this.submitActorRequest(
+      actor.meshName, node, routeFence.actor, parts, decodeStreamHeader(parts[0]).name, options, request
+    );
+  }
+
+  private async submitActorSend(
+    node: ZLinkBackendMeshNode,
+    target: ServiceActorRouteFence['actor'],
+    parts: readonly Uint8Array[],
+    options: Parameters<ZLinkBackendMeshNode['sendToActor']>[2]
+  ): Promise<void> {
+    const result = await node.sendToActor(target, parts, options);
+    requireOneWayCompletion(classifySubmitResult(result, 'Actor relay'), 'Actor relay');
+  }
+
+  private async submitActorRequest(
+    meshName: string,
+    node: ZLinkBackendMeshNode,
+    target: ServiceActorRouteFence['actor'],
+    parts: readonly Uint8Array[],
+    packetName: string,
+    options: NonNullable<Parameters<ZLinkBackendMeshNode['requestToActor']>[2]>,
+    requestOperation?: PendingOperation<unknown>,
+    signal?: AbortSignal
+  ): Promise<unknown> {
+    const completions = this.requireSpotNodeRuntime().meshCompletionTable(meshName);
+    if (completions === undefined) {
+      throw new ZLinkConfigurationException('Actor relay requires a MeshNode completion table.');
+    }
+    const submit = (completion?: Parameters<ZLinkBackendMeshNode['requestToActor']>[3]) =>
+      node.requestToActor(target, parts, {
+        timeoutMs: this.options.requestTimeoutMs, ...options, requestOperation
+      }, completion);
+    const terminal = requestOperation === undefined
+      ? await completions.submit(submit, signal)
+      : await new Promise<ZLinkMeshCompletion>((resolve, reject) => {
+          requestOperation.deferCompletion();
+          completions.submit(submit, requestOperation.signal, requestOperation, {
+            operationCompleted: (_id, value) => resolve(value as ZLinkMeshCompletion),
+            operationFailed: (_id, error) => reject(error)
+          });
+        });
+    return decodeActorCompletion(terminal, this.options.messageSerializers, packetName);
   }
 
   async notifyRemoteActorDisconnected(
@@ -731,76 +328,59 @@ export class ZLinkActorPacketRelay {
     binding?: ServiceStreamSessionBinding,
     authorityFence?: ZLinkActorSessionAuthorityFence
   ): Promise<void> {
-    const spotKind: ZLinkSpotKind | undefined =
-      'spotKind' in remoteTarget ? (remoteTarget.spotKind as ZLinkSpotKind | undefined) : undefined;
-    const frame = this.disconnectedFrame(
-      actorId,
-      binding,
-      'sessionNodeRid' in remoteTarget ? remoteTarget : undefined
-    );
-    const parts = [
-      RuntimeMessage.fromOwned(Buffer.from(frame.header)),
-      RuntimeMessage.fromOwned(frame.payload)
-    ];
-    let payload: Record<string, unknown>;
-    try {
-      payload = encodeRemoteActorPacketRelayPayload({
-        actorId,
-        routerChannelId: remoteTarget.routerChannelId,
-        bindingActorRef,
-        messageFollowContext: sessionActorFollowContext(
-          bindingActorRef,
-          authorityFence,
-          parts,
-          false
-        ),
-        ...frame
-      });
-    } finally {
-      for (const part of parts) part.close();
+    throwIfAborted(signal);
+    if (bindingActorRef === undefined) return;
+    const node = this.requireSpotNodeRuntime().meshNode(bindingActorRef.meshName);
+    if (node === undefined) {
+      throw new ZLinkConfigurationException('Actor disconnect requires a running MeshNode.');
     }
-    if ((spotKind ?? ZLinkSpotKind.Entry) === ZLinkSpotKind.Entry) {
-      await mapZLinkRequestReply(
-        this.options.routeTransport.request(
-          remoteTarget.routerChannelId,
-          String(remoteTarget.targetNodeRid),
-          ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET,
-          payload,
-          this.options.requestTimeoutMs,
-          signal
-        )
+    const target = {
+      actorId, generation: bindingActorRef.objectGeneration, nodeRid: bindingActorRef.nodeRid
+    };
+    const peer = node.observePeerRoute?.(target.nodeRid);
+    if (peer !== undefined && peer.endpoint === undefined) {
+      // Disconnect addresses the binding's registered owner. Its lifecycle can
+      // already have ended when the Session cleanup reaches this notification (§7).
+      throw createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RouteNotConnected,
+        `Actor '${actorId}' disconnect target is no longer in the RouteMesh.`
       );
-      return;
     }
-    await mapZLinkRequestReply(
-      this.options.routeTransport.requestToSpot(
-        {
-          routerChannelId: remoteTarget.routerChannelId,
-          targetNodeRid: remoteTarget.targetNodeRid,
-          spotId: remoteTarget.spotId,
-          spotKind: spotKind ?? ZLinkSpotKind.Entry
-        },
-        payload,
-        {
-          packetName: ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET,
-          timeoutMs: this.options.requestTimeoutMs,
-          signal
-        }
-      )
+    const routeFence = authorityFence?.ownerNodeGeneration === undefined ? undefined : {
+      actor: target,
+      targetNodeGeneration: authorityFence.ownerNodeGeneration,
+      authorityOwnerGeneration: authorityFence.authorityOwnerGeneration,
+      ownerLeaseGeneration: authorityFence.ownerLeaseGeneration
+    };
+    const frame = this.disconnectedFrame(
+      actorId, binding, 'sessionNodeRid' in remoteTarget ? remoteTarget : undefined,
+      binding?.bindingGeneration ?? 1n
+    );
+    await this.submitActorRequest(
+      bindingActorRef.meshName,
+      node,
+      target,
+      [frame.header, frame.payload],
+      ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET,
+      { routeFence },
+      undefined,
+      signal
     );
   }
 
   private disconnectedFrame(
     actorId: string,
     binding?: ServiceStreamSessionBinding,
-    target?: ZLinkRemoteBoundSessionTarget
+    target?: ZLinkRemoteBoundSessionTarget,
+    requestSeq?: bigint
   ) {
     const current =
       binding === undefined
         ? (this.options.actorManager()?.getState(actorId)?.boundSession ?? target)
         : undefined;
     const header: ZLinkStreamFrameHeader = {
-      kind: ZLinkStreamMessageKind.Send,
+      kind: requestSeq === undefined ? ZLinkStreamMessageKind.Send : ZLinkStreamMessageKind.Request,
+      requestSeq,
       codec: ZLinkStreamCodec.Raw,
       flags: ZLinkStreamHeaderFlags.None,
       name: ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET,
@@ -814,69 +394,6 @@ export class ZLinkActorPacketRelay {
         binding?.bindingGeneration ?? current?.bindingGeneration
       )
     };
-  }
-
-  private requireCurrentRemoteBinding(
-    relay: ReturnType<typeof decodeRemoteActorPacketRelayPayload>,
-    routeContext: ZLinkRouteMessageContext
-  ): void {
-    if (!this.matchesCurrentRemoteBinding(relay, routeContext)) {
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.ActorSessionNotBound,
-        `Actor '${relay.actorId}' bound session identity is stale.`,
-        true
-      );
-    }
-  }
-
-  private matchesCurrentRemoteBinding(
-    relay: ReturnType<typeof decodeRemoteActorPacketRelayPayload>,
-    routeContext: ZLinkRouteMessageContext
-  ): boolean {
-    const current = this.options.actorManager()?.getState(relay.actorId)?.boundSession;
-    return (
-      current !== undefined &&
-      current.sessionNodeRid !== undefined &&
-      routingIdsEqual(current.sessionNodeRid, routeContext.sourceNodeRid) &&
-      current.bindingGeneration !== undefined &&
-      relay.bindingGeneration !== undefined &&
-      current.bindingGeneration === BigInt(relay.bindingGeneration)
-    );
-  }
-
-  private async requestRemoteTarget<TReply>(
-    target: ZLinkRemoteActorPacketTarget,
-    request: Record<string, unknown>,
-    unavailableMessage: string,
-    decodeReply: (parts: readonly Message[]) => TReply,
-    signal?: AbortSignal
-  ): Promise<TReply> {
-    if (target.spotKind === ZLinkSpotKind.Entry) {
-      try {
-        return await mapZLinkRequestReply(
-          this.options.routeTransport.request<TReply>(
-            target.routerChannelId,
-            String(target.targetNodeRid),
-            ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET,
-            request,
-            this.options.requestTimeoutMs,
-            signal
-          )
-        );
-      } catch (error) {
-        if (!(error instanceof ZLinkConfigurationException)) {
-          throw error;
-        }
-      }
-    }
-    return requestRoutedJsonReply(
-      this.options.routeTransport,
-      withDefaultSpotKind(target),
-      request,
-      { timeoutMs: this.options.requestTimeoutMs, signal },
-      unavailableMessage,
-      decodeReply
-    );
   }
 
   private async relayLocalActorPacket(
@@ -1058,19 +575,6 @@ export class ZLinkActorPacketRelay {
     }
     return runtime;
   }
-}
-
-function isValidMessageFollowId(value: string | undefined): value is string {
-  return value !== undefined && /^[0-9a-f]{32}$/.test(value) && !/^0+$/.test(value);
-}
-
-/** Reuses the target when it already carries a spot kind instead of spreading a copy per call. */
-function withDefaultSpotKind(
-  target: ZLinkRemoteActorPacketTarget
-): ZLinkRemoteActorPacketTarget & { readonly spotKind: ZLinkSpotKind } {
-  return target.spotKind === undefined
-    ? { ...target, spotKind: ZLinkSpotKind.Entry }
-    : (target as ZLinkRemoteActorPacketTarget & { readonly spotKind: ZLinkSpotKind });
 }
 
 function sessionActorFollowContext(

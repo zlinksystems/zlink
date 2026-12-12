@@ -1,3 +1,4 @@
+const { ServiceWireCommand: generatedServiceCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
@@ -32,7 +33,7 @@ const { createHook } = require('node:async_hooks');
 const {
   SERVICE_WIRE_REQUIRED_CAPABILITY,
   ServiceWireCommand
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const {
   ApplicationJobQueue,
   resolveApplicationJobQueueConfiguration
@@ -275,7 +276,7 @@ test('receive rotation returns capacity at handler entry and retains storage thr
 });
 
 test('ordinary ingress transfers its existing permit and payload without operation Promises', async () => {
-  const wire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+  const wire = require('./helpers/route-mesh-wire');
   const queue = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration());
   const descriptor = {
     meshName: 'mesh',
@@ -300,7 +301,7 @@ test('ordinary ingress transfers its existing permit and payload without operati
       sourceRid: 'peer',
       routeGeneration: 1n,
       parts: [
-        wire.encodeRouteMeshAdmission(wire.M6aServiceWireCommand.admit, {
+        wire.encodeRouteMeshAdmission(generatedServiceCommand.admit, {
           ...descriptor,
           nodeRoutingId: 'peer'
         })
@@ -438,7 +439,7 @@ function terminal(operationId) {
   return {
     operationId,
     terminalResult: 0,
-    failureErrno: 0,
+    failureCode: 0,
     operationKind: 0,
     kindData: null,
     parts: []

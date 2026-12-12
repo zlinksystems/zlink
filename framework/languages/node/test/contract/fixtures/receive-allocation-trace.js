@@ -9,14 +9,18 @@ const {
 const {
   ReadyDomain
 } = require('../../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
-const wire = require('../../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const { SERVICE_WIRE_REQUIRED_CAPABILITY } = require('../../../packages/framework/dist/runtime/foundation/service-wire-constants');
+const {
+  encodeServiceRecord
+} = require('../../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 
 function rawFixture(mode) {
   const counts = { records: 0, iterators: 0, bytes: 0, closes: 0, releases: 0, calls: 0 };
-  const parts =
-    mode === 'dispatch'
-      ? [wire.encodeNodeRequestHeader(1n), Buffer.alloc(1024)]
-      : [Buffer.alloc(32), Buffer.alloc(1024)];
+  const payloadDescriptor = { packetName: 'Ping', contentType: 'application/octet-stream' };
+  const head = mode === 'dispatch'
+    ? encodeServiceRecord('nodeRequest', { correlation: 1n, payloadDescriptor })
+    : Buffer.alloc(32);
+  const parts = [head, Buffer.alloc(1024)];
   const iterator = parts[Symbol.iterator];
   parts[Symbol.iterator] = function () {
     counts.iterators += 1;
@@ -26,6 +30,7 @@ function rawFixture(mode) {
     sourceRid: 'source',
     routeGeneration: 1n,
     parts,
+    ...(mode === 'dispatch' ? { requestSeq: 1n } : {}),
     close() {
       counts.closes += 1;
     }
@@ -47,7 +52,7 @@ function rawFixture(mode) {
     state: 'serving',
     securityIdentity: 'default',
     applicationVersion: 1n,
-    protocolCapabilities: [wire.M6A_SERVICE_WIRE_REQUIRED_CAPABILITY],
+    protocolCapabilities: [SERVICE_WIRE_REQUIRED_CAPABILITY],
     objectRole: 'server',
     placementWeight: 100,
     activeCapacityLimit: 100,

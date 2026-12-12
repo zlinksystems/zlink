@@ -1,3 +1,4 @@
+const { readRelocationStream } = require('./helpers/relocation-stream');
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -56,7 +57,7 @@ function fixture() {
     spotManager: () => undefined,
     requestPeerReconcile: async (mesh, peer) => { events.push('reconcile'); requested.resolve(); }
   });
-  runtime.targetAssemblies.set('attempt', { assembly: { fail() {}, payload: async () => encodeServiceRelocationEnvelope(envelope, 1n) } });
+  runtime.targetAssemblies.set('attempt', { assembly: { fail() {}, payload: async () => readRelocationStream(encodeServiceRelocationEnvelope(envelope, 1n), 1n, 'actor') } });
   runtime.resolveTargetParticipantInventory = async (_mesh, _request, decoded) => ({
     envelope: {
       ...decoded,

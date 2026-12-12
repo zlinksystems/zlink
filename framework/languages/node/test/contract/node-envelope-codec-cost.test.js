@@ -199,7 +199,7 @@ test('raw service reply transfers owned bytes directly to the binding reply capa
   try {
     const input = {
       owner: 'local',
-      domain: 'application',
+      domain: 'infrastructure',
       sourceRoutingId: 'source',
       requestSequence: 1n,
       parts: [Buffer.from('service request')],
@@ -209,7 +209,7 @@ test('raw service reply transfers owned bytes directly to the binding reply capa
     };
     f.runtime.mailbox.tryEnqueue(input);
     const ready = f.backend.createReadyBatch(1);
-    f.backend.drainReady(ReadyDomain.Application, ready);
+    f.backend.drainReady(ReadyDomain.Infrastructure, ready);
     const claim = ready.takeClaim(0);
     const result = claim.recvBatch(f.backend.createReceiveBatch(1, 1));
     try {
@@ -226,6 +226,58 @@ test('raw service reply transfers owned bytes directly to the binding reply capa
         for (const part of record.parts) part.close();
         record.releaseRetainedIngress?.();
       }
+      claim.release();
+      ready.close();
+    }
+  } finally {
+    await f.backend.close();
+  }
+});
+
+test('application reply gives its prepared multipart buffer to the original request', async (t) => {
+  const { fixture } = require('./fixtures/raw-mesh-close');
+  const { ReadyDomain } = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
+  const { encodeChannelMultipartApplicationPayload } =
+    require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+  const { encodeServiceRecord } =
+    require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+  const { decodeStatefulReply } =
+    require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
+  const { ServiceWireCommand } =
+    require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+  const f = fixture();
+  const descriptor = { packetName: 'Request', contentType: 'application/octet-stream' };
+  const reply = t.mock.fn();
+  const originalReply = t.mock.method(f.runtime, 'reply');
+  const bytes = Buffer.alloc(1024, 7);
+  const packed = encodeChannelMultipartApplicationPayload(Buffer.of(5), 1, bytes);
+  const input = {
+    owner: 'node:local',
+    domain: 'application',
+    command: ServiceWireCommand.nodeRequest,
+    sourceRoutingId: 'source',
+    requestSequence: 1n,
+    correlation: 2n,
+    parts: [encodeServiceRecord('nodeRequest', { correlation: 2n, payloadDescriptor: descriptor }), Buffer.of(0)],
+    payloadDescriptor: descriptor,
+    reply
+  };
+  try {
+    assert.equal(f.runtime.mailbox.tryEnqueue(input), true);
+    const ready = f.backend.createReadyBatch(1);
+    f.backend.drainReady(ReadyDomain.Application, ready);
+    const claim = ready.takeClaim(0);
+    const result = claim.recvBatch(f.backend.createReceiveBatch(1, 1));
+    try {
+      result.records[0].reply(packed);
+      assert.strictEqual(originalReply.mock.calls[0].arguments[0], input);
+      assert.equal(reply.mock.callCount(), 1);
+      const [frames] = reply.mock.calls[0].arguments;
+      assert.equal(decodeStatefulReply(frames, 2n, 'nodeRequest').correlation, 2n);
+      assert.strictEqual(frames[1], packed[0]);
+      assert.deepEqual(frames[1].subarray(-bytes.length), bytes);
+    } finally {
+      for (const record of result.records) for (const part of record.parts) part.close();
       claim.release();
       ready.close();
     }
@@ -427,22 +479,27 @@ test('creation payload decode borrows the encoded body without intermediate byte
 
 test('remote reply decode and completion add no standalone fresh backing', (t) => {
   const wire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
-  const constants = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+  const constants = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+  const {
+    decodeStatefulReply,
+    encodeStatefulReply
+  } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
   const {
     ZLinkNodeRawMeshBackend
   } = require('../../packages/framework/dist/runtime/backend/node/node-raw-mesh-backend');
   const { closeMeshCompletion } = require('../../packages/framework/dist/runtime/backend/mesh-completion-table');
-  const slabReply = wire.encodeMultipartApplicationPayload(
-    [Buffer.from('remote reply')],
-    constants.SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
-    constants.SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
-  );
+  const slabReply = wire.encodeMultipartPayload([Buffer.from('remote reply')]);
   const bindingMultipartReply = Buffer.from(slabReply);
-  const slabStatefulReply = wire.encodeApplicationPayload({
-    packetName: 'reply',
-    contentType: 'application/octet-stream',
-    payload: Buffer.from('remote stateful reply')
+  const multipartHeader = encodeStatefulReply(2n, 0, 0, undefined, {
+    packetName: constants.SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
+    contentType: constants.SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
   });
+  const statefulHeader = encodeStatefulReply(1n, 0, 0, undefined, {
+    packetName: 'reply',
+    contentType: 'application/octet-stream'
+  });
+  const slabStatefulReply = allocatePayloadBytes(Buffer.byteLength('remote stateful reply'));
+  slabStatefulReply.write('remote stateful reply');
   const bindingStatefulReply = Buffer.from(slabStatefulReply);
   const backend = new ZLinkNodeRawMeshBackend(
     'mesh',
@@ -460,7 +517,8 @@ test('remote reply decode and completion add no standalone fresh backing', (t) =
     return allocate.call(Buffer, length, ...args);
   });
 
-  const statefulDecoded = wire.decodeApplicationPayload(bindingStatefulReply);
+  const statefulDecoded = decodeStatefulReply([statefulHeader, bindingStatefulReply], 1n, 'actorRequest').payload;
+  assert.equal(statefulDecoded.payload, bindingStatefulReply);
   assert.equal(statefulDecoded.payload.toString(), 'remote stateful reply');
   assert.notStrictEqual(statefulDecoded.payload.buffer, slabStatefulReply.buffer);
   assert.notStrictEqual(statefulDecoded.payload.buffer, allocatePayloadBytes(1).buffer);
@@ -476,7 +534,8 @@ test('remote reply decode and completion add no standalone fresh backing', (t) =
     closeMeshCompletion(statefulCompletion);
   }
 
-  const multipartDecoded = wire.decodeApplicationPayloadView(bindingMultipartReply);
+  const multipartDecoded = decodeStatefulReply([multipartHeader, bindingMultipartReply], 2n, 'nodeRequest').payload;
+  assert.equal(multipartDecoded.payload, bindingMultipartReply);
   const multipartCompletion = materializeRemoteCompletion(backend, multipartDecoded, 2n);
   try {
     assert.equal(multipartCompletion.parts[0].data().toString(), 'remote reply');
@@ -692,10 +751,11 @@ function nativeReplyParts(header, payload) {
 test('service reply allocates only its final multipart array', async (t) => {
   if (runAllocationTest(t)) return;
   const { fixture } = require('./fixtures/raw-mesh-close');
-  const wire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+  const wire = require('./helpers/route-mesh-wire');
   const f = fixture();
   const payload = Buffer.alloc(1024, 7);
-  const header = wire.encodeReplyHeader(1n, 0, 0);
+  const application = { packetName: 'P', contentType: 'c', payload };
+  const header = wire.encodeReplyHeader(1n, 0, 0, application);
   let captured;
   const request = {
     correlation: 1n,
@@ -703,7 +763,7 @@ test('service reply allocates only its final multipart array', async (t) => {
       captured = parts;
     }
   };
-  const reply = () => f.runtime.reply(request, payload);
+  const reply = () => f.runtime.reply(request, application);
   const control = () => nativeReplyParts(header, payload);
   try {
     for (let index = 0; index < 1000; index++) {

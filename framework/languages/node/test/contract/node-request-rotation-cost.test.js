@@ -9,7 +9,7 @@ const {
 } = require('../../packages/framework/dist/internal');
 const {
   SERVICE_WIRE_REQUIRED_CAPABILITY
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 
 test('one request receive round evaluates permit pressure no more than the pre-rotation path', async (t) => {
   const queue = new ApplicationJobQueue(

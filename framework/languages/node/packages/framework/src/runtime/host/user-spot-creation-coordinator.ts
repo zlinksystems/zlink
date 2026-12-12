@@ -1,3 +1,7 @@
+import {
+  decodeLocationCreationContent,
+  encodeLocationCreationContent
+} from '../locations/creation-content-reference';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { createObjectOperationDeadline } from './object-operation-deadline';
 import { encodeRoutingIdStorageHex, routingIdsEqual } from '../routing-id';
@@ -1039,46 +1043,6 @@ function localCreationRecord(
     },
     deadlineUnixMs: BigInt(deadlineUnixMs)
   };
-}
-
-// 21-location-runtime.md#2.4: requestContentReference is `inline-v1:{base64url}`
-// over `A-Z a-z 0-9 - _` with no `=` padding, and no other form is recognized.
-// The same atomic record's requestEncodedSize and requestSha256 decide the
-// content's integrity, so the reference carries no checksum segment of its own.
-export function encodeLocationCreationContent(payload: Uint8Array): string {
-  return `inline-v1:${Buffer.from(payload).toString('base64url')}`;
-}
-
-// Decodes the reference and verifies it against the same record's
-// requestEncodedSize and requestSha256. A reference outside the specified form,
-// a length mismatch or a digest mismatch all throw, and the caller must record
-// the creation as failed without running the factory.
-export function decodeLocationCreationContent(
-  reference: string,
-  expectedSha256: Uint8Array,
-  expectedEncodedSize: bigint
-): Buffer {
-  const match = /^inline-v1:([A-Za-z0-9_-]*)$/.exec(reference);
-  if (match === null || match[1]!.length % 4 === 1) {
-    throw createInternalFrameworkException(
-      ZLinkFrameworkInternalErrorKind.RequestFailed,
-      'Creation content reference is not in the inline-v1 form.'
-    );
-  }
-  const payload = Buffer.from(match[1]!, 'base64url');
-  if (BigInt(payload.byteLength) !== expectedEncodedSize) {
-    throw createInternalFrameworkException(
-      ZLinkFrameworkInternalErrorKind.RequestFailed,
-      'Creation content encoded size does not match its Pending reservation.'
-    );
-  }
-  if (!createHash('sha256').update(payload).digest().equals(Buffer.from(expectedSha256))) {
-    throw createInternalFrameworkException(
-      ZLinkFrameworkInternalErrorKind.RequestFailed,
-      'Creation content SHA-256 does not match its Pending reservation.'
-    );
-  }
-  return payload;
 }
 
 function remoteCreationFingerprint(record: ServiceUserSpotCreateRecord): string {

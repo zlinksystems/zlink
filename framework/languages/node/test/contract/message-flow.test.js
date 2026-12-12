@@ -349,7 +349,7 @@ test(`node direct request records one source flow with sent and reply terminal (
       const parts = failure
         ? []
         : channelEnvelope.encodeChannelReplyParts(header, { ok: true }).map(part => ZLinkBufferMessage.from(part));
-      queueMicrotask(() => receiver.operationCompleted(entry.id, { terminalResult: failure ? 101 : 0, failureErrno: 0, parts }));
+      queueMicrotask(() => receiver.operationCompleted(entry.id, { terminalResult: failure ? 101 : 0, failureCode: 0, parts }));
       return entry.promise;
     }
   };

@@ -1,5 +1,7 @@
+import { admittedRouteMesh } from '../helpers/admitted-route-mesh';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { ServiceWireCommand } from '../../../../runtime/wire/generated/node/service_wire_constants';
 import { RequestResult } from '@zlink-systems/zlink';
 import type {
   RawServiceIngressRecord,
@@ -9,15 +11,12 @@ import {
   ServiceStatefulRuntime,
   type ServiceStatefulMailboxData
 } from '../../packages/framework/src/runtime/foundation/service-stateful-runtime';
-import {
-  decodeActorJoin28,
-  encodeActorJoin28
-} from '../../packages/framework/src/runtime/protocol/service_wire_pilot_codec.generated';
+import { decodeRouteMeshIngress, RouteMeshCategoryError } from '../../packages/framework/src/runtime/foundation/route-mesh-service-wire';
+import { serviceApplicationPayload, ServiceWireParseError, type ServiceWireValue } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 import { ZLinkBufferMessage } from '../../packages/framework/src/runtime/backend/runtime-message';
 import { ZLinkRemoteActorJoinReceiver } from '../../packages/framework/src/runtime/host/remote-actor-join-receiver';
 import { encodeAuthorityKey } from '../../packages/framework/src/runtime/locations/authority-key-codec';
-import { SERVICE_WIRE_REQUIRED_CAPABILITY } from '../../packages/framework/src/runtime/foundation/service-wire-constants.generated';
-import { encodeStatefulReply } from '../../packages/framework/src/runtime/foundation/service-stateful-wire-codec';
+import { decodeStatefulHeader, encodeActorJoin, encodeStatefulReply } from '../../packages/framework/src/runtime/foundation/service-stateful-wire-codec';
 
 const ZLINK_FRAMEWORK_ACTOR_JOIN_PACKET_NAME = 'ZLinkFrameworkActorJoinRequest';
 
@@ -59,7 +58,7 @@ test('canonical Actor Join uses the current authority fence when a previous-owne
           ? {
               descriptor: {
                 lifecycleGeneration: 7n,
-                protocolCapabilities: [SERVICE_WIRE_REQUIRED_CAPABILITY]
+                protocolCapabilities: ['framework-service-v15']
               }
             }
           : undefined
@@ -129,7 +128,7 @@ test('canonical Actor Join uses the current authority fence when a previous-owne
           ? {
               descriptor: {
                 lifecycleGeneration: 11n,
-                protocolCapabilities: [SERVICE_WIRE_REQUIRED_CAPABILITY]
+                protocolCapabilities: ['framework-service-v15']
               }
             }
           : undefined
@@ -146,20 +145,22 @@ test('canonical Actor Join uses the current authority fence when a previous-owne
         false,
         'transfer bookkeeping must remain local to the sender'
       );
-      const decoded = decodeActorJoin28(parts);
-      assert.equal(decoded.actor.id, 'actor-a');
+      const ingress = decodeRouteMeshIngress(parts, true);
+      const decoded = decodeStatefulHeader(ingress.wire);
+      assert.equal(decoded.kind, 'actorJoin');
+      assert.equal(decoded.actor.actor.actorId, 'actor-a');
       assert.equal(decoded.actor.targetNodeGeneration, 7n);
-      assert.equal(decoded.actor.expectedOwnerLeaseGeneration, 13n);
-      assert.equal(decoded.targetSpot.id, 'room-b');
-      assert.equal(decoded.targetSpot.targetNodeRid.toString(), 'node-b');
-      assert.equal(decoded.payload?.packetName, ZLINK_FRAMEWORK_ACTOR_JOIN_PACKET_NAME);
-      assert.deepEqual(decoded.payload!.payload, canonicalPayload);
+      assert.equal(decoded.actor.ownerLeaseGeneration, 13n);
+      assert.equal(decoded.target.spot.spotId, 'room-b');
+      assert.equal(decoded.target.targetNodeRid, 'node-b');
+      const application = serviceApplicationPayload(ingress.wire.actorJoin as ServiceWireValue, ingress.payload!);
+      assert.equal(application.packetName, ZLINK_FRAMEWORK_ACTOR_JOIN_PACKET_NAME);
+      assert.deepEqual(application.payload, canonicalPayload);
       const reply = new Promise<readonly Buffer[]>((resolve) => {
         completeReply = resolve;
       });
       await targetIngress!({
-        command: 28,
-        flags: 0,
+        ...ingress,
         sourceRoutingId: 'node-a',
         requestSequence: 1n,
         parts,
@@ -198,7 +199,8 @@ test('canonical Actor Join uses the current authority fence when a previous-owne
           kind: 'actorJoin',
           joinResult: 0,
           spot: targetSpot.ref,
-          membershipEpoch: 1n
+          membershipEpoch: 1n,
+          receiveChunkLimitBytes: 32 * 1024
         }),
         true
       );
@@ -267,10 +269,11 @@ test('canonical actorJoin never falls back when the admitted peer capability lis
     },
     setServiceIngress() {},
     async requestService(_rid: string, parts: readonly Buffer[]) {
-      assert.equal(parts[0]![4], 0);
       assert.equal(Buffer.concat(parts).includes(Buffer.from('local-only-transfer')), false);
-      const decoded = decodeActorJoin28(parts);
-      assert.equal(Buffer.from(decoded.payload!.payload).toString(), 'canonical-request');
+      const ingress = decodeRouteMeshIngress(parts, true);
+      const decoded = decodeStatefulHeader(ingress.wire);
+      assert.equal(decoded.kind, 'actorJoin');
+      assert.equal(ingress.payload?.toString(), 'canonical-request');
       return [
         encodeStatefulReply(decoded.correlation, RequestResult.Ok, 0, {
           kind: 'actorJoin',
@@ -316,8 +319,8 @@ test('canonical actorJoin never falls back when the admitted peer capability lis
   }
 });
 
-test('command 28 accepts only canonical flags-zero records', async () => {
-  let ingress: ((record: RawServiceIngressRecord) => Promise<unknown>) | undefined;
+test('command 28 accepts the v2 request and rejects v1, truncated and one-way records', async () => {
+  let ingress: Parameters<RawServiceMeshRuntime['setServiceIngress']>[0] | undefined;
   let enqueued = 0;
   const runtime = new ServiceStatefulRuntime(
     {
@@ -341,65 +344,42 @@ test('command 28 accepts only canonical flags-zero records', async () => {
     11n
   );
   const targetSpot = runtime.createSpot('room-b', 'user');
-  const canonical = encodeActorJoin28({
-    correlation: 1n,
-    actor: {
-      id: 'actor-a',
-      generation: 5n,
-      targetNodeRid: Buffer.from('node-a'),
+  const canonical = encodeActorJoin(
+    1n,
+    {
+      actor: { actorId: 'actor-a', generation: 5n, nodeRid: 'node-a' },
       targetNodeGeneration: 7n,
-      expectedAuthorityOwnerGeneration: 11n,
-      expectedOwnerLeaseGeneration: 13n
+      authorityOwnerGeneration: 11n,
+      ownerLeaseGeneration: 13n
     },
-    entry: false,
-    targetSpot: {
-      id: 'room-b',
-      generation: targetSpot.ref.generation,
-      targetNodeRid: Buffer.from('node-b'),
+    false,
+    {
+      spot: targetSpot.ref,
+      targetNodeRid: 'node-b',
       targetNodeGeneration: 11n,
-      expectedAuthorityOwnerGeneration: targetSpot.authorityOwnerGeneration,
-      expectedOwnerLeaseGeneration: targetSpot.authorityOwnerGeneration
+      authorityOwnerGeneration: targetSpot.authorityOwnerGeneration,
+      ownerLeaseGeneration: targetSpot.authorityOwnerGeneration
     }
-  }).map((frame) => Buffer.from(frame));
-  const privateFlags = canonical.map((frame) => Buffer.from(frame));
-  privateFlags[0]![4] = 0x01;
-  const malformedCanonical = [Buffer.from([0x5a, 0x4d, 1, 28, 0])];
+  );
+  const errors: Array<{ request: boolean; replied: boolean; command?: number }> = [];
+  const production = admittedRouteMesh('node-a', 7n, (error) => errors.push(error));
+  production.runtime.setServiceIngress(ingress!);
+  const legacy = [Buffer.from([0x5a, 0x4d, 1, 28, 0x01])];
+  const truncated = [canonical[0]!.subarray(0, -1)];
   try {
-    assert.equal(
-      await ingress!({
-        command: 28,
-        flags: 0,
-        sourceRoutingId: 'node-a',
-        requestSequence: 1n,
-        parts: canonical,
-        applicationJobOwner: applicationJobOwner() as never
-      }),
-      'infrastructure'
-    );
-    assert.equal(
-      await ingress!({
-        command: 28,
-        flags: 0x01,
-        sourceRoutingId: 'node-a',
-        parts: privateFlags,
-        applicationJobOwner: applicationJobOwner() as never
-      }),
-      'protocolError',
-      'the removed private 0x01 flavor must be terminal'
-    );
-    assert.equal(
-      await ingress!({
-        command: 28,
-        flags: 0,
-        sourceRoutingId: 'node-a',
-        parts: malformedCanonical,
-        applicationJobOwner: applicationJobOwner() as never
-      }),
-      'protocolError',
-      'malformed canonical command 28 must be terminal'
-    );
+    assert.equal(await production.receive(canonical, 1n), 'infrastructure');
+    assert.throws(() => decodeRouteMeshIngress(legacy, true), ServiceWireParseError);
+    assert.throws(() => decodeRouteMeshIngress(truncated, true), ServiceWireParseError);
+    assert.throws(() => decodeRouteMeshIngress(canonical, false), RouteMeshCategoryError);
+    assert.equal(await production.receive(legacy, 2n), 'protocolError');
+    assert.equal(await production.receive(truncated, 3n), 'protocolError');
+    assert.equal(await production.receive(canonical), 'protocolError');
+    assert.deepEqual(errors.map(({ request, replied, command }) => [request, replied, command]), [
+      [true, false, undefined], [true, false, undefined], [false, false, ServiceWireCommand.actorJoin]
+    ]);
     assert.equal(enqueued, 1);
   } finally {
+    production.runtime.close();
     runtime.close();
   }
 });

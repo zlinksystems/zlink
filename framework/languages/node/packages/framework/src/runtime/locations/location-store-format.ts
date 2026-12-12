@@ -53,7 +53,7 @@ type ConversionRecords = {
   prefix(mesh: string): string;
   routingIdHex(bytes: Uint8Array): string;
   ownerLeaseIsLive(aggregate: LegacyAggregate): Promise<boolean>;
-  settleParticipants(root: ZLinkStoreScanItem, aggregate: LegacyAggregate): Promise<void>;
+  settleParticipants(root: ZLinkStoreScanItem, aggregate: LegacyAggregate): Promise<boolean>;
   authorityKey(logicalKey: string): ZLinkStoreKey;
 };
 
@@ -226,7 +226,8 @@ export class ZLinkLocationStoreFormat {
     const release = await this.legacyPendingRelease(root, aggregate);
     if (release === undefined) return;
 
-    await this.records.settleParticipants(root, aggregate);
+    // An unreadable participant still references the aggregate and its stored payload.
+    if (!(await this.records.settleParticipants(root, aggregate))) return;
     const suffix = root.key.value.slice(AGGREGATE_PREFIX.length);
     const prefix = AGGREGATE_CHILD_PREFIX;
     if (aggregate.layout === 'cpp') {

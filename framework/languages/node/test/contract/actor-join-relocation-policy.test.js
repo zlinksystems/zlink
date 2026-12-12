@@ -8,13 +8,17 @@ const {
   RawServiceMeshRuntime
 } = require('../../packages/framework/dist/runtime/foundation/raw-service-mesh-runtime');
 const {
+  decodeRouteMeshIngress
+} = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
+const {
+  ServiceWireCommand
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+const {
   ZLinkInMemoryProviderLocationStore
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const deferred = require('./helpers/deferred.cjs');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
-
-const ACTOR_JOIN_WIRE_COMMAND = 28;
 
 if (process.env.ZLINK_NODE_BOOTSTRAP_FLOW_DIR) require('./helpers/telemetry-log-capture');
 
@@ -36,7 +40,9 @@ for (const mixedFactories of [false, true]) {
         RawServiceMeshRuntime.prototype,
         'requestService',
         function (rid, parts, ...args) {
-          if (parts[0]?.[3] === ACTOR_JOIN_WIRE_COMMAND) wireRequests++;
+          if (decodeRouteMeshIngress(parts, true).command === ServiceWireCommand.actorJoin) {
+            wireRequests++;
+          }
           return requestService.call(this, rid, parts, ...args);
         }
       );

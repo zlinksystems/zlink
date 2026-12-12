@@ -1,3 +1,6 @@
+const { ServiceWireCommand: generatedServiceCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
+const { parseServiceWireMessage } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const framework = require('../../packages/framework/dist/internal');
@@ -10,8 +13,8 @@ const {
 } = require('../../packages/framework/dist/runtime/host/application-job-queue');
 const {
   SERVICE_WIRE_REQUIRED_CAPABILITY
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
-const meshWire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+const meshWire = require('./helpers/route-mesh-wire');
 const { withTestSessionOwners } = require('./fixtures/session-owner-descriptors');
 const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const {
@@ -24,7 +27,6 @@ const {
   ServiceStatefulRuntime
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
 const {
-  M6bServiceWireCommand,
   decodeStatefulHeader,
   encodeStatefulReply
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
@@ -41,6 +43,8 @@ function descriptorFixture(t) {
     descriptorRevision: 1n,
     advertisedEndpoint: `inproc://${rid}`,
     channels: [],
+    spotTypes: [],
+    statefulCapabilities: [],
     state: 'serving',
     securityIdentity: 'default',
     applicationVersion: 1n,
@@ -89,8 +93,7 @@ function descriptorFixture(t) {
   const targetDecision = async (parts) => {
     targetReplies.length = 0;
     await targetIngress({
-      command: M6bServiceWireCommand.boundSessionBind,
-      flags: 0,
+      ...decodeRouteMeshIngress(parts, true),
       sourceRoutingId: 'session-node',
       sourceNodeGeneration: 3n,
       requestSequence: 1n,
@@ -115,22 +118,14 @@ function descriptorFixture(t) {
     routesSnapshot: () =>
       [...routes].map(([routingId, routeGeneration]) => ({ routingId, routeGeneration })),
     request: (_target, parts, _timeoutMs, onReply, onFailed, _recordReceived, onAdmitted) => {
-      const record = decodeStatefulHeader(parts[0]);
+      const record = decodeStatefulHeader(parseServiceWireMessage('ServiceRecord', parts[0]));
       attempts.push(record);
       const actorGenerationMismatch =
         record.kind === 'boundSessionBind' && record.actor.actor.generation !== actor.generation;
       const tail =
-        record.kind === 'actorLookup'
-          ? {
-              kind: 'actorLookup',
-              actor,
-              spot: { spotId: 'actor-spot', generation: 2n },
-              membershipEpoch: 1n,
-              authorityOwnerGeneration: 9n
-            }
-          : record.kind === 'boundSessionBind' && !actorGenerationMismatch
-            ? { kind: 'streamBind', bindingGeneration: 11n, authorityOwnerGeneration: 9n }
-            : undefined;
+        record.kind === 'boundSessionBind' && !actorGenerationMismatch
+          ? { kind: 'streamBind', bindingGeneration: 11n, authorityOwnerGeneration: 9n }
+          : undefined;
       onAdmitted?.();
       return (
         actorGenerationMismatch
@@ -180,7 +175,6 @@ function descriptorFixture(t) {
   return {
     service,
     attempts,
-    lookup: () => runtime.lookupRemoteActor(actor.nodeRid, actor.actorId, 80).promise,
     request: () =>
       runtime.requestToActor(
         actor,
@@ -203,7 +197,7 @@ function descriptorFixture(t) {
         sourceRid: target.nodeRoutingId,
         routeGeneration: 2n,
         parts: [
-          meshWire.encodeRouteMeshAdmission(meshWire.M6aServiceWireCommand.admit,
+          meshWire.encodeRouteMeshAdmission(generatedServiceCommand.admit,
             { ...target, lifecycleGeneration: 4n })
         ],
         close() {}
@@ -228,7 +222,7 @@ function descriptorFixture(t) {
       incoming.push({
         sourceRid: target.nodeRoutingId,
         routeGeneration: 1n,
-        parts: [meshWire.encodeRouteMeshAdmission(meshWire.M6aServiceWireCommand.admit, target)],
+        parts: [meshWire.encodeRouteMeshAdmission(generatedServiceCommand.admit, target)],
         close() {}
       });
       assert.equal(await raw.pumpOne(), 'infrastructure');
@@ -240,7 +234,7 @@ function descriptorFixture(t) {
       incoming.push({
         sourceRid: old.nodeRoutingId,
         routeGeneration: 1n,
-        parts: [meshWire.encodeRouteMeshAdmission(meshWire.M6aServiceWireCommand.admit, old)],
+        parts: [meshWire.encodeRouteMeshAdmission(generatedServiceCommand.admit, old)],
         close() {}
       });
       assert.equal(await raw.pumpOne(), 'infrastructure');
@@ -366,22 +360,6 @@ test('STREAM bind reports Unavailable when the owner fence ends while awaiting i
     await fixture.publish();
     assert.equal(fixture.bindOperations(), 1);
     assert.deepEqual(fixture.attempts, []);
-  } finally {
-    fixture.close();
-  }
-});
-
-test('remote command 26 returns its location without synthesizing an authority route', async (t) => {
-  const fixture = descriptorFixture(t);
-  try {
-    await fixture.publish();
-    const lookup = await fixture.lookup();
-    assert.equal(lookup.terminalResult, RequestResult.Ok);
-    assert.equal(lookup.kindData.location.actor.generation, 7n);
-    const result = await fixture.request();
-    assert.equal(result.terminalResult, RequestResult.NotFound);
-    assert.deepEqual(fixture.attempts.map((record) => record.kind), ['actorLookup']);
-    assert.equal(fixture.bindOperations(), 0);
   } finally {
     fixture.close();
   }

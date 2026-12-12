@@ -1,3 +1,4 @@
+const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { RequestResult } = require('@zlink-systems/zlink');
@@ -23,8 +24,10 @@ const {
   ZLinkSubmitStatus
 } = require('../../packages/framework/dist/runtime/messaging/submission-result');
 
+const { v2Code } = require('./helpers/framework-error-mapping-fixture');
 const fixture = require('../../../../runtime/conformance/spot-close-v1.json');
 for (const scenario of fixture.authorityFollowCases) {
+  const failureCode = scenario.failureCode === undefined ? code.spotMoving : v2Code(scenario.failureCode);
   test(`Instance authority follow keeps one entry and deadline: ${scenario.name}${
     scenario.authority === 'Creating' ? ' across two Object Servers' : ''
   }`, async () => {
@@ -98,11 +101,11 @@ for (const scenario of fixture.authorityFollowCases) {
         const refused = scenario.refusals < 0 || attempts <= scenario.refusals;
         receiver.operationCompleted(entry.id, {
           terminalResult: refused
-            ? scenario.failureCode === 18
+            ? failureCode === code.workerQueueFull
               ? RequestResult.Rejected
               : RequestResult.Conflict
             : RequestResult.Ok,
-          failureErrno: refused ? (scenario.failureCode ?? 34) : 0,
+          failureCode: refused ? failureCode : code.none,
           parts: refused ? [] : replyParts
         });
       }
@@ -116,7 +119,7 @@ for (const scenario of fixture.authorityFollowCases) {
         submit();
         return {
           terminalResult: RequestResult.Ok,
-          failureErrno: 0,
+          failureCode: 0,
           parts: replyParts
         };
       }
@@ -241,7 +244,7 @@ for (const scenario of fixture.authorityFollowCases) {
         assert.equal(reads, scenario.terminal === 'reply' ? scenario.refusals + 1 : 1);
         assert.equal(
           invalidations,
-          scenario.failureCode === 18 ? 0 : scenario.intent ? scenario.refusals : 1
+          failureCode === code.workerQueueFull ? 0 : scenario.intent ? scenario.refusals : 1
         );
       } else assert.ok(reads > 2);
       assert.equal(activations, scenario.authority === 'Missing' ? 1 : 0);
@@ -505,7 +508,7 @@ test('Instance Spot request waits on the target Object Server initialization gat
       submit();
       receiver.operationCompleted(entry.id, {
         terminalResult: RequestResult.Ok,
-        failureErrno: 0,
+        failureCode: 0,
         parts: replyParts
       });
     }

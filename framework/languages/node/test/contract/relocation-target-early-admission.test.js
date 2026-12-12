@@ -19,6 +19,8 @@ const {
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
 const { MemoryRelocationStore } = require('./fixtures/instance-relocation-memory-store');
 const telemetry = require('./helpers/telemetry-log-capture');
+const { ServiceWireFrameworkErrorCode: code } =
+  require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 
 const timeout = 10_000;
 const actorId = 'relocating-actor';
@@ -317,7 +319,7 @@ for (const kind of ['actor', 'user_spot']) {
                   ? result.terminalResult
                   : {
                       terminal: result.terminalResult,
-                      code: materialize().failureErrno
+                      code: materialize().failureCode
                     }
               )
           );
@@ -363,8 +365,8 @@ for (const kind of ['actor', 'user_spot']) {
             : undefined;
         if (stale !== undefined)
           assert.deepEqual(stale, [
-            { terminal: RequestResult.NotFound, code: 14 },
-            { terminal: RequestResult.Conflict, code: 33 }
+            { terminal: RequestResult.NotFound, code: code.requestTargetNotFound },
+            { terminal: RequestResult.Conflict, code: code.spotGenerationStale }
           ]);
         assert.deepEqual(handled, [[kind === 'actor' ? otherActorId : otherSpotId, 'unrelated']]);
         open.resolve();

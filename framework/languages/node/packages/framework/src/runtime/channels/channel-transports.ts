@@ -37,7 +37,9 @@ import {
   type ZLinkRuntimeMessageFlowResult
 } from '../../contracts/Dispatch/ZLinkDispatchOptions';
 import { isRemoteChannelErrorReply, requestTerminalResult } from './channel-outbound-operations';
+import { OperationKind } from '../foundation/service-runtime-contracts';
 import { ServiceStaleGenerationError } from '../foundation/service-stateful-registry';
+import { ServiceWireFrameworkErrorCode } from '../foundation/service-wire-constants';
 import type {
   ServiceDirectSpotRouteFence,
   ServiceInstanceRouteFence
@@ -1259,8 +1261,16 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
     requestName?: string
   ): TReply {
     try {
-      if (completion.terminalResult !== 0 || completion.failureErrno !== 0) {
-        throw meshRequestFailure(meshName, completion.terminalResult, completion.failureErrno);
+      if (
+        completion.terminalResult !== RequestResult.Ok ||
+        completion.failureCode !== ServiceWireFrameworkErrorCode.none
+      ) {
+        throw meshRequestFailure(meshName, completion.terminalResult, completion.failureCode);
+      }
+      if (completion.parts.length === 0 &&
+          (completion.operationKind === OperationKind.NodeRequest ||
+           completion.operationKind === OperationKind.ChannelRequest)) {
+        return undefined as TReply;
       }
       return decodeChannelReply<TReply>(completion.parts, this.codecs, requestName);
     } finally {
@@ -1395,13 +1405,14 @@ function mapMeshSubmissionError(error: unknown, operation: string): unknown {
 export function meshRequestFailure(
   meshName: string,
   result: number,
-  nativeErrno: number
+  failureCode: number
 ): ZLinkFrameworkException {
-  const canonical = isCanonicalWireReplyTerminal(result, nativeErrno);
+  const canonical = isCanonicalWireReplyTerminal(result, failureCode);
   const wireKind = canonical
-    ? internalFrameworkErrorKindFromWireReply(result, nativeErrno)
+    ? internalFrameworkErrorKindFromWireReply(result, failureCode)
     : undefined;
-  const localNoMember = result === RequestResult.NotFound && nativeErrno === 0;
+  const localNoMember =
+    result === RequestResult.NotFound && failureCode === ServiceWireFrameworkErrorCode.none;
   const kind: ZLinkFrameworkInternalErrorKindType = localNoMember
     ? ZLinkFrameworkInternalErrorKind.RequestTargetNotFound
     : !canonical
@@ -1419,7 +1430,7 @@ export function meshRequestFailure(
                 : (wireKind ?? ZLinkFrameworkInternalErrorKind.RequestFailed);
   const error = createInternalFrameworkException(
     kind,
-    `MeshNode '${meshName}' request failed with result ${result} and errno ${nativeErrno}.`,
+    `MeshNode '${meshName}' request failed with result ${result} and service-wire failure code ${failureCode}.`,
     result === RequestResult.NotConnected || result === RequestResult.Backpressured
   );
   // An operation id was returned before this completion was observed. The

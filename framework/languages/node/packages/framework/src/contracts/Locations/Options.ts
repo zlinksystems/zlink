@@ -1,4 +1,15 @@
 import type { ZLinkLocationOptionValues } from '../RouteMesh';
+import {
+  ZLINK_OWNER_LEASE_FENCING_MARGIN_MS,
+  ZLINK_OWNER_LEASE_RENEW_INTERVAL_MS,
+  ZLINK_OWNER_LEASE_RENEW_TIMEOUT_MS,
+  ZLINK_OWNER_LEASE_TTL_MS
+} from '../../runtime/foundation/service-wire-constants';
+
+const ownerLeaseRenewIntervalMs = ZLINK_OWNER_LEASE_RENEW_INTERVAL_MS;
+const ownerLeaseTtlMs = ZLINK_OWNER_LEASE_TTL_MS;
+const ownerLeaseRenewTimeoutMs = ZLINK_OWNER_LEASE_RENEW_TIMEOUT_MS;
+const ownerLeaseFencingMarginMs = ZLINK_OWNER_LEASE_FENCING_MARGIN_MS;
 
 export interface ZLinkLocationOptions {
   ownerLeaseRenewIntervalMs(value: number): this;
@@ -24,14 +35,14 @@ export type ZLinkLocationOptionOverrides = Partial<ZLinkLocationOptionValues> & 
 export const zlinkRuntimeDefaultLocationOptions: Readonly<
   ZLinkLocationOptionValues & { readonly listPageSize: number }
 > = {
-  ownerLeaseRenewIntervalMs: 5000,
-  ownerLeaseTtlMs: 30000,
+  ownerLeaseRenewIntervalMs,
+  ownerLeaseTtlMs,
   storeOutageRetention: false,
   pollingIntervalMs: 1000,
   listPageSize: 100,
   storeFailureGraceMs: 30000,
-  ownerLeaseFencingMarginMs: 5000,
-  ownerLeaseRenewTimeoutMs: 3000,
+  ownerLeaseFencingMarginMs,
+  ownerLeaseRenewTimeoutMs,
   routeCacheMaxAgeMs: 15000,
   messageFollowDurationMs: 30000,
   sessionRelocationSealTimeoutMs: 3000,

@@ -1,4 +1,5 @@
 'use strict';
+const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { randomUUID } = require('node:crypto');
@@ -379,7 +380,7 @@ for (const request of [false, true]) {
                 targetClient.requestToActor('player', new Ask('older')).submit(),
                 (error) =>
                   error.kind === framework.ZLinkFrameworkErrorKind.InternalFailure &&
-                  /result 105 \(failure code 17\)/.test(error.message)
+                  error.message.includes(`result 105 (failure code ${code.requestFailed})`)
               );
               await assert.rejects(
                 targetClient.sendToActor('player', new Notice('older')).submit()

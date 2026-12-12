@@ -11,7 +11,7 @@ const {
 const {
   SERVICE_WIRE_REQUIRED_CAPABILITY,
   ServiceWireCommand
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 
 function serviceNode(nodeRoutingId, weight) {
   return {
@@ -67,7 +67,8 @@ test('object placement uses current descriptor capacity and keeps selection unch
   const objectNode = (rid, weight, overrides = {}) => ({
     ...serviceNode(rid, weight),
     objectRole: 'server',
-    protocolCapabilities: [SERVICE_WIRE_REQUIRED_CAPABILITY, 'object-type:T'].sort(),
+    protocolCapabilities: [SERVICE_WIRE_REQUIRED_CAPABILITY],
+    statefulCapabilities: [{ objectKind: 'actor', stableType: 'T', policy: 'disabled' }],
     ...overrides
   });
   const topology = new ServiceTopologyRegistry(objectNode('local', 0));

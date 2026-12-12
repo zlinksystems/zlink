@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { createRelayHost } = require('./fixtures/relay-host');
 const test = require('node:test');
 const { ZLinkUnhandledDispatchAction } = require('../../packages/framework/dist');
 const { Message, SubmitResult } = require('@zlink-systems/zlink');
@@ -14,7 +15,8 @@ const {
 } = require('../../packages/framework/dist/runtime/framework-errors-internal');
 const { DefaultZLinkSpotManager } = require('../../packages/framework/dist/runtime/spots');
 const {
-  ZLinkSpotNodeRuntimeManager
+  ZLinkSpotNodeRuntimeManager,
+  createFrameworkRegistration
 } = require('../../packages/framework/dist/internal');
 const {
   ZLinkChannelRequestDispatcher,
@@ -246,54 +248,52 @@ for (const request of [true, false]) {
   });
 }
 
-test('Spot Actor relay preserves the typed host admission rejection', async () => {
-  const { ZLinkFrameworkRuntimeHost } = require('../../packages/framework/dist/internal');
-  const {
-    ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET
-  } = require('../../packages/framework/dist/runtime/actors/actor-packet-relay-wire');
-  const host = Object.create(ZLinkFrameworkRuntimeHost.prototype);
-  host.options = { registration: { messageSerializers: new Map() } };
-  host.flowCreationEnabled = () => false;
-  host.boundSessionRelay = {
-    actorPackets: {
-      receiveRemoteActorPacketRelay() {
-        assert.fail('sealed ingress ran the Actor relay');
-      }
+test('ActorRequest preserves the typed host admission rejection', async () => {
+  const { host, admission } = createRelayHost({ registration: createFrameworkRegistration() });
+  host.setSpotManager(new DefaultZLinkSpotManager({
+    detachedTaskRunner: {},
+    dispatchEntryActorDelivery() {
+      assert.fail('sealed ingress ran the Actor request');
     }
-  };
-  const gate = new ZLinkRuntimeAdmissionGate();
-  gate.register('relay');
-  gate.seal('relay', ZLinkFrameworkInternalErrorKind.RuntimeShutdown);
-  const parts = encodeChannelEnvelopeParts(
-    1,
-    'relay',
-    ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET,
-    {}
-  ).map((part) => Message.from(part));
+  }));
+  admission.register('relay');
+  admission.seal('relay', ZLinkFrameworkInternalErrorKind.RuntimeShutdown);
+  const parts = [
+    Message.from(stream.encodeStreamHeader({
+      kind: stream.ZLinkStreamMessageKind.Request,
+      codec: stream.ZLinkStreamCodec.Json,
+      flags: stream.ZLinkStreamHeaderFlags.None,
+      requestSeq: 7n,
+      name: 'Ping',
+      metadata: new Map()
+    })),
+    Message.from(Buffer.from('{}'))
+  ];
   let replies = 0;
   let replyParts;
   try {
-    await host.dispatchMeshSpotRecord(
+    await host.dispatchMeshRecord(
+      () => 'remote',
       'relay',
-      { spotId: 'target' },
+      { spotId: null, actor: { actorId: 'actor', nodeRid: 'target', generation: 1n } },
       {
-        kind: ReceiveKind.SpotRequest,
+        kind: ReceiveKind.ActorRequest,
         parts,
         sourceNodeRid: 'source',
+        sourceBindingGeneration: 1n,
         reply(parts) {
           replies++;
           replyParts = parts.map((part) => Message.from(part));
           return SubmitResult.Ok;
         }
-      },
-      (work) => gate.run('relay', 'sealed relay ingress', work)
+      }
     );
     assert.equal(replies, 1);
-    assert.throws(
-      () => decodeChannelReply(replyParts),
-      (error) =>
-        error instanceof ZLinkFrameworkException &&
-        error.kind === ZLinkFrameworkErrorKind.ShuttingDown
+    const frame = stream.tryDecodeStreamFrame(replyParts[0].data());
+    assert.equal(stream.decodeStreamHeader(frame.header).kind, stream.ZLinkStreamMessageKind.Error);
+    assert.equal(
+      JSON.parse(Buffer.from(frame.payload).toString()).code,
+      channelErrorCodeName(ZLinkFrameworkErrorKind.ShuttingDown)
     );
   } finally {
     for (const part of parts) part.close();

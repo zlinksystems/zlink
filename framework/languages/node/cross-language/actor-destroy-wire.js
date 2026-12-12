@@ -3,7 +3,7 @@
 const binding = require('@zlink-systems/zlink');
 const {
   ServiceWireCommand
-} = require('../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+} = require('../packages/framework/dist/runtime/foundation/service-wire-constants');
 
 // The TCP proxy observes frames on the wire. This observer counts attempts
 // at the public binding boundary, including attempts that Core rejects.

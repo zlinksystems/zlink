@@ -60,7 +60,7 @@ test('joined Actor membership alone does not publish a direct Spot authority rou
     actorId: 'alice',
     ref: { actorId: 'alice', nodeRid: 'node-remote', generation: 3n, meshName: 'play' }
   };
-  const fallback = targets.cachedTargetForActor(actor);
+  const fallback = targets.targetForActorRef(actor.ref);
   assert.equal(fallback.targetNodeRid, actor.ref.nodeRid);
   assert.equal(fallback.spotKind, framework.ZLinkSpotKind.Entry);
 });

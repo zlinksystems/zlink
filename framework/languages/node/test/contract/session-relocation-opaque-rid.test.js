@@ -1,3 +1,6 @@
+const relocationControlIngress = require('./helpers/relocation-control-ingress');
+const { decodeHeader } = require('./helpers/route-mesh-wire');
+const { decodeServiceWireRecord } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const { observeDiagnosticSubmissions } = require('./helpers/diagnostic-submissions.cjs');
 const { relocationAuthorityStore } = require('./fixtures/relocation-authority-store');
 const { createRelayHost } = require('./fixtures/relay-host');
@@ -27,9 +30,9 @@ const {
 } = require('../../packages/framework/dist/runtime/backend/mesh-completion-table');
 const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const { withTestSessionOwners } = require('./fixtures/session-owner-descriptors');
-const {
-  OperationKind
-} = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
+
+const readSessionSeal = (bytes) => wire.projectSessionRelocationSeal(decodeServiceWireRecord([bytes]).value);
+const readSessionSealed = (bytes) => wire.projectSessionRelocationSealed(decodeServiceWireRecord([bytes]).value);
 
 async function relocationHarness(ids, nativeBinding = false, hooks = {}) {
   const { host, relay: hostRelay } = createRelayHost({
@@ -53,7 +56,7 @@ async function relocationHarness(ids, nativeBinding = false, hooks = {}) {
           observePeerConnectionIntentRemoved: () => () => {},
           setServiceIngress() {},
           async requestService(_target, parts) {
-            const command = wire.decodeStatefulHeader(parts[0]);
+            const command = wire.decodeStatefulHeader(decodeServiceWireRecord(parts).value);
             if (command.kind === 'boundSessionBind') {
               bindWireSession = command.sessionRid;
               return [
@@ -103,29 +106,6 @@ async function relocationHarness(ids, nativeBinding = false, hooks = {}) {
     sessionService,
     nativeBinding ? completions : undefined
   );
-  if (nativeBinding) {
-    sessionService.lookupActor = (_node, actorId) =>
-      backend.observeStateful(
-        OperationKind.ActorLookup,
-        Object.assign(
-          Object.create(
-            new (require('../../packages/framework/dist/runtime/foundation/operation-registry').OperationRegistry)().register(
-              1000
-            )
-          ),
-          {
-            promise: Promise.resolve({
-              terminalResult: RequestResult.Ok,
-              failureCode: 0,
-              kindData: {
-                kind: 'actorLookupCompletion',
-                location: { actor: { actorId, generation: 5n, nodeRid: ids.source } }
-              }
-            })
-          }
-        )
-      );
-  }
   const context = host.streamBindingRuntime.createSessionContext(stream);
   const actorId = hooks.actorId ?? 'opaque-relocation-actor';
   await context.actors.bindOrGet({
@@ -157,18 +137,19 @@ async function relocationHarness(ids, nativeBinding = false, hooks = {}) {
   const dispatch = (runtime, sourceNodeRid, bytes) =>
     runtime.tryHandleControl(
       'mesh',
-      {
+      relocationControlIngress({
         sourceNodeRid,
         parts: [{ data: () => Buffer.from(bytes), close() {} }]
-      },
+      }),
       abort.signal
     );
   const submit = (runtime, sourceNodeRid, bytes) => {
-    controls.push(bytes[3]);
-    if (bytes[3] === wire.M6bServiceWireCommand.sessionRelocationSeal && hooks.dropSeal?.())
+    const { command } = decodeHeader(bytes);
+    controls.push(command);
+    if (command === wire.M6bServiceWireCommand.sessionRelocationSeal && hooks.dropSeal?.())
       return SubmitResult.Ok;
-    if (bytes[3] === wire.M6bServiceWireCommand.sessionRelocationSealed)
-      responses.push(wire.decodeSessionRelocationSealed(bytes));
+    if (command === wire.M6bServiceWireCommand.sessionRelocationSealed)
+      responses.push(readSessionSealed(bytes));
     const task = Promise.resolve(dispatch(runtime, sourceNodeRid, bytes));
     tasks.push(task);
     task.catch((error) => {
@@ -446,7 +427,7 @@ test('native Session bind preserves RID 00000001 through command 38 and relocati
   const h = await relocationHarness(ids, true);
   try {
     const [outcome] = await Promise.allSettled([h.seal()]);
-    const decoded = wire.decodeSessionRelocationSeal(wire.encodeSessionRelocationSeal(h.sent[0]));
+    const decoded = readSessionSeal(wire.encodeSessionRelocationSeal(h.sent[0]));
     assert.equal(encodeRoutingIdStorageHex(decoded.session.sessionRid), '00000001');
     assert.equal(encodeRoutingIdStorageHex(h.bindWireSession), '00000001');
     assert.equal(outcome.status, 'fulfilled', outcome.reason?.stack);
@@ -1005,9 +986,8 @@ test('coordinator uses the first 43 per participant and never resends a terminal
 
 for (const binding of ['absent', 'same', 'successor']) {
   test(`in-flight disconnect runs once with ${binding} Actor binding`, async () => {
-    const {
-      ZLinkActorPacketRelay
-    } = require('../../packages/framework/dist/runtime/host/actor-packet-relay');
+    const { DefaultZLinkSpotManager } = require('../../packages/framework/dist/runtime/spots');
+    const { ZLinkBufferMessage } = require('../../packages/framework/dist/runtime/backend/runtime-message');
     const packets = require('../../packages/framework/dist/runtime/actors/actor-packet-relay-wire');
     const protocol = require('../../packages/framework/dist/runtime/streams/protocol');
     const {
@@ -1028,61 +1008,68 @@ for (const binding of ['absent', 'same', 'successor']) {
     };
     let callbacks = 0;
     let submissions = 0;
-    const actorRelay = new ZLinkActorPacketRelay({
-      meshRouters: {},
-      streamBindingRuntime: () => ({}),
-      actorManager: () => ({
-        getState: () => ({ boundSession: currentBinding, spotId: 'spot', actor: {} })
-      }),
-      spotNodeRuntime: () => ({
-        async dispatchEntryActorPacket(origin, actorId, parts) {
-          const state = new framework.ZLinkActorRuntimeState(actorId);
-          if (currentBinding !== undefined)
-            state.installBoundSessionBinding({
-              routerChannelId: 'route',
-              targetNodeRid: 'session-owner',
-              spotId: 'entry',
-              sessionRid: 'session',
-              sessionOwnerId: 'session-owner-id',
-              sessionOwnerLeaseGeneration: 8n,
-              ...currentBinding
-            });
-          return new ZLinkSpotActorPacketDispatch({
-            spot: {},
-            spotId: () => 'spot',
-            registry: {},
-            resolveActor: () => ({ context: new DefaultZLinkActorContext(state) }),
-            onDisconnectActor: async () => {
-              callbacks++;
-            }
-          }).dispatch(undefined, origin, actorId, parts);
-        }
-      })
+    const { host: actorHost, admission: actorAdmission } = createRelayHost({
+      registration: framework.createFrameworkRegistration()
     });
+    actorAdmission.register('mesh');
+    actorHost.setSpotManager(new DefaultZLinkSpotManager({
+      detachedTaskRunner: {},
+      async dispatchEntryActorDelivery({ origin, actorId, parts }) {
+        const state = new framework.ZLinkActorRuntimeState(actorId);
+        if (currentBinding !== undefined)
+          state.installBoundSessionBinding({
+            routerChannelId: 'route',
+            targetNodeRid: 'session-owner',
+            spotId: 'entry',
+            sessionRid: 'session',
+            sessionOwnerId: 'session-owner-id',
+            sessionOwnerLeaseGeneration: 8n,
+            ...currentBinding
+          });
+        return new ZLinkSpotActorPacketDispatch({
+          spot: {},
+          spotId: () => 'spot',
+          registry: {},
+          resolveActor: () => ({ context: new DefaultZLinkActorContext(state) }),
+          onDisconnectActor: async () => {
+            callbacks++;
+          }
+        }).dispatch(undefined, origin, actorId, parts);
+      }
+    }));
     const h = await relocationHarness(
       { source: 'source', owner: 'session-owner', session: 'session', target: 'target' },
       false,
       {
         async notifyDisconnected(actor) {
           submissions++;
-          const payload = packets.encodeRemoteActorPacketRelayPayload({
-            actorId: actor.actorId,
-            bindingActorRef: actor.ref,
-            header: protocol.encodeStreamHeader({
+          const parts = [
+            new ZLinkBufferMessage(protocol.encodeStreamHeader({
               kind: protocol.ZLinkStreamMessageKind.Send,
               codec: protocol.ZLinkStreamCodec.Raw,
               flags: protocol.ZLinkStreamHeaderFlags.None,
               name: packets.ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET,
               metadata: new Map()
-            }),
-            payload: encodeSessionDisconnected('session-owner', 4n, 6n)
-          });
+            })),
+            new ZLinkBufferMessage(encodeSessionDisconnected('session-owner', 4n, 6n))
+          ];
           entered.release();
-          await allowNotification.joined;
-          const result = await actorRelay.receiveRemoteActorPacketRelay(payload, {
-            sourceNodeRid: 'session-owner'
-          });
-          assert.equal(result.ok, true);
+          try {
+            await allowNotification.joined;
+            await actorHost.dispatchMeshRecord(() => 'remote', 'mesh', {
+              spotId: null,
+              actor: { actorId: actor.actorId, nodeRid: actor.ref.nodeRid, generation: actor.ref.objectGeneration }
+            }, {
+              kind: framework.ReceiveKind.ActorSend,
+              domain: framework.ReadyDomain.Application,
+              sourceNodeRid: 'session-owner',
+              sourceBindingGeneration: 0n,
+              parts,
+              reply() { assert.fail('ActorSend disconnect emitted a reply'); }
+            });
+          } finally {
+            parts.forEach(part => part.close());
+          }
         }
       }
     );

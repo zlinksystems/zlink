@@ -1,3 +1,5 @@
+const { ServiceWireFrameworkErrorCode: code } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+const { parseServiceWireMessage, decodeServiceWireRecord } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
 const { relocationAuthorityStore } = require('./fixtures/relocation-authority-store');
 const { sessionBindingControlPorts } = require('./fixtures/session-binding-control');
 const assert = require('node:assert/strict');
@@ -3024,7 +3026,7 @@ for (const shared of [false, true]) {
               requestService(_rid, _parts, timeoutMs, _admitted, pending) {
                 submissions++;
                 submitted = pending;
-                correlation = wire.decodeStatefulHeader(_parts[0]).correlation;
+                correlation = wire.decodeStatefulHeader(parseServiceWireMessage('ServiceRecord', _parts[0])).correlation;
                 assert.equal(timeoutMs, 50);
                 assert.equal(pending.deadlineMs, 1050);
                 return physical.promise;
@@ -3121,7 +3123,7 @@ for (const shared of [false, true]) {
             physical.resolve(
               codec === 'malformed'
                 ? [Buffer.from('malformed')]
-                : [wire.encodeStatefulReply(correlation, RequestResult.Rejected, 15)]
+                : [wire.encodeStatefulReply(correlation, RequestResult.Rejected, code.requestRejected)]
             );
             await barrier();
             assert.equal(codecCalls, 1, 'late physical reply reaches its original codec once');
@@ -3151,6 +3153,10 @@ for (const terminal of ['normal', 'hook-failure', 'cancel', 'deadline', 'shutdow
         ZLinkNodeRawMeshBackend
       } = require('../../packages/framework/dist/runtime/backend/node/node-raw-mesh-backend');
       const control = require('../../packages/framework/dist/runtime/host/service-relocation-control');
+      const { projectMaintenanceRelocationControl } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
+      const readRelocationControl = (head) => projectMaintenanceRelocationControl(
+        decodeServiceWireRecord([head]).value
+      );
       const {
         encodeActorAuthorityIdentity
       } = require('../../packages/framework/dist/runtime/actors/actor-authority-publication');
@@ -3231,14 +3237,14 @@ for (const terminal of ['normal', 'hook-failure', 'cancel', 'deadline', 'shutdow
               );
               assert.equal(remainingMs, 50);
               entry = pending;
-              prepare = control.decodeServiceRelocationControlRequest(Buffer.from(_frames[0]));
+              prepare = readRelocationControl(Buffer.from(_frames[0]));
               submissions++;
               assert.equal(receiver, undefined);
               onSubmitted?.();
               return physical.promise;
             },
             sendService(_target, frames) {
-              const message = control.decodeServiceRelocationControlRequest(Buffer.from(frames[0]));
+              const message = readRelocationControl(Buffer.from(frames[0]));
               if (message.kind === 'state') {
                 events.push('hook');
                 return hook.promise;
@@ -3456,7 +3462,7 @@ for (const terminal of ['normal', 'hook-failure', 'cancel', 'deadline', 'shutdow
             ? [Buffer.from('malformed')]
             : [
                 control.encodeServiceRelocationControlResponse(
-                  codec === 'failed' ? { ...ready, kind: 'failed', failureCode: 17 } : ready
+                  codec === 'failed' ? { ...ready, kind: 'failed', failureCode: code.requestFailed } : ready
                 )
               ]
         );
@@ -3571,7 +3577,26 @@ for (const shared of [false, true]) {
                 ? runtime.closeBoundSession(actor, 1n, 50).promise
                 : runtime.requestUserSpotOperation(
                     'source',
-                    Buffer.alloc(8),
+                    wire.encodeUserSpotCreateHeader({
+                      correlation: 77n,
+                      operation: { high: 7n, low: 77n },
+                      sourceNodeRid: 'source',
+                      sourceNodeGeneration: 7n,
+                      spotId: 'room',
+                      stableType: 'Room',
+                      reservation: {
+                        reservationId: 'reservation',
+                        expectedStoreVersion: 'version',
+                        objectGeneration: 1n,
+                        authorityOwnerGeneration: 1n,
+                        targetNodeRid: 'source',
+                        targetNodeGeneration: 7n,
+                        targetOwnerId: 'owner',
+                        targetOwnerLeaseGeneration: 1n,
+                        pendingCapacityDelta: 1
+                      },
+                      deadlineUnixMs: BigInt(Date.now() + 50)
+                    }),
                     77n,
                     'userSpotCreate',
                     50
@@ -3614,7 +3639,7 @@ for (const shared of [false, true]) {
               finish(
                 malformed
                   ? [Buffer.from('malformed')]
-                  : [wire.encodeStatefulReply(correlation, RequestResult.Rejected, 15)]
+                  : [wire.encodeStatefulReply(correlation, RequestResult.Rejected, code.requestRejected)]
               );
               await barrier();
               assert.equal(
@@ -3654,7 +3679,7 @@ for (const destinationMode of [false, true]) {
     } = require('../../packages/framework/dist/runtime/backend/runtime-message');
     const {
       SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
-    } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+    } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
     const runtime = new RequestRuntime();
     const controller = new AbortController();
     const entry = runtime.begin(1000, controller.signal);

@@ -9,7 +9,7 @@ const {
 const {
   SERVICE_WIRE_REQUIRED_CAPABILITY,
   ServiceWireCommand
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 
 function descriptor(rid, type, overrides = {}) {
   return {
@@ -22,10 +22,8 @@ function descriptor(rid, type, overrides = {}) {
     state: 'serving',
     securityIdentity: 'test',
     applicationVersion: 0n,
-    protocolCapabilities: [
-      SERVICE_WIRE_REQUIRED_CAPABILITY,
-      ...type.flatMap((value) => [`object-type:${value}`, `instance-spot-type:${value}`])
-    ].sort(),
+    protocolCapabilities: [SERVICE_WIRE_REQUIRED_CAPABILITY],
+    statefulCapabilities: type.map((stableType) => ({ objectKind: 'instance_spot', stableType, policy: 'disabled' })),
     objectRole: 'server',
     placementWeight: 1,
     activeCapacityLimit: 10,

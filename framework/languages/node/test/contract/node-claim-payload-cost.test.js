@@ -1,14 +1,22 @@
 'use strict';
+const { ServiceWireCommand: generatedServiceCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+const { encodeMultipartPayload: encodeServiceMultipartPayload } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const { ServiceWireProtocolError: WireProtocolError } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { fixture } = require('./fixtures/raw-mesh-close');
-const wire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
-const { SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME, SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+const wire = require('./helpers/route-mesh-wire');
+const { SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME, SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const { ReadyDomain } = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
 
+const multipartDescriptor = {
+  packetName: SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
+  contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
+};
+
 function enqueue(f, parts, options = {}) {
-  f.runtime.mailbox.tryEnqueue({ owner: 'local', domain: 'application',
-    parts: [wire.encodeNodeSendHeader(), wire.encodeMultipartApplicationPayload(parts, SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME, SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE)], ...options });
+  f.runtime.mailbox.tryEnqueue({ owner: 'local', domain: 'application', command: generatedServiceCommand.nodeSend, payloadDescriptor: multipartDescriptor,
+    parts: [wire.encodeNodeSendHeader(), encodeServiceMultipartPayload(parts)], ...options });
 }
 function receive(f, capacity = 4) {
   const ready = f.backend.createReadyBatch(1);
@@ -50,9 +58,9 @@ test('malformed multipart releases its lease and leaves the following record rec
   const f = fixture();
   let closed = 0;
   try {
-    const frame = wire.encodeMultipartApplicationPayload([Buffer.from('valid')], SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME, SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE);
-    frame.writeUInt32BE(0xffffffff, frame.length - 9);
-    f.runtime.mailbox.tryEnqueue({ owner: 'local', domain: 'application', parts: [wire.encodeNodeSendHeader(), frame], applicationJob: { close() { closed++; } } });
+    const frame = encodeServiceMultipartPayload([Buffer.from('valid')]);
+    frame.writeUInt32BE(0xffffffff, 4);
+    f.runtime.mailbox.tryEnqueue({ owner: 'local', domain: 'application', command: generatedServiceCommand.nodeSend, payloadDescriptor: multipartDescriptor, parts: [wire.encodeNodeSendHeader(), frame], applicationJob: { close() { closed++; } } });
     enqueue(f, [Buffer.from('next')]);
     const result = receive(f);
     assert.equal(closed, 1);
@@ -62,26 +70,24 @@ test('malformed multipart releases its lease and leaves the following record rec
 });
 
 test('direct multipart decoding rejects every truncated frame and closes partial materialization', () => {
-  const frame = wire.encodeMultipartApplicationPayload([Buffer.from('one'), Buffer.from('two')], SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME, SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE);
+  const frame = encodeServiceMultipartPayload([Buffer.from('one'), Buffer.from('two')]);
   for (let end = 0; end < frame.length; end++) {
-    assert.throws(() => wire.decodeMultipartApplicationParts(frame.subarray(0, end), part => part), wire.ServiceWireProtocolError);
+    assert.throws(() => require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec').decodeMultipartParts(frame.subarray(0, end), part => part), WireProtocolError);
   }
   const mutations = [
-    bytes => { bytes[0] = 0; },
-    bytes => { bytes[5] = 0; },
-    bytes => { bytes[6] ^= 1; },
-    bytes => { bytes.writeUInt32BE(0, bytes.length - 18); },
-    bytes => { bytes.writeUInt32BE(0xffffffff, bytes.length - 18); },
-    bytes => { bytes.writeUInt32BE(0xffffffff, bytes.length - 14); }
+    bytes => { bytes.writeUInt32BE(0, 0); },
+    bytes => { bytes.writeUInt32BE(0xffffffff, 0); },
+    bytes => { bytes.writeUInt32BE(0xffffffff, 4); },
+    bytes => { bytes.writeUInt32BE(0xffffffff, 11); }
   ];
   for (const mutate of mutations) {
     const bad = Buffer.from(frame); mutate(bad);
-    assert.throws(() => wire.decodeMultipartApplicationParts(bad, part => part), wire.ServiceWireProtocolError);
+    assert.throws(() => require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec').decodeMultipartParts(bad, part => part), WireProtocolError);
   }
   const failure = new Error('materializer failed');
   const released = [];
   let created = 0;
-  assert.throws(() => wire.decodeMultipartApplicationParts(frame, part => {
+  assert.throws(() => require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec').decodeMultipartParts(frame, part => {
     if (created++ === 1) throw failure;
     return part;
   }, part => released.push(part.toString())), error => error === failure);
@@ -89,7 +95,41 @@ test('direct multipart decoding rejects every truncated frame and closes partial
   const backing = new Uint8Array(frame.length + 2);
   backing.set(frame, 1);
   const input = backing.subarray(1, frame.length + 1);
-  const parts = wire.decodeMultipartApplicationParts(input, part => part);
+  const parts = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec').decodeMultipartParts(input, part => part);
   assert.deepEqual(parts.map(part => part.toString()), ['one', 'two']);
   assert.strictEqual(parts[0].buffer, backing.buffer);
+});
+
+test('Node and Channel ingress keep a non-multipart descriptor and its single original part', async () => {
+  const { encodeServiceRecord } =
+    require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+  const { admitRawMeshPeer, serviceNodeDescriptor } = require('./fixtures/raw-mesh-binding');
+  const f = fixture();
+  try {
+    f.setRoutes([{ routingId: 'peer', routeGeneration: 1n }]);
+    admitRawMeshPeer(f.runtime, serviceNodeDescriptor('peer', { meshName: 'close-mesh' }), 1n, 0);
+    const payloadDescriptor = { packetName: 'RawMessage', contentType: 'application/octet-stream' };
+    const payload = Buffer.from('raw');
+    for (const [command, channelName] of [['nodeSend', undefined], ['channelSend', 'api']]) {
+      f.records.push({
+        sourceRid: 'peer',
+        routeGeneration: 1n,
+        parts: [encodeServiceRecord(command, { channelName, payloadDescriptor }), payload],
+        close() {}
+      });
+      assert.equal(await f.runtime.pumpOne(0), 'application');
+      const result = receive(f);
+      assert.equal(result.records.length, 1);
+      const [record] = result.records;
+      assert.equal(record.channelName, channelName ?? null);
+      assert.equal(record.packetName, payloadDescriptor.packetName);
+      assert.equal(record.contentType, payloadDescriptor.contentType);
+      assert.equal(record.parts.length, 1);
+      assert.strictEqual(record.parts[0].data(), payload);
+      record.parts[0].close();
+      record.releaseRetainedIngress();
+    }
+  } finally {
+    await f.backend.close();
+  }
 });

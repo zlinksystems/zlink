@@ -1,8 +1,4 @@
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
-const {
-  prepareZLinkRequestReply,
-  identityRequestReply
-} = require('../../packages/framework/dist/runtime/messaging/request-result');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
@@ -10,9 +6,23 @@ const zlink = require('@zlink-systems/zlink');
 const framework = require('../../packages/framework/dist/internal');
 const streamProtocol = require('../../packages/framework/dist/runtime/streams/protocol');
 const actorHandoff = require('../../packages/framework/dist/runtime/actors/actor-handoff');
-const actorRelayWire = require('../../packages/framework/dist/runtime/actors/actor-packet-relay-wire');
 const messageFollow = require('../../packages/framework/dist/runtime/actors/actor-message-follow-context');
 const routingIds = require('../../packages/framework/dist/runtime/routing-id');
+const {
+  decodeStatefulHeader,
+  encodeActorHeader
+} = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
+const {
+  decodeServiceWireRecord
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const {
+  decodeMultipartParts,
+  encodeMultipartPayload
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const {
+  SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
+  SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const {
   ZLinkActorSerialExecutor
 } = require('../../packages/framework/dist/runtime/actors/actor-mailbox');
@@ -517,9 +527,30 @@ function contextRef(parts, options = {}) {
   );
 }
 
+function decodeFollowRelay(route, parts, wire, requestOperation) {
+  const head = encodeActorHeader(
+    wire.kind,
+    route,
+    requestOperation?.id,
+    undefined,
+    wire.boundSession,
+    wire.operation,
+    wire.hopCount,
+    {
+      packetName: SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
+      contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
+    }
+  );
+  const { value, payload } = decodeServiceWireRecord([head, encodeMultipartPayload(parts)]);
+  return {
+    record: decodeStatefulHeader(value),
+    parts: decodeMultipartParts(payload, (part) => part)
+  };
+}
+
 function harness(messageFollowDurationMs = 30, requestReply, onMessageFollowRelayed) {
   const followed = [];
-  const messageFollowPayloads = [];
+  const followRecords = [];
   const markers = [];
   let currentGeneration = 2n;
   let currentNodeRid = 'target-node';
@@ -540,24 +571,15 @@ function harness(messageFollowDurationMs = 30, requestReply, onMessageFollowRela
     nodeGeneration: 1n,
     authorityOwnerGeneration: 1n
   };
-  const transport = {
-    async sendToSpot(_target, payload) {
-      messageFollowPayloads.push(payload);
-      followed.push(Buffer.from(payload.payload, 'base64').toString());
-    },
-    requestToSpot(target, payload, options, destination) {
-      return forwardFixtureReply(
-        (async () => {
-          if (requestReply !== undefined) return requestReply(target, payload, options);
-          return { ok: true };
-        })(),
-        options,
-        destination
-      );
-    }
-  };
   const coordinator = new framework.ZLinkActorHandoffCoordinator({
-    routedTransport: transport,
+    async relayMessageFollow(actor, route, parts, wire, requestOperation) {
+      if (wire.kind === 'actorRequest') {
+        return requestReply?.(actor, route, parts, wire, requestOperation);
+      }
+      const relay = decodeFollowRelay(route, parts, wire);
+      followRecords.push(relay.record);
+      followed.push(relay.parts[1].toString());
+    },
     messageFollowDurationMs,
     isStaleActorRef: (_actorId, ref) => ref.objectGeneration !== currentGeneration,
     isCurrentActorRef: (_actorId, ref) =>
@@ -576,12 +598,12 @@ function harness(messageFollowDurationMs = 30, requestReply, onMessageFollowRela
       source.nodeRidHex === replyHostNodeRidHex &&
       source.nodeGeneration === replyHostNodeGeneration,
     onMessageFollowRelayed,
-    onMarker: (marker, actorId, index) => markers.push({ marker, actorId, index })
+    onMarker: (marker, actorId, index, context) => markers.push({ marker, actorId, index, context })
   });
   return {
     coordinator,
     followed,
-    messageFollowPayloads,
+    followRecords,
     markers,
     setCurrentGeneration(value) {
       currentGeneration = value;
@@ -729,12 +751,15 @@ test('native fence lookup preserves contextual owner identity and replacement or
       undefined,
       contextRef(parts, { actorRef: ref, sourceOwner: sourceB })
     );
-    const contexts = h.messageFollowPayloads.map(
-      (payload) => actorRelayWire.decodeRemoteActorPacketRelayPayload(payload).messageFollowContext
+    assert.deepEqual(
+      h.markers
+        .filter((entry) => entry.marker === 'message_follow_relay')
+        .map((entry) => entry.context.targetOwner.ownerId),
+      ['replacement-owner', 'second-owner']
     );
     assert.deepEqual(
-      contexts.map((context) => context.targetOwner.ownerId),
-      ['replacement-owner', 'second-owner']
+      h.followRecords.map((record) => String(record.target.actor.nodeRid)),
+      ['replacement-node', 'second-node']
     );
     await assert.rejects(
       h.coordinator.capture(
@@ -809,13 +834,12 @@ test('native Actor ingress retains its exact source fence across a completed Joi
       origin
     );
     assert.deepEqual(h.followed, ['native-after-join']);
-    const context = actorRelayWire.decodeRemoteActorPacketRelayPayload(
-      h.messageFollowPayloads[0]
-    ).messageFollowContext;
-    assert.equal(context.operationId, '0000000000000007000000000000000b');
-    assert.equal(context.objectGeneration, '1');
+    const [record] = h.followRecords;
+    assert.deepEqual(record.operation, { high: 7n, low: 11n });
+    assert.equal(record.target.actor.generation, 1n);
+    assert.equal(record.target.authorityOwnerGeneration, 2n);
+    const { context } = h.markers.find((entry) => entry.marker === 'message_follow_relay');
     assert.equal(context.sourceOwner.authorityOwnerGeneration, '1');
-    assert.equal(context.targetOwner.authorityOwnerGeneration, '2');
   } finally {
     parts.forEach((part) => part.close());
   }
@@ -864,12 +888,6 @@ test('native ingress for a departed tenure follows that route while a successor 
 test('handoff admission requires committed source and target owner fences', () => {
   let sourceLookupCount = 0;
   const invalidGeneration = new framework.ZLinkActorHandoffCoordinator({
-    routedTransport: {
-      async sendToSpot() {},
-      requestToSpot(_target, _payload, options, destination) {
-        return forwardFixtureReply((async () => {})(), options, destination);
-      }
-    },
     requestSource() {
       sourceLookupCount += 1;
       return {
@@ -889,12 +907,6 @@ test('handoff admission requires committed source and target owner fences', () =
   assert.equal(invalidGeneration.isActive('actor-1'), false);
 
   const replacedSource = new framework.ZLinkActorHandoffCoordinator({
-    routedTransport: {
-      async sendToSpot() {},
-      requestToSpot(_target, _payload, options, destination) {
-        return forwardFixtureReply((async () => {})(), options, destination);
-      }
-    },
     requestSource: () => ({
       meshName: 'mesh',
       objectGeneration: 2n,
@@ -913,12 +925,6 @@ test('handoff admission requires committed source and target owner fences', () =
   assert.equal(replacedSource.isActive('actor-1'), false);
 
   const missingSource = new framework.ZLinkActorHandoffCoordinator({
-    routedTransport: {
-      async sendToSpot() {},
-      requestToSpot(_target, _payload, options, destination) {
-        return forwardFixtureReply((async () => {})(), options, destination);
-      }
-    },
     requestSource() {
       throw new Error('source fence unavailable');
     },
@@ -1637,7 +1643,7 @@ test('Message Follow preserves operation identity and rejects an exhausted hop w
   t.mock.method(performance, 'now', () => now);
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const messageFollowDurationMs = 30;
-  const { coordinator, messageFollowPayloads, markers } = harness(messageFollowDurationMs);
+  const { coordinator, followRecords, markers } = harness(messageFollowDurationMs);
   coordinator.begin('actor-1', 1n);
   coordinator.snapshot('actor-1');
   coordinator.complete('actor-1', target(), targetActorRef(), [], ownerFence('target', 2n));
@@ -1653,11 +1659,12 @@ test('Message Follow preserves operation identity and rejects an exhausted hop w
   });
   await coordinator.capture('remote', 'actor-1', parts, false, undefined, ref);
   parts.forEach((part) => part.close());
-  assert.equal(
-    messageFollowPayloads[0].messageFollowContext.operationId,
-    '77777777777777777777777777777777'
-  );
-  assert.equal(messageFollowPayloads[0].messageFollowContext.hopCount, 8);
+  assert.deepEqual(followRecords[0].operation, {
+    high: 0x7777777777777777n,
+    low: 0x7777777777777777n
+  });
+  assert.equal(followRecords[0].messageFollowHopCount, 8);
+  assert.equal(followRecords[0].kind, 'actorSend');
 
   const loop = frame('loop');
   const exhaustedVisited = Array.from({ length: 8 }, (_, index) =>
@@ -1695,7 +1702,7 @@ test('Message Follow preserves operation identity and rejects an exhausted hop w
   );
   expiredParts.forEach((part) => part.close());
   t.mock.timers.tick(messageFollowDurationMs);
-  assert.equal(messageFollowPayloads.length, 1);
+  assert.equal(followRecords.length, 1);
 });
 
 test('Message Follow rejects repeated stale packets that do not carry the original immutable context', async () => {
@@ -1738,21 +1745,15 @@ for (const configured of [false, true]) {
     const requests = [];
     let completeRelay;
     const coordinator = new framework.ZLinkActorHandoffCoordinator({
-      routedTransport: {
-        async sendToSpot() {},
-        requestToSpot(_target, payload, options, destination) {
-          const pending = (async () => {
-            requests.push({
-              payload,
-              options
-            });
-            return await new Promise((resolve) => {
-              completeRelay = resolve;
-              entered();
-            });
-          })();
-          return forwardFixtureReply(pending, options, destination);
-        }
+      async relayMessageFollow(_actor, route, parts, wire, requestOperation) {
+        requests.push({
+          ...decodeFollowRelay(route, parts, wire, requestOperation),
+          requestOperation
+        });
+        return new Promise((resolve) => {
+          completeRelay = resolve;
+          entered();
+        });
       },
       messageFollowDurationMs: 1_000,
       requestTimeoutMs,
@@ -1815,11 +1816,13 @@ for (const configured of [false, true]) {
     try {
       await admitted;
       assert.equal(requests.length, 1);
-      assert.equal(requests[0].options.timeoutMs, relayWindowMs);
-      assert.equal(requests[0].payload.messageFollowContext.deadlineUnixMs, deadlineUnixMs);
-      const relayedHeader = streamProtocol.decodeStreamHeader(
-        Buffer.from(requests[0].payload.header, 'base64')
+      assert.equal(requests[0].requestOperation.deadlineMs, relayWindowMs);
+      assert.equal(requests[0].record.kind, 'actorRequest');
+      assert.equal(
+        streamProtocol.decodeActorRequestDeadlineUnixMs(requests[0].parts[0]),
+        deadlineUnixMs
       );
+      const relayedHeader = streamProtocol.decodeStreamHeader(requests[0].parts[0]);
       assert.equal(relayedHeader.correlationId, correlationId);
       t.mock.timers.tick(clientTimeoutMs);
       await new Promise((resolve) => setImmediate(resolve));
@@ -1831,7 +1834,7 @@ for (const configured of [false, true]) {
       await new Promise((resolve) => setImmediate(resolve));
       assert.equal(terminal?.error?.kind, framework.ZLinkFrameworkErrorKind.DeadlineExceeded);
     } finally {
-      completeRelay({ ok: true, response: 'late' });
+      completeRelay('late');
       await observed;
       await new Promise((resolve) => setImmediate(resolve));
     }
@@ -1844,18 +1847,9 @@ test('Message Follow admits a request whose client deadline has already expired'
   t.mock.method(performance, 'now', () => Date.now());
   let requests = 0;
   const coordinator = new framework.ZLinkActorHandoffCoordinator({
-    routedTransport: {
-      async sendToSpot() {},
-      requestToSpot(_target, _payload, options, destination) {
-        return forwardFixtureReply(
-          (async () => {
-            requests += 1;
-            return { ok: true, response: 'reply' };
-          })(),
-          options,
-          destination
-        );
-      }
+    async relayMessageFollow() {
+      requests += 1;
+      return 'reply';
     },
     messageFollowDurationMs: 1_000,
     requestSource: () => ({
@@ -1920,7 +1914,7 @@ test('accepted handoff rejects an expired request before replay queue admission'
 test('Message Follow route has no relocation-specific 1024-message admission cap', async () => {
   const markers = [];
   const coordinator = new framework.ZLinkActorHandoffCoordinator({
-    routedTransport: { sendToSpot: async () => new Promise(() => {}) },
+    relayMessageFollow: async () => new Promise(() => {}),
     messageFollowDurationMs: 60_000,
     requestSource: () => ({
       meshName: 'mesh',
@@ -2010,21 +2004,32 @@ test('packets captured after the commit snapshot use Message Follow after backlo
 });
 
 test('bound-session packets keep one sequence across snapshot and Message Follow activation', async () => {
-  const { coordinator, followed } = harness();
+  const { coordinator, followed, followRecords } = harness();
   const sessionTarget = {
     routerChannelId: 'session-mesh',
     targetNodeRid: zlink.RoutingId.from('session-node'),
     spotId: zlink.RoutingId.from('session-spot')
   };
+  const sessionOrigin = (sequence) => ({
+    sourceNodeRid: 'session-node',
+    originalOperation: { high: 7n, low: sequence },
+    originalReplyRouteId: 0n,
+    boundSession: { sessionRid: 'session-rid', bindingGeneration: 2n, sequence }
+  });
   coordinator.begin('actor-1', 1n);
   for (const value of ['S1', 'S2']) {
     const parts = frame(value);
-    await coordinator.capture('remote', 'actor-1', parts, false, sessionTarget, actorRef());
+    await coordinator.capture(
+      'remote', 'actor-1', parts, false, sessionTarget, actorRef(), undefined,
+      sessionOrigin(BigInt(value.slice(1)))
+    );
     parts.forEach((part) => part.close());
   }
   const backlog = coordinator.snapshot('actor-1');
   const s3 = frame('S3');
-  await coordinator.capture('remote', 'actor-1', s3, false, sessionTarget, actorRef());
+  await coordinator.capture(
+    'remote', 'actor-1', s3, false, sessionTarget, actorRef(), undefined, sessionOrigin(3n)
+  );
   s3.forEach((part) => part.close());
   coordinator.complete(
     'actor-1',
@@ -2034,7 +2039,9 @@ test('bound-session packets keep one sequence across snapshot and Message Follow
     ownerFence('target', 2n)
   );
   const s4 = frame('S4');
-  await coordinator.capture('remote', 'actor-1', s4, false, sessionTarget, contextRef(s4));
+  await coordinator.capture(
+    'remote', 'actor-1', s4, false, sessionTarget, contextRef(s4), undefined, sessionOrigin(4n)
+  );
   s4.forEach((part) => part.close());
   await new Promise((resolve) => setImmediate(resolve));
 
@@ -2043,6 +2050,15 @@ test('bound-session packets keep one sequence across snapshot and Message Follow
     ['S1', 'S2', 'S3', 'S4']
   );
   assert.equal(backlog[0].remoteBoundSessionTarget.routerChannelId, 'session-mesh');
+  assert.deepEqual(
+    backlog.map((packet) => packet.messageFollowOrigin.boundSession.sequence)
+      .concat(followRecords.map((record) => record.boundSession.sequence)),
+    [1n, 2n, 3n, 4n]
+  );
+  for (const record of followRecords) {
+    assert.equal(record.boundSession.sessionRid, 'session-rid');
+    assert.equal(record.boundSession.bindingGeneration, 2n);
+  }
 });
 
 test('precommit abort returns the seal-era ingress hold to the source queue in order', async () => {
@@ -2199,18 +2215,7 @@ test('Message Follow notification suppression retries rejection and marks only a
   let notificationAttempts = 0;
   let acceptNotification = false;
   const coordinator = new framework.ZLinkActorHandoffCoordinator({
-    routedTransport: {
-      async sendToSpot() {},
-      requestToSpot(_target, _payload, options, destination) {
-        return forwardFixtureReply(
-          (async () => {
-            return { ok: true };
-          })(),
-          options,
-          destination
-        );
-      }
-    },
+    async relayMessageFollow() {},
     messageFollowDurationMs: 1_000,
     requestSource: () => ({
       meshName: 'mesh',
@@ -2419,7 +2424,7 @@ test('chained relocation keeps exact source-owner routes with one ObjectGenerati
     t.mock.timers.reset();
     t.mock.restoreAll();
   });
-  const { coordinator, followed, messageFollowPayloads, setRequestSource } = harness(10);
+  const { coordinator, followed, followRecords, setRequestSource } = harness(10);
   coordinator.begin('actor-1', 1n);
   coordinator.snapshot('actor-1');
   const firstFence = ownerFence('first', 2n);
@@ -2449,21 +2454,34 @@ test('chained relocation keeps exact source-owner routes with one ObjectGenerati
     operationId: '44444444444444444444444444444444'
   });
   await coordinator.capture('remote', 'actor-1', packet, false, undefined, sourceContext);
-  const firstRelayContext = messageFollow.decodeActorMessageFollowContext(
-    messageFollowPayloads[0].messageFollowContext
-  );
-  const firstTargetRef = messageFollow.attachActorMessageFollowContext(
+  const [first] = followRecords;
+  await coordinator.capture(
+    'remote',
+    'actor-1',
+    packet,
+    false,
+    undefined,
     targetActorRef('first', 1n),
-    firstRelayContext
+    undefined,
+    {
+      sourceNodeRid: 'source-node',
+      originalOperation: first.operation,
+      originalReplyRouteId: 0n,
+      hopCount: first.messageFollowHopCount,
+      target: first.target
+    }
   );
-  await coordinator.capture('remote', 'actor-1', packet, false, undefined, firstTargetRef);
   packet.forEach((part) => part.close());
   assert.deepEqual(followed, ['chain', 'chain']);
-  assert.equal(
-    messageFollowPayloads[1].messageFollowContext.operationId,
-    '44444444444444444444444444444444'
+  assert.deepEqual(followRecords.map((record) => record.operation), [
+    { high: 0x4444444444444444n, low: 0x4444444444444444n },
+    { high: 0x4444444444444444n, low: 0x4444444444444444n }
+  ]);
+  assert.deepEqual(followRecords.map((record) => record.messageFollowHopCount), [1, 2]);
+  assert.deepEqual(
+    followRecords.map((record) => String(record.target.actor.nodeRid)),
+    ['first-node', 'second-node']
   );
-  assert.equal(messageFollowPayloads[1].messageFollowContext.hopCount, 2);
 
   t.mock.timers.tick(20);
   assert.equal(coordinator.messageFollowCount('actor-1'), 0);
@@ -2522,64 +2540,164 @@ test('Message Follow rejects a visited target owner before transport admission',
   );
 });
 
-test('node-direct and spot-direct relay wire preserve the immutable context', () => {
-  const parts = frame('wire');
-  const ref = contextRef(parts, {
-    operationId: '99999999999999999999999999999999',
-    request: true,
-    deadlineUnixMs: Date.now() + 10_000
+test('hop-one ActorRequest with a stale Session binding returns an Unavailable terminal', async (t) => {
+  const { ServiceStatefulRuntime } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
+  const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
+  const { decodeStatefulReply, encodeActorHeader } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
+  const { ServiceWireFrameworkErrorCode } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+  const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
+  let ingress;
+  let replyParts;
+  const runtime = new ServiceStatefulRuntime({
+    setServiceIngress(receive) { ingress = receive; },
+    replyService(_record, parts) { replyParts = parts; }
+  }, 'target-node', 5n);
+  t.after(() => runtime.close());
+  const actor = { actorId: 'bound-actor', nodeRid: 'target-node', generation: 3n };
+  runtime.registry.restoreActor(
+    actor,
+    'actor-type',
+    runtime.registry.createEntrySpot().ref,
+    1n,
+    7n
+  );
+  runtime.registry.installSessionBinding({
+    actor,
+    sessionRid: 'current-session',
+    bindingGeneration: 2n,
+    membershipEpoch: 1n,
+    sessionOwnerNodeRid: 'session-owner',
+    sessionOwnerNodeGeneration: 9n
   });
-  const context = messageFollow.actorMessageFollowContext(ref);
-  const nodeDirect = actorRelayWire.decodeRemoteActorPacketRelayPayload(
-    actorRelayWire.encodeRemoteActorPacketRelayPayload({
-      actorId: 'actor-1',
-      header: parts[0].data(),
-      payload: parts[1].data(),
-      bindingActorRef: actorRef(1n),
-      returnResponse: true,
-      messageFollowContext: context
-    })
-  );
-  const spotDirect = actorRelayWire.decodeRemoteActorPacketRelayPayload(
-    actorRelayWire.encodeMessageFollowRemoteActorPacketRelayPayload({
-      actorId: 'actor-1',
-      header: Buffer.from(parts[0].data()).toString('base64'),
-      payload: Buffer.from(parts[1].data()).toString('base64'),
-      actorNodeRid: 'target-node',
-      actorGeneration: '1',
-      returnResponse: true,
-      messageFollowContext: context
-    })
-  );
-  parts.forEach((part) => part.close());
+  const correlation = 0x1234n;
+  const streamHeader = streamProtocol.encodeStreamHeader({
+    kind: streamProtocol.ZLinkStreamMessageKind.Request,
+    codec: streamProtocol.ZLinkStreamCodec.Json,
+    flags: streamProtocol.ZLinkStreamHeaderFlags.None,
+    requestSeq: 1n,
+    name: 'Probe',
+    metadata: new Map()
+  });
+  const parts = [
+    encodeActorHeader(
+      'actorRequest',
+      {
+        actor,
+        targetNodeGeneration: 5n,
+        authorityOwnerGeneration: 7n,
+        ownerLeaseGeneration: 1n
+      },
+      correlation,
+      undefined,
+      { sessionRid: 'retired-session', bindingGeneration: 1n, sequence: 1n },
+      { high: 0x1111n, low: 0x2222n },
+      1,
+      { packetName: 'Probe', contentType: 'application/json' }
+    ),
+    encodeMultipartPayload([streamHeader, '{}'])
+  ];
+  await ingress({
+    ...decodeRouteMeshIngress(parts, true),
+    sourceRoutingId: 'relay-node',
+    parts
+  });
 
-  for (const decoded of [nodeDirect, spotDirect]) {
-    assert.equal(decoded.returnResponse, true);
-    assert.deepEqual(decoded.messageFollowContext, context);
-    assert.equal(Object.isFrozen(decoded.messageFollowContext), true);
-    assert.equal(Object.isFrozen(decoded.messageFollowContext.visitedOwners), true);
+  assert.ok(replyParts, 'the rejected forwarded request must receive a terminal reply');
+  const reply = decodeStatefulReply(replyParts, correlation, 'actorRequest');
+  assert.equal(reply.terminalResult, RequestResult.Conflict);
+  assert.equal(reply.failureCode, ServiceWireFrameworkErrorCode.actorLocationStale);
+  assert.equal(
+    framework.wireReplyFailureException(reply.terminalResult, reply.failureCode, 'stale binding').kind,
+    framework.ZLinkFrameworkErrorKind.Unavailable
+  );
+});
+
+test('Java bound ActorSend golden enters the native Actor mailbox once', async (t) => {
+  const { ServiceStatefulRuntime } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
+  const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
+  const { ReceiveKind } = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
+  // Java protobuf, STREAM and multipart codecs produced the direct vector
+  // (zlink-wire 334c3ea37d63). protoc encoded the variants from the same schema.
+  const parts = [
+    Buffer.from('c2016d0a0b090900000000000000100a100022190a056163746f7210031a016e210500000000000000280730082a070a0173100218033a380a175a4c696e6b4672616d65776f726b4d756c746970617274121d6170706c69636174696f6e2f782d7a6c696e6b2d6d756c746970617274', 'hex'),
+    Buffer.from('0000000200000010f2010120094163746f72507573680201000000027b7d', 'hex')
+  ];
+  const mailbox = [];
+  let ingress;
+  const runtime = new ServiceStatefulRuntime({
+    setServiceIngress(receive) { ingress = receive; },
+    mailbox: { tryEnqueue(record) { mailbox.push(record); return true; } }
+  }, 'n', 5n);
+  t.after(() => runtime.close());
+  const target = { actorId: 'actor', nodeRid: 'n', generation: 3n };
+  runtime.registry.restoreActor(target, 'actor-type', runtime.registry.createEntrySpot().ref, 1n, 7n);
+  runtime.registry.installSessionBinding({
+    actor: target, sessionRid: 's', bindingGeneration: 2n, membershipEpoch: 1n,
+    sessionOwnerNodeRid: 'session-owner', sessionOwnerNodeGeneration: 9n
+  });
+  const submit = (sourceRoutingId, head = parts[0]) => {
+    const frames = [head, parts[1]];
+    return ingress({
+      ...decodeRouteMeshIngress(frames, false), sourceRoutingId, parts: frames,
+      applicationJobOwner: { takeInitial: () => ({ close() {} }) }
+    });
+  };
+  assert.equal(await submit('wrong-session-owner'), 'protocolError');
+  assert.equal(await submit('session-owner'), 'application');
+  assert.equal(await submit('session-owner'), 'application');
+  const reversed = Buffer.from('c2016d0a0b090900000000000000100a100022190a056163746f7210031a016e210500000000000000280730082a070a0173100218023a380a175a4c696e6b4672616d65776f726b4d756c746970617274121d6170706c69636174696f6e2f782d7a6c696e6b2d6d756c746970617274', 'hex');
+  assert.equal(await submit('session-owner', reversed), 'application');
+  assert.equal(mailbox.length, 1);
+  const [delivery] = mailbox;
+  assert.equal(delivery.stateful.receiveKind, ReceiveKind.ActorSend);
+  assert.deepEqual(delivery.stateful.targetActor, target);
+  assert.deepEqual(delivery.stateful.messageFollowOrigin.originalOperation, { high: 9n, low: 10n });
+  assert.deepEqual(delivery.stateful.messageFollowOrigin.boundSession, {
+    sessionRid: 's', bindingGeneration: 2n, sequence: 3n
+  });
+  const [header, payload] = decodeMultipartParts(delivery.parts[1], (part) => part);
+  const stream = streamProtocol.decodeStreamHeader(header);
+  assert.equal(stream.kind, streamProtocol.ZLinkStreamMessageKind.Send);
+  assert.equal(stream.name, 'ActorPush');
+  assert.equal(stream.actorSlot, 513);
+  assert.equal(payload.toString(), '{}');
+
+  const reports = [];
+  runtime.setDispatchErrorReporter({
+    captureEnabled: () => true,
+    flow: { flowCreationEnabled: () => false },
+    report: (value) => reports.push(value)
+  }, 'mesh');
+  const forwarded = Buffer.from('c2016d0a0b090900000000000000100a100122190a056163746f7210031a016e210500000000000000280730082a070a0173100218043a380a175a4c696e6b4672616d65776f726b4d756c746970617274121d6170706c69636174696f6e2f782d7a6c696e6b2d6d756c746970617274', 'hex');
+  assert.equal(await submit('previous-actor-owner', forwarded), 'application');
+  assert.equal(mailbox.length, 2);
+  assert.deepEqual(mailbox[1].stateful.messageFollowOrigin.boundSession, {
+    sessionRid: 's', bindingGeneration: 2n, sequence: 4n
+  });
+
+  const stale = Buffer.from('c2016d0a0b090900000000000000100a100122190a056163746f7210031a016e210500000000000000280730082a070a0173100118053a380a175a4c696e6b4672616d65776f726b4d756c746970617274121d6170706c69636174696f6e2f782d7a6c696e6b2d6d756c746970617274', 'hex');
+  const otherSession = Buffer.from('c2016d0a0b090900000000000000100a100122190a056163746f7210031a016e210500000000000000280730082a070a0178100218053a380a175a4c696e6b4672616d65776f726b4d756c746970617274121d6170706c69636174696f6e2f782d7a6c696e6b2d6d756c746970617274', 'hex');
+  for (const head of [stale, otherSession]) {
+    assert.equal(await submit('previous-actor-owner', head), 'dropped');
+    assert.equal(reports.at(-1).error.kind, framework.ZLinkFrameworkErrorKind.Unavailable);
+    assert.equal(mailbox.length, 2);
   }
 });
 
 test('positive Message Follow request returns one correlated reply and preserves typed errors', async () => {
   const relays = [];
-  let response = {
-    ok: true,
-    response: { accepted: true }
-  };
+  const contexts = [];
+  const response = { accepted: true };
+  let failure;
   const coordinator = new framework.ZLinkActorHandoffCoordinator({
-    routedTransport: {
-      async sendToSpot() {},
-      requestToSpot(_target, payload, options, destination) {
-        return forwardFixtureReply(
-          (async () => {
-            relays.push(payload);
-            return response;
-          })(),
-          options,
-          destination
-        );
-      }
+    async relayMessageFollow(_actor, route, parts, wire, requestOperation) {
+      const { record } = decodeFollowRelay(route, parts, wire, requestOperation);
+      relays.push({ record, requestOperation });
+      if (failure !== undefined) throw failure;
+      return response;
+    },
+    onMarker(marker, _actor, _index, context) {
+      if (marker === 'message_follow_relay') contexts.push(context);
     },
     messageFollowDurationMs: 1_000,
     requestSource: () => ({
@@ -2611,15 +2729,20 @@ test('positive Message Follow request returns one correlated reply and preserves
     }
   );
   request.forEach((part) => part.close());
-  assert.equal(relays[0].returnResponse, true);
-  assert.equal(relays[0].messageFollowContext.correlationId, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
-  assert.equal(relays[0].messageFollowContext.replyRouteId, 'cccccccccccccccccccccccccccccccc');
+  assert.equal(relays.length, 1);
+  assert.equal(relays[0].record.kind, 'actorRequest');
+  assert.equal(relays[0].record.correlation, relays[0].requestOperation.id);
+  assert.deepEqual(relays[0].record.operation, {
+    high: 0xaaaaaaaaaaaaaaaan,
+    low: 0xaaaaaaaaaaaaaaaan
+  });
+  assert.equal(contexts[0].correlationId, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
+  assert.equal(contexts[0].replyRouteId, 'cccccccccccccccccccccccccccccccc');
 
-  response = {
-    ok: false,
-    error: 'moving',
-    errorKind: framework.ZLinkFrameworkInternalErrorKind.ActorMoving
-  };
+  failure = new framework.ZLinkFrameworkException(
+    framework.ZLinkFrameworkErrorKind.Unavailable,
+    'moving'
+  );
   const failed = frame('typed-error');
   const failedRef = contextRef(failed, {
     operationId: 'dddddddddddddddddddddddddddddddd',
@@ -2628,29 +2751,58 @@ test('positive Message Follow request returns one correlated reply and preserves
   });
   await assert.rejects(
     coordinator.capture('remote', 'actor-1', failed, true, undefined, failedRef),
-    (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
+    (error) => error === failure
   );
   failed.forEach((part) => part.close());
 });
 
 test('Message Follow preserves an Unavailable reply from the remote Actor executor', async () => {
+  const { DefaultZLinkSpotManager } = require('../../packages/framework/dist/runtime/spots');
+  const { ZLinkMeshCompletionTable } = require('../../packages/framework/dist/runtime/backend/mesh-completion-table');
+  const { ReceiveKind } = require('../../packages/framework/dist/runtime/foundation/service-runtime-contracts');
+  let dispatched = 0;
+  const spot = new DefaultZLinkSpotManager({
+    spotFactories: [],
+    detachedTaskRunner: {},
+    dispatchEntryActorDelivery() {
+      dispatched++;
+      throw new framework.ZLinkFrameworkException(
+        framework.ZLinkFrameworkErrorKind.Unavailable,
+        'Actor Join completion did not release application dispatch.'
+      );
+    }
+  });
   const targetRelay = new ZLinkActorPacketRelay({
     meshRouters: {},
     spotNodeRuntime: () => ({
-      async dispatchEntryActorPacket() {
-        throw new framework.ZLinkFrameworkException(
-          framework.ZLinkFrameworkErrorKind.Unavailable,
-          'Actor Join completion did not release application dispatch.'
-        );
-      }
+      meshCompletionTable: () => new ZLinkMeshCompletionTable(),
+      meshNode: () => ({
+        requestToActor(target, parts, options, complete) {
+          const { record, parts: decoded } = decodeFollowRelay(
+            options.routeFence, parts, { ...options.relay, kind: 'actorRequest' }, options.requestOperation
+          );
+          assert.equal(record.kind, 'actorRequest');
+          assert.equal(record.messageFollowHopCount, 1);
+          const operationId = { high: 0n, low: record.correlation };
+          const input = decoded.map((part) => zlink.Message.from(part));
+          void spot.dispatchMeshActor('remote', 'mesh', { spotId: null, actor: target }, {
+            kind: ReceiveKind.ActorRequest,
+            sourceBindingGeneration: 0n,
+            parts: input,
+            reply(parts) {
+              complete({ operationId, terminalResult: 0 }, () => ({
+                terminalResult: 0, failureCode: 0,
+                parts: parts.map((part) => zlink.Message.from(part))
+              }));
+              return 0;
+            }
+          }).finally(() => input.forEach((part) => part.close()));
+          return operationId;
+        }
+      })
     })
   });
-  const { coordinator } = harness(1_000, (_target, payload) =>
-    targetRelay.receiveRemoteActorPacketRelay(payload, {
-      meshName: 'mesh',
-      sourceNodeRid: 'source-node'
-    })
-  );
+  const { coordinator } = harness(1_000, (...args) => targetRelay.relayMessageFollow(...args));
   coordinator.begin('actor-1', 1n);
   coordinator.complete('actor-1', target(), targetActorRef(), [], ownerFence('target', 2n));
   const header = streamProtocol.encodeStreamHeader({
@@ -2668,6 +2820,7 @@ test('Message Follow preserves an Unavailable reply from the remote Actor execut
       coordinator.capture('remote', 'actor-1', parts, true, undefined, ref),
       (error) => error.kind === framework.ZLinkFrameworkErrorKind.Unavailable
     );
+    assert.equal(dispatched, 1);
   } finally {
     parts.forEach((part) => part.close());
   }
@@ -3030,20 +3183,13 @@ test('Message Follow keeps opaque node identities that share the same display te
     authorityOwnerGeneration: 1n
   };
   const relays = [];
+  const contexts = [];
   const coordinator = new framework.ZLinkActorHandoffCoordinator({
-    routedTransport: {
-      async sendToSpot(targetRoute, payload) {
-        relays.push({ targetNodeRid: String(targetRoute.targetNodeRid), payload });
-      },
-      requestToSpot(_target, _payload, options, destination) {
-        return forwardFixtureReply(
-          (async () => {
-            return { ok: true };
-          })(),
-          options,
-          destination
-        );
-      }
+    async relayMessageFollow(actor, route, parts, wire) {
+      relays.push({ actor, record: decodeFollowRelay(route, parts, wire).record });
+    },
+    onMarker(marker, _actor, _index, context) {
+      if (marker === 'message_follow_relay') contexts.push(context);
     },
     requestSource: () => source,
     validateReplySource: () => true
@@ -3088,20 +3234,15 @@ test('Message Follow keeps opaque node identities that share the same display te
     parts.forEach((part) => part.close());
   }
   assert.deepEqual(
-    relays.map((relay) => relay.targetNodeRid),
+    relays.map((relay) => String(relay.actor.nodeRid)),
     ['first-node', 'second-node']
   );
   assert.deepEqual(
-    relays.map((relay) => relay.payload.actorNodeRidHex),
+    relays.map((relay) => routingIds.encodeRoutingIdStorageHex(relay.record.target.actor.nodeRid)),
     [Buffer.from('first-node').toString('hex'), Buffer.from('second-node').toString('hex')]
   );
   assert.deepEqual(
-    relays.map(
-      (relay) =>
-        actorRelayWire.decodeRemoteActorPacketRelayPayload(
-          JSON.parse(JSON.stringify(relay.payload))
-        ).messageFollowContext.sourceOwner.nodeRidHex
-    ),
+    contexts.map((context) => context.sourceOwner.nodeRidHex),
     ['ff', 'fe']
   );
 
@@ -3337,8 +3478,8 @@ test('Message Follow rejects ambiguous legacy keys across embedded NUL boundarie
 for (const phase of ['captured', 'relay']) {
   test(`public Actor ${phase} admission completes at handoff queue acceptance before reply`, async () => {
     let releaseRelay;
-    const relayReply = new Promise((resolve) => {
-      releaseRelay = resolve;
+    const relayReply = new Promise((_resolve, reject) => {
+      releaseRelay = reject;
     });
     const { coordinator } = harness(30, () => relayReply);
     coordinator.begin('actor-1', 1n);
@@ -3404,7 +3545,7 @@ for (const phase of ['captured', 'relay']) {
       assert.equal(replied, false);
     } finally {
       if (phase === 'captured') coordinator.failPending('actor-1', new Error('test terminal'));
-      else releaseRelay({ ok: false, error: 'test terminal' });
+      else releaseRelay(new Error('test terminal'));
       await terminal;
     }
   });
@@ -3426,13 +3567,17 @@ for (const path of ['active backlog', 'Message Follow', 'departed fence']) {
         const submission = new Promise((resolve) => {
           submitted = resolve;
         });
-        let finish;
-        const source = new Promise((resolve) => {
+        let finish, fail;
+        const source = new Promise((resolve, reject) => {
           finish = resolve;
+          fail = reject;
         });
         let observed;
-        const h = harness(undefined, (_target, payload, options) => {
-          observed = { payload, operation: options.requestOperation };
+        const h = harness(undefined, (_actor, route, parts, wire, requestOperation) => {
+          observed = {
+            record: decodeFollowRelay(route, parts, wire, requestOperation).record,
+            requestOperation
+          };
           submitted();
           return source;
         });
@@ -3517,23 +3662,22 @@ for (const path of ['active backlog', 'Message Follow', 'departed fence']) {
             }
           } else {
             await submission;
-            assert.equal(JSON.stringify(observed.payload).includes('requestOperation'), false);
-            const context = actorRelayWire.decodeRemoteActorPacketRelayPayload(
-              observed.payload
-            ).messageFollowContext;
-            assert.equal(context.operationId, '11111111111111111111111111111111');
-            assert.equal(context.replyRouteId, '33333333333333333333333333333333');
-            if (withOperation) assert.strictEqual(observed.operation, operation);
+            assert.equal(Object.hasOwn(observed.record, 'requestOperation'), false);
+            assert.deepEqual(observed.record.operation, {
+              high: 0x1111111111111111n,
+              low: 0x1111111111111111n
+            });
+            assert.equal(observed.record.correlation, observed.requestOperation.id);
+            if (withOperation) assert.strictEqual(observed.requestOperation, operation);
+            else assert.notStrictEqual(observed.requestOperation, operation);
             if (terminal === 'cancel') controller.abort(cancelReason);
-            finish(
-              terminal === 'error'
-                ? {
-                    ok: false,
-                    error: 'reference remote error',
-                    errorKind: framework.ZLinkFrameworkInternalErrorKind.ActorMoving
-                  }
-                : { ok: true, response: expected }
-            );
+            if (terminal === 'error') {
+              fail(new framework.ZLinkFrameworkException(
+                framework.ZLinkFrameworkErrorKind.Unavailable, 'reference remote error'
+              ));
+            } else {
+              finish(expected);
+            }
           }
           const actual = await outcome;
           const capture = await captureOutcome;
@@ -3568,7 +3712,7 @@ for (const path of ['active backlog', 'Message Follow', 'departed fence']) {
             }
           }
         } finally {
-          finish({ ok: true, response: expected });
+          finish(expected);
           h.coordinator.cancel('actor-1');
           parts.forEach((part) => part.close());
           runtime.close();
@@ -3578,16 +3722,6 @@ for (const path of ['active backlog', 'Message Follow', 'departed fence']) {
       });
     }
   }
-}
-
-function forwardFixtureReply(work, options, destination) {
-  if (destination !== undefined) {
-    void work.then(
-      (value) => destination.operationCompleted(options.requestOperation.id, value, undefined),
-      (error) => destination.operationFailed(options.requestOperation.id, error, undefined)
-    );
-  }
-  return prepareZLinkRequestReply(work, identityRequestReply);
 }
 
 for (const outcome of ['accepted', 'rejected', 'throws', 'cancel-notification']) {
@@ -3609,7 +3743,7 @@ for (const outcome of ['accepted', 'rejected', 'throws', 'cancel-notification'])
       30_000,
       async () => {
         submissions++;
-        return { ok: true, response: expected };
+        return expected;
       },
       async (_actor, _target, _context, _origin, messages, bytes) => {
         snapshots.push({ messages, bytes });
@@ -3814,7 +3948,7 @@ for (const stage of ['already-terminal', 'queued', 'awaiting-physical']) {
       if (stage !== 'already-terminal') controller.abort(reason);
       assert.equal((await publicOutcome).error, reason);
       assert.equal((await outcome).error, reason);
-      finish({ ok: true, response: 'late' });
+      finish('late');
       if (blocker) assert.equal(await blocker, 'late');
       await new Promise(setImmediate);
       const originalSubmissions = stage === 'already-terminal' ? 0 : 1;
@@ -3843,7 +3977,7 @@ for (const stage of ['already-terminal', 'queued', 'awaiting-physical']) {
       assert.equal((await outcome).error, reason);
       assert.equal(runtime.registry.size, 0);
     } finally {
-      finish({ ok: true });
+      finish();
       h.coordinator.cancel('actor-1');
       runtime.close();
       [...parts, ...firstParts, ...barrierParts].forEach((part) => part.close());

@@ -791,7 +791,7 @@ test('backend mesh dispatch reports service-wire command context before closing 
   });
   const part = {
     data() {
-      return Buffer.from([0x5a, 0x4d, 0x01, 34, 0x00]);
+      assert.fail('dispatch diagnostics must use the classified command');
     },
     close() {
       partClosed = true;
@@ -807,6 +807,7 @@ test('backend mesh dispatch reports service-wire command context before closing 
           {
             kind: framework.ReceiveKind.ChannelSend,
             operationKind: 0,
+            commandId: 34,
             packetName: undefined,
             sourceNodeRid: 'source-node',
             parts: [part]
@@ -1484,7 +1485,7 @@ test('mesh completion submission registers before a completion can arrive', asyn
       table.complete({
         operationId: { high: 1n, low },
         terminalResult: 0,
-        failureErrno: 0,
+        failureCode: 0,
         operationKind: 0,
         kindData: null,
         parts: [part]
@@ -2088,7 +2089,7 @@ test('framework host dispatches MeshNode node-direct send and request records', 
       applicationMetadata: null,
       kindData: null,
       terminalResult: 0,
-      failureErrno: 0,
+      failureCode: 0,
       reply: () => zlink.SubmitResult.InvalidState,
       replyActorJoin: () => zlink.SubmitResult.NotSupported,
       ...record

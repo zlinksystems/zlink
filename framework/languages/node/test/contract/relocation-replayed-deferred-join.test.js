@@ -1,4 +1,5 @@
 const { replyFixture } = require('./helpers/relocation-reply');
+const { actorAuthorityPayload } = require('./helpers/location-aggregate-fixture');
 const { relocationInventoryStore } = require('./fixtures/relocation-authority-store');
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -88,7 +89,12 @@ for (const [scenario, name] of [
       objectGeneration: 2n,
       authorityOwnerGeneration: 3n,
       storeVersion: { value: 'v1' },
-      payload: Buffer.alloc(0),
+      payload: actorAuthorityPayload(actorId, {
+        owner: { ownerId: fence.ownerId, leaseGeneration: fence.ownerLeaseGeneration },
+        meshName: 'play',
+        nodeRid: 'current',
+        nodeLifecycleGeneration: fence.nodeGeneration
+      }, 'ready'),
       allocation: {
         objectKind: 'actor',
         stableType: 'player',

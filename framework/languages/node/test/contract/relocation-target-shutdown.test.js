@@ -1,3 +1,4 @@
+const relocationControlIngress = require('./helpers/relocation-control-ingress');
 const { inspectRuntime } = require('../../packages/framework/dist/runtime/internal-observation');
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -9,10 +10,10 @@ const {
 
 function deliverCutover(runtime, meshName, cutover) {
   const bytes = wire.encodeMaintenanceRelocationControl(cutover);
-  return runtime.tryHandleControl(meshName, {
+  return runtime.tryHandleControl(meshName, relocationControlIngress({
     sourceNodeRid: 'source',
     parts: [{ data: () => bytes, close() {} }]
-  });
+  }));
 }
 const { ZLinkHostServiceRelocationRuntime } = framework;
 

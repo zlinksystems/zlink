@@ -21,7 +21,7 @@ export interface ZLinkMeshCompletionDiagnostic {
 
 export interface ZLinkMeshCompletion {
   readonly terminalResult: number;
-  readonly failureErrno: number;
+  readonly failureCode: number;
   readonly failureMessage?: string;
   readonly cause?: unknown;
   readonly operationKind: number;
@@ -331,7 +331,7 @@ function retainCompletion(record: ReceiveRecord): ZLinkMeshCompletion {
   if (parts === record.parts) return record as unknown as ZLinkMeshCompletion;
   return {
     terminalResult: record.terminalResult,
-    failureErrno: record.failureErrno,
+    failureCode: record.failureCode,
     ...(record.cause === undefined ? {} : { cause: record.cause }),
     ...(record.failureMessage === undefined ? {} : { failureMessage: record.failureMessage }),
     operationKind: record.operationKind,

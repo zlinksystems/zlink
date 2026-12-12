@@ -521,10 +521,10 @@ export class ZLinkHostSpotAddressTransport implements ZLinkSpotAddressTransport 
       );
       const completion = await completionPromise;
       try {
-        if (completion.terminalResult !== 0 || completion.failureErrno !== 0) {
+        if (completion.terminalResult !== 0 || completion.failureCode !== 0) {
           const error = missingInstanceRequestFailure(
             completion.terminalResult,
-            completion.failureErrno,
+            completion.failureCode,
             completion.cause
           );
           throw error;

@@ -24,10 +24,7 @@ const {
 } = require('../../packages/framework/dist/runtime/backend/mesh-completion-table');
 const {
   SERVICE_WIRE_REQUIRED_CAPABILITY
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
-const {
-  encodeApplicationPayload
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 
 function createRuntime(bindingPort) {
   const runtime = new RawServiceMeshRuntime({
@@ -59,11 +56,11 @@ function createRuntime(bindingPort) {
 }
 
 function payload() {
-  return encodeApplicationPayload({
+  return {
     packetName: 'Ping',
     contentType: 'application/octet-stream',
     payload: Buffer.from('ping')
-  });
+  };
 }
 
 // Spec 08 E3–E5 and Submit and completion §10: the Framework completion slot
@@ -81,7 +78,7 @@ test('an observed request decided inside the call reaches the completion slot af
       table.complete({
         operationId: { high: 1n, low: id },
         terminalResult: result.terminalResult,
-        failureErrno: result.failureCode,
+        failureCode: result.failureCode,
         operationKind,
         kindData: null,
         parts: []
@@ -147,6 +144,33 @@ test('an observed remote request registers once without a registry Promise', asy
 });
 
 for (const method of ['requestToNode', 'requestToChannel']) {
+  test(`remote ${method} accepts a successful reply without payload`, async () => {
+    const { RequestResult } = require('@zlink-systems/zlink');
+    const { ServiceWireFrameworkErrorCode } =
+      require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+    const { bindingPort } = rawMeshBinding({
+      request(_target, _parts, _timeout, reply) {
+        // 06-wire-protocol.ko.md:271 permits command 20 without payload.
+        // Protobuf ServiceRecord: reply(correlation 1, terminal OK, otherwise tail).
+        reply([Buffer.from('a201080801100122024200', 'hex')]);
+      }
+    });
+    const runtime = createRuntime(bindingPort);
+    const peer = { descriptor: { nodeRoutingId: 'target' } };
+    runtime.topology.readyPeer = () => peer;
+    runtime.topology.selectChannel = () => peer;
+    runtime.isPeerRouteReady = () => true;
+    try {
+      const pending = runtime[method]('target', payload(), 1000);
+      const reply = await pending.promise;
+      assert.equal(reply.terminalResult, RequestResult.Ok);
+      assert.equal(reply.failureCode, ServiceWireFrameworkErrorCode.none);
+      assert.equal(reply.payload, undefined);
+    } finally {
+      runtime.close();
+    }
+  });
+
   test(`observed remote ${method} expires through Framework maintenance exactly once`, async (t) => {
     t.mock.method(performance, 'now', () => 100);
     const events = [];
@@ -287,7 +311,7 @@ function runtimeWithBinding(t, submit) {
 test('binding reply ownership and the remote terminal share one Promise continuation', async (t) => {
   const { createHook } = require('node:async_hooks');
   const zlink = require('@zlink-systems/zlink');
-  const wire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+  const wire = require('./helpers/route-mesh-wire');
   let releaseReply;
   let replyId;
   let callbacks = 0;
@@ -328,8 +352,8 @@ test('binding reply ownership and the remote terminal share one Promise continua
       }
     }, 1);
     releaseReply([
-      zlink.Message.from(wire.encodeReplyHeader(1n)),
-      zlink.Message.from(payload())
+      zlink.Message.from(wire.encodeReplyHeader(1n, 0, 0, payload())),
+      zlink.Message.from(payload().payload)
     ]);
     await done;
     assert.equal(terminal.terminalResult, 0);
@@ -342,7 +366,7 @@ test('binding reply ownership and the remote terminal share one Promise continua
 for (const failureAt of ['binding', 'protocol', 'submit', 'admission', 'receive', 'retain', 'terminal']) {
   test(`remote terminal observes ${failureAt} failure without a rejected internal continuation`, async (t) => {
     const zlink = require('@zlink-systems/zlink');
-    const wire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+    const wire = require('./helpers/route-mesh-wire');
     const failure = new Error(`${failureAt} failed`);
     let releaseReply;
     let rejectReply;
@@ -376,7 +400,7 @@ for (const failureAt of ['binding', 'protocol', 'submit', 'admission', 'receive'
     if (failureAt === 'binding') rejectReply(failure);
     else if (!['submit', 'admission'].includes(failureAt)) {
       const replies = failureAt === 'protocol' ? [zlink.Message.from(Buffer.from('invalid'))] : [
-        zlink.Message.from(wire.encodeReplyHeader(1n)), zlink.Message.from(payload())
+        zlink.Message.from(wire.encodeReplyHeader(1n, 0, 0, payload())), zlink.Message.from(payload().payload)
       ];
       for (const message of replies) {
         const close = message.close.bind(message);
@@ -391,7 +415,7 @@ for (const failureAt of ['binding', 'protocol', 'submit', 'admission', 'receive'
     assert.equal(events.length, 1);
     assert.equal(events[0].returned, true, 'operation id is returned before its terminal');
     if (failureAt === 'terminal') assert.equal(events[0].value.terminalResult, 0);
-    else if (failureAt === 'protocol') assert.equal(events[0].error.name, 'ServiceWireProtocolError');
+    else if (failureAt === 'protocol') assert.equal(events[0].error.name, 'ServiceWireParseError');
     else assert.equal(events[0].error, failure);
     assert.equal(runtime.pendingOperationCount, 0);
     assert.equal(closes, ['protocol'].includes(failureAt) ? 1 : ['receive', 'retain', 'terminal'].includes(failureAt) ? 2 : 0);

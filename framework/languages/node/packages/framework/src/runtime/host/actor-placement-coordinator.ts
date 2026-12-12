@@ -39,18 +39,12 @@ import {
 import {
   decodeLocationCreationContent,
   encodeLocationCreationContent
-} from './user-spot-creation-coordinator';
+} from '../locations/creation-content-reference';
 import {
-  decodeCreationOperationTerminalV1,
-  encodeCreationOperationTerminalV1,
-  enumWireFrameworkErrorCode,
-  enumWireRequestTerminalResult
-} from '../protocol/service_wire_codec.generated';
-
-const CREATION_TERMINAL_CODEC_CONTEXT = {
-  effectiveCompleteMessageBytesMinusActualEnvelopeOverhead: 1024 * 1024,
-  effectiveCompleteMessageBytes: 1024 * 1024
-} as const;
+  decodeCreationOperationTerminal,
+  encodeCreationOperationTerminal
+} from '../foundation/creation-operation-terminal-codec';
+import { ServiceWireFrameworkErrorCode } from '../foundation/service-wire-constants';
 
 export interface ZLinkActorPlacementTarget {
   readonly meshName: string;
@@ -138,7 +132,7 @@ export class ZLinkActorPlacementCoordinator {
         if (
           observed.objectGeneration === current.objectGeneration &&
           observed.allocation.state === 'active' &&
-          decodeActorAuthorityIdentity(observed.payload, observed.objectGeneration)?.state ===
+          decodeActorAuthorityIdentity(observed.payload, observed.objectGeneration).state ===
             'closing' &&
           (await store.releaseEndedReservation?.(
             key,
@@ -184,7 +178,7 @@ export class ZLinkActorPlacementCoordinator {
         if (current.kind === 'snapshot' && current.allocation.state === 'active') {
           const identity = decodeActorAuthorityIdentity(current.payload, current.objectGeneration);
           if (
-            identity?.actor.actorId === actorId &&
+            identity.actor.actorId === actorId &&
             current.allocation.stableType === stableType &&
             (identity.state === 'closing' || (!createOnly && identity.state === 'ready')) &&
             (await this.options.leaseTracker.isOwnerTokenLive(
@@ -322,7 +316,7 @@ export class ZLinkActorPlacementCoordinator {
           excludedHostRuns.set(encodeRoutingIdStorageHex(target.nodeRid), target.nodeGeneration);
           continue;
         }
-        if (remote.terminalResult !== RequestResult.Ok || remote.failureCode !== 0) {
+        if (remote.terminalResult !== RequestResult.Ok || remote.failureCode !== ServiceWireFrameworkErrorCode.none) {
           //  Classify the (terminal, fine failure code) pair via the shared
           //  ownership-aware translator instead of collapsing every non-OK
           //  remote create to InternalFailure (spec 32-framework-error-model:
@@ -429,7 +423,7 @@ export class ZLinkActorPlacementCoordinator {
     }
     if (current.allocation.state === 'active') {
       const identity = decodeActorAuthorityIdentity(current.payload, current.objectGeneration);
-      if (identity?.state !== 'ready') {
+      if (identity.state !== 'ready') {
         throw createInternalFrameworkException(
           ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
           `Actor '${record.actorId}' authority is not Ready.`
@@ -679,7 +673,7 @@ function actorResult(
 ): ServiceUserSpotOperationResult {
   return {
     terminalResult: RequestResult.Ok,
-    failureCode: 0,
+    failureCode: ServiceWireFrameworkErrorCode.none,
     tail: {
       kind: 'actorCreate',
       createResult,
@@ -708,7 +702,7 @@ function actorResult(
 function isCompletedActorCreate(result: ServiceUserSpotOperationResult): boolean {
   return (
     result.terminalResult === RequestResult.Ok &&
-    result.failureCode === 0 &&
+    result.failureCode === ServiceWireFrameworkErrorCode.none &&
     result.tail?.kind === 'actorCreate'
   );
 }
@@ -720,64 +714,40 @@ type ActorTerminal =
 
 function encodeActorTerminal(terminal: ActorTerminal): Buffer {
   if (terminal.result === 'failed') {
-    return Buffer.from(
-      encodeCreationOperationTerminalV1(
-        {
-          terminalResult: 'internalError',
-          failureCode: 'actorCreateFailed',
-          hasCreation: 'false',
-          hasApplicationPayload: 'false'
-        },
-        CREATION_TERMINAL_CODEC_CONTEXT
-      )
-    );
+    return encodeCreationOperationTerminal({
+      terminalResult: RequestResult.InternalError,
+      failureCode: ServiceWireFrameworkErrorCode.actorCreateFailed
+    });
   }
-  return Buffer.from(
-    encodeCreationOperationTerminalV1(
-      {
-        terminalResult: 'ok',
-        failureCode: 'none',
-        hasCreation: 'true',
-        creation:
-          terminal.result === 'rejected'
-            ? { createResult: 'rejected' }
-            : {
-                createResult: 'created',
-                actor: {
-                  actorId: terminal.actor.actorId,
-                  objectGeneration: terminal.actor.objectGeneration
-                }
-              },
-        hasApplicationPayload: terminal.reply === undefined ? 'false' : 'true',
-        ...(terminal.reply === undefined
-          ? {}
-          : {
-              applicationPayload: {
-                packetName: 'ZLinkFrameworkActorCreateReply',
-                contentType: 'application/octet-stream',
-                payload: Buffer.from(terminal.reply)
-              }
-            })
-      },
-      CREATION_TERMINAL_CODEC_CONTEXT
-    )
-  );
+  return encodeCreationOperationTerminal({
+    terminalResult: RequestResult.Ok,
+    failureCode: ServiceWireFrameworkErrorCode.none,
+    creation: terminal.result === 'rejected'
+      ? { createResult: 'rejected' }
+      : {
+          createResult: 'created',
+          actor: {
+            actorId: terminal.actor.actorId,
+            objectGeneration: terminal.actor.objectGeneration
+          }
+        },
+    ...(terminal.reply === undefined ? {} : {
+      applicationPayload: {
+        packetName: 'ZLinkFrameworkActorCreateReply',
+        contentType: 'application/octet-stream',
+        payload: terminal.reply
+      }
+    })
+  });
 }
 
 function remoteActorCreateResult(
   terminalEnvelope: Uint8Array,
   target: ZLinkActorPlacementTarget
 ): ServiceUserSpotOperationResult {
-  const terminal = decodeCreationOperationTerminalV1(
-    terminalEnvelope,
-    CREATION_TERMINAL_CODEC_CONTEXT
-  );
-  const terminalResult = enumWireRequestTerminalResult(terminal.terminalResult);
-  const failureCode = enumWireFrameworkErrorCode(terminal.failureCode);
-  if (terminal.hasCreation === 'false' || terminal.creation === undefined) {
-    return { terminalResult, failureCode };
-  }
-  const creation = terminal.creation;
+  const { terminalResult, failureCode, creation, applicationPayload } =
+    decodeCreationOperationTerminal(terminalEnvelope);
+  if (creation === undefined) return { terminalResult, failureCode };
   return {
     terminalResult,
     failureCode,
@@ -794,15 +764,7 @@ function remoteActorCreateResult(
             }
           })
     },
-    ...(terminal.applicationPayload === undefined
-      ? {}
-      : {
-          payload: {
-            packetName: terminal.applicationPayload.packetName,
-            contentType: terminal.applicationPayload.contentType,
-            payload: Buffer.from(terminal.applicationPayload.payload)
-          }
-        })
+    ...(applicationPayload === undefined ? {} : { payload: applicationPayload })
   };
 }
 

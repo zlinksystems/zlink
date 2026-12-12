@@ -11,7 +11,7 @@ import {
 import {
   ServiceWireExactTerminalByFailureCode,
   ServiceWireFrameworkErrorCode
-} from '../../packages/framework/src/runtime/foundation/service-wire-constants.generated';
+} from '../../packages/framework/src/runtime/foundation/service-wire-constants';
 import { DefaultZLinkSpotManager } from '../../packages/framework/src/internal';
 import {
   internalFrameworkWireReply,
@@ -183,10 +183,10 @@ test('canonical Join rejects missing targets as Unavailable and closing targets 
               code: ServiceWireFrameworkErrorCode.requestTargetNotFound,
               kind: ZLinkFrameworkErrorKind.NotFound
             }
-          : { terminal: 105, code: 13, kind: ZLinkFrameworkErrorKind.Unavailable };
+          : { terminal: 105, code: ServiceWireFrameworkErrorCode.routeNotConnected, kind: ZLinkFrameworkErrorKind.Unavailable };
       assert.deepEqual(replies, [{ terminal: expected.terminal, code: expected.code }], state);
       if (state === 'closing-user') {
-        assert.deepEqual(replies[0], { terminal: 102, code: 14 });
+        assert.deepEqual(replies[0], { terminal: 102, code: ServiceWireFrameworkErrorCode.requestTargetNotFound });
         assert.equal(closeFinished, false, 'Join must terminate before Close finishes');
         assert.equal(closingActivations.resolve(MESH_NAME, SPOT_ID), closingActivation);
       }

@@ -1,4 +1,6 @@
 'use strict';
+const { SERVICE_WIRE_REQUIRED_CAPABILITY: generatedRequiredCapability } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+const { ServiceWireCommand: generatedServiceCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
@@ -9,7 +11,7 @@ const {
 const {
   ServiceStatefulRuntime
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
-const wire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const wire = require('./helpers/route-mesh-wire');
 const {
   ApplicationJobQueue,
   resolveApplicationJobQueueConfiguration
@@ -26,7 +28,7 @@ function descriptor(nodeRoutingId) {
     state: 'serving',
     securityIdentity: 'default',
     applicationVersion: 1n,
-    protocolCapabilities: [wire.M6A_SERVICE_WIRE_REQUIRED_CAPABILITY],
+    protocolCapabilities: [generatedRequiredCapability],
     objectRole: 'server',
     placementWeight: 100,
     activeCapacityLimit: 100,
@@ -95,14 +97,14 @@ test('remote Spot send requires ADMIT on the selected route for its owner lifecy
     });
   try {
     await raw.observeSelectedRoutes();
-    await receive(wire.encodeRouteMeshAdmission(wire.M6aServiceWireCommand.hello, target));
+    await receive(wire.encodeRouteMeshAdmission(generatedServiceCommand.hello, target));
     assert.ok(raw.topology.admittedPeer('target'));
     assert.equal(raw.isPeerRouteReady('target', 7n), false);
     const before = sent.length;
     assert.equal(await send(), SubmitResult.NotConnected, 'HELLO without ADMIT must fail');
     assert.equal(sent.length, before, 'Core must receive no application record');
 
-    await receive(wire.encodeRouteMeshAdmission(wire.M6aServiceWireCommand.admit, target));
+    await receive(wire.encodeRouteMeshAdmission(generatedServiceCommand.admit, target));
     assert.equal(await send(), SubmitResult.Ok);
     assert.equal(sent.length, before + 1);
 
@@ -117,7 +119,7 @@ test('remote Spot send requires ADMIT on the selected route for its owner lifecy
 
     routeGeneration++;
     await raw.observeSelectedRoutes();
-    await receive(wire.encodeRouteMeshAdmission(wire.M6aServiceWireCommand.hello, target));
+    await receive(wire.encodeRouteMeshAdmission(generatedServiceCommand.hello, target));
     const beforeReplacementSend = sent.length;
     assert.equal(await send(), SubmitResult.NotConnected, 'ADMIT belongs to the previous route');
     assert.equal(sent.length, beforeReplacementSend);

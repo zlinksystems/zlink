@@ -1,3 +1,5 @@
+import { ServiceWireFrameworkErrorCode as code } from '../../packages/framework/src/runtime/foundation/service-wire-constants';
+import { decodeServiceWireRecord, type ServiceWireValue } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 import { goldenPath } from '../../scripts/wire-paths';
 import {
   ZLinkInMemoryProviderLocationStore,
@@ -15,7 +17,7 @@ import {
   standaloneActorOwnerChange
 } from '../../packages/framework/src/runtime/locations/authority-relocation-record';
 import { decodeRoutingId } from '../../packages/framework/src/runtime/routing-id';
-import { LegacyRelocationAuthorityFixture } from './legacy-relocation-authority-fixture';
+import { CanonicalRelocationAuthorityFixture } from './canonical-relocation-authority-fixture';
 import { MessageChannel } from 'node:worker_threads';
 import path from 'node:path';
 import { ZLinkSpotActivation } from '../../packages/framework/src/runtime/spots/spot-activation-state';
@@ -70,14 +72,16 @@ import {
 } from '../../packages/framework/src/runtime/host/service-relocation-host-runtime';
 import { ZLinkHostServiceRelocationRuntime } from '../../packages/framework/src/internal';
 import {
-  decodeServiceRelocationControlRequest,
   decodeServiceRelocationControlResponse,
   encodeServiceRelocationControlRequest,
   encodeServiceRelocationControlResponse
 } from '../../packages/framework/src/runtime/host/service-relocation-control';
 import {
-  decodeSessionRelocationRoute,
-  decodeSessionRelocationSealed,
+  projectSessionRelocationRoute,
+  decodeMaintenanceRelocationControl,
+  encodeMaintenanceRelocationFrames,
+  projectMaintenanceRelocationControl,
+  projectSessionRelocationSealed,
   encodeSessionRelocationRoute,
   encodeSessionRelocationSeal,
   type ServiceMaintenanceRelocationControl,
@@ -90,7 +94,8 @@ import {
   type ServiceSessionRelocationSeal,
   type ServiceSessionRelocationSealed
 } from '../../packages/framework/src/runtime/foundation/service-stateful-wire-codec';
-import { crc32c } from '../../packages/framework/src/runtime/foundation/service-relocation-runtime';
+import { computeBoundaryChecksum } from '../../packages/framework/src/runtime/foundation/service-relocation-runtime';
+import { Reader, Writer } from 'protobufjs/minimal';
 import { encodeAuthorityKey } from '../../packages/framework/src/runtime/locations/authority-key-codec';
 import { ZLinkActorTransferRuntime } from '../../packages/framework/src/runtime/host/actor-transfer-runtime';
 import { ZLinkActorSerialExecutor } from '../../packages/framework/src/runtime/actors/actor-mailbox';
@@ -115,9 +120,10 @@ import {
   SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
   SERVICE_WIRE_REQUIRED_CAPABILITY,
   ServiceWireFrameworkErrorCode
-} from '../../packages/framework/src/runtime/foundation/service-wire-constants.generated';
+} from '../../packages/framework/src/runtime/foundation/service-wire-constants';
 import type { CanonicalActorJoinRecovery } from '../../packages/framework/src/runtime/foundation/actor-join-recovery-codec';
 import { DefaultZLinkSpotManager } from '../../packages/framework/src/internal';
+import { serviceRecordCommand } from '../../packages/framework/src/runtime/foundation/route-mesh-service-wire';
 import { ZLinkActivationAdmission } from '../../packages/framework/src/runtime/activation-admission';
 import {
   ZLinkRuntimeTaskErrorSink,
@@ -130,6 +136,14 @@ import {
   ZLinkFrameworkException
 } from '../../packages/framework/src/contracts/Errors/ZLinkFrameworkException';
 import { ZLINK_INTERNAL_RELOCATION_INTEGRITY_FAULT_GATE } from '../../packages/framework/src/runtime/host/relocation-integrity-fault-gate';
+
+const readSessionSealed = (bytes: Uint8Array) => projectSessionRelocationSealed(decodeServiceWireRecord([bytes]).value);
+const readSessionRoute = (bytes: Uint8Array) => projectSessionRelocationRoute(decodeServiceWireRecord([bytes]).value);
+function readRelocationControl(frame: Uint8Array | readonly Uint8Array[]) {
+  const frames = frame instanceof Uint8Array ? [frame] : frame;
+  const { value, payload } = decodeServiceWireRecord(frames);
+  return projectMaintenanceRelocationControl(value, payload);
+}
 
 const fixtureRequests = new Set<RequestRuntime>();
 function fixtureRequestRuntime(): RequestRuntime {
@@ -556,7 +570,7 @@ test('Session relocation is exact 42-to-43 and command 44 is one-way', async () 
   const dispatch = async (sourceNodeRid: string, bytes: Uint8Array) => {
     const part = Message.from(bytes);
     try {
-      return await runtime.tryHandleControl('mesh-a', {
+      return await deliverControl(runtime, 'mesh-a', {
         sourceNodeRid,
         parts: [part]
       } as never);
@@ -570,7 +584,7 @@ test('Session relocation is exact 42-to-43 and command 44 is one-way', async () 
     assert.deepEqual(received, ['seal']);
     assert.equal(sent.length, 1);
     assert.equal(sent[0]!.target, 'source');
-    assert.deepEqual(decodeSessionRelocationSealed(sent[0]!.bytes), sealed);
+    assert.deepEqual(readSessionSealed(sent[0]!.bytes), sealed);
 
     assert.equal(await dispatch('target', encodeSessionRelocationRoute(route)), true);
     assert.deepEqual(received, ['seal', 'route']);
@@ -601,7 +615,7 @@ test('Session relocation is exact 42-to-43 and command 44 is one-way', async () 
     await runtime.sendSessionRelocationRoute('mesh-a', 'target', route);
     assert.equal(sent.length, 2, 'rejected command 44 has exactly one submit');
     assert.equal(sent[1]!.target, 'target');
-    assert.deepEqual(decodeSessionRelocationRoute(sent[1]!.bytes), {
+    assert.deepEqual(readSessionRoute(sent[1]!.bytes), {
       ...route,
       actor: { ...route.actor, nodeRid: '' }
     });
@@ -656,7 +670,7 @@ test('exact duplicate Prepare shares restore while Data and Cutover stay one-way
     const conflicts = await harness.deliverPrepareAgain(undefined, true, true);
     const conflict = decodeServiceRelocationControlResponse(conflicts[0]!);
     assert.equal(conflict.kind, 'failed');
-    if (conflict.kind === 'failed') assert.equal(conflict.failureCode, 35);
+    if (conflict.kind === 'failed') assert.equal(conflict.failureCode, code.relocationDataLost);
     await turn();
     assert.equal(materializations, 1);
     assert.equal(replies.length, 0, 'duplicate awaits the same in-flight restore');
@@ -751,7 +765,7 @@ for (const restoreOutcome of ['ready', 'failed'] as const) {
     const dispatch = async (request: ServiceMaintenanceRelocationPrepare) => {
       const part = Message.from(encodeServiceRelocationControlRequest(request));
       try {
-        return await runtime.tryHandleControl('mesh-a', {
+        return await deliverControl(runtime, 'mesh-a', {
           kind: ReceiveKind.NodeRequest,
           sourceNodeRid: 'source',
           parts: [part],
@@ -775,7 +789,7 @@ for (const restoreOutcome of ['ready', 'failed'] as const) {
       await waitUntil(() => sent.length === 1);
       const conflict = decodeServiceRelocationControlResponse(sent[0]!);
       assert.equal(conflict.kind, 'failed');
-      assert.equal((conflict as ServiceMaintenanceRelocationFailed).failureCode, 35);
+      assert.equal((conflict as ServiceMaintenanceRelocationFailed).failureCode, code.relocationDataLost);
       assert.equal(prepareCalls, 1, 'conflict must not restart the existing restore');
       release();
       await waitUntil(() => sent.length === 2);
@@ -828,7 +842,7 @@ test('the integrity fault gate fails the original Prepare with replayable DataLo
   const dispatch = async () => {
     const part = Message.from(encodeServiceRelocationControlRequest(prepare));
     try {
-      await runtime.tryHandleControl('mesh-a', {
+      await deliverControl(runtime, 'mesh-a', {
         kind: ReceiveKind.NodeRequest,
         sourceNodeRid: 'source',
         parts: [part],
@@ -846,7 +860,7 @@ test('the integrity fault gate fails the original Prepare with replayable DataLo
     await waitUntil(() => sent.length === 1);
     const terminal = decodeServiceRelocationControlResponse(sent[0]!);
     assert.equal(terminal.kind, 'failed');
-    assert.equal((terminal as ServiceMaintenanceRelocationFailed).failureCode, 35);
+    assert.equal((terminal as ServiceMaintenanceRelocationFailed).failureCode, code.relocationDataLost);
     await dispatch();
     assert.equal(sent.length, 2);
     assert.deepEqual(sent[1], sent[0], 'fault terminal must replay without attempting Restore');
@@ -857,8 +871,8 @@ test('the integrity fault gate fails the original Prepare with replayable DataLo
 
 test('an explicit Failed(53) on the Prepare reply leg rejects promptly with its classified failure', async () => {
   for (const [failureCode, expectedKind] of [
-    [35, ZLinkFrameworkErrorKind.DataLost],
-    [17, ZLinkFrameworkErrorKind.InternalFailure]
+    [code.relocationDataLost, ZLinkFrameworkErrorKind.DataLost],
+    [code.requestFailed, ZLinkFrameworkErrorKind.InternalFailure]
   ] as const) {
     const harness = createActorJoinHostHarness({ explicitFailureCode: failureCode });
     try {
@@ -888,8 +902,8 @@ test('relocation failure codes use the shared error model fixture', () => {
       row.codeOnlyFailureCode ?? row.failureCode,
       row.kind
     );
-  assert.equal(relocationFailedFailureCode(new ServiceRelocationDataLostError('checksum')), 35);
-  assert.equal(relocationFailedFailureCode(new Error('untyped restore failure')), 17);
+  assert.equal(relocationFailedFailureCode(new ServiceRelocationDataLostError('checksum')), code.relocationDataLost);
+  assert.equal(relocationFailedFailureCode(new Error('untyped restore failure')), code.requestFailed);
 });
 
 test('cutover boundary reconciliation replaces a stale pre-reconnect span with the retransmitted whole batch', async () => {
@@ -917,22 +931,28 @@ test('cutover boundary reconciliation replaces a stale pre-reconnect span with t
       coordinator,
       senderRole: 'source',
       object,
-      frozenRecord: { canonicalBytes: Buffer.from(label) }
+      frozenRecord: { recordBytes: Buffer.from(label) }
     }) as unknown as ServiceMaintenanceRelocationData;
 
   try {
     const stale = [record('stale-0'), record('stale-1')];
-    const boundary = require(goldenPath('canonical-wire-regressions-v1.json')).H;
-    const retransmitted: ServiceMaintenanceRelocationData[] = boundary.frozenRecordHex.map(
-      (hex: string) => record(Buffer.from(hex, 'hex').toString('latin1'))
-    );
+    const fixture = require(goldenPath('relocation-control-v2.json')) as {
+      canonical: { name: string; framesHex: string[] }[];
+    };
+    const retransmitted = fixture.canonical.filter(({ name }) =>
+      name === 'relocationDataPostCaptureIngress' || name === 'relocationDataSecondBoundaryRecord'
+    ).map(({ framesHex }) => {
+      const control = decodeMaintenanceRelocationControl(framesHex.map((hex) => Buffer.from(hex, 'hex')));
+      if (control.kind !== 'data') return assert.fail('Expected Data.');
+      return control;
+    });
     const stage = { boundaryRelay: [...stale, ...retransmitted] };
-    const boundaryChecksumCrc32c = boundary.expected.boundaryChecksumCrc32c;
-    assert.equal(
-      crc32c(Buffer.concat(retransmitted.map((value) => value.frozenRecord.canonicalBytes))),
-      boundaryChecksumCrc32c
+    const boundary = require(goldenPath('canonical-wire-regressions-v2.json')).canonical.find(
+      ({ name }: { name: string }) => name === 'H.boundaryChecksum'
     );
-    assert.notEqual(boundaryChecksumCrc32c, boundary.rejected.framedChecksumCrc32c);
+    const boundaryChecksumCrc32c = boundary.crc32c;
+    assert.equal(computeBoundaryChecksum(retransmitted.map(({ frozenRecord }) => frozenRecord.recordBytes!)), boundaryChecksumCrc32c);
+    assert.notEqual(computeBoundaryChecksum([...retransmitted].reverse().map(({ frozenRecord }) => frozenRecord.recordBytes!)), boundaryChecksumCrc32c);
     const cutover: ServiceMaintenanceRelocationCutover = {
       kind: 'cutover',
       relocation: { high: 0n, low: 1n },
@@ -947,6 +967,34 @@ test('cutover boundary reconciliation replaces a stale pre-reconnect span with t
     internals.reconcileBoundaryRelay(stage, cutover, 'stage-retransmit');
 
     assert.deepEqual(stage.boundaryRelay, retransmitted);
+
+    const entry = fixture.canonical.find(({ name }) => name === 'relocationDataPostCaptureIngress')!;
+    const [head, payload] = entry.framesHex.map((hex) => Buffer.from(hex, 'hex'));
+    const headReader = Reader.create(head!);
+    const commandTag = headReader.uint32();
+    const data = headReader.bytes();
+    const original = Buffer.from(boundary.frozenRecordHex[0], 'hex');
+    const originalField = Writer.create().uint32(6 << 3 | 2).bytes(original).finish();
+    assert.deepEqual(Buffer.from(data.subarray(data.length - originalField.length)), Buffer.from(originalField));
+    const extended = Buffer.concat([original, Writer.create().uint32(127 << 3).uint32(1).finish()]);
+    const extendedData = Buffer.concat([
+      data.subarray(0, data.length - originalField.length),
+      Writer.create().uint32(6 << 3 | 2).bytes(extended).finish()
+    ]);
+    const extendedHead = Writer.create().uint32(commandTag).bytes(extendedData).finish();
+    const received = decodeMaintenanceRelocationControl([extendedHead, payload!]);
+    if (received.kind !== 'data') return assert.fail('Expected Data.');
+    assert.deepEqual(received.frozenRecord.wire, retransmitted[0]!.frozenRecord.wire);
+    assert.deepEqual(Buffer.from(received.frozenRecord.recordBytes!), extended);
+    const extendedStage = { boundaryRelay: [received, retransmitted[1]!] };
+    assert.throws(
+      () => internals.reconcileBoundaryRelay(extendedStage, cutover, 'stage-extended'),
+      /boundary confirmation mismatch/
+    );
+    internals.reconcileBoundaryRelay(extendedStage, {
+      ...cutover,
+      boundaryChecksumCrc32c: computeBoundaryChecksum([extended, retransmitted[1]!.frozenRecord.recordBytes!])
+    }, 'stage-extended');
   } finally {
     await runtime.dispose();
   }
@@ -972,7 +1020,7 @@ test('cutover boundary reconciliation throws on an unordered-connection defect t
       coordinator,
       senderRole: 'source',
       object,
-      frozenRecord: { canonicalBytes: Buffer.from(label) }
+      frozenRecord: { recordBytes: Buffer.from(label) }
     }) as unknown as ServiceMaintenanceRelocationData;
 
   try {
@@ -1546,7 +1594,7 @@ function createHostRelocationBatchHarness() {
         }
       ],
       async requestInfrastructureControlFrames(_rid: string, frames: readonly Uint8Array[]) {
-        const prepare = decodeServiceRelocationControlRequest(Buffer.from(frames[0]!));
+        const prepare = readRelocationControl(Buffer.from(frames[0]!));
         assert.equal(prepare?.kind, 'prepare');
         assert.equal(prepare.object.kind, 'userSpot');
         assert.equal(prepare.object.spotId, spotId);
@@ -1558,7 +1606,7 @@ function createHostRelocationBatchHarness() {
             ...prepare,
             kind: 'failed',
             senderRole: 'target',
-            failureCode: 17
+            failureCode: code.requestFailed
           })
         ];
       }
@@ -1733,7 +1781,7 @@ test('target-ready application authority contains no relocation publication', ()
       actorSpotKind: ZLinkSpotKind.Entry
     }
   );
-  assert.equal(new LegacyRelocationAuthorityFixture().read(projected), undefined);
+  assert.equal(new CanonicalRelocationAuthorityFixture().read(projected), undefined);
   assert.equal(Buffer.from(projected).subarray(0, 4).toString(), 'ZLAU');
 });
 
@@ -1893,20 +1941,28 @@ test('ActorJoin without captured requests normalizes before completion and prese
 test('target admission opens after one publication-clear conflict and a later cleanup clears it', async () => {
   const events: string[] = [];
   const key = encodeAuthorityKey('actor', 'actor-clear-retry');
-  const codec = new LegacyRelocationAuthorityFixture();
+  const codec = new CanonicalRelocationAuthorityFixture();
   const publication = {
     reference: 'relocation-root',
     checksumCrc32c: 7,
     aggregateId: '00000000-0000-0000-0000-000000000022',
     aggregateGeneration: 1n,
-    inventoryDigest: '0'.repeat(64),
     targetOwnerId: target.ownerId,
     targetOwnerLeaseGeneration: target.ownerLeaseGeneration
   } as const;
   let current = {
     kind: 'snapshot',
     storeVersion: { value: 'target-v2' } as never,
-    payload: codec.publish(Buffer.from('actor-state'), publication),
+    payload: codec.publish(encodeActorAuthorityIdentity({
+      actorType: 'Player',
+      actor: { actorId: 'actor-clear-retry', meshName: 'mesh-a', nodeRid: target.nodeRid, objectGeneration: 5n },
+      meshName: 'mesh-a',
+      ownerNodeGeneration: target.nodeGeneration,
+      owner: { ownerId: target.ownerId, leaseGeneration: target.ownerLeaseGeneration },
+      spotId: 'target-entry',
+      spotGeneration: target.nodeGeneration,
+      spotKind: ZLinkSpotKind.Entry
+    }), publication),
     objectGeneration: 5n,
     authorityOwnerGeneration: 12n,
     ownerId: target.ownerId,
@@ -2318,6 +2374,7 @@ test('canonical ActorJoin recovery retains admission and typed reply until attem
     targetSpotGeneration: 6n,
     targetAuthorityOwnerGeneration: 12n,
     operationId: { high: 7n, low: 8n },
+    completionRequested: true,
     replyContentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE,
     reply
   };
@@ -2328,6 +2385,12 @@ test('canonical ActorJoin recovery retains admission and typed reply until attem
     handoffId
   );
   try {
+    const withoutCompletion = { ...recovery, completionRequested: false };
+    await DefaultZLinkSpotManager.prototype.restoreCanonicalActorJoinRecovery.call(
+      manager as never,
+      withoutCompletion
+    );
+    assert.equal(preparedContentType, undefined, 'operation identity alone does not request a callback');
     await DefaultZLinkSpotManager.prototype.restoreCanonicalActorJoinRecovery.call(
       manager as never,
       recovery
@@ -2552,7 +2615,7 @@ test('canonical ActorJoin payload assembly fails DeadlineExceeded at the source 
       atFirstChunk,
       relocation.then(() => assert.fail('first state chunk was not gated'))
     ]);
-    const prepare = decodeServiceRelocationControlRequest(
+    const prepare = readRelocationControl(
       Buffer.from(harness.prepareFingerprints[0]!, 'base64')
     );
     assert.equal(prepare?.kind, 'prepare');
@@ -2830,7 +2893,7 @@ for (const observed of [
         window !== undefined && window.frameCount !== undefined && window.frameCount > 0,
         'the source retains the boundary batch while its read is blocked'
       );
-      const codec = new LegacyRelocationAuthorityFixture();
+      const codec = new CanonicalRelocationAuthorityFixture();
       assert.equal(codec.read(first.payload), undefined, 'B is normalized before the source read');
       // A restarted node keeps its OwnerId and takes a new OwnerLeaseGeneration;
       // only the (OwnerId, OwnerLeaseGeneration) pair names the same owner.
@@ -2845,7 +2908,6 @@ for (const observed of [
         checksumCrc32c: 0,
         aggregateId: '00000000-0000-0000-0000-000000000092',
         aggregateGeneration: 1n,
-        inventoryDigest: '0'.repeat(64),
         targetOwnerId: second.ownerId,
         targetOwnerLeaseGeneration: second.leaseGeneration
       });
@@ -2869,7 +2931,7 @@ for (const observed of [
       if (observed === 'steady') {
         const current = await harness.location.readAuthority();
         assert.equal(current.kind, 'snapshot');
-        const codec = new LegacyRelocationAuthorityFixture();
+        const codec = new CanonicalRelocationAuthorityFixture();
         const publication = codec.read(current.payload);
         await harness.location.compareExchangeAuthority(undefined, current.storeVersion, {
           kind: 'put',
@@ -3486,11 +3548,10 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
   };
   const followed: string[] = [];
   const sourceHandoff = new ZLinkActorHandoffCoordinator({
-    routedTransport: {
-      async sendToSpot(route: { targetNodeRid: string }) {
-        followed.push(route.targetNodeRid);
-      }
-    } as never,
+    async relayMessageFollow(_actor, route, _parts, wire) {
+      assert.equal(wire.kind, 'actorSend');
+      followed.push(route.actor.nodeRid);
+    },
     requestSource: () => ({
       meshName: 'mesh-a',
       objectGeneration: 5n,
@@ -3800,12 +3861,12 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
   const deliver = (
     runtime: ZLinkHostServiceRelocationRuntime,
     sourceNodeRid: string,
-    bytes: Uint8Array,
+    frames: readonly Uint8Array[],
     deliveries: Promise<void>[]
   ) => {
-    const part = Message.from(bytes);
+    const parts = frames.map((frame) => Message.from(frame));
     const delivery = Promise.resolve(
-      runtime.tryHandleControl('mesh-a', {
+      deliverControl(runtime, 'mesh-a', {
         kind: ReceiveKind.NodeSend,
         domain: ReadyDomain.Infrastructure,
         sourceNodeRid,
@@ -3813,7 +3874,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
           sourceNodeRid === 'source'
             ? sourceNode.status().lifecycleGeneration
             : targetDescriptor.lifecycleGeneration,
-        parts: [part]
+        parts
       } as never)
     )
       .then(() => undefined)
@@ -3823,14 +3884,18 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
           sourceSignal.abort(error);
         }
       })
-      .finally(() => part.close());
+      .finally(() => parts.forEach((part) => part.close()));
     deliveries.push(delivery);
   };
   const sourceNode = {
     status: () => ({ routingId: 'source', lifecycleGeneration: 2n }),
     peers: () => [{ routingId: 'target', lifecycleGeneration: 6n, state: 3 }],
-    sendInfrastructureControl(_targetRid: string, bytes: Uint8Array) {
-      const control = decodeServiceRelocationControlRequest(bytes);
+    sendInfrastructureControl(targetRid: string, bytes: Uint8Array) {
+      return sourceNode.sendInfrastructureControlFrames(targetRid, [bytes]);
+    },
+    sendInfrastructureControlFrames(_targetRid: string, frames: readonly Uint8Array[]) {
+      const bytes = frames[0]!;
+      const control = readRelocationControl(frames);
       if (control !== undefined) {
         controlKinds.push(control.kind);
         if (control.kind === 'prepare') {
@@ -3843,7 +3908,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
       if (control !== undefined) options.beforeControlSubmit?.(control.kind);
       if (options.transport !== undefined) {
         return options.transport.source.raw
-          .sendService(_targetRid, [bytes])
+          .sendService(_targetRid, frames)
           .then((sent) => (sent ? SubmitResult.Ok : SubmitResult.NotConnected));
       }
       const gate =
@@ -3852,11 +3917,11 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
           : undefined;
       if (gate !== undefined) {
         return gate.then(() => {
-          deliver(targetRuntime, 'source', Buffer.from(bytes), targetDeliveries);
+          deliver(targetRuntime, 'source', frames, targetDeliveries);
           return SubmitResult.Ok;
         });
       }
-      queueMicrotask(() => deliver(targetRuntime, 'source', Buffer.from(bytes), targetDeliveries));
+      queueMicrotask(() => deliver(targetRuntime, 'source', frames, targetDeliveries));
       return SubmitResult.Ok;
     },
     observePeerRoute: () =>
@@ -3908,7 +3973,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
         capture('D1', 2);
       }
       const bytes = frames[0]!;
-      const control = decodeServiceRelocationControlRequest(bytes);
+      const control = readRelocationControl(bytes);
       if (control !== undefined) {
         controlKinds.push(control.kind);
         if (control.kind === 'prepare') {
@@ -3941,7 +4006,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
           timeoutMs
         );
         const delivery = Promise.resolve(
-          targetRuntime.tryHandleControl('mesh-a', {
+          deliverControl(targetRuntime, 'mesh-a', {
             kind: ReceiveKind.NodeRequest,
             sourceNodeRid: 'source',
             parts,
@@ -4054,7 +4119,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
         return options.transport.target.raw
           .sendService(_sourceRid, [bytes])
           .then((sent) => (sent ? SubmitResult.Ok : SubmitResult.NotConnected));
-      queueMicrotask(() => deliver(sourceRuntime, 'target', Buffer.from(bytes), sourceDeliveries));
+      queueMicrotask(() => deliver(sourceRuntime, 'target', [bytes], sourceDeliveries));
       return SubmitResult.Ok;
     }
   };
@@ -4122,7 +4187,8 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
   let canonicalIngress:
     | ((record: {
         readonly command: number;
-        readonly flags: number;
+        readonly wire: ServiceWireValue;
+        readonly sourceNodeGeneration: bigint;
         readonly sourceRoutingId: string;
         readonly requestSequence: bigint;
         readonly parts: readonly Buffer[];
@@ -4165,7 +4231,8 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
                       kind: 'actorJoin',
                       joinResult,
                       spot: { spotId: 'entry-target', generation: 6n },
-                      membershipEpoch: 8n
+                      membershipEpoch: 8n,
+                      receiveChunkLimitBytes: 32 * 1024
                     }) === true
                       ? SubmitResult.Ok
                       : SubmitResult.NotConnected
@@ -4226,8 +4293,9 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
         try {
           await canonicalIngress!({
             command: 28,
-            flags: 0,
+            wire: decodeServiceWireRecord(parts).value,
             sourceRoutingId: 'source',
+            sourceNodeGeneration: 2n,
             requestSequence: 1n,
             parts,
             applicationJobOwner
@@ -4322,7 +4390,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
   const targetMailbox = new ZLinkActorSerialExecutor(actorId, 'entry-target');
   const targetTransfer = new ZLinkActorTransferRuntime({
     actorHandoff: new ZLinkActorHandoffCoordinator({
-      routedTransport: {} as never,
+      relayMessageFollow: async () => { throw new Error('Unexpected Message Follow relay.'); },
       requestSource: () => ({
         meshName: 'mesh-a',
         objectGeneration: 5n,
@@ -4374,7 +4442,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
       peer.raw.setServiceIngress(async (record) => {
         const parts = record.parts.map((part) => Message.from(part));
         try {
-          const handled = await runtime.tryHandleControl('mesh-a', {
+          const handled = await deliverControl(runtime, 'mesh-a', {
             kind:
               record.requestSequence === undefined ? ReceiveKind.NodeSend : ReceiveKind.NodeRequest,
             domain: ReadyDomain.Infrastructure,
@@ -4446,7 +4514,8 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
         targetNodeGeneration: 6n
       },
       relocationId: activeRelocationId,
-      completionOperationId,
+      operationId: completionOperationId,
+      completionRequested: true,
       ...(options.canonicalRecovery !== true
         ? {}
         : {
@@ -4623,7 +4692,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
       manifestConflict = false
     ) {
       const original = Buffer.from(prepareFingerprints[0]!, 'base64');
-      const prepare = decodeServiceRelocationControlRequest(
+      const prepare = readRelocationControl(
         original
       ) as ServiceMaintenanceRelocationPrepare;
       const part = Message.from(
@@ -4641,7 +4710,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
       );
       const replies: Buffer[] = [];
       try {
-        await targetRuntime.tryHandleControl('mesh-a', {
+        await deliverControl(targetRuntime, 'mesh-a', {
           kind: ReceiveKind.NodeRequest,
           sourceNodeRid: 'source',
           parts: [part],
@@ -4682,7 +4751,7 @@ function createActorJoinHostHarness(options: ActorJoinHarnessOptions = {}) {
       assert.ok(submittedSourceLeave, 'target must submit the original ActorLeft command');
       const part = Message.from(submittedSourceLeave);
       try {
-        return await sourceRuntime.tryHandleControl('mesh-a', {
+        return await deliverControl(sourceRuntime, 'mesh-a', {
           kind: ReceiveKind.NodeSend,
           domain: ReadyDomain.Infrastructure,
           sourceNodeRid: 'target',
@@ -5033,18 +5102,18 @@ async function dispatchRelocationControl(
   sourceNodeRid: string,
   control: ServiceMaintenanceRelocationControl
 ): Promise<void> {
-  const part = Message.from(encodeServiceRelocationControlRequest(control));
+  const parts = encodeMaintenanceRelocationFrames(control).map((frame) => Message.from(frame));
   try {
     assert.equal(
-      await runtime.tryHandleControl('mesh-a', {
+      await deliverControl(runtime, 'mesh-a', {
         kind: ReceiveKind.NodeSend,
         sourceNodeRid,
-        parts: [part]
+        parts
       } as never),
       true
     );
   } finally {
-    part.close();
+    parts.forEach((part) => part.close());
   }
 }
 
@@ -5489,7 +5558,7 @@ for (const mode of ['explicit-failed', 'never-started', 'preserve', 'target'] as
       });
       const harness = createActorJoinHostHarness({
         metrics: new ZLinkRuntimeMetrics(collector.provider as never),
-        ...(mode === 'explicit-failed' ? { explicitFailureCode: 35 } : {}),
+        ...(mode === 'explicit-failed' ? { explicitFailureCode: code.relocationDataLost } : {}),
         ...(mode === 'never-started' ? { submitFailure: original } : {}),
         ...(mode === 'preserve'
           ? {
@@ -5823,4 +5892,25 @@ function observeRelocationErrors(t: TestContext) {
       }
     }
   };
+}
+
+function deliverControl(
+  runtime: ZLinkHostServiceRelocationRuntime,
+  meshName: string,
+  record: Parameters<ZLinkHostServiceRelocationRuntime['tryHandleControl']>[1]
+) {
+  const parts = record.parts.map((part) => part.data());
+  const { value: wire } = decodeServiceWireRecord(parts);
+  const command = serviceRecordCommand(wire);
+  assert.ok(command !== undefined);
+  return runtime.tryHandleControl(meshName, {
+    ...record,
+    serviceIngress: {
+      command,
+      sourceRoutingId: record.sourceNodeRid ?? '',
+      sourceNodeGeneration: record.sourceNodeGeneration,
+      wire,
+      parts
+    }
+  });
 }

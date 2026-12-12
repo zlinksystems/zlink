@@ -1,3 +1,4 @@
+import { COMMANDS } from '../protocol/generated/service_wire_validator.generated';
 import type { ZLinkTelemetryLease } from '../diagnostics/message-flow-delivery';
 import { logDiagnostic } from '../diagnostics/diagnostic-log';
 import {
@@ -27,8 +28,6 @@ import { submitToRequestResult } from '../messaging/submission-result';
 import { copyPayloadBytes } from '../../contracts/Common/payload-slab';
 import { RequestResult, SubmitResult, isZLinkBackendResultError } from '../backend/runtime-values';
 import { disconnectSocketPeer } from '../backend/socket-peer-disconnect';
-import { enumWireRejectReason } from '../protocol/service_wire_codec.generated';
-import { SERVICE_WIRE_PREFIX_SIZE } from './service-wire-binary-primitives';
 import {
   OperationRegistry,
   OperationTimeoutError,
@@ -45,36 +44,35 @@ import {
   type ServiceNodeDescriptor,
   type ServicePeerAdmissionExpectation
 } from './service-topology-registry';
-import { createServiceWireCodec } from './service-wire-codec';
+import { ServiceWireCommand, ServiceWireFrameworkErrorCode, serviceWireCase } from './service-wire-constants';
+import { ServiceWireProtocolError, type ServiceApplicationPayload } from './service-wire-m6a-codec';
+import { decodeStatefulReply, encodeStatefulReply } from './service-stateful-wire-codec';
 import {
-  SERVICE_WIRE_MAGIC,
-  SERVICE_WIRE_MAJOR,
-  ServiceWireCommand,
-  ServiceWireFrameworkErrorCode,
-  recoverRequestCorrelation
-} from './service-wire-constants.generated';
+  encodeServiceRecord,
+  ServiceWireParseError,
+  ServiceWireValidationError,
+  type ServiceWireValue
+} from './service-wire-protobuf';
 import {
-  decodeApplicationPayload,
-  decodeApplicationPayloadView,
-  decodeChannelRequestHeader,
-  decodeChannelSendHeader,
-  decodeHeader,
-  decodeNodeRequestHeader,
-  decodeReject,
-  decodeReplyHeader,
-  decodeRouteMeshAdmission,
-  encodeApplicationPayload,
-  encodeChannelRequestHeader,
-  encodeChannelSendHeader,
-  encodeNodeRequestHeader,
-  encodeNodeSendHeader,
-  encodeReject,
-  encodeReplyHeader,
+  decodeRouteMeshIngress,
   encodeRouteMeshAdmission,
-  M6aServiceWireCommand,
-  ServiceWireProtocolError,
-  type ServiceApplicationPayload
-} from './service-wire-m6a-codec';
+  routeMeshDescriptor,
+  RouteMeshCategoryError,
+  serviceRecordCommand,
+  serviceRecordCorrelation,
+  type RouteMeshIngressRecord
+} from './route-mesh-service-wire';
+import { zlink } from '../protocol/generated/service-wire-v1';
+
+const nodeSendCommand = serviceWireCase(COMMANDS.node_send);
+const nodeRequestCommand = serviceWireCase(COMMANDS.node_request);
+const channelSendCommand = serviceWireCase(COMMANDS.channel_send);
+const channelRequestCommand = serviceWireCase(COMMANDS.channel_request);
+const rejectCommand = serviceWireCase(COMMANDS.reject);
+const livenessAckCommand = serviceWireCase(COMMANDS.liveness_ack);
+const livenessProbeCommand = serviceWireCase(COMMANDS.liveness_probe);
+
+const { RejectReason } = zlink.framework.service.v1;
 
 type RawServiceMeshRouterPort = ZLinkRawRouterPort & {
   disconnectRid(routingId: string): void;
@@ -123,15 +121,14 @@ type RawServiceChannelTargetSelection =
       readonly requestResult: RawServiceRequestResult;
     };
 
-/** An M6A application frame already owned by the Framework runtime. */
-type ServiceApplicationPayloadInput = ServiceApplicationPayload | Buffer;
+type ServiceApplicationPayloadInput = ServiceApplicationPayload;
 
 export interface RawServiceIngressRecord {
   /** Source identity recorded once by the first accepting owner (Location runtime §9.3). */
   requestSource?: import('../locations/request-source-resolver').ZLinkRequestSourceFence;
   readonly onAdmitted?: () => void;
   readonly command: number;
-  readonly flags: number;
+  readonly wire: ServiceWireValue;
   readonly sourceRoutingId: string;
   readonly sourceNodeGeneration?: bigint;
   readonly sourceRoute?: Uint8Array;
@@ -177,17 +174,10 @@ export interface RawServiceMeshRuntimeOptions {
 // Framework error code 13 (RequestTargetNotFound) is encoded as 14 on a
 // RequestResult.NotFound reply. Boundary transport results keep failureCode 0.
 const RAW_MESH_RECEIVE_RECORD_BUDGET = 64;
-const NODE_SEND_HEADER = encodeNodeSendHeader();
 const RAW_MESH_RECEIVE_BYTE_BUDGET = 4 * 1024 * 1024;
 export const RAW_MESH_RECEIVE_TIME_BUDGET_MS = 2;
 
 const REQUEST_TARGET_NOT_FOUND_FAILURE_CODE = ServiceWireFrameworkErrorCode.requestTargetNotFound;
-
-const livenessCodec = createServiceWireCodec({
-  magic: SERVICE_WIRE_MAGIC,
-  major: SERVICE_WIRE_MAJOR,
-  commands: M6aServiceWireCommand
-});
 
 interface ControlSendState {
   task?: Promise<boolean>;
@@ -195,7 +185,7 @@ interface ControlSendState {
   // HELLO send eligibility; admission suspension does not end the exchange.
   current?: () => boolean;
   // Admission owns the first HELLO until ADMIT or route termination.
-  hello?: Uint8Array;
+  hello?: ServiceNodeDescriptor;
 }
 
 /**
@@ -531,7 +521,7 @@ export class RawServiceMeshRuntime {
     const pending = this.operations.register(Number(remaining));
     const check = () => {
       if (this.isPeerRouteReady(nodeRoutingId, lifecycleGeneration)) {
-        pending.reply({ terminalResult: RequestResult.Ok, failureCode: 0 });
+        pending.reply({ terminalResult: RequestResult.Ok, failureCode: ServiceWireFrameworkErrorCode.none });
       }
     };
     const unsubscribe = this.observePeerRouteChanged((rid) => {
@@ -580,10 +570,11 @@ export class RawServiceMeshRuntime {
     const exchange = this.preparePeerAnnouncement(nodeRoutingId);
     if (exchange?.current?.() !== true || exchange.hello === undefined) return false;
     const hello = exchange.hello;
+    const parts = [encodeRouteMeshAdmission(ServiceWireCommand.hello, hello)];
     return this.startControlSend(
       nodeRoutingId,
-      M6aServiceWireCommand.hello,
-      () => this.submitControl(nodeRoutingId, [hello]),
+      ServiceWireCommand.hello,
+      () => this.submitControl(nodeRoutingId, parts),
       exchange.current,
       hello
     );
@@ -594,7 +585,7 @@ export class RawServiceMeshRuntime {
     const generation = this.selectedRoutes.get(nodeRoutingId);
     if (generation === undefined || !this.isPeerAnnouncementCurrent(nodeRoutingId, generation))
       return undefined;
-    const key = controlSendKey(nodeRoutingId, M6aServiceWireCommand.hello);
+    const key = controlSendKey(nodeRoutingId, ServiceWireCommand.hello);
     let exchange = this.controlSends.get(key);
     if (exchange === undefined) {
       exchange = {
@@ -605,10 +596,7 @@ export class RawServiceMeshRuntime {
       this.controlSends.set(key, exchange);
     }
     if (exchange.current?.() === true)
-      exchange.hello ??= encodeRouteMeshAdmission(
-        M6aServiceWireCommand.hello,
-        this.topology.localDescriptor()
-      );
+      exchange.hello ??= this.topology.localDescriptor();
     return exchange;
   }
 
@@ -676,7 +664,7 @@ export class RawServiceMeshRuntime {
 
   private async publishLocalDescriptor(targets: readonly string[]): Promise<void> {
     const update = encodeRouteMeshAdmission(
-      M6aServiceWireCommand.update,
+      ServiceWireCommand.update,
       this.topology.localDescriptor()
     );
     for (const target of targets) {
@@ -697,8 +685,8 @@ export class RawServiceMeshRuntime {
     payload: ServiceApplicationPayloadInput
   ): boolean | Promise<boolean> {
     return this.sendApplication(targetNodeRoutingId, [
-      NODE_SEND_HEADER,
-      this.applicationFrame(payload)
+      encodeServiceRecord(nodeSendCommand, { payloadDescriptor: payload }),
+      payload.payload
     ]);
   }
 
@@ -709,10 +697,9 @@ export class RawServiceMeshRuntime {
     const selection = this.selectChannelTarget(channelName);
     if (selection.kind !== 'selected') return selection.submitResult;
     const selected = selection.peer;
-    const applicationFrame = this.applicationFrame(payload);
     const submitted = this.sendApplication(selected.descriptor.nodeRoutingId, [
-      encodeChannelSendHeader(channelName),
-      applicationFrame
+      encodeServiceRecord(channelSendCommand, { channelName, payloadDescriptor: payload }),
+      payload.payload
     ]);
     return typeof submitted === 'boolean'
       ? channelSendSubmitResult(submitted)
@@ -873,7 +860,7 @@ export class RawServiceMeshRuntime {
       ? {
           kind: 'knownButNotReady',
           submitResult: SubmitResult.NotConnected,
-          requestResult: { terminalResult: RequestResult.NotConnected, failureCode: 0 }
+          requestResult: { terminalResult: RequestResult.NotConnected, failureCode: ServiceWireFrameworkErrorCode.none }
         }
       : {
           kind: 'noMember',
@@ -1010,21 +997,24 @@ export class RawServiceMeshRuntime {
     request: ServiceMailboxRecord,
     payload: ServiceApplicationPayloadInput,
     terminalResult = 0,
-    failureCode = 0
+    failureCode: number = ServiceWireFrameworkErrorCode.none
   ): void {
     if (request.localReply !== undefined) {
       request.localReply(
         terminalResult,
         failureCode,
-        terminalResult === 0 ? this.applicationPayload(payload) : undefined
+        terminalResult === 0 ? payload : undefined
       );
       return;
     }
     if (request.reply === undefined || request.correlation === undefined) {
       throw new TypeError('Reply requires a request mailbox record.');
     }
-    const header = encodeReplyHeader(request.correlation, terminalResult, failureCode);
-    request.reply(terminalResult === 0 ? [header, this.applicationFrame(payload)] : [header]);
+    const header = encodeStatefulReply(
+      request.correlation, terminalResult, failureCode, undefined,
+      terminalResult === 0 ? payload : undefined
+    );
+    request.reply(terminalResult === 0 ? [header, payload.payload] : [header]);
   }
 
   async pumpOne(
@@ -1251,7 +1241,6 @@ export class RawServiceMeshRuntime {
     result: RawServicePumpResult
   ): RawServicePumpResult {
     try {
-      if (result === 'protocolError') this.reportProtocolError(received);
       if (observe !== undefined) {
         let bytes = 0;
         for (let index = 0; index < received.parts.length; index += 1)
@@ -1264,33 +1253,26 @@ export class RawServiceMeshRuntime {
     }
   }
 
-  reportProtocolError(
-    received: import('../backend/node/node-raw-binding-port').ZLinkRawReceivedRecord
-  ): void {
+  private reportProtocolError(
+    received: ZLinkRawReceivedRecord,
+    wire: ServiceWireValue | undefined,
+    peerAdmitted = true
+  ): RawServicePumpResult {
     const request = received.requestSeq !== undefined;
-    const replied = request && this.replyGenericProtocolError(received);
-    this.onProtocolError?.({
-      sourceRoutingId: received.sourceRid,
-      request,
-      replied,
-      ...protocolCommand(received.parts)
-    });
-  }
-
-  private replyGenericProtocolError(
-    received: import('../backend/node/node-raw-binding-port').ZLinkRawReceivedRecord
-  ): boolean {
-    if (received.requestSeq === undefined || received.parts.length === 0) return false;
-    const correlation = recoverRequestCorrelation(received.parts[0]!);
-    if (correlation === undefined || received.reply === undefined) return false;
-    received.reply([
-      encodeReplyHeader(
-        correlation,
-        RequestResult.ProtocolError,
-        ServiceWireFrameworkErrorCode.requestProtocolError
-      )
-    ]);
-    return true;
+    const correlation = wire === undefined ? undefined : serviceRecordCorrelation(wire);
+    const command = wire === undefined ? undefined : serviceRecordCommand(wire);
+    const replied = peerAdmitted && request && correlation !== undefined && received.reply !== undefined;
+    if (replied) {
+      received.reply!([
+        encodeStatefulReply(
+          correlation,
+          RequestResult.ProtocolError,
+          ServiceWireFrameworkErrorCode.requestProtocolError
+        )
+      ]);
+    }
+    this.onProtocolError?.({ sourceRoutingId: received.sourceRid, request, replied, command });
+    return peerAdmitted ? 'protocolError' : 'dropped';
   }
 
   processReceived(
@@ -1298,49 +1280,74 @@ export class RawServiceMeshRuntime {
     nowMs: number,
     applicationJobOwner: ApplicationIngressRecordOwner
   ): RawServicePumpResult | Promise<RawServicePumpResult> {
-    let header: ReturnType<typeof decodeHeader>;
+    let header: RouteMeshIngressRecord;
     try {
-      header = decodeHeader(received.parts[0] ?? Buffer.alloc(0));
+      header = decodeRouteMeshIngress(received.parts, received.requestSeq !== undefined);
     } catch (error) {
       if (
-        error instanceof ServiceWireProtocolError &&
-        this.topology.claimIngress(received.sourceRid, received.routeGeneration, false) ===
-          undefined
+        error instanceof ServiceWireParseError ||
+        error instanceof ServiceWireValidationError ||
+        error instanceof RouteMeshCategoryError
       ) {
-        return 'dropped';
+        const peerAdmitted = this.topology.claimIngress(
+          received.sourceRid, received.routeGeneration, false
+        ) !== undefined;
+        const wire = error instanceof ServiceWireParseError ? undefined : error.record;
+        return this.reportProtocolError(received, wire, peerAdmitted);
       }
-      return this.receiveProtocolFailure(error);
+      throw error;
     }
+    const result = this.dispatchReceived(received, header, nowMs, applicationJobOwner);
+    if (result instanceof Promise) return this.finishDispatch(result, received, header.wire);
+    return result === 'protocolError' ? this.reportProtocolError(received, header.wire) : result;
+  }
+
+  private finishDispatch(
+    result: Promise<RawServicePumpResult>,
+    received: ZLinkRawReceivedRecord,
+    wire: ServiceWireValue
+  ): Promise<RawServicePumpResult> {
+    return result.then((value) =>
+      value === 'protocolError' ? this.reportProtocolError(received, wire) : value
+    );
+  }
+
+  private dispatchReceived(
+    received: ZLinkRawReceivedRecord,
+    header: RouteMeshIngressRecord,
+    nowMs: number,
+    applicationJobOwner: ApplicationIngressRecordOwner
+  ): RawServicePumpResult | Promise<RawServicePumpResult> {
     if (
-      header.command === M6aServiceWireCommand.hello ||
-      header.command === M6aServiceWireCommand.admit ||
-      header.command === M6aServiceWireCommand.reject
+      header.command === ServiceWireCommand.hello ||
+      header.command === ServiceWireCommand.admit ||
+      header.command === ServiceWireCommand.reject
     ) {
       return this.finishPendingProtocolReceive(this.processHandshake(received, header, nowMs));
     }
     const peer = this.topology.claimIngress(
       received.sourceRid,
       received.routeGeneration,
-      isApplicationWireCommand(header.command)
+      header.application
     );
     if (peer === undefined) return 'dropped';
     try {
       if (peer.liveness !== undefined) this.liveness.recordReceived(peer.liveness, nowMs);
-      if (header.command === M6aServiceWireCommand.update) {
+      if (header.command === ServiceWireCommand.update) {
         return this.finishPendingProtocolReceive(this.processAdmission(received, header, nowMs));
       }
       if (
-        header.command === M6aServiceWireCommand.livenessProbe ||
-        header.command === M6aServiceWireCommand.livenessAck
+        header.command === ServiceWireCommand.livenessProbe ||
+        header.command === ServiceWireCommand.livenessAck
       ) {
-        return this.finishPendingProtocolReceive(this.processLiveness(received, nowMs));
+        return this.finishPendingProtocolReceive(this.processLiveness(received, header, nowMs));
       }
       const sourceNodeGeneration = peer.descriptor.lifecycleGeneration;
       const stateful =
         this.serviceIngress !== undefined && this.serviceIngressAccepts?.(header.command) !== false
           ? this.serviceIngress({
               command: header.command,
-              flags: header.flags,
+              wire: header.wire,
               sourceRoutingId: received.sourceRid,
               sourceNodeGeneration,
               sourceRoute: received.sourceRoute,
@@ -1381,7 +1388,7 @@ export class RawServiceMeshRuntime {
   private finishPendingStatefulReceive(
     pending: Promise<RawServicePumpResult | undefined>,
     received: ZLinkRawReceivedRecord,
-    header: ReturnType<typeof decodeHeader>,
+    header: RouteMeshIngressRecord,
     owner: ApplicationIngressRecordOwner,
     sourceNodeGeneration: bigint
   ): Promise<RawServicePumpResult> {
@@ -1399,23 +1406,21 @@ export class RawServiceMeshRuntime {
 
   private async processHandshake(
     received: ZLinkRawReceivedRecord,
-    header: ReturnType<typeof decodeHeader>,
+    header: RouteMeshIngressRecord,
     nowMs: number
   ): Promise<RawServicePumpResult> {
     // The receive turn may have observed Core just before this route was selected.
     const { changes, selected } = this.applySelectedRouteSnapshot();
     const { sourceRid, routeGeneration } = received;
-    const hello = header.command === M6aServiceWireCommand.hello;
+    const hello = header.command === ServiceWireCommand.hello;
     // On a newly observed route our HELLO precedes the ADMIT that releases the
     // peer's application sends. The peer responds to our HELLO on the same route.
     if (changes !== 0 && hello) await this.announceSelectedRoutes(selected);
     try {
       if (this.closed || this.selectedRoutes.get(sourceRid) !== routeGeneration) return 'dropped';
       if (hello && this.peerAdmissionSealed?.() === true) return 'dropped';
-      if (header.command !== M6aServiceWireCommand.reject)
+      if (header.command !== ServiceWireCommand.reject)
         return await this.processAdmission(received, header, nowMs);
-      if (received.parts.length !== 1) return 'protocolError';
-      decodeReject(received.parts[0]!);
       const peer = this.topology.admittedPeer(sourceRid);
       if (peer !== undefined) this.removePeer(peer);
       this.preparePeerAnnouncement(sourceRid);
@@ -1429,35 +1434,29 @@ export class RawServiceMeshRuntime {
 
   private async processAdmission(
     received: ZLinkRawReceivedRecord,
-    header: ReturnType<typeof decodeHeader>,
+    header: RouteMeshIngressRecord,
     nowMs: number
   ): Promise<RawServicePumpResult> {
-    if (received.parts.length !== 1) return 'protocolError';
-    const descriptor = decodeRouteMeshAdmission(
-      received.parts[0]!,
-      header.command,
-      received.sourceRid
-    );
+    const descriptor = routeMeshDescriptor(header.wire, received.sourceRid);
     const expected = this.expectedPeers.get(received.sourceRid);
     if (
       expected !== undefined &&
       (expected.meshName !== descriptor.meshName ||
         expected.nodeRoutingId !== descriptor.nodeRoutingId)
     ) {
-      await this.sendControl(received.sourceRid, [
-        encodeReject(enumWireRejectReason('identityMismatch'))
+      await this.sendControl(received.sourceRid, ServiceWireCommand.reject, [
+        encodeServiceRecord(rejectCommand, { reason: RejectReason.REJECT_REASON_IDENTITY_MISMATCH })
       ]);
       return 'infrastructure';
     }
-    const helloKey = controlSendKey(received.sourceRid, M6aServiceWireCommand.hello);
+    const helloKey = controlSendKey(received.sourceRid, ServiceWireCommand.hello);
     const exchange = this.controlSends.get(helloKey);
     const result = this.admitPeer(
       descriptor,
       received.routeGeneration,
       nowMs,
       expected,
-      header.command,
-      received.parts[0]!.subarray(SERVICE_WIRE_PREFIX_SIZE)
+      header.command
     );
     if (result !== 'admitted' && result !== 'notRequired') {
       const detail =
@@ -1473,37 +1472,31 @@ export class RawServiceMeshRuntime {
           `RouteMesh admission rejected peer '${received.sourceRid}' as ${result}` +
           (detail === undefined ? '.' : ` (${detail}).`)
       });
-      await this.sendControl(received.sourceRid, [encodeReject(admissionReason(result))]);
+      await this.sendControl(received.sourceRid, ServiceWireCommand.reject, [
+        encodeServiceRecord(rejectCommand, { reason: admissionReason(result) })
+      ]);
       return 'infrastructure';
     }
     if (result === 'admitted') this.selectBilateralConnection(descriptor);
-    if (header.command === M6aServiceWireCommand.hello) {
+    if (header.command === ServiceWireCommand.hello) {
       // Hello supplies only the sender's descriptor. Even NotRequired
       // peers must receive ours before the intent owner closes transport;
       // submitting a response does not guarantee delivery before close.
       const local =
         exchange?.current?.() === true && exchange.hello !== undefined
-          ? decodeRouteMeshAdmission(
-              exchange.hello,
-              M6aServiceWireCommand.hello,
-              this.descriptor.nodeRoutingId
-            )
+          ? exchange.hello
           : this.topology.localDescriptor();
-      await this.sendControl(received.sourceRid, [
-        encodeRouteMeshAdmission(M6aServiceWireCommand.admit, local)
+      await this.sendControl(received.sourceRid, ServiceWireCommand.admit, [
+        encodeRouteMeshAdmission(ServiceWireCommand.admit, local)
       ]);
-    } else if (header.command === M6aServiceWireCommand.admit) {
+    } else if (header.command === ServiceWireCommand.admit) {
       this.controlSends.delete(helloKey);
       this.progressPeerAdmission(nowMs);
       if (result === 'notRequired') {
         this.retireNotRequiredExpectedPeer(received.sourceRid, descriptor.advertisedEndpoint);
       } else if (
         exchange?.hello !== undefined &&
-        decodeRouteMeshAdmission(
-          exchange.hello,
-          M6aServiceWireCommand.hello,
-          this.descriptor.nodeRoutingId
-        ).descriptorRevision < this.descriptor.descriptorRevision
+        exchange.hello.descriptorRevision < this.descriptor.descriptorRevision
       ) {
         await this.publishLocalDescriptor([received.sourceRid]);
       }
@@ -1513,98 +1506,78 @@ export class RawServiceMeshRuntime {
 
   private async processLiveness(
     received: ZLinkRawReceivedRecord,
+    record: RouteMeshIngressRecord,
     nowMs: number
   ): Promise<RawServicePumpResult> {
-    if (received.parts.length !== 1) return 'protocolError';
-    const record = livenessCodec.decodeLivenessRecord(received.parts[0]!);
-    if (record.command === M6aServiceWireCommand.livenessProbe) {
-      const ack = this.liveness.acknowledgeProbe(
-        received.sourceRid,
-        received.routeGeneration,
-        record.probeId
-      );
+    if (record.command === ServiceWireCommand.livenessProbe) {
+      const { probeId } = record.wire.livenessProbe as { probeId: bigint };
+      const ack = this.liveness.acknowledgeProbe(received.sourceRid, received.routeGeneration, probeId);
       if (ack === undefined) return 'protocolError';
-      const sent = await this.sendControl(received.sourceRid, [
-        livenessCodec.encodeLivenessRecord({
-          command: M6aServiceWireCommand.livenessAck,
-          probeId: record.probeId
-        })
+      const sent = await this.sendControl(received.sourceRid, ServiceWireCommand.livenessAck, [
+        encodeServiceRecord(livenessAckCommand, { probeId: ack.probeId })
       ]);
       if (!sent) return 'dropped';
     } else {
-      this.liveness.acknowledge(
-        received.sourceRid,
-        received.routeGeneration,
-        record.probeId,
-        nowMs
-      );
+      const { probeId } = record.wire.livenessAck as { probeId: bigint };
+      this.liveness.acknowledge(received.sourceRid, received.routeGeneration, probeId, nowMs);
     }
     return 'infrastructure';
   }
 
   private processApplicationReceived(
     received: ZLinkRawReceivedRecord,
-    header: ReturnType<typeof decodeHeader>,
+    header: RouteMeshIngressRecord,
     applicationJobOwner: ApplicationIngressRecordOwner,
     sourceNodeGeneration: bigint
   ): RawServicePumpResult | Promise<RawServicePumpResult> {
-    try {
-      if (
-        header.flags === 0 &&
-        // A bare infrastructure control is normally exactly one frame, but a
-        // relocation Prepare now rides its bound-session journal as
-        // node-internal ZLNI frames trailing the canonical command frame
-        // (spec 28 §4.4). Gating on the command vocabulary alone — instead
-        // of also requiring exactly one part — keeps that multi-frame
-        // Prepare from missing this infrastructure-mailbox acceptance and
-        // falling through to the two-frame application-envelope check below,
-        // which does not recognize command 40 and rejected it as a
-        // protocolError (surfaced downstream as `invalid_frame`, stalling
-        // the source's Prepare resend loop past the relocation admission
-        // budget).
-        received.parts.length >= 1 &&
-        isBareInfrastructureControl(header.command)
-      ) {
-        const accepted = this.mailbox.tryEnqueue({
-          owner: this.nodeMailboxOwner,
-          domain: 'infrastructure',
-          parts: received.parts,
-          sourceRoutingId: received.sourceRid,
-          sourceNodeGeneration,
-          sourceRoute: received.sourceRoute,
-          ...(received.reply === undefined ? {} : { reply: received.reply }),
-          ...(received.requestSeq === undefined ? {} : { requestSequence: received.requestSeq })
-        });
-        return accepted ? 'infrastructure' : 'dropped';
-      }
-      if (
-        header.flags !== 0 ||
-        received.parts.length !== 2 ||
-        !isApplicationEnvelopeCommand(header.command)
-      ) {
-        return 'protocolError';
-      }
-      let owner: string;
-      let correlation: bigint | undefined;
-      if (header.command === M6aServiceWireCommand.nodeSend) {
-        owner = this.nodeMailboxOwner;
-      } else if (header.command === M6aServiceWireCommand.nodeRequest) {
-        owner = this.nodeMailboxOwner;
-        correlation = decodeNodeRequestHeader(received.parts[0]!, header);
-      } else if (header.command === M6aServiceWireCommand.channelSend) {
-        owner = `channel:${decodeChannelSendHeader(received.parts[0]!, header)}`;
-      } else {
-        const channel = decodeChannelRequestHeader(received.parts[0]!, header);
-        owner = `channel:${channel.channelName}`;
-        correlation = channel.correlation;
-      }
-      const job = applicationJobOwner.acquire('application');
-      return job instanceof Promise
-        ? this.enqueuePendingOrdinaryRecord(job, received, owner, correlation)
-        : this.enqueueOrdinaryRecord(received, owner, correlation, job);
-    } catch (error) {
-      return this.receiveProtocolFailure(error);
+    const { command, wire } = header;
+    if (isBareInfrastructureControl(command)) {
+      const ingress: RawServiceIngressRecord = {
+        command, wire,
+        parts: received.parts,
+        sourceRoutingId: received.sourceRid,
+        sourceNodeGeneration,
+        sourceRoute: received.sourceRoute,
+        reply: received.reply,
+        requestSequence: received.requestSeq
+      };
+      const accepted = this.enqueueInfrastructureIngress(ingress);
+      return accepted ? 'infrastructure' : 'dropped';
     }
+    if (!isApplicationEnvelopeCommand(command)) return 'protocolError';
+    const name = wire.command as typeof nodeSendCommand | typeof nodeRequestCommand | typeof channelSendCommand | typeof channelRequestCommand;
+    const { channelName, correlation, payloadDescriptor } = wire[name] as {
+      channelName?: string;
+      correlation?: bigint;
+      payloadDescriptor: Omit<ServiceApplicationPayload, 'payload'>;
+    };
+    const owner = channelName === undefined ? this.nodeMailboxOwner : `channel:${channelName}`;
+    const job = applicationJobOwner.acquire('application');
+    return job instanceof Promise
+      ? this.enqueuePendingOrdinaryRecord(job, received, owner, correlation, command, payloadDescriptor)
+      : this.enqueueOrdinaryRecord(received, owner, correlation, command, payloadDescriptor, job);
+  }
+
+  receiveLocalInfrastructureControl(parts: readonly Buffer[]): boolean {
+    const { command, wire } = decodeRouteMeshIngress(parts, false);
+    if (!isBareInfrastructureControl(command)) return false;
+    const { nodeRoutingId, lifecycleGeneration } = this.topology.localDescriptor();
+    return this.enqueueInfrastructureIngress({
+      command,
+      wire,
+      parts,
+      sourceRoutingId: nodeRoutingId,
+      sourceNodeGeneration: lifecycleGeneration
+    });
+  }
+
+  private enqueueInfrastructureIngress(ingress: RawServiceIngressRecord): boolean {
+    return this.mailbox.tryEnqueue({
+      ...ingress,
+      owner: this.nodeMailboxOwner,
+      domain: 'infrastructure',
+      ingress
+    });
   }
 
   private enqueuePendingOrdinaryRecord(
@@ -1613,10 +1586,12 @@ export class RawServiceMeshRuntime {
     >,
     received: ZLinkRawReceivedRecord,
     owner: string,
-    correlation: bigint | undefined
+    correlation: bigint | undefined,
+    command: number,
+    payloadDescriptor: Omit<ServiceApplicationPayload, 'payload'>
   ): Promise<RawServicePumpResult> {
     return pending.then((permit) =>
-      this.enqueueOrdinaryRecord(received, owner, correlation, permit)
+      this.enqueueOrdinaryRecord(received, owner, correlation, command, payloadDescriptor, permit)
     );
   }
 
@@ -1624,11 +1599,15 @@ export class RawServiceMeshRuntime {
     received: ZLinkRawReceivedRecord,
     owner: string,
     correlation: bigint | undefined,
+    command: number,
+    payloadDescriptor: Omit<ServiceApplicationPayload, 'payload'>,
     applicationJob: import('../application-jobs/application-ingress-record-owner').ApplicationJobRecordLease
   ): RawServicePumpResult {
     const accepted = this.mailbox.tryEnqueue({
       owner,
       domain: 'application',
+      command,
+      payloadDescriptor,
       parts: received.parts,
       sourceRoutingId: received.sourceRid,
       sourceRoute: received.sourceRoute,
@@ -1647,7 +1626,7 @@ export class RawServiceMeshRuntime {
           requestSequence: received.requestSeq,
           ...(received.reply === undefined ? {} : { reply: received.reply })
         },
-        [encodeReplyHeader(correlation, RequestResult.NotConnected, 0)]
+        [encodeStatefulReply(correlation, RequestResult.NotConnected, 0)]
       );
       return 'infrastructure';
     }
@@ -1685,7 +1664,7 @@ export class RawServiceMeshRuntime {
     let pending = false;
     if (!this.closed && this.controlSends.size !== 0) {
       for (const nodeRoutingId of this.selectedRoutes.keys()) {
-        const key = controlSendKey(nodeRoutingId, M6aServiceWireCommand.hello);
+        const key = controlSendKey(nodeRoutingId, ServiceWireCommand.hello);
         const exchange = this.controlSends.get(key);
         // An unsent HELLO intent may resume after the host admission seal opens.
         // Only retransmission of submitted bytes waits for the management cadence.
@@ -1709,12 +1688,9 @@ export class RawServiceMeshRuntime {
       for (const nodeRoutingId of this.selectedRoutes.keys()) void this.announcePeer(nodeRoutingId);
     for (const probe of result.probes) {
       const parts = [
-        livenessCodec.encodeLivenessRecord({
-          command: M6aServiceWireCommand.livenessProbe,
-          probeId: probe.probeId
-        })
+        encodeServiceRecord(livenessProbeCommand, { probeId: probe.probeId })
       ];
-      this.startControlSend(probe.nodeRoutingId, M6aServiceWireCommand.livenessProbe, () =>
+      this.startControlSend(probe.nodeRoutingId, ServiceWireCommand.livenessProbe, () =>
         this.submitControl(probe.nodeRoutingId, parts)
       );
     }
@@ -1761,7 +1737,7 @@ export class RawServiceMeshRuntime {
     let changes = 0;
     for (const [nodeRoutingId, generation] of this.selectedRoutes) {
       if (observed.get(nodeRoutingId) === generation) continue;
-      this.controlSends.delete(controlSendKey(nodeRoutingId, M6aServiceWireCommand.hello));
+      this.controlSends.delete(controlSendKey(nodeRoutingId, ServiceWireCommand.hello));
       changes++;
       const peer = this.topology.peer(nodeRoutingId);
       if (peer?.liveness?.connectionId === generation) {
@@ -1831,11 +1807,13 @@ export class RawServiceMeshRuntime {
     requestOperation?: PendingOperation<unknown>
   ): RawServiceObservedRequest {
     const correlation = this.nextCorrelation++;
-    const header =
-      channelName === undefined
-        ? encodeNodeRequestHeader(correlation)
-        : encodeChannelRequestHeader(correlation, channelName);
-    let encodedPayload = this.applicationFrame(payload);
+    const command = channelName === undefined ? nodeRequestCommand : channelRequestCommand;
+    const header = encodeServiceRecord(command, {
+      correlation,
+      channelName,
+      payloadDescriptor: payload
+    });
+    let encodedPayload = payload.payload;
     let selectedTargetNodeRoutingId = targetNodeRoutingId;
     if (
       selectedTargetNodeRoutingId !== this.descriptor.nodeRoutingId &&
@@ -1889,6 +1867,8 @@ export class RawServiceMeshRuntime {
           const accepted = this.mailbox.tryEnqueue({
             owner: `node:${this.descriptor.nodeRoutingId}`,
             domain: 'application',
+            command: ServiceWireCommand[command],
+            payloadDescriptor: payload,
             parts,
             sourceRoutingId: this.descriptor.nodeRoutingId,
             correlation,
@@ -1911,7 +1891,7 @@ export class RawServiceMeshRuntime {
               pending,
               {
                 terminalResult: RequestResult.NotConnected,
-                failureCode: 0
+                failureCode: ServiceWireFrameworkErrorCode.none
               },
               requestOperation === undefined ? undefined : observer,
               operationKind
@@ -1954,31 +1934,7 @@ export class RawServiceMeshRuntime {
     const completed = (replyParts: readonly Buffer[]) => {
       if (pending.nodeRequestStartedMs !== undefined) pending.replyReceivedMs = performance.now();
       try {
-        if (replyParts.length < 1 || replyParts.length > 2) {
-          throw new ServiceWireProtocolError('Invalid reply parts.');
-        }
-        const reply = decodeReplyHeader(replyParts[0]!);
-        if (reply.correlation !== correlation)
-          throw new ServiceWireProtocolError('Reply correlation mismatch.');
-        if (reply.tail.byteLength !== 0) {
-          throw new ServiceWireProtocolError(
-            'Generic node/channel reply carries an operation-specific tail.'
-          );
-        }
-        if (reply.terminalResult === 0 && replyParts.length !== 2) {
-          throw new ServiceWireProtocolError('Successful reply omits its payload.');
-        }
-        if (reply.terminalResult !== 0 && replyParts.length !== 1) {
-          throw new ServiceWireProtocolError('Failed reply carries a payload.');
-        }
-        const result: RawServiceRequestResult = {
-          terminalResult: reply.terminalResult,
-          failureCode: reply.failureCode
-        };
-        const value =
-          reply.terminalResult === 0
-            ? { ...result, payload: decodeApplicationPayloadView(replyParts[1]!) }
-            : result;
+        const value = decodeStatefulReply(replyParts, correlation, command);
         if (requestOperation !== undefined && observer !== undefined)
           observer.operationCompleted(pending.id, value, operationKind);
         else pending.reply(value);
@@ -2049,18 +2005,6 @@ export class RawServiceMeshRuntime {
     return pending;
   }
 
-  /**
-   * The generic node/channel backend may supply its single owned M6A frame
-   * directly. All other callers keep the typed application-payload boundary.
-   */
-  private applicationFrame(payload: ServiceApplicationPayloadInput): Buffer {
-    return Buffer.isBuffer(payload) ? payload : encodeApplicationPayload(payload);
-  }
-
-  private applicationPayload(payload: ServiceApplicationPayloadInput): ServiceApplicationPayload {
-    return Buffer.isBuffer(payload) ? decodeApplicationPayload(payload) : payload;
-  }
-
   admitPeer(
     descriptor: ServiceNodeDescriptor,
     connectionId: string | bigint,
@@ -2070,8 +2014,7 @@ export class RawServiceMeshRuntime {
       readonly securityIdentity?: string;
       readonly lifecycleGeneration?: bigint;
     },
-    command: number = M6aServiceWireCommand.hello,
-    descriptorBytes?: Uint8Array
+    command: number = ServiceWireCommand.hello
   ): PeerAdmissionResult {
     const previous = this.topology.admittedPeer(descriptor.nodeRoutingId);
     const topologyConnectionId =
@@ -2085,8 +2028,7 @@ export class RawServiceMeshRuntime {
         this.liveness.recordReceived(admission, nowMs);
         return admission;
       },
-      command,
-      descriptorBytes
+      command
     );
     if (result === 'staleDescriptor') {
       throw new ServiceWireProtocolError(
@@ -2185,8 +2127,12 @@ export class RawServiceMeshRuntime {
     return router;
   }
 
-  async sendControl(targetNodeRoutingId: string, parts: readonly Uint8Array[]): Promise<boolean> {
-    return this.startControlSend(targetNodeRoutingId, decodeHeader(parts[0]!).command, () =>
+  private async sendControl(
+    targetNodeRoutingId: string,
+    command: number,
+    parts: readonly Uint8Array[]
+  ): Promise<boolean> {
+    return this.startControlSend(targetNodeRoutingId, command, () =>
       this.submitControl(targetNodeRoutingId, parts)
     );
   }
@@ -2210,14 +2156,14 @@ export class RawServiceMeshRuntime {
     command: number,
     attempt: () => boolean | Promise<boolean>,
     current?: () => boolean,
-    hello?: Uint8Array
+    hello?: ServiceNodeDescriptor
   ): boolean {
     const key = controlSendKey(target, command);
-    if (command === M6aServiceWireCommand.hello)
+    if (command === ServiceWireCommand.hello)
       this.liveness.setAdmissionPending(true, performance.now());
     const existing = this.controlSends.get(key);
     if (existing?.task !== undefined) {
-      if (command !== M6aServiceWireCommand.hello) {
+      if (command !== ServiceWireCommand.hello) {
         existing.next = attempt;
         existing.current = current;
       }
@@ -2347,33 +2293,11 @@ function isBareInfrastructureControl(command: number): boolean {
 
 function isApplicationEnvelopeCommand(command: number): boolean {
   return (
-    command === M6aServiceWireCommand.nodeSend ||
-    command === M6aServiceWireCommand.nodeRequest ||
-    command === M6aServiceWireCommand.channelSend ||
-    command === M6aServiceWireCommand.channelRequest
+    command === ServiceWireCommand.nodeSend ||
+    command === ServiceWireCommand.nodeRequest ||
+    command === ServiceWireCommand.channelSend ||
+    command === ServiceWireCommand.channelRequest
   );
-}
-
-function isApplicationWireCommand(command: number): boolean {
-  return (
-    isApplicationEnvelopeCommand(command) ||
-    command === ServiceWireCommand.spotSend ||
-    command === ServiceWireCommand.spotRequest ||
-    command === ServiceWireCommand.logicalMulticast ||
-    command === ServiceWireCommand.actorSend ||
-    command === ServiceWireCommand.actorRequest ||
-    command === ServiceWireCommand.boundSessionSend ||
-    command === ServiceWireCommand.instanceSpot
-  );
-}
-
-function protocolCommand(parts: readonly Uint8Array[]): { readonly command?: number } {
-  if (parts.length === 0) return {};
-  try {
-    return { command: decodeHeader(parts[0]!).command };
-  } catch {
-    return {};
-  }
 }
 
 function isAlreadyDisconnectedError(error: unknown): boolean {
@@ -2453,10 +2377,10 @@ function immutableDescriptorMismatch(
 function admissionReason(result: Exclude<PeerAdmissionResult, 'admitted' | 'notRequired'>): number {
   switch (result) {
     case 'meshMismatch':
-      return enumWireRejectReason('topologyMismatch');
+      return RejectReason.REJECT_REASON_TOPOLOGY_MISMATCH;
     case 'staleDescriptor':
-      return enumWireRejectReason('descriptorRevisionStale');
+      return RejectReason.REJECT_REASON_DESCRIPTOR_REVISION_STALE;
     case 'invalidDescriptor':
-      return enumWireRejectReason('invalidDescriptor');
+      return RejectReason.REJECT_REASON_INVALID_DESCRIPTOR;
   }
 }
