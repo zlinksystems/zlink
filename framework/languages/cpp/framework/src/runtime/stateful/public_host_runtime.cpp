@@ -25,7 +25,6 @@
 #include <functional>
 #include <iostream>
 #include <runtime/locations/location_repository.hpp>
-#include <service_wire_codec_application.hpp>
 #include <service_wire_constants.hpp>
 #include <span>
 #include <stdexcept>
@@ -1867,7 +1866,7 @@ public_host_runtime_t::dispatch_application_claim (
                 throw protocol::service_wire_error_t (
                   "application wire requires a header and payload");
             const auto wire = mailbox_record.service_header ();
-            if (wire.kind == protocol::command::logicalMulticast) {
+            if (wire.kind == protocol::service_command_t::kLogicalMulticast) {
                 auto targets = _objects.multicast_local_targets (mailbox_record.service_channel,
                                                                  mailbox_record.multicast_topic);
                 auto parts = protocol::decode_service_multipart (
@@ -1889,7 +1888,7 @@ public_host_runtime_t::dispatch_application_claim (
             }
             if (mailbox_record.parts ().size () != 2)
                 throw protocol::service_wire_error_t ("application wire requires two parts");
-            if (wire.kind == protocol::command::boundSessionSend) {
+            if (wire.kind == protocol::service_command_t::kBoundSessionSend) {
                 // The outbound stream delivery is a transport handoff, not an application handler.
                 mailbox_record.before_application_handler = {};
                 mailbox_record.application_permit.reset ();

@@ -112,7 +112,7 @@ void enqueue (mesh::service_mailbox_t &mailbox,
       claim_owner (channel), domain, std::move (parts), std::move (source), correlation, 0, {}, {},
       std::move (before));
     if (raw_request) {
-        record.classify ({channel ? protocol::command::channelRequest : protocol::command::nodeRequest, 0});
+        record.classify ({channel ? protocol::service_command_t::kChannelRequest : protocol::service_command_t::kNodeRequest, 0});
         if (channel)
             record.service_channel = "c";
     }

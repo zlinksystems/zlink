@@ -83,7 +83,7 @@ class ready_request_peer_t
                 });
             }));
             auto frame = zlink::message_t::from (
-              wire::encode_route_mesh_admission (wire::command::admit, hello));
+              wire::encode_route_mesh_admission (wire::service_command_t::kAdmit, hello));
             _socket.send (node.rid).message (frame).submit ();
         }
     }
@@ -223,7 +223,7 @@ void InstanceSpotHostRelocation::check_ready_command_during_restore (bool commit
         const auto original = wire_retry->request (sealed);
         ASSERT_EQ (original.size (), 1u);
         const auto terminal = wire::decode_route_mesh_reply (
-          wire::command::instanceSpot, ready_request_peer_t::reply_route,
+          wire::service_command_t::kInstanceSpot, ready_request_peer_t::reply_route,
           wire::message_bytes (original.front ()), original.size (), {});
         EXPECT_EQ (terminal.correlation, ready_request_peer_t::reply_route);
         EXPECT_EQ (
@@ -276,7 +276,7 @@ void InstanceSpotHostRelocation::check_ready_command_during_restore (bool commit
         const auto replay = wire_retry->request (current);
         ASSERT_EQ (replay.size (), 2u);
         const auto terminal = wire::decode_route_mesh_reply (
-          wire::command::instanceSpot, ready_request_peer_t::reply_route,
+          wire::service_command_t::kInstanceSpot, ready_request_peer_t::reply_route,
           wire::message_bytes (replay.front ()), replay.size (), replay[1].size ());
         EXPECT_EQ (terminal.correlation, ready_request_peer_t::reply_route);
         EXPECT_EQ (terminal.terminal_result, 0u);

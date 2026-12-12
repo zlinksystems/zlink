@@ -268,7 +268,7 @@ TEST (ManualIngressWait, AdmittedPeerArmsExistingLivenessDeadline)
         ASSERT_TRUE (
           observe_until ([] { return server_ready && waits.size () > server_ready_wait_count; }));
         const auto hello = fw::runtime::protocol::encode_client_server_client_admission (
-          fw::runtime::protocol::command::hello, {"manual-wait", "default", 1024 * 1024});
+          fw::runtime::protocol::service_command_t::kHello, {"manual-wait", "default", 1024 * 1024});
         auto message = zlink::message_t::from (hello);
         auto pending = client.request (zlink::routing_id_t::from ("manual-wait-server"))
                          .message (message)
@@ -357,7 +357,7 @@ TEST (ManualIngressWait, OnlyAdmittedPeerReceivesDescriptorUpdates)
         received.close ();
 
         const auto hello = fw::runtime::protocol::encode_client_server_client_admission (
-          fw::runtime::protocol::command::hello, {"manual-wait", "default", 1024 * 1024});
+          fw::runtime::protocol::service_command_t::kHello, {"manual-wait", "default", 1024 * 1024});
         auto message = zlink::message_t::from (hello);
         auto pending = client.request (zlink::routing_id_t::from ("manual-wait-server"))
                          .message (message)
@@ -369,7 +369,7 @@ TEST (ManualIngressWait, OnlyAdmittedPeerReceivesDescriptorUpdates)
         ASSERT_EQ (1u, admission.value ().size ());
         const auto descriptor = fw::runtime::protocol::decode_client_server_server_admission (
           fw::runtime::protocol::message_bytes (admission.value ().front ()),
-          fw::runtime::protocol::command::admit);
+          fw::runtime::protocol::service_command_t::kAdmit);
         EXPECT_EQ (37u, descriptor.weight);
         runtime.set_server_weight ("manual-wait", 38);
         bool updated = false;
@@ -391,7 +391,7 @@ TEST (ManualIngressWait, OnlyAdmittedPeerReceivesDescriptorUpdates)
                 break;
             }
             const auto liveness = fw::runtime::protocol::service_liveness (control);
-            EXPECT_EQ (fw::runtime::protocol::command::livenessProbe, liveness.kind);
+            EXPECT_EQ (fw::runtime::protocol::service_command_t::kLivenessProbe, liveness.kind);
             received.close ();
         }
         EXPECT_TRUE (updated) << "admitted peer did not receive its descriptor update";

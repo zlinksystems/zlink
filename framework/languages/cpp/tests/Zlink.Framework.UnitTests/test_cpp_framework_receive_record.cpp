@@ -308,7 +308,7 @@ TEST_F (ReceiveRecord, CountsAndOriginalTokenAcrossOneRotation)
         EXPECT_EQ (record->reply_token (), observation.fault == "token" && index == 0
                                              ? observation.originals[1].token
                                              : original.token);
-        EXPECT_EQ (record->service_header ().kind, wire::command::nodeRequest);
+        EXPECT_EQ (record->service_header ().kind, wire::service_command_t::kNodeRequest);
         EXPECT_EQ (record->application_kind (),
                    zlink::framework::runtime::host::record_kind_t::node_request);
         EXPECT_EQ (record->owner, "node");
@@ -353,7 +353,7 @@ TEST_F (ReceiveRecord, CallerWrapperDestructionKeepsQueuedNativeStorage)
                                        record.parts ().size (), record.parts ().back ().size (),
                                        record.reply_token ().has_value (), ingress);
         ASSERT_TRUE (ingress.reply);
-        ASSERT_EQ (ingress.reply->first, wire::command::nodeRequest);
+        ASSERT_EQ (ingress.reply->first, wire::service_command_t::kNodeRequest);
         record.correlation = ingress.reply->second;
         ASSERT_TRUE (target.mailbox ().try_enqueue (std::move (record)));
     }
@@ -594,23 +594,23 @@ TEST (ReceiveRecordClassification, WholePartsReplacementReclassifiesAndBodyEdits
       {wire::encode_route_mesh_send (std::nullopt, descriptor, 4),
        zlink::message_t::from ("body")});
     static_assert (std::is_const_v<std::remove_reference_t<decltype (record.parts ())>>);
-    EXPECT_EQ (record.service_header ().kind, wire::command::nodeSend);
+    EXPECT_EQ (record.service_header ().kind, wire::service_command_t::kNodeSend);
     EXPECT_EQ (record.application_kind (),
                zlink::framework::runtime::host::record_kind_t::node_send);
     record.body_parts ()[0] = zlink::message_t::from ("replacement body");
-    EXPECT_EQ (record.service_header ().kind, wire::command::nodeSend);
+    EXPECT_EQ (record.service_header ().kind, wire::service_command_t::kNodeSend);
     EXPECT_EQ (probe.classifications, 1u);
     record.replace_parts ({wire::encode_route_mesh_send (std::nullopt, descriptor, 12, 17),
                            zlink::message_t::from ("request body")});
-    EXPECT_EQ (record.service_header ().kind, wire::command::nodeRequest);
+    EXPECT_EQ (record.service_header ().kind, wire::service_command_t::kNodeRequest);
     EXPECT_EQ (record.application_kind (),
                zlink::framework::runtime::host::record_kind_t::node_request);
     EXPECT_EQ (probe.classifications, 2u);
     record.replace_parts ({zlink::message_t::from (wire::encode_route_mesh_reply (
-      wire::command::nodeRequest,
+      wire::service_command_t::kNodeRequest,
       {17, static_cast<std::uint32_t> (wire::request_terminal_result::protocolError),
        static_cast<std::uint32_t> (wire::framework_error_code::requestProtocolError)}))});
-    EXPECT_EQ (record.service_header ().kind, wire::command::reply);
+    EXPECT_EQ (record.service_header ().kind, wire::service_command_t::kReply);
     EXPECT_FALSE (record.application_kind ());
     EXPECT_EQ (probe.classifications, 3u);
     record.replace_parts ({zlink::message_t::from ("malformed prefix")});
@@ -715,7 +715,7 @@ TEST_F (ReceiveRecord, MalformedPrefixTruncationAndPartCountsKeepProtocolError)
     const auto good_header =
       wire::encode_route_mesh_send (std::nullopt, payload (), body.size (), 17).to_bytes ();
     std::array<backend::raw_message_t, 5> bad{
-      backend::raw_message_t{{0, 0, 1, static_cast<std::uint8_t> (wire::command::nodeRequest), 0},
+      backend::raw_message_t{{0, 0, 1, static_cast<std::uint8_t> (wire::service_command_t::kNodeRequest), 0},
                              body},
       backend::raw_message_t{{'Z', 'M'}, body},
       backend::raw_message_t{
@@ -742,7 +742,7 @@ TEST_F (ReceiveRecord, MalformedPrefixTruncationAndPartCountsKeepProtocolError)
     const auto &reply = request.result ().value ();
     ASSERT_EQ (reply.terminal, zlink::request_result_t::ok);
     ASSERT_EQ (reply.parts.size (), 1u);
-    const auto terminal = wire::decode_route_mesh_reply (wire::command::nodeRequest, 17,
+    const auto terminal = wire::decode_route_mesh_reply (wire::service_command_t::kNodeRequest, 17,
                                                          wire::message_bytes (reply.parts.front ()),
                                                          reply.parts.size (), std::nullopt);
     EXPECT_EQ (terminal.correlation, 17u);

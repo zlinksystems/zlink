@@ -42,11 +42,11 @@ int main (int argc, char **argv)
             return 2;
         for (int i = 0; i < repetitions; ++i) {
             if (name == "pre-bind")
-                verify_durable_attempt_waits_for_admit (protocol::command::boundSessionBind);
+                verify_durable_attempt_waits_for_admit (protocol::service_command_t::kBoundSessionBind);
             else if (name == "pre-create")
-                verify_durable_attempt_waits_for_admit (protocol::command::actorCreate);
+                verify_durable_attempt_waits_for_admit (protocol::service_command_t::kActorCreate);
             else if (name == "pre-join")
-                verify_durable_attempt_waits_for_admit (protocol::command::actorJoin);
+                verify_durable_attempt_waits_for_admit (protocol::service_command_t::kActorJoin);
             else if (name == "retries")
                 verify_bound_session_bind_retries_until_route_is_admitted ();
             else if (name == "close-reply")
@@ -131,9 +131,9 @@ int main (int argc, char **argv)
     verify_unadmitted_route (true);
     verify_prepare_does_not_replay_on_selected_route ();
     verify_topology_ready_is_remote_admit_on_current_route ();
-    verify_durable_attempt_waits_for_admit (protocol::command::boundSessionBind);
-    verify_durable_attempt_waits_for_admit (protocol::command::actorCreate);
-    verify_durable_attempt_waits_for_admit (protocol::command::actorJoin);
+    verify_durable_attempt_waits_for_admit (protocol::service_command_t::kBoundSessionBind);
+    verify_durable_attempt_waits_for_admit (protocol::service_command_t::kActorCreate);
+    verify_durable_attempt_waits_for_admit (protocol::service_command_t::kActorJoin);
     verify_actor_create_command_49_roundtrip ();
     verify_bound_session_close_reply_grammar ();
     for (const auto outcome : {"late", "timeout", "invalidated", "other-generation",
