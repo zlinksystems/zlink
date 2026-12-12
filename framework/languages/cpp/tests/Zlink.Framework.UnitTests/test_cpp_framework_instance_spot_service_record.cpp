@@ -117,7 +117,7 @@ void check_instance_shapes ()
                 route.operation = cold.operation;
             }
             const auto head = protocol::encode_instance_spot_service_record (
-              route, std::vector<std::uint8_t>{}, "Ping", "application/json", 2);
+              route, std::map<std::string, std::string>{}, "Ping", "application/json", 2);
             auto record = parse (head, 2);
             require (!record.instance_spot ().has_metadata (), "empty metadata should be absent");
             const auto projected = protocol::read_instance_spot_service_record (record);
@@ -133,6 +133,11 @@ void check_instance_shapes ()
 
     const auto metadata =
       std::map<std::string, std::string>{{"trace", "abc"}};
+    const auto absent_metadata = protocol::encode_instance_spot_service_record (
+      cold, std::nullopt, "Ping", "application/json", 2);
+    const auto empty_metadata = protocol::encode_instance_spot_service_record (
+      cold, std::map<std::string, std::string>{}, "Ping", "application/json", 2);
+    require (empty_metadata == absent_metadata, "empty metadata produces the absent wire field");
     const auto with_metadata = protocol::encode_instance_spot_service_record (
       cold, metadata, "Ping", "application/json", 2);
     auto record = parse (with_metadata, 2);
