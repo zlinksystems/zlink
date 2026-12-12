@@ -1685,7 +1685,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         signal
       );
       if (
-        publicAuthorityVersion(record, aggregate?.state, current.value.version).value !==
+        publicAuthorityVersion(rowKey, record, aggregate?.state, current.value.version).value !==
         expectedStoreVersion
       )
         return 'conflict';
@@ -3763,14 +3763,11 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     }
     const marker = record.aggregate;
     const aggregate = knownAggregate;
-    const publicVersion = publicAuthorityVersion(record, aggregate?.state, version);
+    const publicVersion = publicAuthorityVersion(rowKey, record, aggregate?.state, version);
     if (marker === undefined || aggregate === undefined) {
       return authoritySnapshot(record.snapshot, publicVersion, storeNow);
     }
     if (aggregate.state !== 'committed') {
-      if (record.visibleStoreVersion === undefined) {
-        throw new Error('Aggregate participant is missing visibleStoreVersion.');
-      }
       return authoritySnapshot(record.snapshot, publicVersion, storeNow);
     }
     const fence = aggregateFence(aggregateId(marker.aggregateId), marker.aggregateGeneration);
@@ -4135,13 +4132,17 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
 }
 
 function publicAuthorityVersion(
+  rowKey: ZLinkStoreKey,
   record: AuthorityRecord,
   state: AggregateRecord['state'] | undefined,
   physical: ZLinkStoreVersion
 ): ZLinkStoreVersion {
   if (state === 'preparing' || state === 'prepared') {
     if (record.visibleStoreVersion === undefined) {
-      throw new Error('Aggregate participant is missing visibleStoreVersion.');
+      throw unreadableAuthorityRecord(
+        rowKey,
+        new TypeError('Aggregate participant is missing visibleStoreVersion.')
+      );
     }
     return { value: record.visibleStoreVersion } as ZLinkStoreVersion;
   }
