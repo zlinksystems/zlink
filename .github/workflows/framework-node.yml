@@ -100,10 +100,7 @@ jobs:
         # PR-stage queue checks and main queue batches run linux-x64 only: batches share
         # 20 hosted-runner slots and arm64 left 10+ batch jobs waiting (2026-11-21). Hosted macOS arm64 capacity runs out often enough
         # to fail whole batches, so macOS runs in schedule, manual and release runs.
-        # The macOS cell runs on macos-15-intel (x86_64, Core built from the checkout): GitHub-hosted arm64 macOS
-        # runners have not picked up jobs since 2026-12-10 ("not acquired"). Return to macos-15 / darwin-arm64 and the
-        # Core release archive once macos-15 is assigned again.
-        target: ${{ fromJSON(inputs.single_worker && '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64"}]' || inputs.queue_checks_only && '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64"}]' || '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64"},{"name":"linux-arm64","runner":"ubuntu-24.04-arm","core_platform":"linux-arm64"},{"name":"darwin-x64","runner":"macos-15-intel","core_platform":"macos-x64"}]') }}
+        target: ${{ fromJSON(inputs.single_worker && '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64"}]' || inputs.queue_checks_only && '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64"}]' || '[{"name":"linux-x64","runner":"ubuntu-24.04","core_platform":"linux-x64"},{"name":"linux-arm64","runner":"ubuntu-24.04-arm","core_platform":"linux-arm64"},{"name":"darwin-arm64","runner":"macos-15","core_platform":"macos-arm64"}]') }}
         # Windows runs on schedule, manual and release runs; queue batches and queue checks omit Windows.
         include: ${{ fromJSON((inputs.single_worker || inputs.queue_checks_only) && '[]' || '[{"node-version":20,"target":{"name":"win-x64","runner":"windows-latest","msvc_arch":"x64","core_platform":"windows-x64"}},{"node-version":22,"target":{"name":"win-x64","runner":"windows-latest","msvc_arch":"x64","core_platform":"windows-x64"}}]') }}
 
@@ -250,7 +247,7 @@ jobs:
       # OpenSSL on Linux and Windows, libsodium on macOS) and the addons here and point the
       # gate at them. linux-arm64 keeps skipping.
       - name: Build the Core UDP issuer and the connect token addons
-        if: matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64' || matrix.target.name == 'darwin-x64'
+        if: matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64' || matrix.target.name == 'darwin-arm64'
         shell: bash
         run: |
           temp="${RUNNER_TEMP}"
@@ -275,7 +272,7 @@ jobs:
       # The release gate reports a skipped suite as a pass, so run the connect token tests,
       # including the bundled-folder load and missing-addon error tests, again and fail on any skip.
       - name: Require the connect token tests to run without skips
-        if: matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64' || matrix.target.name == 'darwin-x64'
+        if: matrix.target.name == 'linux-x64' || matrix.target.name == 'win-x64' || matrix.target.name == 'darwin-arm64'
         working-directory: framework/languages/node
         shell: bash
         run: |
@@ -454,6 +451,6 @@ jobs:
         if: ${{ !inputs.skip_tests }}
         run: |
           echo "Framework Node release gate passed."
-          echo "ABI matrix: win-x64, linux-x64, linux-arm64, darwin-x64 (Core ships no macOS Intel release; the darwin-x64 job builds Core from the checkout)"
+          echo "ABI matrix: win-x64, linux-x64, linux-arm64, darwin-arm64 (Core ships no macOS Intel release)"
           echo "Node runtime matrix: node20, node22"
           echo "Cross-language smoke: Node <-> dotnet channel and stream paths"
