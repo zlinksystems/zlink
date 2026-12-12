@@ -27,7 +27,6 @@
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/timers/timer_runtime.hpp"
 #include <gtest/gtest.h>
-#include <service_wire_pilot_codec.hpp>
 #include <atomic>
 #include <chrono>
 #include <functional>
