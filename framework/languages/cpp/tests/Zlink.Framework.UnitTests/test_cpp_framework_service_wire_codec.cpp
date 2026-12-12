@@ -16,7 +16,6 @@
 #include "runtime/stateful/relocation_transfer.hpp"
 #include "channel-header-v1.pb.h"
 
-#include <service_wire_pilot_codec.hpp>
 #include <service_wire_codec.hpp>
 
 #include <algorithm>

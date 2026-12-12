@@ -109,7 +109,6 @@ class ZlinkFrameworkConan(ConanFile):
         for relative_path in (
             "CMakeLists.txt",
             "runtime/wire/generated/cpp/service_wire_constants.hpp",
-            "runtime/wire/generated/cpp/service_wire_pilot_codec.hpp",
             "LICENSE",
         ):
             if not os.path.isfile(os.path.join(self.source_folder, relative_path)):

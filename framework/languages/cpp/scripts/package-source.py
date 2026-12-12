@@ -62,7 +62,6 @@ REQUIRED_FILES = (
     "runtime/wire/generated/validators/cpp/service_wire_validator.generated.cpp",
     "runtime/wire/generated/validators/cpp/service_wire_validator.generated.hpp",
     "runtime/wire/generated/cpp/service_wire_constants.hpp",
-    "runtime/wire/generated/cpp/service_wire_pilot_codec.hpp",
     "tools/hide_static_archive_internals.sh",
     "LICENSE",
     "http-client/LICENSE",

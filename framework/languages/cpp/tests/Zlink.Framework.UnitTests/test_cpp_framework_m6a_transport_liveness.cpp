@@ -33,7 +33,6 @@
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "../support/cpp_source_root.hpp"
 
-#include <service_wire_pilot_codec.hpp>
 
 #include <algorithm>
 #include <atomic>

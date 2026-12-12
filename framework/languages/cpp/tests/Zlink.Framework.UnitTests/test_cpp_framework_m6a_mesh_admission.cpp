@@ -35,8 +35,6 @@
 #include "runtime/client_server/weighted_selector.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 
-#include <service_wire_codec.hpp>
-#include <service_wire_pilot_codec.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -543,18 +541,14 @@ void verify_application_ingress_after_local_admit ()
             result = await_task (target.pump_one (std::chrono::steady_clock::now ()));
         return result;
     };
-    namespace wire = protocol::generated::detail;
-    wire::logicalMulticast_23_t multicast;
-    multicast.channelName.value = "alpha";
-    multicast.topic.value = "ingress";
-    multicast.sourceSpotId.value = "source-spot";
-    wire::writer_t header;
-    assert (wire::encode_head_logicalMulticast_23 (header, multicast) == wire::error_code::ok);
     const auto send_multicast = [&] (std::vector<std::uint8_t> payload) {
-        assert (await_task (
-          port.send (local.node_routing_id,
-                     {header.data, protocol::encode_application_payload (
-                                     {"Ingress", "application/json", std::move (payload)})})));
+        auto frames = mesh::raw_mesh_node_owner_t::prepare_logical_multicast (
+          "alpha", "ingress", "source-spot",
+          {"Ingress", "application/json", std::move (payload)}, {});
+        const auto head = protocol::message_bytes (frames[0]);
+        const auto body = protocol::message_bytes (frames[1]);
+        assert (await_task (port.send (
+          local.node_routing_id, {{head.begin (), head.end ()}, {body.begin (), body.end ()}})));
     };
     constexpr auto application = mesh::service_mailbox_domain_t::application;
     send_multicast (bytes ("\"before HELLO\""));
@@ -574,9 +568,7 @@ void verify_application_ingress_after_local_admit ()
     assert (claim && claim->records.size () == 1);
     const auto &record = *claim->records.front ();
     assert (record.source_routing_id == remote.node_routing_id);
-    assert (protocol::decode_application_payload (protocol::message_bytes (record.parts ().back ()))
-              .payload_bytes ()
-            == payload);
+    assert (std::ranges::equal (protocol::message_bytes (record.parts ().back ()), payload));
     assert (target.mailbox ().release (*claim));
 
     port.close ();

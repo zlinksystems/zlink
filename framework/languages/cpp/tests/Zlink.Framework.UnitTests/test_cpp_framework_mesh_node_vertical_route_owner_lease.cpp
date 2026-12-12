@@ -11,12 +11,11 @@
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/location_runtime.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
-#include "runtime/mesh/mesh_metadata_codec.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
+#include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
 #include <runtime/locations/location_repository.hpp>
-#include <service_wire_codec.hpp>
 #include <zlink/Contracts/Core/routing_id.hpp>
 #include <zlink/Contracts/Messaging/message.hpp>
 #include <zlink/framework/contracts/dispatch/task.hpp>
@@ -233,15 +232,6 @@ void verify_route_internal_packets_precede_application_dispatch ()
     registration->spot_state->lane.run ([&] { context->native_spot = native_spot; }).get ();
 
     native_spot->set_subscription ("work", "rel-358-topic");
-    namespace wire = runtime::protocol::generated::detail;
-    wire::logicalMulticast_23_t multicast;
-    multicast.flags = static_cast<std::uint8_t> (runtime::protocol::flag::metadata);
-    multicast.channelName.value = "work";
-    multicast.topic.value = "rel-358-topic";
-    multicast.sourceSpotId.value = "source-spot";
-    wire::writer_t multicast_header;
-    assert (wire::encode_head_logicalMulticast_23 (multicast_header, multicast)
-            == wire::error_code::ok);
     const auto multicast_owner =
       runtime::mesh::service_mailbox_t::application_owner (host::owner_kind_t::node);
     const auto multicast_source = zlink::routing_id_t::from ("route-source").to_bytes ();
@@ -257,13 +247,13 @@ void verify_route_internal_packets_precede_application_dispatch ()
     assert (queued_ingress.effective_max_queued_application_jobs == 1);
     assert (queued_ingress.queued_application_jobs == 1);
     assert (queued_ingress.permits_in_use == 1);
+    auto multicast_frames = runtime::mesh::raw_mesh_node_owner_t::prepare_logical_multicast (
+      "work", "rel-358-topic", "source-spot",
+      runtime::protocol::application_payload_t::from_parts ({make_route_multicast_frame (
+        "Rel358MulticastPayload", "rel-358-topic", "multicast-through-host")}),
+      {{"trace-key", "native-receive-snapshot"}});
     std::vector<zlink::message_t> multicast_parts{
-      zlink::message_t::from (std::move (multicast_header.data)),
-      zlink::message_t::from (
-        mesh_metadata_codec_t::encode ({{"trace-key", "native-receive-snapshot"}})),
-      zlink::message_t::from (runtime::protocol::encode_application_payload (
-        runtime::protocol::application_payload_t::from_parts ({make_route_multicast_frame (
-          "Rel358MulticastPayload", "rel-358-topic", "multicast-through-host")})))};
+      std::move (multicast_frames[0]), std::move (multicast_frames[1])};
     auto multicast_record = runtime::mesh::service_mailbox_record_t::from_parts (
       multicast_owner, runtime::mesh::service_mailbox_domain_t::application,
       std::move (multicast_parts), multicast_source, std::nullopt, 0, {}, {},

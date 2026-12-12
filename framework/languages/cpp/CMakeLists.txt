@@ -88,8 +88,7 @@ set(ZLINK_FRAMEWORK_CPP_WIRE_DIR "${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/wire")
 if(NOT EXISTS "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/schema/service-wire-v1.proto"
     OR NOT EXISTS "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/validators/cpp/service_wire_validator.generated.hpp"
     OR NOT EXISTS "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/validators/cpp/service_wire_validator.generated.cpp"
-    OR NOT EXISTS "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp/service_wire_constants.hpp"
-    OR NOT EXISTS "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp/service_wire_pilot_codec.hpp")
+    OR NOT EXISTS "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp/service_wire_constants.hpp")
   message(FATAL_ERROR "Missing generated wire headers; run scripts/wire/fetch-wire.sh or build the C++ source archive with scripts/package-source.py")
 endif()
 option(ZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST
