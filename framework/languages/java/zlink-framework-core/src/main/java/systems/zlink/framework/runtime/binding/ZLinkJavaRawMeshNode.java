@@ -6063,7 +6063,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     boolean request = inbound.requestSequence() != null;
                     if (request == requiresRouteMeshRequest(wireRecord)
                             && !wireRecord.hasReply() && command != CommandCase.COMMAND_NOT_SET
-                            && command != CommandCase.ACTOR_JOINED
                             && command != CommandCase.RELOCATION_READY
                             && command != CommandCase.RELOCATION_FAILED
                             && (violation == null || wireRecord.hasHello()
@@ -6147,7 +6146,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
 
     private static boolean requiresRouteMeshRequest(ServiceWireV1.ServiceRecord record) {
         return switch (record.getCommandCase()) {
-            case NODE_REQUEST, CHANNEL_REQUEST, SPOT_REQUEST, ACTOR_REQUEST, ACTOR_LOOKUP,
+            case NODE_REQUEST, CHANNEL_REQUEST, SPOT_REQUEST, ACTOR_REQUEST,
                     ACTOR_JOIN, BOUND_SESSION_BIND, BOUND_SESSION_CLOSE, USER_SPOT_CREATE,
                     USER_SPOT_CLOSE, ACTOR_CREATE, RELOCATION_PREPARE -> true;
             case INSTANCE_SPOT -> record.getInstanceSpot().getOperationKind()
@@ -6621,7 +6620,6 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             case CHANNEL_REQUEST -> record.getChannelRequest().getCorrelation();
             case SPOT_REQUEST -> record.getSpotRequest().getCorrelation();
             case ACTOR_REQUEST -> record.getActorRequest().getCorrelation();
-            case ACTOR_LOOKUP -> record.getActorLookup().getCorrelation();
             case ACTOR_JOIN -> record.getActorJoin().getCorrelation();
             case BOUND_SESSION_BIND -> record.getBoundSessionBind().getCorrelation();
             case BOUND_SESSION_CLOSE -> record.getBoundSessionClose().getCorrelation();
