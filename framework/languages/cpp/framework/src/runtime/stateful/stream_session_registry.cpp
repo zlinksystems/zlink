@@ -786,8 +786,8 @@ stream_session_registry_t::submit_outbound (const std::string &actor_id,
             co_await *submitted;
             co_return result_t<void>::success ();
         }
-        terminal = result_t<void>::failure (framework_error_kind_t::invalid_operation,
-                                            "Actor has no current bound Session");
+        terminal = result_t<void>::failure (framework_error_kind_t::unavailable,
+                                            "Actor bound Session fence is no longer current");
     }
     catch (const framework_exception_t &error) {
         if (submission_reason)

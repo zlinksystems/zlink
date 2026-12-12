@@ -126,7 +126,7 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
           target->sessions ().bind_remote (replacement, actor, 2, 4, {}, 6);
         assert (error == stateful::stateful_error_t::none && updated.binding_generation == 6);
         const auto terminal = stale.unreliable (255).async ().result ();
-        assert (terminal.error_kind () == framework_error_kind_t::invalid_operation);
+        assert (terminal.error_kind () == framework_error_kind_t::unavailable);
         acknowledge_delivery (clock::now () + 5s);
         assert (observed->snapshot ().empty ());
         assert (writes.empty ());
