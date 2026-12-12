@@ -702,7 +702,7 @@ application_payload_t::from_envelope_encoder (application_envelope_encoder_t enc
 void application_payload_t::materialize_envelope () const
 {
     if (const auto *encode = envelope_encoder ()) {
-        _body = byte_payload_t{multipart_packet_name_text (), multipart_content_type_text (),
+        _body = byte_payload_t{framework_multipart_packet_name_text (), framework_multipart_content_type_text (),
                                encode->encode_service_payload ()};
     }
 }
@@ -991,8 +991,8 @@ struct envelope_parts_t
 {
     std::array<envelope_part_t, 2> messages;
     const auto *parts () const noexcept { return &messages; }
-    const std::string &packet_name () const noexcept { return multipart_packet_name_text (); }
-    const std::string &content_type () const noexcept { return multipart_content_type_text (); }
+    const std::string &packet_name () const noexcept { return framework_multipart_packet_name_text (); }
+    const std::string &content_type () const noexcept { return framework_multipart_content_type_text (); }
     std::span<const std::uint8_t> payload_view () const noexcept { return {}; }
 };
 } // namespace
