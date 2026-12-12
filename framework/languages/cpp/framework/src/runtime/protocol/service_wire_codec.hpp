@@ -953,7 +953,6 @@ instance_activation_recovery_t
 decode_instance_activation_recovery (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_user_spot_close_header (const user_spot_close_header_t &record);
 std::vector<std::uint8_t> encode_application_payload (const application_payload_t &payload);
-zlink::message_t encode_application_payload_message (const application_payload_t &payload);
 zlink::message_t
 encode_application_envelope_message (std::size_t header_size,
                                      const std::function<void (std::span<std::byte>)> &write_header,

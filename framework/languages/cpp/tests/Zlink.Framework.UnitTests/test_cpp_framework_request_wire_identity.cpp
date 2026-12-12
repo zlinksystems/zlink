@@ -77,10 +77,8 @@ TEST_P (RequestWireIdentity, ServiceAndRoutePreserveHeaderAndBody)
         SCOPED_TRACE (service ? "MeshNode" : "RouteChannel");
         auto parts = encode_request (expected_header, service);
         auto application = std::move (parts).take_application_payload ();
-        auto frame = protocol::encode_application_payload_message (application);
-        const auto decoded_application =
-          protocol::decode_application_payload (protocol::message_bytes (frame));
-        const auto decoded_parts = protocol::decode_application_parts (decoded_application);
+        auto frame = protocol::encode_service_payload_frame (application);
+        const auto decoded_parts = protocol::decode_service_multipart (std::move (frame));
         ASSERT_EQ (decoded_parts.size (), 2u);
         EXPECT_TRUE (std::ranges::equal (decoded_parts[0].bytes (), canonical.bytes ()));
         const auto decoded_header = messaging::envelope_codec_t{}.decode_header (decoded_parts[0]);
@@ -151,10 +149,8 @@ TEST (RequestWireIdentity, ServiceRetainsSubmitFlowAfterAmbientScopeEnds)
         return encode_request (request_header (0), true);
     }();
     auto application = std::move (parts).take_application_payload ();
-    auto frame = protocol::encode_application_payload_message (application);
-    auto decoded_application =
-      protocol::decode_application_payload (protocol::message_bytes (frame));
-    auto decoded_parts = protocol::decode_application_parts (decoded_application);
+    auto frame = protocol::encode_service_payload_frame (application);
+    auto decoded_parts = protocol::decode_service_multipart (std::move (frame));
     ASSERT_EQ (decoded_parts.size (), 2u);
     const auto decoded_header = messaging::envelope_codec_t{}.decode_header (decoded_parts[0]);
     ASSERT_TRUE (decoded_header);
@@ -176,33 +172,40 @@ TEST (RequestWireIdentity, CopiesCanMaterializePartsAndReleaseWithoutEncoding)
 
     auto discarded = encode_request (request_header (0), true).take_application_payload ();
     discarded.flow_id = "invalid";
-    EXPECT_THROW (protocol::encode_application_payload_message (discarded),
+    EXPECT_THROW (protocol::encode_application_payload (discarded),
                   protocol::service_wire_error_t);
     EXPECT_NO_THROW (discarded.release_body ());
     ASSERT_NE (discarded.parts (), nullptr);
     EXPECT_TRUE (discarded.parts ()->empty ());
 }
 
-TEST (RequestWireIdentity, OuterFlowUsesTheSharedWireValidationAndWriter)
+TEST (RequestWireIdentity, FlowUsesTheSharedV2HeaderValidationAndWriter)
 {
+    const std::string flow = "019a55d5-0000-7000-8000-000000000001";
     for (const bool service : {false, true}) {
-        auto parts = encode_request (request_header (0), service);
-        auto application = std::move (parts).take_application_payload ();
-        application.flow_id = "019a55d5-0000-7000-8000-000000000001";
-        EXPECT_THROW (protocol::encode_application_payload_message (application),
-                      protocol::service_wire_error_t);
-        EXPECT_THROW (protocol::encode_application_payload (application),
-                      protocol::service_wire_error_t);
-        application.flow_origin = fw::flow_origin_t::application;
-        auto frame = protocol::encode_application_payload_message (application);
-        auto decoded = protocol::decode_application_payload (protocol::message_bytes (frame));
-        EXPECT_EQ (decoded.flow_id, application.flow_id);
-        EXPECT_EQ (decoded.flow_origin, application.flow_origin);
-        EXPECT_EQ (protocol::encode_application_payload (decoded), frame.to_bytes ());
-        EXPECT_EQ (protocol::encode_application_payload (application), frame.to_bytes ());
-        application.flow_id = "invalid";
-        EXPECT_THROW (protocol::encode_application_payload_message (application),
-                      protocol::service_wire_error_t);
+        auto header = request_header (0);
+        header.flow_id = flow;
+        EXPECT_THROW (encode_request (header, service), fw::framework_exception_t);
+        header.flow_origin = fw::flow_origin_t::application;
+        auto application = encode_request (header, service).take_application_payload ();
+        auto frame = protocol::encode_service_payload_frame (application);
+        auto parts = protocol::decode_service_multipart (std::move (frame));
+        ASSERT_EQ (parts.size (), 2u);
+        const auto decoded = messaging::envelope_codec_t{}.decode_header (parts.front ());
+        ASSERT_TRUE (decoded);
+        EXPECT_EQ (decoded.value ().flow_id, flow);
+        EXPECT_EQ (decoded.value ().flow_origin, fw::flow_origin_t::application);
+        header.flow_id = "invalid";
+        EXPECT_THROW (encode_request (header, service), fw::framework_exception_t);
     }
+}
+
+TEST (RequestWireIdentity, ServicePayloadFrameMatchesIndependentMultipartBytes)
+{
+    const auto application = protocol::application_payload_t::from_parts (
+      {zlink::message_t::from ("head"), zlink::message_t::from ("body")});
+    const auto frame = protocol::encode_service_payload_frame (application);
+    EXPECT_EQ (fw::detail::encode_hex (frame.bytes ()),
+               "00000002000000046865616400000004626f6479");
 }
 } // namespace
