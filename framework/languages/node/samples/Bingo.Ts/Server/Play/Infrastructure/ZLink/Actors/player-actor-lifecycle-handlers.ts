@@ -12,6 +12,8 @@ import { LeaveFinishedBingoRoomMsg } from '../../../../../Shared/Contracts/bingo
   packetName: 'LeaveFinishedBingoRoomMsg'
 })
 class LeaveFinishedBingoRoomMsgHandler {
+  static readonly messageType = () => LeaveFinishedBingoRoomMsg;
+
   async handle(
     spot: BingoRoomSpot,
     actor: PlayerActor,

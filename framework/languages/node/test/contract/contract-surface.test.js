@@ -32,6 +32,19 @@ const publicContractSnapshot = JSON.parse(
   fs.readFileSync(path.join(__dirname, 'fixtures', 'node-public-contract.json'), 'utf8')
 );
 
+test('Protobuf package exposes only the browser stream codec surface', () => {
+  const packageRoot = path.join(workspaceRoot, 'packages', 'framework-codec-protobuf');
+  const manifest = JSON.parse(fs.readFileSync(path.join(packageRoot, 'package.json'), 'utf8'));
+  const entry = fs.readFileSync(path.join(packageRoot, 'src', 'index.ts'), 'utf8');
+  assert.deepEqual(Object.keys(manifest.exports), ['.']);
+  assert.equal(manifest.peerDependencies['@zlink-systems/framework'], undefined);
+  assert.match(entry, /createZlinkStreamProtobufCodec/);
+  assert.match(entry, /toProto/);
+  assert.match(entry, /fromProto/);
+  assert.equal(fs.existsSync(path.join(packageRoot, 'src', 'framework.ts')), false);
+  assert.equal(fs.existsSync(path.join(packageRoot, 'src', 'dynamic-value-wire.ts')), false);
+});
+
 test('server package declarations collectively cover the exact interface catalog exports', () => {
   const spec = readTree(interfaceSpecRoot);
   const declarations = [

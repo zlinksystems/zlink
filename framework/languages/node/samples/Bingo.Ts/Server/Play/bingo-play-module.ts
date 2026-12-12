@@ -3,7 +3,6 @@ import {
   ZLinkSpotRelocationCoordinationMode,
   ZLinkUserSpotExecutionMode
 } from '@zlink-systems/framework';
-import { bingoFrameworkProtobuf } from '../../Shared/Contracts/protobuf-framework-codec';
 import { PlayerActorFactory } from './Infrastructure/ZLink/Actors/player-actor-factory';
 import { PlayerActorRelocationAdapter } from './Infrastructure/ZLink/Actors/player-actor-relocation-adapter';
 import { BingoEntrySpot } from './Infrastructure/ZLink/Spots/EntrySpot/bingo-entry-spot';
@@ -47,7 +46,6 @@ function createBingoPlayModule() {
           builder.addLocationStore(createBingoLocationStore(config));
           builder.addRelocationStore(createBingoRelocationStore(config));
           bingoLocationOptions(builder.configureLocations());
-          builder.codecs().use(bingoFrameworkProtobuf);
           // --8<-- [start:doc-bingo-play-register]
           const mesh = builder
             .addRouteMesh(SampleNames.roomSpotNode)

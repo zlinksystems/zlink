@@ -279,9 +279,14 @@ export function streamCodecContentType(codec: ZlinkStreamCodec): string {
 }
 
 export function streamCodecForContentType(contentType: string): ZlinkStreamCodec {
-  const codec = codecsByContentType.get(contentType);
+  const codec = findStreamCodecForContentType(contentType);
   if (codec === undefined) throw new TypeError(`Unsupported STREAM content type '${contentType}'.`);
   return codec;
+}
+
+/** @internal Looks up the wire codec for an optional serializer selection. */
+export function findStreamCodecForContentType(contentType: string): ZlinkStreamCodec | undefined {
+  return codecsByContentType.get(contentType);
 }
 
 export interface ZLinkStreamWireHeader {

@@ -16,7 +16,7 @@ import {
   type ZLinkSessionContext,
   type ZLinkSessionDispatchContext
 } from '@zlink-systems/framework';
-import type { AuthenticatePlayerRes } from '../../../../Shared/Contracts/messages';
+import { AuthenticatePlayerRes } from '../../../../Shared/Contracts/messages';
 
 @Injectable()
 @ZLinkPacket(PacketNames.authenticateReq)
@@ -40,7 +40,7 @@ class SessionAuthenticator {
         new AuthenticatePlayerReq({ accessToken: request.accessToken })
       )
       .timeout(500)
-      .submit<AuthenticatePlayerRes>();
+      .submit(AuthenticatePlayerRes);
     console.log(
       `session-auth api accepted=${authenticated.accepted} actor=${authenticated.actorId ?? '-'}`
     );

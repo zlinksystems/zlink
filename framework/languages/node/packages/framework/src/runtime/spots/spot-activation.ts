@@ -7,6 +7,7 @@ import type {
   ZLinkActor,
   ZLinkChannelClient,
   ZLinkFanoutClient,
+  ZLinkMessage,
   ZLinkMessageSerializer,
   ZLinkInstanceSpot,
   ZLinkSpot,
@@ -53,8 +54,7 @@ import { disposeLifecycleHandlers } from '../handlers/handler-instance-scope';
 import {
   decodeFrameworkPayloadMessage,
   encodeFrameworkPayloadMessage,
-  frameworkPayloadContentType,
-  wrapFrameworkPayloadMessage
+  frameworkPayloadContentType
 } from '../messaging/payload-codec';
 import { createFreshProviderInstance } from './spot-provider';
 import {
@@ -577,7 +577,7 @@ export class ZLinkSpotActivationLifecycle {
     meshName: string,
     spotType: Type<TSpot>,
     spotId: RoutingId,
-    request: Message,
+    request: ZLinkMessage,
     signal?: AbortSignal,
     authority?: ZLinkNativeSpotAuthority
   ): Promise<ZLinkLocalSpotCreateResult> {
@@ -784,7 +784,7 @@ export class ZLinkSpotActivationLifecycle {
     meshName: string,
     spotType: Type<TSpot>,
     spotId: RoutingId,
-    request: Message,
+    request: ZLinkMessage,
     serial: ZLinkSpotSerialTurnExecutor,
     serialExecutor: ZLinkSpotSerialExecutor,
     actorHandlers: ZLinkSpotActorHandlerRegistryRuntime,
@@ -959,7 +959,7 @@ export class ZLinkSpotActivationLifecycle {
   private async runCreateLifecycle<TSpot extends ZLinkSpot>(
     activation: ZLinkSpotActivation,
     spotType: Type<TSpot>,
-    request: Message,
+    request: ZLinkMessage,
     locationClaim: UserSpotLocationClaim,
     nativeDispatch: ZLinkSpotActorJoinDispatch | undefined,
     signal?: AbortSignal
@@ -986,14 +986,7 @@ export class ZLinkSpotActivationLifecycle {
           }
         );
         throwIfAborted(signal);
-        createResponse = await activation.spot.onCreate?.(
-          wrapFrameworkPayloadMessage(
-            request,
-            this.options.messageSerializers,
-            frameworkPayloadContentType(request)
-          ),
-          signal
-        );
+        createResponse = await activation.spot.onCreate?.(request, signal);
         if (createResponse?.accepted === false) {
           return;
         }

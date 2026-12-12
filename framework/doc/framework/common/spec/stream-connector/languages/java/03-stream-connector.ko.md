@@ -40,7 +40,7 @@ Java connector의 Maven 좌표는 `systems.zlink:zlink-stream-connector`다.
 |------|------|
 | `zlink-stream-connector` | TCP/TLS/WS/WSS transport, frame codec, send/request, dispatch |
 | `zlink-framework-kotlin` | coroutine, `Flow`, DSL extension |
-| `zlink-framework-codec-protobuf` | framework/connector/http-client에서 공유하는 Protobuf codec extension |
+| `zlink-framework-codec-protobuf` | connector/http-client용 Protobuf codec extension(서버 framework는 내장 codec 사용) |
 | `zlink-framework-codec-msgpack` | framework/connector/http-client에서 공유하는 MessagePack codec extension |
 
 JSON은 framework 기본 codec이다. Protobuf와 MessagePack payload는 connector 전용 package가

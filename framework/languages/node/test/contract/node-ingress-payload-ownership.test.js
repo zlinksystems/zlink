@@ -14,7 +14,7 @@ const {
   ZLinkBufferMessage
 } = require('../../packages/framework/dist/runtime/backend/runtime-message');
 const {
-  decodeFrameworkTypedPayloadMessage
+  decodeFrameworkPayloadMessage
 } = require('../../packages/framework/dist/runtime/messaging/payload-codec');
 const {
   RawServiceMeshRuntime
@@ -373,7 +373,7 @@ test('local Spot and Node messages never expose payload-slab backing', async (t)
       try {
         const data = record.parts[0].data();
         const view = framework.ZLinkEncodedPayload.fromOwned(data).view();
-        const serializerView = decodeFrameworkTypedPayloadMessage(
+        const serializerView = decodeFrameworkPayloadMessage(
           record.parts[0],
           new Map([
             [
@@ -572,7 +572,7 @@ test('retained creation payloads keep serializer views off the payload slab', ()
 
   assert.notStrictEqual(frame.buffer, frameTimeSlab);
   assert.deepEqual(
-    creationPayloadCodec.decodeFrameworkCreationPayload(frame, registry),
+    creationPayloadCodec.readFrameworkCreationPayload(frame, registry).decode(),
     { kind: 'application', decoded: true }
   );
 });

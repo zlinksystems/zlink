@@ -34,7 +34,6 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-jdk8:1.9.0")
     implementation("systems.zlink:zlink-framework-core:0.10.0")
     implementation("systems.zlink:zlink-framework-kotlin:0.10.0")
-    implementation("systems.zlink:zlink-framework-codec-protobuf:0.10.0")
     implementation("systems.zlink:zlink-framework-spring-boot-starter:0.10.0")
     implementation("org.springframework.boot:spring-boot-starter:3.5.14")
     implementation(zlinkLibs.zlink.bindings)

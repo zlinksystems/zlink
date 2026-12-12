@@ -4,7 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Zlink.Framework.AspNetCore;
-using Zlink.Framework.Codecs.Protobuf;
+using Zlink.Framework.Codecs;
 using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Messaging;
 using BytesValue = Google.Protobuf.WellKnownTypes.BytesValue;
@@ -287,7 +287,8 @@ public sealed class MeshOutboundPayloadOwnershipTests
             builder.Services.AddSingleton(replyGate);
         builder.Services.AddZLinkFramework(options =>
         {
-            options.Codecs.Use(tracking is null ? ZLinkProtobufCodec.Default : tracking);
+            if (tracking is not null)
+                options.Codecs.Use(tracking);
             var mesh = options
                 .AddRouteMesh(Mesh)
                 .Listen("tcp://127.0.0.1:0")
@@ -420,8 +421,7 @@ public sealed class MeshOutboundPayloadOwnershipTests
         private static IZLinkMessageSerializer Serializer()
         {
             var codecs = new ZLinkCodecRegistryBuilder();
-            codecs.Use(ZLinkProtobufCodec.Default);
-            Assert.True(codecs.TryGetSerializer("application/x-protobuf", out var serializer));
+                Assert.True(codecs.TryGetSerializer("application/x-protobuf", out var serializer));
             return serializer;
         }
     }
