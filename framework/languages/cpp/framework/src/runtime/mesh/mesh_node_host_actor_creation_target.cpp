@@ -80,7 +80,11 @@ void mesh_node_host_service_detail::execute_actor_create_operation_target (
                          const result_t<object_abort_result_t> &aborted) mutable {
                   (void) store;
                   if (!aborted) {
-                      completion (failure_reply (aborted.exception ()));
+                      // A refusal that authorizes reselection requires a completed rollback.
+                      const auto *error = aborted.error ();
+                      completion (error && error->kind () == framework_error_kind_t::data_lost
+                                    ? failure_reply (*error)
+                                    : failed ());
                       return;
                   }
                   const auto &outcome = aborted.value ();
