@@ -60,8 +60,8 @@ public sealed class ServiceWireRelocationCodecTests
 
     [Theory]
     [InlineData(4, "a", 2UL, "value", null)]
-    [InlineData(1, "a", 0UL, "record", "nonzero-u64: expectedAuthorityOwnerGeneration")]
-    [InlineData(3, "", 0UL, "record", "text8: spotId")]
+    [InlineData(1, "a", 0UL, "record", "nonzero-u64: relocationPrepare.object.case_1.expectedAuthorityOwnerGeneration")]
+    [InlineData(3, "", 0UL, "record", "text8: relocationPrepare.object.case_3.spotId")]
     public void V2_relocation_prepare_sender_rejects_invalid_identity(
         byte kind, string objectId, ulong ownerGeneration, string parameter, string? expectedRule)
     {

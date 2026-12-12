@@ -330,7 +330,7 @@ public sealed class ServiceWireV1ProtoTests
     [InlineData("cumulative-limit", 39, 40, 39, 39, "relocation-stream-trailing-bytes", "receivedBytes")]
     [InlineData("bounded-header-remainder", 39, 40, 40, 40, "relocation-record-header", "header")]
     [InlineData("bounded-header-underrun", 37, 38, 38, 38, "relocation-record-header", "header")]
-    [InlineData("invalid-timer", 251, 252, 252, 322, "timer-overrun-policy-kind", "overrunPolicy")]
+    [InlineData("invalid-timer", 251, 252, 252, 322, "timer-overrun-policy-kind", "timerRegistration.overrunPolicy")]
     [InlineData("terminal-header-underrun", 283, 321, 321, 322, "relocation-record-incomplete", "record")]
     [InlineData("terminal-payload-underrun", 55, 56, 56, 57, "relocation-record-incomplete", "record")]
     public void V2_malformed_relocation_stream_fails_at_its_declared_chunk(
