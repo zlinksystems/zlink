@@ -27,8 +27,13 @@ while IFS= read -r -d '' path; do
       ;;
     framework/languages/cpp/*) cpp=true ;;
     framework/languages/dotnet/*) dotnet=true ;;
+    framework/doc/contract-inventory/terminators.json)
+      # The shared §16 inventory is consumed by the .NET, JVM and Node.js gates.
+      dotnet=true
+      java=true
+      node=true
+      ;;
     framework/doc/contract-inventory/jvm-api-snapshots/java.api.sha256) java=true ;;
-    framework/doc/contract-inventory/terminators.json) node=true ;;
     framework/languages/java/*) java=true ;;
     framework/languages/node/*) node=true ;;
   esac
