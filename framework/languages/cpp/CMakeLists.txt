@@ -2877,7 +2877,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     TIER contract
     TIMEOUT 30)
   target_include_directories(test_cpp_framework_actor_gateway PRIVATE
-    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp
+    ${CMAKE_CURRENT_BINARY_DIR})
+  add_dependencies(test_cpp_framework_actor_gateway zlink_framework_service_wire_proto)
   foreach(termination_case physical logical disconnect-then-shutdown)
     zlink_framework_cpp_add_test(
       NAME test_cpp_framework_unbound_${termination_case}
