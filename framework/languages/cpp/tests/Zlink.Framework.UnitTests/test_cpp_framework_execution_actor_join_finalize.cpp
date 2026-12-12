@@ -339,6 +339,7 @@ bool verify_join_commit_does_not_wait_for_joined_callback (bool lifecycle_failur
              .source_actor = source_actor,
              .completion_operation_id_high = operation_high,
              .completion_operation_id_low = operation_low,
+             .completion_requested = true,
              .source_spot_generation = 1,
              .deadline = expired_leave_deadline ? std::chrono::steady_clock::time_point{}
                                                 : pending->deadline});
