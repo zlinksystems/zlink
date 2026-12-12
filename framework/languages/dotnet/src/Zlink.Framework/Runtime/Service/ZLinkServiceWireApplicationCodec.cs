@@ -25,19 +25,26 @@ internal static partial class ZLinkServiceWireCodec
         Func<Pb.ServiceRecord, T> write
     ) => (_applicationHeadWriter ??= new()).Write(command, correlation, channel, metadata, payloadBytes, write);
 
-    internal static byte[] EncodeApplicationRecord(Pb.ServiceRecord wire, long payloadBytes)
+    internal static byte[] EncodeApplicationRecord(
+        Pb.ServiceRecord wire, long payloadBytes, long? maxPayloadBytes = null
+    )
     {
-        ValidateApplicationRecord(wire, payloadBytes);
+        ValidateApplicationRecord(wire, payloadBytes, maxPayloadBytes);
         return WriteServiceHeadBytes(wire);
     }
 
     internal static ReadOnlyMemory<byte>[] EncodeApplicationFrames(
-        Pb.ServiceRecord wire, ReadOnlyMemory<byte> payload
-    ) => [EncodeApplicationRecord(wire, payload.Length), payload];
+        Pb.ServiceRecord wire, ReadOnlyMemory<byte> payload, long? maxPayloadBytes = null
+    ) => [EncodeApplicationRecord(wire, payload.Length, maxPayloadBytes), payload];
 
-    private static void ValidateApplicationRecord(Pb.ServiceRecord wire, long payloadBytes)
+    private static void ValidateApplicationRecord(
+        Pb.ServiceRecord wire, long payloadBytes, long? maxPayloadBytes = null
+    )
     {
-        var context = new ValidatorContext { FrameCount = 2, PayloadBytes = payloadBytes };
+        var context = new ValidatorContext
+        {
+            FrameCount = 2, PayloadBytes = payloadBytes, MaxPayloadBytes = maxPayloadBytes,
+        };
         if (ServiceWireValidator.Validate(wire, context) is { } error)
             throw new ArgumentException($"Invalid application record at {error.Field} ({error.Rule}).");
     }
