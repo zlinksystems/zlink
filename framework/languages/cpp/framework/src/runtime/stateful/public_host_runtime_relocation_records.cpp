@@ -79,9 +79,8 @@ bool public_host_runtime_t::register_relocation_completion (
     return _relocation_wire->register_terminal_target (
       {std::move (relay), source, reply,
        [confirm] (protocol::reply_relay_ack_status_t status) {
-           return confirm (status == protocol::reply_relay_ack_status_t::terminal_received
-                             ? delivery_t::terminal_received
-                             : delivery_t::already_terminal);
+           const auto delivery = relocation_completion::acknowledged_delivery (status);
+           return delivery && confirm (*delivery);
        },
        [confirm] { return confirm (delivery_t::source_lease_expired); },
        [this, identity = std::move (identity), saved_reply] (

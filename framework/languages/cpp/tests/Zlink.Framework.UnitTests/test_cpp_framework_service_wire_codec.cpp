@@ -949,7 +949,7 @@ int main (int argc, char **argv)
       {1, 2},
       3,
       {"source", 13, {'n', 'o', 'd', 'e', '-', 's'}, 17},
-      protocol::reply_relay_ack_status_t::already_terminal};
+      ::zlink::framework::service::v1::REPLY_RELAY_ACK_STATUS_ALREADY_TERMINAL};
     const auto encoded_reply_relay_ack = protocol::encode_reply_relay_ack (reply_relay_ack);
     assert (encoded_reply_relay_ack
             == canonical_head ("reply-relay-v2.json", "replyRelayAlreadyTerminalAck"));

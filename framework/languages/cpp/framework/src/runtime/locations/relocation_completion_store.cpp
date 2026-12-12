@@ -8,7 +8,7 @@
 #include "runtime/locations/base64.hpp"
 #include "runtime/locations/location_store_write.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
-#include "runtime/protocol/service_runtime_rule.hpp"
+#include "service-wire-v1.pb.h"
 
 namespace zlink::framework::runtime::relocation_completion
 {
@@ -20,10 +20,7 @@ using json_t = authority::json_t;
 constexpr std::chrono::hours active_retention{24};
 constexpr std::chrono::minutes terminal_retention{5};
 constexpr std::array<std::string_view, 5> states{
-  "accepted", "pending",
-  protocol::service_wire::runtime_rule_value<std::string_view> ("reply-relay-context-integrity", 2),
-  protocol::service_wire::runtime_rule_value<std::string_view> ("reply-relay-context-integrity", 3),
-  "sourceLeaseExpired"};
+  "accepted", "pending", "terminalReceived", "alreadyTerminal", "sourceLeaseExpired"};
 
 [[noreturn]] void data_lost (const char *message)
 {
@@ -119,6 +116,18 @@ std::string_view state_name (delivery_t state) noexcept
 {
     const auto index = static_cast<std::size_t> (state);
     return index < states.size () ? states[index] : std::string_view{};
+}
+
+std::optional<delivery_t> acknowledged_delivery (service::v1::ReplyRelayAckStatus status) noexcept
+{
+    switch (status) {
+        case service::v1::REPLY_RELAY_ACK_STATUS_TERMINAL_RECEIVED:
+            return delivery_t::terminal_received;
+        case service::v1::REPLY_RELAY_ACK_STATUS_ALREADY_TERMINAL:
+            return delivery_t::already_terminal;
+        default:
+            return std::nullopt;
+    }
 }
 
 bool is_terminal_state (std::string_view state) noexcept

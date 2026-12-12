@@ -2636,7 +2636,7 @@ std::vector<std::uint8_t> encode_reply_relay_ack (const reply_relay_ack_t &value
     source.set_source_node_rid (value.request_source.node_routing_id.data (),
                                 value.request_source.node_routing_id.size ());
     source.set_source_node_generation (value.request_source.node_generation);
-    ack.set_status (static_cast<pb::ReplyRelayAckStatus> (static_cast<int> (value.status) + 1));
+    ack.set_status (value.status);
     return serialize_service_record (record);
 }
 
@@ -2648,7 +2648,7 @@ reply_relay_ack_t read_reply_relay_ack (const pb::ReplyRelayAck &record)
             {record.operation ().high (), record.operation ().low ()}, record.reply_route_id (),
             {source.source_owner_id (), source.source_owner_lease_generation (),
              bytes_from_record (source.source_node_rid ()), source.source_node_generation ()},
-            static_cast<reply_relay_ack_status_t> (static_cast<int> (record.status ()) - 1)};
+            record.status ()};
 }
 
 reply_relay_ack_t decode_reply_relay_ack (std::span<const std::uint8_t> bytes)
@@ -2861,7 +2861,7 @@ encode_route_mesh_admission (command kind, const mesh::service_node_descriptor_t
     auto &capabilities = *extension.mutable_stateful_capabilities ();
     for (const auto &capability : descriptor.stateful_capabilities) {
         auto &entry = *capabilities.add_items ();
-        entry.set_object_kind (static_cast<pb::StatefulObjectKind> (capability.kind));
+        entry.set_object_kind (capability.kind);
         entry.set_type (capability.type);
         entry.set_relocation_policy (static_cast<pb::RelocationPolicyKind> (capability.policy));
     }
@@ -2907,7 +2907,7 @@ route_mesh_descriptor (const pb::ServiceRecord &record, std::vector<std::uint8_t
                               extension.spot_types ().items ().end ());
     for (const auto &capability : extension.stateful_capabilities ().items ()) {
         result.stateful_capabilities.push_back ({
-          static_cast<mesh::service_stateful_kind_t> (capability.object_kind ()), capability.type (),
+          capability.object_kind (), capability.type (),
           static_cast<maintenance_policy_kind_t> (capability.relocation_policy ())});
     }
     if (extension.has_maintenance_wave ())
