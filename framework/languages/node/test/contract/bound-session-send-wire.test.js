@@ -283,7 +283,7 @@ test('record 36 rejects compressed unreliable STREAM before binding FIFO admissi
   assert.equal(streamSubmissions, 1);
 });
 
-async function boundReceiver(t, socket, session = receiver(t)) {
+async function boundReceiver(t, socket, session = receiver(t), sessionRid = 'session') {
   t.mock.method(session.runtime, 'requestService', async (_target, [request]) => [
     statefulWire.encodeStatefulReply(statefulWire.decodeStatefulHeader(request).correlation,
       RequestResult.Ok, 0, {
@@ -302,7 +302,7 @@ async function boundReceiver(t, socket, session = receiver(t)) {
   const service = mesh.createStreamSessionService(socket);
   service.start();
   t.after(() => { service.close(); completions.dispose(); });
-  const stream = new framework.ZLinkManagedStream(socket, 'session', undefined, service, completions);
+  const stream = new framework.ZLinkManagedStream(socket, sessionRid, undefined, service, completions);
   const bindingRuntime = session.bindingRuntime ?? new framework.ZLinkStreamBindingRuntime();
   const context = bindingRuntime.createSessionContext(stream);
   const actorRef = { ...actor, meshName: 'mesh', objectGeneration: actor.generation };
@@ -314,7 +314,7 @@ async function boundReceiver(t, socket, session = receiver(t)) {
     ownershipGeneration: 3n,
     ownerLeaseGeneration: 4n
   }, 'token');
-  await bindingRuntime.routes.bind(context, sessionActor, 'token', undefined, 'session');
+  await bindingRuntime.routes.bind(context, sessionActor, 'token', undefined, sessionRid);
   return { context, bindingRuntime };
 }
 
@@ -458,6 +458,93 @@ async function connectMeshPair(t, sessionNode, actorNode, onError) {
   await ready;
 }
 
+async function openTcpSession(t) {
+  const context = zlink.createContext();
+  const nativeSocket = zlink.createStreamSocket(context);
+  nativeSocket.options.recvMode = zlink.StreamRecvMode.Packet;
+  nativeSocket.options.linger = 0;
+  nativeSocket.bind('tcp://127.0.0.1:*');
+  const port = Number(nativeSocket.options.lastEndpoint.split(':').pop());
+  const client = net.createConnection({ host: '127.0.0.1', port });
+  const packet = new zlink.StreamPacket();
+  t.after(() => { client.destroy(); packet.close(); nativeSocket.close(); context.close(); });
+  await once(client, 'connect');
+  // A first STREAM packet identifies the TCP peer's server-assigned RID.
+  const packetReady = new Promise((resolve, reject) => {
+    nativeSocket.setReadableHandler(() => {
+      try {
+        if (nativeSocket.recvPacket(packet, zlink.RecvFlags.DontWait)) {
+          nativeSocket.setReadableHandler(() => {});
+          resolve();
+        }
+      } catch (error) {
+        reject(error);
+      }
+    });
+  });
+  client.write(Buffer.from([0, 1, 0, 0, 0, 1, 0, 0]));
+  await packetReady;
+  const sessionRid = packet.routingId;
+  assert.ok(sessionRid);
+  return { nativeSocket, client, sessionRid };
+}
+
+test('remote bound pushes retain their channel and kind 6 on TCP after ConnectionReady', { timeout: 5000 }, async t => {
+  const queue = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration());
+  const sessionNode = startMesh(t, 'session-owner', 1n, queue);
+  const actorNode = startMesh(t, actor.nodeRid, 2n,
+    new ApplicationJobQueue(resolveApplicationJobQueueConfiguration()));
+  const arrivals = new EventEmitter();
+  const records = on(arrivals, 'record', { signal: t.signal });
+  t.after(() => records.return());
+  const ingress = sessionNode.setServiceIngress.bind(sessionNode);
+  t.mock.method(sessionNode, 'setServiceIngress', (handler, accepts) => ingress(async record => {
+    const result = await handler(record);
+    if (record.command === statefulWire.M6bServiceWireCommand.boundSessionSend) {
+      arrivals.emit('record', result);
+    }
+    return result;
+  }, accepts));
+  const stateful = withTestSessionOwners(new ServiceStatefulRuntime(sessionNode, 'session-owner', 1n));
+  t.after(() => stateful.close());
+  await connectMeshPair(t, sessionNode, actorNode, error => arrivals.emit('error', error));
+  const { nativeSocket, sessionRid } = await openTcpSession(t);
+  const socket = wrapSocket(nativeSocket);
+  // The raw mesh service owns the native disconnect, while the managed stream owns encoding.
+  Object.assign(socket, {
+    send: nativeSocket.send.bind(nativeSocket),
+    disconnectRid: nativeSocket.disconnectRid.bind(nativeSocket)
+  });
+  const disconnect = t.mock.method(socket, 'disconnectRid');
+  // The CI Core release does not yet ship the byte-stream unreliable queue.
+  const writeUnreliable = t.mock.method(socket, 'sendUnreliable', () => true);
+  const { context, bindingRuntime } = await boundReceiver(
+    t, socket, { runtime: sessionNode, stateful }, sessionRid
+  );
+  const source = sender(t, actorNode);
+  const send = () => source.send({ value: 'push' }).packetName('Push').unreliable(0).submit();
+
+  await send();
+  assert.deepEqual((await records.next()).value, ['dropped']);
+  assert.equal(disconnect.mock.callCount(), 0);
+  assert.equal(writeUnreliable.mock.callCount(), 0);
+
+  context.stream.updateAddresses(nativeSocket.options.lastEndpoint, undefined);
+  await send();
+  assert.deepEqual((await records.next()).value, ['application']);
+  assert.equal(writeUnreliable.mock.callCount(), 1);
+  const [, channel, generation, headerLength, body] = writeUnreliable.mock.calls[0].arguments;
+  const route = await bindingRuntime.routes.route(actor.actorId);
+  assert.equal(channel, 0);
+  assert.equal(generation, context.udpBindingGenerationForSlot(route.actorSlot));
+  const decoded = streamProtocol.decodeStreamHeader(body.subarray(0, headerLength));
+  assert.equal(decoded.kind, streamProtocol.ZLinkStreamMessageKind.Unreliable);
+  assert.equal(decoded.channel, channel);
+  assert.equal(decoded.actorSlot, route.actorSlot);
+  assert.equal(decoded.bindingGeneration, generation);
+  assert.deepEqual(JSON.parse(Buffer.from(body.subarray(headerLength)).toString()), { value: 'push' });
+});
+
 test('two Node mesh nodes submit reliable STREAM frames and UDP bound pushes', { timeout: 5000 }, async t => {
   await observation.reset();
   const queue = new ApplicationJobQueue(resolveApplicationJobQueueConfiguration());
@@ -489,33 +576,7 @@ test('two Node mesh nodes submit reliable STREAM frames and UDP bound pushes', {
 
   await connectMeshPair(t, sessionNode, actorNode, error => ingress.emit('error', error));
 
-  const context = zlink.createContext();
-  const nativeSocket = zlink.createStreamSocket(context);
-  nativeSocket.options.recvMode = zlink.StreamRecvMode.Packet;
-  nativeSocket.options.linger = 0;
-  nativeSocket.bind('tcp://127.0.0.1:*');
-  const port = Number(nativeSocket.options.lastEndpoint.split(':').pop());
-  const client = net.createConnection({ host: '127.0.0.1', port });
-  const packet = new zlink.StreamPacket();
-  t.after(() => { client.destroy(); packet.close(); nativeSocket.close(); context.close(); });
-  await once(client, 'connect');
-  // A first STREAM packet identifies the TCP peer's server-assigned RID.
-  const packetReady = new Promise((resolve, reject) => {
-    nativeSocket.setReadableHandler(() => {
-      try {
-        if (nativeSocket.recvPacket(packet, zlink.RecvFlags.DontWait)) {
-          nativeSocket.setReadableHandler(() => {});
-          resolve();
-        }
-      } catch (error) {
-        reject(error);
-      }
-    });
-  });
-  client.write(Buffer.from([0, 1, 0, 0, 0, 1, 0, 0]));
-  await packetReady;
-  const sessionRid = packet.routingId;
-  assert.ok(sessionRid);
+  const { nativeSocket, client, sessionRid } = await openTcpSession(t);
   const mesh = new ZLinkNodeRawMeshBackend('mesh', 'session-owner', {}, undefined, undefined,
     undefined, undefined, { stateful: stateful });
   const fence = {
@@ -553,7 +614,10 @@ test('two Node mesh nodes submit reliable STREAM frames and UDP bound pushes', {
   t.mock.method(socket, 'sendUnreliable', (rid, channel, generation, headerLength, body) => {
     assert.equal(queue.snapshot().queuedApplicationJobs, 0n);
     if (channel === 10) throw new ZLinkBackendResultError('submit', SubmitResult.Backpressured);
-    if (channel === 11) throw new ZLinkBackendResultError('submit', SubmitResult.NotConnected);
+    if (channel === 11) {
+      const cause = new zlink.SubmitError(SubmitResult.NotConnected);
+      throw new ZLinkBackendResultError('submit', cause.result, cause.nativeErrno, { cause });
+    }
     submissions.push({
       rid, channel, generation, headerLength, body: Buffer.from(body),
       part: encodeStreamWireFrame(body.subarray(0, headerLength), body.subarray(headerLength))
@@ -712,6 +776,7 @@ test('two Node mesh nodes submit reliable STREAM frames and UDP bound pushes', {
         async onDispatch(_dispatch, payload) { handled.push(payload.decode()); }
       })
     }, 'udp-receiver');
+    receiver.enqueueConnected('udp://local', 'udp://peer');
     const receivingSession = await receiver.session;
     receivingSession.context.bindLocal({ actorId: actor.actorId }, 'first',
       announced.readUInt16BE(1), generation);
@@ -729,6 +794,7 @@ test('two Node mesh nodes submit reliable STREAM frames and UDP bound pushes', {
       ));
       assert.deepEqual(handled, index === 0 ? [] : [{ value: 'push' }]);
     }
+    await receiver.dispose();
   });
   assert.deepEqual(rejectionFields, ['backpressure', 'stale_target', 'stale_target', 'stale_target'].map(reason => ({
     outcome: 'dropped',

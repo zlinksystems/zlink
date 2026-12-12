@@ -2638,9 +2638,11 @@ class RawStreamSessionService implements StreamSessionService {
         case SubmitResult.NotConnected:
         case SubmitResult.NotFound:
         case SubmitResult.Terminated:
-          // Let the socket monitor drive the existing STREAM close/unbind
-          // lifecycle instead of maintaining a second session-close state.
-          disconnectSocketPeer(this.stream, toNativeRoutingId(target));
+          // A Core peer failure uses the monitor's close lifecycle. A Framework
+          // refusal before ConnectionReady or during shutdown leaves teardown to its owner.
+          if (error instanceof SubmitError || error.cause instanceof SubmitError) {
+            disconnectSocketPeer(this.stream, toNativeRoutingId(target));
+          }
           break;
         case SubmitResult.Backpressured:
         case SubmitResult.NotAdmitted:

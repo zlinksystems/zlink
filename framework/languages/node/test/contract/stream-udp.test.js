@@ -466,7 +466,7 @@ test('UDP dispatch rejects stale and unknown generations and uses the same handl
   await runtime.dispose();
 });
 
-test('local bound Send uses the generation announced by its binding', async () => {
+test('same-node native binding sends unreliably with its announced generation', async (t) => {
   const { guardStateLaneCompletion } = require('../../packages/framework/dist/runtime/execution/state-lane');
   const { ZLinkBoundSessionService } = require('../../packages/framework/dist/runtime/streams/bound-session-service');
   const { ZLinkStreamFrameMessageFactory } = require('../../packages/framework/dist/runtime/streams/stream-frame-factory');
@@ -503,16 +503,27 @@ test('local bound Send uses the generation announced by its binding', async () =
       return this.slot === slot ? this.generation : undefined;
     }
   };
-  const actor = { actorId: 'actor', ref: { actorId: 'actor' } };
+  const actorRef = { actorId: 'actor', nodeRid: 'node', bindingGeneration: 1n };
+  const actor = { actorId: actorRef.actorId, ref: actorRef };
   const routes = new framework.ZLinkActorSessionBindingRegistry();
   const service = new ZLinkBoundSessionService(
     routes, new ZLinkStreamFrameMessageFactory({ flowCreationEnabled: () => false }), {}
   );
+  const native = t.mock.fn();
+  const session = new ZLinkNativeFallbackBoundSession({
+    runtime: service,
+    targetProvider: () => ({ actorRef, remoteTarget: { sessionNodeRid: actorRef.nodeRid } }),
+    nativeActorNodeProvider: () => ({ sendActorBoundSession: native }),
+    localActorProvider: () => true,
+    actorId: actor.actorId,
+    flowCreationEnabled: () => false
+  });
   await routes.bind(context, actor, 'first');
-  await service.submitLocalBoundSession('actor', {}, 'Snapshot', new Map(), undefined, 0);
+  await session.send({}).packetName('Snapshot').unreliable(0).submit();
   await routes.unbind('actor', context, 'first');
   await routes.bind(context, actor, 'second');
-  await service.submitLocalBoundSession('actor', {}, 'Snapshot', new Map(), undefined, 255);
+  await session.send({}).packetName('Snapshot').unreliable(255).submit();
+  assert.equal(native.mock.callCount(), 0);
   assert.deepEqual(controls.map(([name]) => name), [
     '$zlink.actor.bound', '$zlink.actor.generation', '$zlink.actor.unbound',
     '$zlink.actor.bound', '$zlink.actor.generation'
