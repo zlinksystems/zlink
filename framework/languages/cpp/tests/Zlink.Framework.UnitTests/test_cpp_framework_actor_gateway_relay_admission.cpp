@@ -5,6 +5,7 @@
 #include "../support/actor_gateway_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "../support/runtime_failure_fixture.hpp"
+#include "../support/scope_exit.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
@@ -258,17 +259,8 @@ int bound_session_actor_dispatch_uses_current_binding_without_location_reread ()
                                      .actor = actor};
     spot_node_runtime_t spots (node);
 
-    const auto dispatch = [&] (protocol::actor_route_fence_t target, std::uint64_t sequence,
-                               bool request = false, bool fenced = true) {
-        host::receive_record_t record{.kind = request ? host::record_kind_t::actor_request
-                                                      : host::record_kind_t::actor_send,
-                                      .domain = host::ready_domain_t::application};
-        record.source_node_rid = session_owner;
-        record.source_session_rid = session_rid;
-        record.source_binding_generation = 19;
-        record.source_session_sequence = sequence;
-        if (fenced)
-            record.actor_route = std::move (target);
+    const auto dispatch_record = [&] (const host::receive_record_t &record) {
+        const bool request = record.kind == host::record_kind_t::actor_request;
         auto encoded = zlink::framework::detail::encode_actor_packet (
           messaging::envelope_header_t{.kind = request ? messaging::message_kind_t::request
                                                        : messaging::message_kind_t::command,
@@ -281,6 +273,19 @@ int bound_session_actor_dispatch_uses_current_binding_without_location_reread ()
           owner, record, parts,
           zlink::framework::runtime::decode_mesh_record_header (record, parts, false).value (),
           provider, serializers);
+    };
+    const auto dispatch = [&] (protocol::actor_route_fence_t target, std::uint64_t sequence,
+                               bool request = false, bool fenced = true) {
+        host::receive_record_t record{.kind = request ? host::record_kind_t::actor_request
+                                                      : host::record_kind_t::actor_send,
+                                      .domain = host::ready_domain_t::application};
+        record.source_node_rid = session_owner;
+        record.source_session_rid = session_rid;
+        record.source_binding_generation = 19;
+        record.source_session_sequence = sequence;
+        if (fenced)
+            record.actor_route = std::move (target);
+        return dispatch_record (record);
     };
     const auto wait_for_calls = [&] (int expected) {
         const auto deadline = std::chrono::steady_clock::now () + std::chrono::seconds (1);
@@ -330,8 +335,11 @@ int bound_session_actor_dispatch_uses_current_binding_without_location_reread ()
     const auto rejected_requests = errors->snapshot ();
     const auto rejected_sends = flows->snapshot ();
     node->worker_executor->drain ();
-    node->worker_executor.reset ();
-    zlink::framework::detail::spot_node_runtime_t (node).release_native_handles ();
+    const scope_exit_t release_dispatch ([&] {
+        node->worker_executor->drain ();
+        node->worker_executor.reset ();
+        spots.release_native_handles ();
+    });
     if (handler_calls.load () != 3 || rejected_requests.size () != 4
         || rejected_sends.size () != 4) {
         std::cerr << "relay rejection records: requests=" << rejected_requests.size ()
@@ -366,6 +374,52 @@ int bound_session_actor_dispatch_uses_current_binding_without_location_reread ()
             || event.correlation_id != "relay-sequence")
             return 11;
     }
+
+    host::receive_record_t relay{.kind = host::record_kind_t::actor_send,
+                                 .domain = host::ready_domain_t::application};
+    relay.source_node_rid = zlink::routing_id_t::from ("previous-actor-owner");
+    relay.source_session_rid = session_rid;
+    relay.source_binding_generation = 19;
+    relay.source_session_sequence = 4;
+    relay.message_follow_hop_count = 1;
+    relay.actor_route = exact_target;
+    const auto accepts_followed_relay_from_another_node = [&] {
+        return dispatch_record (relay) && wait_for_calls (4);
+    };
+    if (!accepts_followed_relay_from_another_node ())
+        return 12;
+
+    relay.kind = host::record_kind_t::actor_request;
+    relay.source_session_sequence = 5;
+    const auto rejects_as_unavailable = [&] (host::receive_record_t request) {
+        auto unavailable_replies = std::make_shared<std::atomic_int> (0);
+        request.reply_token.host = native;
+        request.reply_token.local_reply = [unavailable_replies] (const auto &parts) {
+            const auto reply = decode_actor_reply (messaging::message_parts_t::borrow (parts));
+            unavailable_replies->fetch_add (
+              !reply && reply.error_kind () == framework_error_kind_t::unavailable ? 1 : 2);
+            return true;
+        };
+        return dispatch_record (request) && unavailable_replies->load () == 1;
+    };
+    const auto rejects_direct_relay_from_another_node = [&] {
+        auto direct = relay;
+        direct.message_follow_hop_count = 0;
+        return rejects_as_unavailable (std::move (direct));
+    };
+    if (!rejects_direct_relay_from_another_node ())
+        return 13;
+
+    const auto rejects_followed_relay_with_stale_binding = [&] {
+        auto wrong_generation = relay;
+        ++wrong_generation.source_binding_generation;
+        auto wrong_session = relay;
+        wrong_session.source_session_rid = zlink::routing_id_t::from ("other-session");
+        return rejects_as_unavailable (std::move (wrong_generation))
+               && rejects_as_unavailable (std::move (wrong_session));
+    };
+    if (!rejects_followed_relay_with_stale_binding ())
+        return 14;
     return 0;
 }
 
