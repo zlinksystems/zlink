@@ -7,11 +7,7 @@ on:
       - "core/src/runtime/transports/udp/**"
       - "core/src/runtime/sockets/**"
       - "core/builds/cmake/msquic.cmake"
-      - "core/builds/cmake/ngtcp2.cmake"
-      - "core/quic-client/**"
       - "core/third_party/msquic/**"
-      - "core/third_party/ngtcp2/**"
-      - "THIRD_PARTY_NOTICES.md"
       - "core/tests/integration/test_stream_quic_lifetime.cpp"
   workflow_dispatch:
 
