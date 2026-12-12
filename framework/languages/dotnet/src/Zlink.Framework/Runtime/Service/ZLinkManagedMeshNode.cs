@@ -4490,11 +4490,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         var binding = current.Binding;
         if (binding is null)
             return ValueTask.FromException(
-                new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotConnected)
+                new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.InvalidState)
             );
         if (binding.Generation != expectedBindingGeneration)
             return ValueTask.FromException(
-                new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.InvalidState)
+                new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotConnected)
             );
         return new ValueTask(
             binding.Service.SendToSessionAsync(binding.SessionRid, parts, cancellationToken)

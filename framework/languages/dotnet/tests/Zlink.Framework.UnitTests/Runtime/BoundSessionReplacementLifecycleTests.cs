@@ -75,6 +75,78 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         Assert.Null(await table.GetBindingAsync("actor-a", "invalid"));
     }
 
+    [Theory]
+    [InlineData(true, ZLinkFrameworkErrorKind.Unavailable)]
+    [InlineData(false, ZLinkFrameworkErrorKind.InvalidOperation)]
+    public async Task Native_reliable_push_distinguishes_stale_and_missing_binding(
+        bool replaced,
+        ZLinkFrameworkErrorKind expected
+    )
+    {
+        var nodeRid = RoutingId.From("native-binding-fence");
+        await using var host = await HostedReplacementFixture.CreateAsync(
+            nodeRid,
+            "tcp://127.0.0.1:0",
+            ReplacementCallbackBehavior.Success
+        );
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var socket = context.CreateStreamSocket();
+        var mesh = Assert.IsType<ZLinkBackendSpotNodeWrapper>(host.Node).NativeNode;
+        await using var sessions = mesh.CreateStreamSessionService(socket);
+        sessions.Start();
+        var actor = mesh.CreateActor("binding-fence-actor");
+        var sessionRid = host.SessionRid;
+        Assert.Equal(SubmitResult.Ok, sessions.BindActor(sessionRid, actor, out _));
+        var initial = Assert.Single(sessions.Bindings(sessionRid));
+        var nodeGeneration = mesh.Status().LifecycleGeneration;
+        var bindingToken = ZLinkActorBoundSessionBindingToken.Native(sessionRid);
+        host.Runtime.GetOrCreateActorState(actor.ActorId)
+            .BindNativeActorRef(
+                new ZLinkBackendActorRef(actor.NodeRid, actor.ActorId, actor.ObjectGeneration)
+            );
+        host.Runtime.BindActorSession(
+            actor.ActorId,
+            nodeRid,
+            sessionRid,
+            bindingToken,
+            bindingGeneration: initial.BindingGeneration,
+            objectGeneration: actor.ObjectGeneration,
+            authorityOwnerGeneration: 1,
+            meshName: "actors",
+            targetNodeGeneration: nodeGeneration,
+            ownerLeaseGeneration: 1,
+            sessionOwnerNodeGeneration: nodeGeneration
+        );
+
+        if (replaced)
+        {
+            var replacementRid = RoutingId.From("native-binding-replacement");
+            Assert.Equal(SubmitResult.Ok, sessions.BindActor(replacementRid, actor, out _));
+            Assert.NotEqual(
+                initial.BindingGeneration,
+                Assert.Single(sessions.Bindings(replacementRid)).BindingGeneration
+            );
+        }
+        else
+        {
+            Assert.Equal(
+                SubmitResult.Ok,
+                sessions.UnbindActor(sessionRid, actor, initial.BindingGeneration, out _)
+            );
+            Assert.Empty(sessions.Bindings(sessionRid));
+        }
+
+        Assert.Null(await host.Runtime.GetSessionActorBindingAsync(actor.ActorId, bindingToken));
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            new ZLinkBoundSessionService(host.Runtime)
+                .Create(actor.ActorId)
+                .Send("native-binding-fence")
+                .Async()
+                .AsTask()
+        );
+        Assert.Equal(expected, failure.Kind);
+    }
+
     [Fact]
     public async Task Pending_remote_bound_push_is_unavailable_when_mesh_peer_intent_retires()
     {
