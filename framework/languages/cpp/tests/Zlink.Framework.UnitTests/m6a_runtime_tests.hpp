@@ -2,7 +2,7 @@
 
 #pragma once
 
-#include <service_wire_constants.hpp>
+#include "runtime/mesh/service_topology_registry.hpp"
 #include <string_view>
 #include <zlink/framework/contracts/dispatch/execution.hpp>
 
