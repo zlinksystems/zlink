@@ -153,7 +153,8 @@ void test_envelope_round_trip (test_context_t &test)
                   "a retained turn without saved work must preserve the next saved sequence");
 
     auto invalid_capture = admitted;
-    invalid_capture.kind = protocol::frozen_record_kind_t::actor_request;
+    invalid_capture.operation_kind =
+      ::zlink::framework::service::v1::MESH_OPERATION_KIND_UNSPECIFIED;
     auto with_invalid_capture = with_retained_turn;
     with_invalid_capture.pending_application.front ().application_record = std::move (invalid_capture);
     test.require (maintenance_runtime_t::encode_envelope ({with_invalid_capture}, relocation).empty (),
