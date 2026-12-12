@@ -725,6 +725,8 @@ void verify_multicast_admission (bool has_target)
     std::vector<zlink::message_t> parts{std::move (frames[0]), std::move (frames[1])};
     auto original =
       mesh::service_mailbox_record_t::from_parts (owner, domain, std::move (parts), request_source);
+    original.service_channel = "c";
+    original.multicast_topic = "topic";
     original.application_permit.emplace (std::move (*permit));
     original.application_permit->mark_queued ();
     auto &mailbox = target->transport ().mailbox ();
