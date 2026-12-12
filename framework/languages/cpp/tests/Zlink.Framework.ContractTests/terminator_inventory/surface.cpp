@@ -118,6 +118,12 @@ class surface_t final : public ASTConsumer
                 const auto name = named->getName ();
                 const auto visible = prefix + "::" + name.str ();
                 const auto *target = unwrap (named);
+                if (name != "defer" && llvm::is_contained (checked_names, name)
+                    && isa<ValueDecl> (target)) {
+                    const std::string kind = isa<FunctionDecl> (target) ? "function" : "value";
+                    fail (visible, "public namespace " + kind + " exposes a terminator at "
+                                     + source (named));
+                }
                 if (const auto *child = dyn_cast<NamespaceDecl> (target)) {
                     if (name != "detail")
                         scan_namespace (child, visible);
@@ -125,11 +131,8 @@ class surface_t final : public ASTConsumer
                     if (name != "detail")
                         scan_namespace (alias->getNamespace (), visible);
                 } else if (const auto *function = dyn_cast<FunctionDecl> (target)) {
-                    if (name == "async" || name == "submit" || name == "yield")
-                        fail (visible, "public namespace function exposes a terminator at "
-                                         + source (named));
                     if (function->getType ()->isFunctionType ())
-                        returns_.emplace_back (function->getReturnType (), visible);
+                        collect_return (function, visible);
                 } else if (const auto *specialization =
                              dyn_cast<ClassTemplateSpecializationDecl> (target)) {
                     if (specialization->getSpecializationKind () == TSK_ExplicitSpecialization
@@ -272,7 +275,7 @@ class surface_t final : public ASTConsumer
         }
         for (auto it = lookup.begin (); it != lookup.end (); ++it)
             if (it.getAccess () == AS_public
-                && (!(*it)->isImplicit () || isa<UsingShadowDecl> (*it)))
+                && (!(*it)->isImplicit () || isa<UsingShadowDecl, IndirectFieldDecl> (*it)))
                 inspect (*it, dependent);
     }
 
@@ -303,20 +306,22 @@ class surface_t final : public ASTConsumer
             const bool checked =
               name.isIdentifier ()
               && llvm::is_contained (checked_names, name.getAsIdentifierInfo ()->getName ());
-            bool method = false;
+            bool exposed = false;
             lookup_public_members (
               record, name, declaration, visible, checked,
               [&] (const NamedDecl *member, bool dependent) {
                   const auto *target = unwrap (member);
-                  if (const auto *function = dyn_cast<CXXMethodDecl> (target)) {
-                      if (!function->isDeleted ()) {
-                          if (checked && dependent)
-                              fail (visible, "dependent base needs substitution for "
-                                               + name.getAsString () + " at " + source (member));
-                          method = true;
-                          returns_.emplace_back (function->getReturnType (),
-                                                 visible + "::" + name.getAsString ());
-                      }
+                  const auto *function = dyn_cast<CXXMethodDecl> (target);
+                  if (function && function->isDeleted ())
+                      return;
+                  if (function || (checked && name.getAsIdentifierInfo ()->getName () != "defer"
+                                   && isa<FieldDecl, IndirectFieldDecl, VarDecl> (target))) {
+                      if (checked && dependent)
+                          fail (visible, "dependent base needs substitution for "
+                                           + name.getAsString () + " at " + source (member));
+                      exposed = true;
+                      if (function)
+                          collect_return (function, visible + "::" + name.getAsString ());
                   } else if ((checked && isa<UnresolvedUsingValueDecl> (target))
                              || isa<UnresolvedUsingTypenameDecl> (target)) {
                       fail (visible, "cannot resolve public using " + name.getAsString () + " at "
@@ -325,7 +330,7 @@ class surface_t final : public ASTConsumer
                       scan_named_type (member, target, visible + "::" + name.getAsString (), named);
                   }
               });
-            if (method && checked)
+            if (exposed && checked)
                 methods.emplace_back (name.getAsString ());
         }
         if (expand_nested)
@@ -335,6 +340,27 @@ class surface_t final : public ASTConsumer
                        {"name", filter_name.empty () ? visible : std::move (filter_name)},
                        {"source", source (declaration)},
                        {"methods", std::move (methods)}};
+    }
+
+    void collect_return (const FunctionDecl *function, const std::string &visible)
+    {
+        const auto type = function->getReturnType ();
+        const auto *placeholder = type->getContainedAutoType ();
+        if (placeholder && placeholder->getDeducedType ().isNull ()) {
+            if (!undeduced_returns_.insert (function->getCanonicalDecl ()).second)
+                return;
+            const auto name = function->getQualifiedNameAsString ();
+            // The request coroutine promise uses this hook for co_await lowering.
+            if (name == "zlink::framework::request_task_t::promise_type::await_transform") {
+                llvm::errs () << "NOTE " << name << ": coroutine hook with undeduced "
+                              << type.getAsString () << " at " << source (function) << '\n';
+                return;
+            }
+            fail (visible, "cannot resolve returned type " + type.getAsString () + " at "
+                             + source (function));
+            return;
+        }
+        returns_.emplace_back (type, visible);
     }
 
     void scan_return (QualType type, const std::string &from)
@@ -396,6 +422,7 @@ class surface_t final : public ASTConsumer
     std::map<std::string, const CXXRecordDecl *> records_;
     std::set<const CXXRecordDecl *> named_records_;
     std::set<const CXXRecordDecl *> record_stack_;
+    std::set<const FunctionDecl *> undeduced_returns_;
     std::set<const Type *> returned_types_;
     std::vector<std::pair<QualType, std::string>> returns_;
 };

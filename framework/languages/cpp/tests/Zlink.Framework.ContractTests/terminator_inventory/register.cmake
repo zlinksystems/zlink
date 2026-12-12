@@ -1,4 +1,4 @@
-# The ordinary Framework build and the header-only PR job register the same test.
+# Register the standalone terminator inventory test used by the PR workflow.
 function(zlink_framework_cpp_add_terminator_inventory)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   find_program(terminator_clang NAMES clang-18 REQUIRED)

@@ -24,6 +24,22 @@ EMPTY_TYPES = {
     "zlink::framework::spot_relocation_ready_call_t",
 }
 TERMINATORS = {"async": "async", "blocking": "submit", "yield": "yield"}
+SPEC_COLUMNS = {
+    "ko": {
+        "language": "언어",
+        "async": "일반 비동기 완료",
+        "blocking": "동기 blocking",
+        "yield": "Spot turn 반납",
+        "interface": "언어별 interface owner",
+    },
+    "en": {
+        "language": "Language",
+        "async": "General async completion",
+        "blocking": "Synchronous blocking",
+        "yield": "Returning the Spot turn",
+        "interface": "per-language interface owner",
+    },
+}
 
 
 def unique_object(pairs):
@@ -38,17 +54,25 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def spec_names(path):
+def spec_names(path, lang):
     section = re.split(r"^## ", path.read_text(encoding="utf-8"), flags=re.M)
     section = [part for part in section if part.startswith("16. ")]
     require(len(section) == 1, f"{path}: expected one §16 section")
-    rows = re.findall(r"^\|\s*C\+\+\s*\|([^\n]*)$", section[0], re.M)
+    table = re.findall(r"^\|([^\n]*)\|[ \t]*$", section[0], re.M)
+    require(table, f"{path}: missing §16 table")
+    header, *rows = ([cell.strip() for cell in row.split("|")] for row in table)
+    titles = SPEC_COLUMNS[lang]
+    require(sorted(header) == sorted(titles.values()), f"{path}: invalid §16 table header")
+    columns = {kind: header.index(title) for kind, title in titles.items()}
+    require(all(len(row) == len(header) for row in rows), f"{path}: invalid §16 table row width")
+    rows = [row for row in rows if row[columns["language"]] == "C++"]
     require(len(rows) == 1, f"{path}: expected one C++ row in §16")
-    cells = [cell.strip() for cell in rows[0].split("|")]
-    require(len(cells) == 5 and not cells[-1], f"{path}: expected five §16 columns")
-    names = [re.fullmatch(r"`([A-Za-z_]\w*)\([^)]*\)`", cell) for cell in cells[:3]]
-    require(all(names), f"{path}: invalid C++ terminator cells in §16")
-    return dict(zip(TERMINATORS, (name[1] for name in names)))
+    names = {}
+    for kind in TERMINATORS:
+        match = re.fullmatch(r"`([A-Za-z_]\w*)\([^)]*\)`", rows[0][columns[kind]])
+        require(match, f"{path}: invalid C++ {kind} cell in §16")
+        names[kind] = match[1]
+    return names
 
 
 def matches_filter(name):
@@ -65,7 +89,7 @@ def check(scanner, clang, *includes):
     require(cpp["terminators"] == TERMINATORS, f"C++ terminators must equal {TERMINATORS}")
     for lang in ("ko", "en"):
         path = SPEC.with_suffix(f".{lang}.md")
-        require(spec_names(path) == cpp["terminators"], f"{path}: C++ §16 names differ from manifest")
+        require(spec_names(path, lang) == cpp["terminators"], f"{path}: C++ §16 names differ from manifest")
 
     registered = {}
     for row in cpp["callTypes"]:
