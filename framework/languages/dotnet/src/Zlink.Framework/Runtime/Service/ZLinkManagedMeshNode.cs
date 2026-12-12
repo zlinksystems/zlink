@@ -2684,69 +2684,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         Publish(MeshMonitorEventKind.MessageSubmitted, peerRid: actor.NodeRid);
     }
 
-    internal SubmitResult ResubmitUserSpotOperation(
-        RoutingId targetNodeRid,
-        ZLinkServiceWireCodec.UserSpotOperationRecord operation
-    )
-    {
-        var sourceNodeRid =
-            operation.Command == WireCommand.UserSpotCreate
-                ? operation.Create.SourceNodeRid
-                : operation.Close.SourceNodeRid;
-        var sourceNodeGeneration =
-            operation.Command == WireCommand.UserSpotCreate
-                ? operation.Create.SourceNodeGeneration
-                : operation.Close.SourceNodeGeneration;
-        if (sourceNodeRid != _routingId || sourceNodeGeneration != _lifecycleGeneration)
-            throw new ArgumentException(
-                "The operation source must match this MeshNode.",
-                nameof(operation)
-            );
-        var peer = RunState(() =>
-        {
-            _peersByRid.TryGetValue(targetNodeRid, out var value);
-            return value;
-        });
-        if (peer is null || !peer.Admitted)
-            return SubmitResult.NotConnected;
-        var head =
-            operation.Command == WireCommand.UserSpotCreate
-                ? ZLinkServiceWireCodec.EncodeUserSpotCreate(operation.Create)
-                : ZLinkServiceWireCodec.EncodeUserSpotClose(operation.Close);
-        return TryScheduleRoutedSend(peer.PhysicalRoutingId, [head])
-            ? SubmitResult.Ok
-            : SubmitResult.Backpressured;
-    }
-
     internal int RetainedUserSpotOperationCount =>
         AwaitStateLane(_remoteUserSpotLane.RunAsync(() => _remoteUserSpotOperations.Count));
-
-    internal SubmitResult ResubmitActorCreateOperation(
-        RoutingId targetNodeRid,
-        ZLinkServiceWireCodec.ActorCreateOperationRecord record
-    )
-    {
-        var operation = record.Operation;
-        if (
-            operation.SourceNodeRid != _routingId
-            || operation.SourceNodeGeneration != _lifecycleGeneration
-        )
-            throw new ArgumentException(
-                "The operation source must match this MeshNode.",
-                nameof(record)
-            );
-        var peer = RunState(() =>
-        {
-            _peersByRid.TryGetValue(targetNodeRid, out var value);
-            return value;
-        });
-        if (peer is null || !peer.Admitted)
-            return SubmitResult.NotConnected;
-        var head = ZLinkServiceWireCodec.EncodeActorCreate(operation);
-        return TryScheduleRoutedSend(peer.PhysicalRoutingId, [head])
-            ? SubmitResult.Ok
-            : SubmitResult.Backpressured;
-    }
 
     internal int PendingCanonicalRelocationPrepareCount =>
         RunOperation(() => _pendingRelocationPrepares.Count);

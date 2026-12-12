@@ -119,9 +119,25 @@ public sealed class ActorCreateCommandRuntimeTests
 
         Assert.Equal(
             SubmitResult.Ok,
-            source.ResubmitActorCreateOperation(target.RoutingId, operationTarget.Last)
+            source.CreateActorRemote(
+                target.RoutingId,
+                "actor-1",
+                "player",
+                fence,
+                new ZLinkCreationOperationId(
+                    source.RoutingId,
+                    source.Status().LifecycleGeneration,
+                    firstOperation.High,
+                    firstOperation.Low
+                ),
+                deadline,
+                firstOperation,
+                TimeSpan.FromSeconds(5)
+            )
         );
-        await Task.Delay(50);
+        await WaitUntilAsync(() => source.Status().PendingInfrastructureMessages > 0);
+        var replay = DrainCompletion(source, firstOperation);
+        Assert.Equal(ActorCreateResult.Rejected, replay.ActorCreateCompletion!.Result);
         Assert.Equal(1, operationTarget.Count);
 
         Assert.Equal(
@@ -215,15 +231,12 @@ public sealed class ActorCreateCommandRuntimeTests
     {
         public int Count { get; private set; }
 
-        public ZLinkServiceWireCodec.ActorCreateOperationRecord Last { get; private set; }
-
         public ValueTask<ActorCreateOperationTerminal> CreateAsync(
             ActorCreateOperation operation,
             CancellationToken cancellationToken
         )
         {
             Count++;
-            Last = new ZLinkServiceWireCodec.ActorCreateOperationRecord(operation);
             return ValueTask.FromResult(
                 new ActorCreateOperationTerminal(
                     RequestResult.Ok,

@@ -4851,25 +4851,29 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.Equal(1, operationTarget.CreateCount);
         Assert.Equal(1, target.RetainedUserSpotOperationCount);
 
-        var replay = new ZLinkServiceWireCodec.UserSpotOperationRecord(
-            WireCommand.UserSpotCreate,
-            new UserSpotCreateOperation(
-                999,
-                operationId,
-                source.RoutingId,
-                source.Status().LifecycleGeneration,
-                spotId,
-                "Sample.RetentionSpot",
-                reservation,
-                deadline
-            ),
-            default
-        );
         deadlineTime.Advance(
             wallClock: TimeSpan.FromMilliseconds(525),
             monotonic: TimeSpan.FromMilliseconds(525)
         );
-        Assert.Equal(SubmitResult.Ok, source.ResubmitUserSpotOperation(target.RoutingId, replay));
+        Assert.Equal(
+            SubmitResult.Ok,
+            source.CreateUserSpot(
+                target.RoutingId,
+                spotId,
+                "Sample.RetentionSpot",
+                reservation,
+                deadline,
+                operationId,
+                TimeSpan.FromSeconds(2)
+            )
+        );
+        var (replayed, replayedParts) = DrainCompletion(source, operationId);
+        ZLinkMessageParts.DisposeAll(replayedParts);
+        Assert.Equal((int)RequestResult.Ok, replayed.TerminalResult);
+        Assert.Equal(
+            new UserSpotCreateCompletion(UserSpotCreateResult.Created, spotId, reservation.ObjectGeneration),
+            replayed.UserSpotCreateCompletion
+        );
         var closeFence = new UserSpotCloseFence(
             spotId,
             reservation.ObjectGeneration,
@@ -4893,6 +4897,20 @@ public sealed partial class StatefulServiceRuntimeTests
         );
         var retainedBarrierCompletion = DrainCompletion(source, retainedBarrier).Record;
         Assert.Equal(MeshRecordKind.Completion, retainedBarrierCompletion.Kind);
+        Assert.Equal(
+            SubmitResult.Ok,
+            source.CloseUserSpot(
+                target.RoutingId,
+                closeFence,
+                barrierDeadline,
+                retainedBarrier,
+                TimeSpan.FromSeconds(2)
+            )
+        );
+        var (replayedClose, replayedCloseParts) = DrainCompletion(source, retainedBarrier);
+        ZLinkMessageParts.DisposeAll(replayedCloseParts);
+        Assert.Equal((int)RequestResult.Ok, replayedClose.TerminalResult);
+        Assert.Equal(new UserSpotCloseCompletion(true), replayedClose.UserSpotCloseCompletion);
         Assert.Equal(1, operationTarget.CreateCount);
         Assert.Equal(1, operationTarget.CloseCount);
         Assert.Equal(2, target.RetainedUserSpotOperationCount);
@@ -4902,7 +4920,21 @@ public sealed partial class StatefulServiceRuntimeTests
             monotonic: TimeSpan.FromMilliseconds(475)
         );
         await WaitUntilAsync(() => target.RetainedUserSpotOperationCount == 1);
-        Assert.Equal(SubmitResult.Ok, source.ResubmitUserSpotOperation(target.RoutingId, replay));
+        Assert.Equal(
+            SubmitResult.Ok,
+            source.CreateUserSpot(
+                target.RoutingId,
+                spotId,
+                "Sample.RetentionSpot",
+                reservation,
+                deadline,
+                operationId,
+                TimeSpan.FromSeconds(2)
+            )
+        );
+        var (expiredReplay, expiredReplayParts) = DrainCompletion(source, operationId);
+        ZLinkMessageParts.DisposeAll(expiredReplayParts);
+        Assert.Equal((int)RequestResult.InternalError, expiredReplay.TerminalResult);
         barrierDeadline = checked(
             (ulong)deadlineTime.GetUtcNow().AddMilliseconds(250).ToUnixTimeMilliseconds()
         );
@@ -4965,11 +4997,12 @@ public sealed partial class StatefulServiceRuntimeTests
         var deadline = checked(
             (ulong)deadlineTime.GetUtcNow().AddMilliseconds(50).ToUnixTimeMilliseconds()
         );
+        const string spotId = "rollback-spot";
         Assert.Equal(
             SubmitResult.Ok,
             source.CreateUserSpot(
                 target.RoutingId,
-                "rollback-spot",
+                spotId,
                 "Sample.RollbackSpot",
                 reservation,
                 deadline,
@@ -4982,27 +5015,23 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.Equal(1, operationTarget.CreateCount);
         Assert.Equal(1, target.RetainedUserSpotOperationCount);
 
-        var replay = new ZLinkServiceWireCodec.UserSpotOperationRecord(
-            WireCommand.UserSpotCreate,
-            new UserSpotCreateOperation(
-                131,
-                operationId,
-                source.RoutingId,
-                source.Status().LifecycleGeneration,
-                "rollback-spot",
-                "Sample.RollbackSpot",
-                reservation,
-                deadline
-            ),
-            default
-        );
-
         deadlineTime.Advance(
             wallClock: TimeSpan.FromHours(-1),
             monotonic: TimeSpan.FromMilliseconds(100)
         );
         await WaitUntilAsync(() => target.RetainedUserSpotOperationCount == 0);
-        Assert.Equal(SubmitResult.Ok, source.ResubmitUserSpotOperation(target.RoutingId, replay));
+        Assert.Equal(
+            SubmitResult.Ok,
+            source.CreateUserSpot(
+                target.RoutingId,
+                spotId,
+                "Sample.RollbackSpot",
+                reservation,
+                deadline,
+                operationId,
+                TimeSpan.FromSeconds(2)
+            )
+        );
         await Task.Delay(TimeSpan.FromMilliseconds(100));
 
         Assert.Equal(1, operationTarget.CreateCount);
