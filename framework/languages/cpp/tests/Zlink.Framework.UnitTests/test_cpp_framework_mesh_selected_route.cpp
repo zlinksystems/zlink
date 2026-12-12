@@ -400,25 +400,26 @@ TEST (CppFrameworkDecodeFailure, RepliesOnlyWithCompleteCorrelationAndRequestTok
         return admitted && admitted->ready;
     }));
     namespace pb = zlink::framework::service::v1;
+    constexpr std::uint64_t largest_correlation = INT64_MAX;
     for (const auto command : {protocol::service_command_t::kNodeRequest, protocol::service_command_t::kChannelRequest,
                                protocol::service_command_t::kSpotRequest, protocol::service_command_t::kActorRequest,
                                protocol::service_command_t::kActorJoin}) {
         pb::ServiceRecord record;
         switch (command) {
             case protocol::service_command_t::kNodeRequest:
-                record.mutable_node_request ()->set_correlation (UINT64_MAX);
+                record.mutable_node_request ()->set_correlation (largest_correlation);
                 break;
             case protocol::service_command_t::kChannelRequest:
-                record.mutable_channel_request ()->set_correlation (UINT64_MAX);
+                record.mutable_channel_request ()->set_correlation (largest_correlation);
                 break;
             case protocol::service_command_t::kSpotRequest:
-                record.mutable_spot_request ()->set_correlation (UINT64_MAX);
+                record.mutable_spot_request ()->set_correlation (largest_correlation);
                 break;
             case protocol::service_command_t::kActorRequest:
-                record.mutable_actor_request ()->set_correlation (UINT64_MAX);
+                record.mutable_actor_request ()->set_correlation (largest_correlation);
                 break;
             case protocol::service_command_t::kActorJoin:
-                record.mutable_actor_join ()->set_correlation (UINT64_MAX);
+                record.mutable_actor_join ()->set_correlation (largest_correlation);
                 break;
             default:
                 FAIL () << "unexpected test command";
@@ -441,8 +442,8 @@ TEST (CppFrameworkDecodeFailure, RepliesOnlyWithCompleteCorrelationAndRequestTok
         ASSERT_EQ (zlink::request_result_t::ok, completion.terminal);
         ASSERT_EQ (1u, completion.parts.size ());
         const auto reply_head = protocol::message_bytes (completion.parts.front ());
-        const auto reply = protocol::decode_route_mesh_reply (command, UINT64_MAX, reply_head, 1, {});
-        EXPECT_EQ (UINT64_MAX, reply.correlation);
+        const auto reply = protocol::decode_route_mesh_reply (command, largest_correlation, reply_head, 1, {});
+        EXPECT_EQ (largest_correlation, reply.correlation);
         EXPECT_EQ (wire_pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR, reply.terminal_result);
         EXPECT_EQ (wire_pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR, reply.failure_code);
         EXPECT_EQ (
@@ -466,6 +467,23 @@ TEST (CppFrameworkDecodeFailure, RepliesOnlyWithCompleteCorrelationAndRequestTok
     }
     pb::ServiceRecord record;
     record.mutable_node_request ()->set_correlation (UINT64_MAX);
+    const auto out_of_range = record.SerializeAsString ();
+    auto unusable = port.request (
+      bytes ("decode-target"), {{out_of_range.begin (), out_of_range.end ()}}, 20ms);
+    bool unusable_rejected = false;
+    ASSERT_TRUE (pump_until ({}, [&] {
+        (void) target.observe_routes ();
+        unusable_rejected =
+          target.pump_one (std::chrono::steady_clock::now ()).result ().value ()
+            == mesh::raw_mesh_pump_result_t::protocol_error
+          || unusable_rejected;
+        (void) port.poll (0ms);
+        return unusable_rejected && unusable.await_ready ();
+    }));
+    ASSERT_TRUE (unusable.result ());
+    EXPECT_EQ (zlink::request_result_t::timed_out, unusable.result ().value ().terminal);
+
+    record.mutable_node_request ()->set_correlation (largest_correlation);
     const auto encoded = record.SerializeAsString ();
     const std::vector<std::uint8_t> one_way (encoded.begin (), encoded.end ());
     ASSERT_TRUE (port.send (bytes ("decode-target"), {one_way}).result ().value ());
