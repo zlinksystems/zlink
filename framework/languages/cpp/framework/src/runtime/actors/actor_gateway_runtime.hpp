@@ -361,14 +361,28 @@ class actor_gateway_state_t
         }
     };
 
+    struct bound_session_send_queue_t
+    {
+        std::deque<std::shared_ptr<pending_bound_session_send_t>> entries;
+        std::uint64_t suspended_by = 0;
+    };
+
     using bound_session_send_queues_t =
-      std::map<bound_session_send_queue_key_t,
-               std::deque<std::shared_ptr<pending_bound_session_send_t>>>;
+      std::map<bound_session_send_queue_key_t, bound_session_send_queue_t>;
 
     ~actor_gateway_state_t ();
-    bound_session_send_queues_t take_bound_session_sends_on_lane (const std::string &actor_id);
-    static void finish_bound_session_sends (const bound_session_send_queues_t &queues,
-                                            bound_session_stop_reason_t reason);
+    void take_bound_session_sends_on_lane (const std::string &actor_id,
+                                           bound_session_send_queues_t &cancelled,
+                                           std::uint64_t keep_suspended_by = 0);
+    void suspend_bound_session_sends_on_lane (const std::string &actor_id,
+                                              std::uint64_t binding_token);
+    static void settle_bound_session_replacement (const std::shared_ptr<actor_gateway_state_t> &state,
+                                                  const std::string &actor_id,
+                                                  std::uint64_t binding_token,
+                                                  bool restored);
+    static void finish_bound_session_sends (
+      const bound_session_send_queues_t &queues,
+      bound_session_stop_reason_t reason = bound_session_stop_reason_t::binding_lost);
 
     mutable runtime::state_lane_t lane;
     std::map<std::string, actor_record_t> actors_by_id;
@@ -478,7 +492,7 @@ class actor_gateway_runtime_t
                                const std::optional<actor_ref_t> &actor_ref,
                                std::uint16_t actor_slot,
                                const std::function<void ()> &publish,
-                               actor_gateway_state_t::bound_session_send_queues_t &cancelled);
+                               actor_gateway_state_t::bound_session_send_queues_t *cancelled = nullptr);
     actor_session_binding_snapshot_t
     bind_session_stream (std::string actor_id,
                          stream_t stream,

@@ -2330,7 +2330,9 @@ namespace
 enum class held_stream_action_t
 {
     peer_close,
-    local_close
+    local_close,
+    replace,
+    reject_replacement
 };
 
 void expect_held_stream_push (held_stream_action_t action)
@@ -2364,10 +2366,52 @@ void expect_held_stream_push (held_stream_action_t action)
     auto held = std::async (std::launch::async, [&] {
         return gateway.actor_context (actor).bound_session ().send (42).async ().result ();
     });
-    test::scope_exit_t unblock_writer ([&] { release.set_value (); });
+    bool writer_released = false;
+    test::scope_exit_t unblock_writer ([&] {
+        if (!writer_released)
+            release.set_value ();
+    });
     ASSERT_EQ (entered.get_future ().wait_for (std::chrono::seconds (5)), std::future_status::ready);
     auto queued = gateway.actor_context (actor).bound_session ().send (43).unreliable (3).async ();
     ASSERT_FALSE (queued.await_ready ());
+
+    if (action == held_stream_action_t::replace
+        || action == held_stream_action_t::reject_replacement) {
+        auto replacement = gateway.manager ();
+        auto next = streams.open_session ("fifo-close");
+        detail::session_actor_manager_access_t::attach (replacement, next);
+        streams.attach_transport_writer (
+          next, [] (const detail::stream_header_t &, const zlink::message_t &) {
+              return task_t<void> (result_t<void>::success ());
+          });
+        if (action == held_stream_action_t::reject_replacement) {
+            detail::session_actor_manager_access_t::bind_native (
+              replacement, [state] (actor_ref_t, std::uint64_t, std::uint16_t,
+                                    std::function<void ()> publish) -> request_task_t<void> {
+                  state->sync (publish);
+                  throw framework_exception_t (framework_error_kind_t::rejected,
+                                               "test rejected the provisional bind");
+                  co_return;
+              });
+        }
+        const auto binding = replacement.bind (actor).async ().result ();
+        if (action == held_stream_action_t::replace) {
+            ASSERT_TRUE (binding);
+            ASSERT_TRUE (queued.await_ready ());
+            EXPECT_EQ (queued.result ().error_kind (), framework_error_kind_t::unavailable);
+            EXPECT_EQ (writer_calls.load (), 1u);
+        } else {
+            ASSERT_EQ (binding.error_kind (), framework_error_kind_t::rejected);
+            EXPECT_TRUE (manager.find ("fifo-close-actor"));
+            EXPECT_FALSE (queued.await_ready ());
+            writer_released = true;
+            release.set_value ();
+            ASSERT_TRUE (held.get ());
+            EXPECT_TRUE (queued.result ());
+            EXPECT_EQ (writer_calls.load (), 2u);
+        }
+        return;
+    }
 
     auto disconnect_terminal = std::make_shared<task_completion_source_t<void>> ();
     state->disconnect_dispatcher =
@@ -2404,12 +2448,17 @@ TEST (RoutePayloadOwnership, BoundSessionUnreliablePushQueuedAtLocalStreamCloseI
     expect_held_stream_push (held_stream_action_t::local_close);
 }
 
+TEST (RoutePayloadOwnership, BoundSessionQueuedPushSurvivesRejectedDirectStreamReplacement)
+{
+    expect_held_stream_push (held_stream_action_t::reject_replacement);
+}
+
 TEST (RoutePayloadOwnership, BoundSessionStateDestructionCompletesUnclaimedPushExactlyOnce)
 {
     using state_t = detail::actor_gateway_state_t;
     auto state = std::make_shared<state_t> ();
     unsigned completions = 0;
-    auto &queue = state->pending_bound_session_sends[{"actor", {}, {}}];
+    auto &queue = state->pending_bound_session_sends[{"actor", {}, {}}].entries;
     auto terminal = [&] (result_t<void> result) {
         EXPECT_EQ (result.error_kind (), framework_error_kind_t::shutting_down);
         ++completions;

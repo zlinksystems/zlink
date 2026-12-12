@@ -39,7 +39,7 @@ using namespace actor_gateway_detail;
 namespace
 {
 
-bool drain_bound_session_sends (
+result_t<void> drain_bound_session_sends (
   const std::shared_ptr<detail::actor_gateway_state_t> &state,
   const detail::actor_gateway_state_t::bound_session_send_queue_key_t &queue_key)
 {
@@ -48,16 +48,16 @@ bool drain_bound_session_sends (
     using selection_t = std::pair<std::shared_ptr<pending_t>, std::shared_ptr<work_t>>;
     auto [pending, work] = state->sync ([&] () -> selection_t {
         const auto found = state->pending_bound_session_sends.find (queue_key);
-        if (found == state->pending_bound_session_sends.end ())
+        if (found == state->pending_bound_session_sends.end () || found->second.suspended_by != 0)
             return {};
-        for (const auto &entry : found->second) {
+        for (const auto &entry : found->second.entries) {
             if (!entry->dispatch) {
                 // A sink invocation must return before the next invocation starts.
                 if (entry->barrier || !entry->running)
                     return {};
                 continue;
             }
-            if (entry->barrier && entry != found->second.front ())
+            if (entry->barrier && entry != found->second.entries.front ())
                 return {};
             auto work = std::make_shared<work_t> ();
             work->swap (entry->dispatch);
@@ -66,19 +66,22 @@ bool drain_bound_session_sends (
         return {};
     });
     if (!pending)
-        return true;
+        return result_t<void>::success ();
     auto complete = [state, queue_key, pending] (result_t<void> terminal) {
-        state->sync ([&] {
+        const bool removed = state->sync ([&] {
             const auto found = state->pending_bound_session_sends.find (queue_key);
-            if (found != state->pending_bound_session_sends.end ()) {
-                std::erase (found->second, pending);
-                if (found->second.empty ())
-                    state->pending_bound_session_sends.erase (found);
-            }
+            if (found == state->pending_bound_session_sends.end ())
+                return false;
+            auto &entries = found->second.entries;
+            const bool removed = std::erase (entries, pending) != 0;
+            if (entries.empty ())
+                state->pending_bound_session_sends.erase (found);
+            return removed;
         });
         if (pending->completion)
             pending->completion (std::move (terminal));
-        (void) drain_bound_session_sends (state, queue_key);
+        if (removed)
+            (void) drain_bound_session_sends (state, queue_key);
     };
     auto invoke = [state, queue_key, pending, work, complete] () mutable {
         try {
@@ -99,13 +102,14 @@ bool drain_bound_session_sends (
     };
     if (!pending->barrier) {
         invoke ();
-        return true;
+        return result_t<void>::success ();
     }
     if (detail::submit_blocking_call (std::move (invoke)))
-        return true;
-    complete (result_t<void>::failure (framework_error_kind_t::shutting_down,
-                                       "bound Session egress executor is stopping"));
-    return false;
+        return result_t<void>::success ();
+    auto terminal = result_t<void>::failure (framework_error_kind_t::shutting_down,
+                                             "bound Session egress executor is stopping");
+    complete (terminal);
+    return terminal;
 }
 
 result_t<void> enqueue_bound_session_send (
@@ -131,7 +135,7 @@ result_t<void> enqueue_bound_session_send (
                 return detail::boundary_failure<void> (detail::boundary_error_t::disconnected,
                                                        "actor session is disconnected");
         }
-        state->pending_bound_session_sends[queue_key].push_back (
+        state->pending_bound_session_sends[queue_key].entries.push_back (
           std::make_shared<detail::actor_gateway_state_t::pending_bound_session_send_t> (
             std::move (pending)));
         return result_t<void>::success ();
@@ -142,11 +146,7 @@ result_t<void> enqueue_bound_session_send (
             pending.completion (failure);
         return failure;
     }
-    if (drain_bound_session_sends (state, queue_key))
-        return result_t<void>::success ();
-    return detail::boundary_failure<void> (
-      detail::boundary_error_t::timed_out,
-      "bound Session detached send queue did not accept the push");
+    return drain_bound_session_sends (state, queue_key);
 }
 
 detail::actor_gateway_state_t::bound_session_send_queue_key_t
@@ -173,7 +173,7 @@ bound_session_send_queue_key (const std::string &actor_id, const detail::actor_r
               ? std::optional<std::string> (record.source_session_rid->to_hex ())
               : std::nullopt,
             record.source_binding_generation,
-            0,
+            record.binding_token,
             true};
 }
 
@@ -878,6 +878,34 @@ task_t<void> bound_session_t::disconnect ()
                         std::nullopt);
                       return static_cast<bool> (accepted);
                   });
+}
+
+void detail::actor_gateway_state_t::settle_bound_session_replacement (
+  const std::shared_ptr<actor_gateway_state_t> &state,
+  const std::string &actor_id,
+  std::uint64_t binding_token,
+  bool restored)
+{
+    bound_session_send_queues_t cancelled;
+    std::vector<bound_session_send_queue_key_t> resumed;
+    state->sync ([&] {
+        auto &pending = state->pending_bound_session_sends;
+        auto it = pending.lower_bound ({actor_id, {}, {}});
+        while (it != pending.end () && it->first.actor_id == actor_id) {
+            auto queue = it++;
+            if (queue->second.suspended_by != binding_token)
+                continue;
+            if (restored) {
+                resumed.push_back (queue->first);
+                queue->second.suspended_by = 0;
+            } else {
+                cancelled.insert (pending.extract (queue));
+            }
+        }
+    });
+    finish_bound_session_sends (cancelled);
+    for (const auto &key : resumed)
+        (void) drain_bound_session_sends (state, key);
 }
 
 bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
