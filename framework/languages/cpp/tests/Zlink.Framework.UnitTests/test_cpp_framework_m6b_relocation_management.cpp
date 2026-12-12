@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service-wire-v1.pb.h"
+
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "../support/m6b_cases.hpp"
 #include "../support/m6b_host_access.hpp"
@@ -300,7 +302,7 @@ void verify_failed_relay_persistence_rearms_dispatch_wait ()
            [&] (protocol::reply_relay_ack_status_t) { return fail_persist (); }, fail_persist}));
         const protocol::reply_relay_ack_t ack{
           relay.relocation,     coordinator, relay.operation,
-          relay.reply_route_id, source,      protocol::reply_relay_ack_status_t::terminal_received};
+          relay.reply_route_id, source,      ::zlink::framework::service::v1::REPLY_RELAY_ACK_STATUS_TERMINAL_RECEIVED};
         const auto record = mesh::service_mailbox_record_t::from_parts (
           "relay", mesh::service_mailbox_domain_t::infrastructure,
           zlink::framework::detail::backend::materialize_binding_parts (

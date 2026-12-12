@@ -469,7 +469,7 @@ void verify_durable_reply_relay_single_winner ()
     assert (target_coordinator.terminal_retained_bytes () > 0);
     const protocol::reply_relay_ack_t stale_ack{
       relocation,           coordinator,    operation,
-      relay.reply_route_id, request_source, protocol::reply_relay_ack_status_t::terminal_received};
+      relay.reply_route_id, request_source, ::zlink::framework::service::v1::REPLY_RELAY_ACK_STATUS_TERMINAL_RECEIVED};
     auto stale_ack_record = mesh::service_mailbox_record_t::from_parts (
       "target", mesh::service_mailbox_domain_t::infrastructure,
       zlink::framework::detail::backend::materialize_binding_parts (
@@ -527,7 +527,7 @@ void verify_durable_reply_relay_single_winner ()
                 assert (protocol::decode_reply_relay_ack (
                           protocol::message_bytes (record.parts ().front ()))
                           .status
-                        == protocol::reply_relay_ack_status_t::terminal_received);
+                        == ::zlink::framework::service::v1::REPLY_RELAY_ACK_STATUS_TERMINAL_RECEIVED);
                 first_ack_dropped = true;
             }
         }
@@ -550,7 +550,7 @@ void verify_durable_reply_relay_single_winner ()
     assert (receive (target, target_coordinator)
             == stateful::raw_relocation_replay_result_t::relay_acknowledged);
     assert (persisted_ack_count == 1);
-    assert (persisted_status == protocol::reply_relay_ack_status_t::already_terminal);
+    assert (persisted_status == ::zlink::framework::service::v1::REPLY_RELAY_ACK_STATUS_ALREADY_TERMINAL);
     assert (target_coordinator.pending_terminal_relays () == 0);
     assert (!target_coordinator.next_activity ());
     assert (target_coordinator.terminal_retained_bytes () == 0);

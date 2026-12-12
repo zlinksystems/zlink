@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service-wire-v1.pb.h"
+
 #include "runtime/mesh/mesh_node_runtime_internal.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/utils/weak_runtime_owner.hpp"
@@ -67,9 +69,8 @@ task_t<void> mesh_node_runtime_t::start (
     auto [spot_snapshot, stateful_capabilities] = co_await spot_state->lane.run_task ([&] {
         spot_state->instance_spot_idle_timeout = instance_idle_timeout;
         const auto &snapshot = spot_state->snapshot;
-        using runtime::mesh::service_stateful_kind_t;
         std::vector<runtime::mesh::service_stateful_capability_t> capabilities;
-        const auto record = [&] (service_stateful_kind_t kind, const std::string &type,
+        const auto record = [&] (service::v1::StatefulObjectKind kind, const std::string &type,
                                  factory_relocation_kind_t relocation) {
             const auto policy =
               relocation == factory_relocation_kind_t::preserve_state
@@ -81,7 +82,7 @@ task_t<void> mesh_node_runtime_t::start (
         };
         for (const auto &type : snapshot.actor_types) {
             const auto factory = spot_state->actor_factories.find (type);
-            record (service_stateful_kind_t::actor, type,
+            record (service::v1::STATEFUL_OBJECT_KIND_ACTOR, type,
                     factory == spot_state->actor_factories.end ()
                       ? factory_relocation_kind_t::disabled
                       : factory->second.relocation.kind);
@@ -92,8 +93,8 @@ task_t<void> mesh_node_runtime_t::start (
             const auto instance = std::ranges::find (snapshot.instance_spot_names, type)
                                   != snapshot.instance_spot_names.end ();
             const auto factory = spot_state->spot_factory_relocations.find (type);
-            record (instance ? service_stateful_kind_t::instance_spot
-                             : service_stateful_kind_t::user_spot,
+            record (instance ? service::v1::STATEFUL_OBJECT_KIND_INSTANCE_SPOT
+                             : service::v1::STATEFUL_OBJECT_KIND_USER_SPOT,
                     type, factory == spot_state->spot_factory_relocations.end ()
                             ? factory_relocation_kind_t::disabled : factory->second.kind);
         }

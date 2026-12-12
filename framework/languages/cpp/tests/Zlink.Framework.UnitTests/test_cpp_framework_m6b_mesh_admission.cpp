@@ -503,7 +503,7 @@ void verify_local_control_admission ()
       {13, 14},
       15,
       {"request-owner", 1, local.node_routing_id, local.lifecycle_generation},
-      protocol::reply_relay_ack_status_t::terminal_received};
+      ::zlink::framework::service::v1::REPLY_RELAY_ACK_STATUS_TERMINAL_RECEIVED};
     auto invalid_ack = ack;
     ++invalid_ack.request_source.node_generation;
     assert (!await_task (node.send_reply_relay_ack (local.node_routing_id, invalid_ack)));

@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service-wire-v1.pb.h"
+
 #include "../support/service_control_fixture.hpp"
 #include "service_wire_validator.generated.hpp"
 
@@ -77,7 +79,7 @@ int main ()
         node.advertised_endpoint = "tcp://127.0.0.1:7002";
         node.channels = {{"jobs", 100}};
         node.spot_types = {"Worker"};
-        node.stateful_capabilities = {{mesh::service_stateful_kind_t::user_spot, "Worker",
+        node.stateful_capabilities = {{zlink::framework::service::v1::STATEFUL_OBJECT_KIND_USER_SPOT, "Worker",
                                       zlink::framework::maintenance_policy_kind_t::snapshot}};
         node.maintenance_wave = "wave";
         for (const auto kind :
