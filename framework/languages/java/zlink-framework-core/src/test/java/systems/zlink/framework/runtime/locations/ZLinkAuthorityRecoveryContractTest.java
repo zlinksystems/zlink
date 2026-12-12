@@ -577,12 +577,12 @@ final class ZLinkAuthorityRecoveryContractTest {
         assertAll(() -> rejectedLifecycle(false), () -> rejectedLifecycle(true));
     }
 
-    private void rejectedLifecycle(boolean provider) {
+    private void rejectedLifecycle(boolean provider) throws ReflectiveOperationException {
         var invalid = new Fixture(provider);
         var invalidSpot = invalid.spot("invalid");
         var member = invalid.actor("member", "invalid", invalidSpot.objectGeneration());
         String invalidKey = ZLinkAuthorityKeyCodec.spot("invalid");
-        assertInstanceOf(
+        var corrupted = assertInstanceOf(
                 ZLinkAuthorityStored.class,
                 await(
                         invalid.repository.compareExchange(
@@ -590,6 +590,8 @@ final class ZLinkAuthorityRecoveryContractTest {
                                 new ZLinkAuthorityExpectFound(invalidSpot.storeVersion()),
                                 new ZLinkAuthorityPut(new byte[] {1}),
                                 () -> false)));
+        // Location runtime §3.4, spec/66 01855e2dfa and #66 condition 5
+        // require DataLost and retention for unreadable records in either store.
         if (provider) {
             var key = ZLinkAuthorityKeyCodec.storeKey(invalidKey);
             var persisted = assertInstanceOf(
@@ -611,16 +613,33 @@ final class ZLinkAuthorityRecoveryContractTest {
             assertEquals(persisted.value().version(), retained.value().version());
             assertArrayEquals(persisted.value().bytes(), retained.value().bytes());
         } else {
-            var undecodable = invalid.read(invalidKey);
-            Throwable failure = assertThrows(RuntimeException.class,
-                    () -> invalid.cleanup(invalidKey, invalidSpot));
-            while (failure instanceof CompletionException && failure.getCause() != null) {
-                failure = failure.getCause();
+            var rowsField = ZLinkInMemoryAuthorityStore.class.getDeclaredField("rows");
+            rowsField.setAccessible(true);
+            var rows = (Map<?, ?>) rowsField.get(
+                    ((ZLinkInMemoryLocationStore) invalid.repository).authority);
+            var persisted = rows.get(invalidKey);
+            assertNotNull(persisted);
+            for (Runnable action : List.<Runnable>of(
+                    () -> invalid.cleanup(invalidKey, invalidSpot),
+                    () -> invalid.read(invalidKey),
+                    () -> await(invalid.repository.compareExchange(
+                            invalidKey,
+                            new ZLinkAuthorityExpectFound(corrupted.storeVersion()),
+                            new ZLinkAuthorityPut(invalidSpot.payload()),
+                            () -> false)))) {
+                Throwable failure = assertThrows(RuntimeException.class, action::run);
+                while (failure instanceof CompletionException && failure.getCause() != null) {
+                    failure = failure.getCause();
+                }
+                assertEquals(systems.zlink.framework.errors.ZLinkFrameworkErrorKind.DATA_LOST,
+                        assertInstanceOf(systems.zlink.framework.errors.ZLinkFrameworkException.class,
+                                failure).kind());
             }
-            assertEquals(systems.zlink.framework.errors.ZLinkFrameworkErrorKind.UNAVAILABLE,
-                    assertInstanceOf(systems.zlink.framework.errors.ZLinkFrameworkException.class,
-                            failure).kind());
-            assertEquals(undecodable.storeVersion(), invalid.read(invalidKey).storeVersion());
+            assertSame(persisted, rows.get(invalidKey));
+            var page = assertInstanceOf(ZLinkAuthorityPage.class, await(invalid.repository.list(
+                    "", Optional.empty(), 10, () -> false)));
+            assertEquals(List.of(ZLinkAuthorityKeyCodec.actor("member")),
+                    page.items().stream().map(ZLinkAuthorityEntry::key).toList());
         }
         assertEquals(
                 member.storeVersion(),
