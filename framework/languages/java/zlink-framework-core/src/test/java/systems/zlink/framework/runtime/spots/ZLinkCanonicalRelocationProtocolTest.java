@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST_VALUE;
 
 import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
@@ -68,7 +69,7 @@ final class ZLinkCanonicalRelocationProtocolTest {
                 new ZLinkCanonicalRelocationProtocol.Coordinator(
                         "source-owner", 3, SOURCE, 4, "store-v5");
         var target = new ZLinkCanonicalRelocationProtocol.Target(TARGET, 6, "target-owner", 7);
-        var object = new ZLinkCanonicalRelocationProtocol.ObjectFence(1, "actor", "", 8, 9);
+        var object = new ZLinkCanonicalRelocationProtocol.ObjectFence(ZLinkPlacementObjectKind.ACTOR, "actor", "", 8, 9);
         var prepare =
                 new ZLinkCanonicalRelocationProtocol.Prepare(
                         RELOCATION,

@@ -2,6 +2,8 @@ package systems.zlink.framework.runtime.spots;
 
 import com.google.protobuf.ByteString;
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import zlink.framework.service.v1.ServiceWireV1;
 import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
@@ -89,33 +91,24 @@ final class ZLinkCanonicalRelocationProtocol {
 
     static ServiceWireV1.RelocationObjectIdentity generatedObject(ObjectFence value) {
         var object = ServiceWireV1.RelocationObjectIdentity.newBuilder();
-        switch (value.kind()) {
-            case 1 -> object.setCase1(ServiceWireV1.RelocationObjectIdentity.Case1.newBuilder()
+        switch (value.objectKind()) {
+            case ACTOR -> object.setCase1(ServiceWireV1.RelocationObjectIdentity.Case1.newBuilder()
                     .setActorId(value.objectId()).setActorObjectGeneration(value.objectGeneration())
                     .setExpectedAuthorityOwnerGeneration(value.expectedAuthorityOwnerGeneration()));
-            case 2 -> object.setCase2(ServiceWireV1.RelocationObjectIdentity.Case2.newBuilder()
+            case USER_SPOT -> object.setCase2(ServiceWireV1.RelocationObjectIdentity.Case2.newBuilder()
                     .setSpotId(value.objectId()).setSpotObjectGeneration(value.objectGeneration())
                     .setExpectedAuthorityOwnerGeneration(value.expectedAuthorityOwnerGeneration()));
-            case 3 -> object.setCase3(ServiceWireV1.RelocationObjectIdentity.Case3.newBuilder()
+            case INSTANCE_SPOT -> object.setCase3(ServiceWireV1.RelocationObjectIdentity.Case3.newBuilder()
                     .setInstanceType(value.stableType()).setSpotId(value.objectId())
                     .setObjectGeneration(value.objectGeneration()));
-            default -> throw invalid("object kind");
         }
         return object.build();
     }
 
     private static ObjectFence projectObject(ServiceWireV1.RelocationObjectIdentity value) {
-        return switch (value.getSelectedCaseCase()) {
-            case CASE_1 -> new ObjectFence(1, value.getCase1().getActorId(), "",
-                    value.getCase1().getActorObjectGeneration(),
-                    value.getCase1().getExpectedAuthorityOwnerGeneration());
-            case CASE_2 -> new ObjectFence(2, value.getCase2().getSpotId(), "",
-                    value.getCase2().getSpotObjectGeneration(),
-                    value.getCase2().getExpectedAuthorityOwnerGeneration());
-            case CASE_3 -> new ObjectFence(3, value.getCase3().getSpotId(),
-                    value.getCase3().getInstanceType(), value.getCase3().getObjectGeneration(), 0);
-            default -> throw invalid("object kind");
-        };
+        var object = ZLinkServiceRelocationEnvelopeCodec.projectObject(value);
+        return new ObjectFence(object.objectKind(), object.objectId(), object.stableType(),
+                object.objectGeneration(), object.expectedAuthorityOwnerGeneration());
     }
 
     static ServiceWireV1.ServiceRecord buildReady(Ready value) {
@@ -242,19 +235,17 @@ final class ZLinkCanonicalRelocationProtocol {
     }
 
     record ObjectFence(
-            int kind,
+            ZLinkPlacementObjectKind objectKind,
             String objectId,
             String stableType,
             long objectGeneration,
             long expectedAuthorityOwnerGeneration) {
         ObjectFence {
-            if (kind < 1 || kind > 3) {
-                throw invalid("object kind");
-            }
+            Objects.requireNonNull(objectKind, "objectKind");
             requireText(objectId, "objectId");
             stableType = stableType == null ? "" : stableType;
             requireNonZero(objectGeneration, "objectGeneration");
-            if (kind == 3) {
+            if (objectKind == ZLinkPlacementObjectKind.INSTANCE_SPOT) {
                 requireText(stableType, "stableType");
                 if (expectedAuthorityOwnerGeneration != 0) {
                     throw invalid("instance owner generation");

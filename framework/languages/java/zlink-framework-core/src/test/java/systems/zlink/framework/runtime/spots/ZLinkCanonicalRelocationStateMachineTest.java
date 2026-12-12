@@ -2233,7 +2233,7 @@ final class ZLinkCanonicalRelocationStateMachineTest {
                         request.targetOwnerLeaseGeneration()),
                 ZLinkCanonicalRelocationProtocol.SOURCE,
                 new ZLinkCanonicalRelocationProtocol.ObjectFence(
-                        participant.objectKind(),
+                        participant.placementKind(),
                         participant.objectId(),
                         "",
                         participant.objectGeneration(),

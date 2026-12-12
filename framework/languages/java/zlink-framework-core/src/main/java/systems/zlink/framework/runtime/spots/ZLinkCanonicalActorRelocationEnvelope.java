@@ -153,7 +153,7 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
 
         try {
             var object = new ZLinkCanonicalRelocationProtocol.ObjectFence(
-                    ZLinkPlacementObjectKind.ACTOR.value(), actorId, "",
+                    ZLinkPlacementObjectKind.ACTOR, actorId, "",
                     objectGeneration, expectedAuthorityOwnerGeneration);
             var writer = new ZLinkServiceRelocationEnvelopeCodec.Writer(
                     ZLinkCanonicalRelocationProtocol.generatedId(relocationId),
@@ -188,7 +188,7 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
             boolean restoreSnapshot) {
         if (root.relocationHigh() != relocationId.getMostSignificantBits()
                 || root.relocationLow() != relocationId.getLeastSignificantBits()
-                || root.object().kind() != ZLinkPlacementObjectKind.ACTOR.value()
+                || root.object().objectKind() != ZLinkPlacementObjectKind.ACTOR
                 || !root.object().objectId().equals(actorId)
                 || root.applicationStates().size() != 1) {
             throw new IllegalArgumentException(

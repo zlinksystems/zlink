@@ -1233,7 +1233,7 @@ final class ZLinkCanonicalRelocationStateMachine
         var prepare = attempt.prepare();
         var object = prepare.object();
         String relocationIdentity = prepare.id() + "/attempt/" + prepare.targetAttemptGeneration();
-        boolean spot = object.kind() != ZLinkPlacementObjectKind.ACTOR.value();
+        boolean spot = object.objectKind() != ZLinkPlacementObjectKind.ACTOR;
         reporter.report(
                 new ZLinkDispatchFailure(
                         ZLinkDispatchErrorSurface.ACTOR_RELOCATION,
@@ -2288,7 +2288,7 @@ final class ZLinkCanonicalRelocationStateMachine
                                 request.targetOwnerLeaseGeneration()),
                         ZLinkCanonicalRelocationProtocol.SOURCE,
                         new ZLinkCanonicalRelocationProtocol.ObjectFence(
-                                primary.objectKind(),
+                                primary.placementKind(),
                                 primary.objectId(),
                                 object.stableType(),
                                 primary.objectGeneration(),
@@ -2311,7 +2311,7 @@ final class ZLinkCanonicalRelocationStateMachine
         // The wire object names the source representative. Binding the sealed inventory
         // verifies that identity against its canonical participants.
         String primaryKey =
-                prepare.object().kind() == ZLinkPlacementObjectKind.ACTOR.value()
+                prepare.object().objectKind() == ZLinkPlacementObjectKind.ACTOR
                         ? ZLinkAuthorityKeyCodec.actor(prepare.object().objectId())
                         : ZLinkAuthorityKeyCodec.spot(prepare.object().objectId());
         var fence = ZLinkAggregateFence.markerlessRelocation(prepare.id());
@@ -2442,7 +2442,7 @@ final class ZLinkCanonicalRelocationStateMachine
             List<ZLinkAggregateRelocationCoordinator.SealedParticipant> entries,
             ZLinkSpotRetireControl.TargetProfile profile) {
         ZLinkSpotRetireControl.StageRequest request = profile.request();
-        boolean standalone = prepare.object().kind() == ZLinkPlacementObjectKind.ACTOR.value();
+        boolean standalone = prepare.object().objectKind() == ZLinkPlacementObjectKind.ACTOR;
         String representative = primary(request.participants()).authorityKey();
         List<ZLinkAggregateRelocationCoordinator.Participant> participants =
                 entries.stream()
@@ -2512,7 +2512,7 @@ final class ZLinkCanonicalRelocationStateMachine
         var envelope = payload.envelope();
         if (envelope.relocationHigh() != prepare.id().getMostSignificantBits()
                 || envelope.relocationLow() != prepare.id().getLeastSignificantBits()
-                || envelope.object().kind() != prepare.object().kind()
+                || envelope.object().objectKind() != prepare.object().objectKind()
                 || !envelope.object().objectId().equals(prepare.object().objectId())
                 || envelope.object().objectGeneration() != prepare.object().objectGeneration()
                 || !envelope.object().stableType().equals(prepare.object().stableType())
@@ -2577,7 +2577,7 @@ final class ZLinkCanonicalRelocationStateMachine
                             hasState,
                             snapshot.objectGeneration(),
                             snapshot.authorityOwnerGeneration()));
-            if (kind == prepare.object().kind() && objectId.equals(prepare.object().objectId())) {
+            if (kind == prepare.object().objectKind().value() && objectId.equals(prepare.object().objectId())) {
                 stableType = objectType;
                 restorePrimary = hasState;
                 primarySnapshot = snapshot;
@@ -2633,7 +2633,7 @@ final class ZLinkCanonicalRelocationStateMachine
                         meshName,
                         targetSpotId,
                         stableType,
-                        prepare.object().kind() == ZLinkPlacementObjectKind.INSTANCE_SPOT.value(),
+                        prepare.object().objectKind() == ZLinkPlacementObjectKind.INSTANCE_SPOT,
                         restorePrimary,
                         payload,
                         participants,
@@ -2681,7 +2681,7 @@ final class ZLinkCanonicalRelocationStateMachine
                         .append(':')
                         .append(envelope.relocationLow())
                         .append(",kind=")
-                        .append(envelope.object().kind())
+                        .append(envelope.object().objectKind().value())
                         .append(",objectId=")
                         .append(envelope.object().objectId())
                         .append(",objectGeneration=")
@@ -2697,7 +2697,7 @@ final class ZLinkCanonicalRelocationStateMachine
                         .append(':')
                         .append(prepare.id().getLeastSignificantBits())
                         .append(",kind=")
-                        .append(prepare.object().kind())
+                        .append(prepare.object().objectKind().value())
                         .append(",objectId=")
                         .append(prepare.object().objectId())
                         .append(",stableType=")
@@ -2761,7 +2761,7 @@ final class ZLinkCanonicalRelocationStateMachine
                 participants.stream()
                         .filter(
                                 value ->
-                                        value.objectKind() == prepare.object().kind()
+                                        value.objectKind() == prepare.object().objectKind().value()
                                                 && value.objectId()
                                                         .equals(prepare.object().objectId()))
                         .findFirst()
@@ -2949,7 +2949,7 @@ final class ZLinkCanonicalRelocationStateMachine
     }
 
     private static Map<String, String> unitTags(ZLinkCanonicalRelocationProtocol.Prepare prepare) {
-        return ZLinkRuntimeMetrics.relocationUnitTags(prepare.object().kind());
+        return ZLinkRuntimeMetrics.relocationUnitTags(prepare.object().objectKind().value());
     }
 
     private record PublicationClaim(

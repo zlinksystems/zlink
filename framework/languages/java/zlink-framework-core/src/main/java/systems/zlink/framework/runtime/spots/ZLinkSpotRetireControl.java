@@ -345,6 +345,13 @@ final class ZLinkSpotRetireControl {
             positive(objectGeneration, "objectGeneration");
             positive(sourceAuthorityOwnerGeneration, "sourceAuthorityOwnerGeneration");
         }
+
+        systems.zlink.framework.locations.ZLinkPlacementObjectKind placementKind() {
+            for (var kind : systems.zlink.framework.locations.ZLinkPlacementObjectKind.values()) {
+                if (kind.value() == objectKind) return kind;
+            }
+            throw new IllegalStateException("participant objectKind");
+        }
     }
 
     private static String requireText(String value, String name) {

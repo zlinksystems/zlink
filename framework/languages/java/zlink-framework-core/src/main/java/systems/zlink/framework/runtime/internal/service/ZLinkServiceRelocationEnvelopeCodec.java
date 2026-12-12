@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.internal.service;
 
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import com.google.protobuf.ByteString;
+import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import com.google.protobuf.CodedOutputStream;
 import com.google.protobuf.UnsafeByteOperations;
 import zlink.framework.service.v1.ServiceWireV1;
@@ -195,14 +196,13 @@ public final class ZLinkServiceRelocationEnvelopeCodec {
         if (error != null) throw invalid(error.rule() + " " + error.field());
     }
 
-    private static ObjectIdentity projectObject(ServiceWireV1.RelocationObjectIdentity value) {
-        var selected = value.getSelectedCaseCase();
-        return switch (selected) {
-            case CASE_1 -> new ObjectIdentity(selected.getNumber(), value.getCase1().getActorId(),
-                    value.getCase1().getActorObjectGeneration(), value.getCase1().getExpectedAuthorityOwnerGeneration());
-            case CASE_2 -> new ObjectIdentity(selected.getNumber(), value.getCase2().getSpotId(),
-                    value.getCase2().getSpotObjectGeneration(), value.getCase2().getExpectedAuthorityOwnerGeneration());
-            case CASE_3 -> new ObjectIdentity(selected.getNumber(), value.getCase3().getSpotId(),
+    public static ObjectIdentity projectObject(ServiceWireV1.RelocationObjectIdentity value) {
+        return switch (value.getSelectedCaseCase()) {
+            case CASE_1 -> new ObjectIdentity(ZLinkPlacementObjectKind.ACTOR, value.getCase1().getActorId(),
+                    value.getCase1().getActorObjectGeneration(), value.getCase1().getExpectedAuthorityOwnerGeneration(), "");
+            case CASE_2 -> new ObjectIdentity(ZLinkPlacementObjectKind.USER_SPOT, value.getCase2().getSpotId(),
+                    value.getCase2().getSpotObjectGeneration(), value.getCase2().getExpectedAuthorityOwnerGeneration(), "");
+            case CASE_3 -> new ObjectIdentity(ZLinkPlacementObjectKind.INSTANCE_SPOT, value.getCase3().getSpotId(),
                     value.getCase3().getObjectGeneration(), 0, value.getCase3().getInstanceType());
             default -> throw invalid("object identity");
         };
@@ -307,19 +307,11 @@ public final class ZLinkServiceRelocationEnvelopeCodec {
             ZLinkActorJoinRecoveryCodec.Recovery joinRecovery) {}
 
     public record ObjectIdentity(
-            int kind,
+            ZLinkPlacementObjectKind objectKind,
             String objectId,
             long objectGeneration,
             long expectedAuthorityOwnerGeneration,
-            String stableType) {
-        public ObjectIdentity(
-                int kind,
-                String objectId,
-                long objectGeneration,
-                long expectedAuthorityOwnerGeneration) {
-            this(kind, objectId, objectGeneration, expectedAuthorityOwnerGeneration, "");
-        }
-    }
+            String stableType) {}
 
     public record ApplicationState(long participantId, boolean hasState, ByteString state) {
         public byte[] payload() {
