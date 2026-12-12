@@ -165,7 +165,7 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
 
     default CompletionStage<Void> sendToNode(
             RoutingId targetNodeRid, MetadataFrame metadata, List<Message> parts) {
-        if (metadata == null || metadata.getItemsCount() == 0) {
+        if (metadata.getItemsCount() == 0) {
             return sendToNode(targetNodeRid, parts);
         }
         throw new UnsupportedOperationException("MeshNode node metadata is unavailable");
@@ -178,7 +178,7 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
 
     default CompletionStage<Void> sendToChannel(
             String channelName, MetadataFrame metadata, List<Message> parts) {
-        if (metadata == null || metadata.getItemsCount() == 0) {
+        if (metadata.getItemsCount() == 0) {
             return sendToChannel(channelName, parts);
         }
         throw new UnsupportedOperationException("MeshNode channel metadata is unavailable");
@@ -195,7 +195,7 @@ public interface ZLinkInternalSpotNode extends ZLinkBackendObject {
             MetadataFrame metadata,
             List<Message> parts,
             SendFlags flags) {
-        if (metadata == null || metadata.getItemsCount() == 0) {
+        if (metadata.getItemsCount() == 0) {
             publish(channelName, topic, parts, flags);
             return;
         }

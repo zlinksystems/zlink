@@ -11,6 +11,8 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
 import systems.zlink.framework.testsupport.ChildJvm;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.nio.file.Files;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
@@ -77,7 +79,7 @@ public final class ZLinkSendSelectionAllocationTest {
             try (var payload = Message.from(PAYLOAD)) {
                 fixture.source
                         .spotNode()
-                        .sendToChannel(CHANNEL, null, java.util.List.of(payload))
+                        .sendToChannel(CHANNEL, MetadataFrame.getDefaultInstance(), java.util.List.of(payload))
                         .toCompletableFuture()
                         .join();
             }

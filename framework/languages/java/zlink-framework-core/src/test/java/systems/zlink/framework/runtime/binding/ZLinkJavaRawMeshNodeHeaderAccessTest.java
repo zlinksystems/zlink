@@ -21,6 +21,8 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.util.AbstractList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -238,7 +240,7 @@ final class ZLinkJavaRawMeshNodeHeaderAccessTest {
     }
 
     private static byte[] nodeSendHead() {
-        return ZLinkRouteMeshApplicationWire.node(null, null).toByteArray();
+        return ZLinkRouteMeshApplicationWire.node(null, MetadataFrame.getDefaultInstance()).toByteArray();
     }
 
     private static ZLinkServiceNodeDescriptor descriptor(RoutingId rid, long revision) {

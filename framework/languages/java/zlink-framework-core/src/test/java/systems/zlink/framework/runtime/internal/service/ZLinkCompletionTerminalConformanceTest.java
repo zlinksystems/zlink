@@ -12,6 +12,8 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.nio.file.Files;
 
 final class ZLinkCompletionTerminalConformanceTest {
@@ -49,7 +51,7 @@ final class ZLinkCompletionTerminalConformanceTest {
                             high,
                             low,
                             replyRoute);
-            var record = ZLinkRouteMeshApplicationWire.instance(expected, null);
+            var record = ZLinkRouteMeshApplicationWire.instance(expected, MetadataFrame.getDefaultInstance());
             var parsed = ZLinkServiceM6AWireCodec.parseRecord(java.nio.ByteBuffer.wrap(record.toByteArray()));
             ZLinkServiceM6BWireCodec.InstanceSpotMessage decoded =
                     ZLinkRouteMeshApplicationWire.instance(parsed.getInstanceSpot());

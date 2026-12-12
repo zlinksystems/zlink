@@ -31,6 +31,8 @@ import systems.zlink.framework.spots.ZLinkSpotCreateState;
 import systems.zlink.framework.spots.ZLinkSpotTimerHandler;
 import systems.zlink.framework.spots.ZLinkTimerTick;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -89,7 +91,7 @@ final class SpotManagerTest {
                                                             entry.spotId(),
                                                             entry.lifecycleGeneration(),
                                                             node.localNodeGeneration(),
-                                                            null,
+                                                            MetadataFrame.getDefaultInstance(),
                                                             java.util.List.of(request),
                                                             caller,
                                                             operation,

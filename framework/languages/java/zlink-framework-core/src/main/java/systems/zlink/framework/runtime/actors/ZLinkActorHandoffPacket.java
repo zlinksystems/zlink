@@ -49,7 +49,9 @@ final class ZLinkActorHandoffPacket implements AutoCloseable {
 
     WireRecord acceptedJournalRecord() {
         byte[] raw = acceptedJournalRecord.payload();
-        return new WireRecord(acceptedJournalRecord.header(), raw == null ? null : raw.clone());
+        return new WireRecord(
+                acceptedJournalRecord.header(), raw == null ? null : raw.clone(),
+                acceptedJournalRecord.receivedHeader());
     }
 
     long retainedBytes() {

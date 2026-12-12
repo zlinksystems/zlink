@@ -14,6 +14,8 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 
 import zlink.framework.service.v1.ServiceWireV1;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.nio.ByteBuffer;
 import java.util.Arrays;
 
@@ -212,7 +214,7 @@ final class ZLinkServiceM6BBoundSessionWireCodecTest {
     private static ServiceWireV1.ServiceRecord actor(Long correlation, long high, long low, int hop,
             ZLinkServiceM6BWireCodec.ActorRouteFence route, ZLinkServiceM6BWireCodec.BoundSessionTail tail) {
         return ZLinkRouteMeshApplicationWire.actor(new ZLinkServiceM6BWireCodec.ActorMessage(
-                correlation != null, correlation, high, low, hop, null, route, tail), null);
+                correlation != null, correlation, high, low, hop, null, route, tail), MetadataFrame.getDefaultInstance());
     }
 
     private static ZLinkServiceM6BWireCodec.ActorRouteFence route() {

@@ -523,7 +523,7 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
         try (var metrics = ZLinkRuntimeMetrics.install(sink);
                 Pair pair = new Pair()) {
             byte[] invalidPayload = {0};
-            pair.send(List.of(ZLinkRouteMeshApplicationWire.node(null, null).toByteArray(), invalidPayload));
+            pair.send(List.of(ZLinkRouteMeshApplicationWire.node(null, MetadataFrame.getDefaultInstance()).toByteArray(), invalidPayload));
             sink.expectDrop("node", "decode_error");
             pair.send(List.of(ZLinkRouteMeshApplicationWire.channel(com.google.protobuf.ByteString.copyFromUtf8("orders"), null).toByteArray(), invalidPayload));
             sink.expectDrop("channel", "decode_error");
@@ -557,7 +557,7 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
                             .request(
                                     pair.router(),
                                     pair.target.routingId(),
-                                    List.of(ZLinkRouteMeshApplicationWire.node(41L, null).toByteArray(), new byte[] {0}),
+                                    List.of(ZLinkRouteMeshApplicationWire.node(41L, MetadataFrame.getDefaultInstance()).toByteArray(), new byte[] {0}),
                                     Duration.ofSeconds(2),
                                     null)
                             .toCompletableFuture()
@@ -569,13 +569,13 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
             pair.send(
                     List.of(
                             ZLinkRouteMeshApplicationWire.multicast(
-                                    "orders", "topic", "source-spot", null).toByteArray(),
+                                    "orders", "topic", "source-spot", MetadataFrame.getDefaultInstance()).toByteArray(),
                             new byte[] {0}));
             pair.port()
                     .request(
                             pair.router(),
                             pair.target.routingId(),
-                            List.of(ZLinkRouteMeshApplicationWire.node(42L, null).toByteArray(), new byte[] {0}),
+                            List.of(ZLinkRouteMeshApplicationWire.node(42L, MetadataFrame.getDefaultInstance()).toByteArray(), new byte[] {0}),
                             Duration.ofSeconds(2),
                             null)
                     .toCompletableFuture()
@@ -731,7 +731,7 @@ final class ZLinkJavaRawMeshNodeMetricsTest {
             try (Message packet = Message.from("Packet");
                     Message body = Message.from("body")) {
                 pair.send(ZLinkRouteMeshApplicationWire.bytes(
-                        ZLinkRouteMeshApplicationWire.instance(stale, null), List.of(packet, body)));
+                        ZLinkRouteMeshApplicationWire.instance(stale, MetadataFrame.getDefaultInstance()), List.of(packet, body)));
             }
             sink.expectDrop("instance_spot", "stale_target");
             assertTrue(sink.events.isEmpty());

@@ -3829,7 +3829,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                                                         ZLinkReceiveBatchBudget
                                                                                 .bytesOf(
                                                                                         parts,
-                                                                                        metadata == null ? 0 : metadata.getSerializedSize(),
+                                                                                        metadata.getSerializedSize(),
                                                                                         ZLinkServiceFrozenRecordCodec
                                                                                                 .instanceAcceptedRecordOverhead(
                                                                                                         route))));

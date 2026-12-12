@@ -3228,7 +3228,7 @@ final class ZLinkCanonicalRelocationStateMachine
                         var batch = records.subList(records.size() - (int) count, records.size());
                         CRC32C checksum = new CRC32C();
                         for (var record : batch) {
-                            checksum.update(record.frozenFieldBytes().asReadOnlyByteBuffer());
+                            checksum.update(record.frozen().receivedHeader().asReadOnlyByteBuffer());
                         }
                         return checksum.getValue() == checksumCrc32c
                                 ? Optional.of(batch.stream().map(ZLinkCanonicalRelocationProtocol.Data::frozen).toList())
