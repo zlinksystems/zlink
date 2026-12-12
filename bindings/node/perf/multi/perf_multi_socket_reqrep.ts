@@ -47,8 +47,6 @@ const {
 // bindings/c/perf/common/perf_zlink_part_helpers.hpp
 // perf_measurement_part_count.
 const MEASUREMENT_PART_COUNT = process.env.PERF_PART_COUNT === '1' ? 1 : 2;
-const WEBSOCKET_PROGRESS_BYTES = 32 * 1024;
-
 function measurementPayload(parts) {
   const count = MEASUREMENT_PART_COUNT;
   if (!Array.isArray(parts) || parts.length !== count) return null;
@@ -103,12 +101,7 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
     let seq = 1n;
 
     const payloadTemplates = sockets.map(() => createPayload(options.msgSize));
-    const websocketTransport = options.transport === 'ws' || options.transport === 'wss';
-    // Match C's payload budget between completion polls for WebSocket transports.
-    const payloadSize = Math.max(options.msgSize, HEADER_SIZE);
-    const submitCount = websocketTransport
-      ? Math.min(sockets.length, Math.max(1, Math.floor(WEBSOCKET_PROGRESS_BYTES / payloadSize)))
-      : sockets.length;
+    const submitCount = sockets.length;
     const pending = new Set();
     const blocked = new Map();
     const available = sockets.map(() => true);
@@ -192,7 +185,7 @@ async function runSocketReqRepClient({ options, pattern, routerClient, serverRou
           activeSends += 1;
         }
       }
-      nextSocket = (sendStart + (websocketTransport ? submitCount : 1)) % sockets.length;
+      nextSocket = (sendStart + submitCount) % sockets.length;
       if (requestFailure) throw requestFailure;
       // Match the C multi REQREP turn: after one bounded socket sweep, drain
       // the single completion-only poller once and let Promise continuations
