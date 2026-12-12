@@ -1,7 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
-#include "service-wire-v1.pb.h"
-
 #include "runtime/foundation/operation_registry.hpp"
 #include "runtime/diagnostics/mesh_request_metrics.hpp"
 #include "runtime/dispatch/dispatch_limits.hpp"
@@ -36,12 +34,6 @@ deadline_scheduler_t::instance ()
 
 namespace zlink::framework::runtime::foundation
 {
-
-void completion_payload_t::sealed_deleter_t::operator() (
-  const service::v1::SessionRelocationSealed *sealed) const noexcept
-{
-    delete sealed;
-}
 
 result_t<zlink::message_t> completion_sink_t::take_frame (operation_terminal_t &terminal,
                                                         completion_payload_t payload)

@@ -577,7 +577,7 @@ class spot_handle_t
     task_t<void> publish (std::string channel_name,
                           std::string topic,
                           std::vector<zlink::message_t> parts,
-                          std::vector<std::uint8_t> metadata = {},
+                          std::map<std::string, std::string> metadata = {},
                           std::function<void (const zlink::routing_id_t &, zlink::submit_result_t)>
                             failure_observer = {});
     void set_subscription (const std::string &channel_name, const std::string &topic);
@@ -822,14 +822,14 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                       session_relocation_seal_completion_t completion);
     task_t<bool> activate_instance_spot_remote (const zlink::routing_id_t &target_node,
                                                 protocol::instance_spot_activation_header_t request,
-                                                std::optional<std::vector<std::uint8_t>> metadata,
+                                                std::optional<std::map<std::string, std::string>> metadata,
                                                 protocol::application_payload_t application_payload,
                                                 std::chrono::milliseconds timeout,
                                                 instance_spot_activation_completion_t completion);
     task_t<bool>
     send_instance_spot_activation_remote (const zlink::routing_id_t &target_node,
                                           protocol::instance_spot_activation_header_t request,
-                                          std::optional<std::vector<std::uint8_t>> metadata,
+                                          std::optional<std::map<std::string, std::string>> metadata,
                                           protocol::application_payload_t application_payload);
     // failure_kind, when non-null, is set only for an exact-identity-fenced
     // explicit relocationFailed(53) reply (mapped from its wire failure_code
@@ -1278,7 +1278,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     void start_relocation_target_finalize (relocation_attempt_key_t key);
     task_t<bool>
     accept_relocated_instance_spot_send (const protocol::instance_spot_activation_header_t &header,
-                                         const std::optional<std::vector<std::uint8_t>> &metadata,
+                                         const std::optional<std::map<std::string, std::string>> &metadata,
                                          const protocol::application_payload_t &payload,
                                          const std::vector<std::uint8_t> &peer,
                                          std::uint64_t peer_generation);
@@ -1582,7 +1582,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                              std::string channel_name,
                              std::string topic,
                              std::vector<zlink::message_t> parts,
-                             std::shared_ptr<const std::vector<std::uint8_t>> metadata,
+                             std::shared_ptr<const std::map<std::string, std::string>> metadata,
                              zlink::routing_id_t source_node,
                              std::function<void ()> before_application_handler = {},
                              application_job_queue_t::permit_t application_permit = {});

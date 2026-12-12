@@ -41,11 +41,7 @@ struct operation_registry_state_t;
 struct completion_payload_t
 {
     using frame_t = result_t<zlink::message_t>;
-    struct sealed_deleter_t
-    {
-        void operator() (const service::v1::SessionRelocationSealed *sealed) const noexcept;
-    };
-    using sealed_t = std::unique_ptr<const service::v1::SessionRelocationSealed, sealed_deleter_t>;
+    using sealed_t = std::shared_ptr<const service::v1::SessionRelocationSealed>;
 
     completion_payload_t () : _value (frame_t::success ({})) {}
     completion_payload_t (zlink::message_t message) :
