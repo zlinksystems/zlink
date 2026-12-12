@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using Zlink.Framework.Internal;
 using Zlink.Framework.LocationProvider;
@@ -168,7 +169,20 @@ internal sealed partial class ZLinkProviderLocationRepository
             }
             var page = ((ZLinkStoreScanResult.Page)scan).Value;
             foreach (var item in page.Items)
-                rows.Add(ZLinkRelocationReplyRow.Decode(item.Key, item.Value.Bytes));
+            {
+                try
+                {
+                    rows.Add(ZLinkRelocationReplyRow.Decode(item.Key, item.Value.Bytes));
+                }
+                catch (ZLinkRelocationDataLostException error)
+                {
+                    Trace.TraceError(
+                        "DataLost for relocation reply at Location Store key '{0}': {1}",
+                        item.Key.Value,
+                        error.Message
+                    );
+                }
+            }
             cursor = page.NextCursor;
             if (cursor is null)
                 return rows;

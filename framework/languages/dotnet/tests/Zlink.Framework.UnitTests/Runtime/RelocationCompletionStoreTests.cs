@@ -328,6 +328,57 @@ public sealed class RelocationCompletionStoreTests
     }
 
     [Fact]
+    public async Task UnreadableReplyIsNeverRenewedAndScanContinues()
+    {
+        var clock = new ControllableTimeProvider();
+        var (provider, repository, store, row) = await SeedAsync(clock);
+        var normal = row with
+        {
+            Entry = row.Entry with
+            {
+                OperationId = "00000000000000010000000000000003",
+                Reply = "",
+                Delivery = ZLinkRelocationCompletionDelivery.Accepted,
+            },
+        };
+        var unreadable = "{"u8.ToArray();
+        Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await provider.WriteAsync(
+                new(
+                    [],
+                    [
+                        new ZLinkStoreMutation.Put(row.Key, unreadable, TimeSpan.FromHours(13)),
+                        new ZLinkStoreMutation.Put(normal.Key, normal.Encode(), TimeSpan.FromHours(13)),
+                    ]
+                )
+            )
+        );
+        var before = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await provider.ReadAsync(row.Key)
+        ).Value;
+        clock.Advance(TimeSpan.FromHours(12));
+
+        await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(
+            () => store.RenewAsync(row, default).AsTask()
+        );
+        var after = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await provider.ReadAsync(row.Key)
+        ).Value;
+        Assert.Equal(unreadable, after.Bytes.ToArray());
+        Assert.Equal(before.Version, after.Version);
+        Assert.Equal(before.ExpiresAt, after.ExpiresAt);
+        Assert.Equal(
+            normal,
+            Assert.Single(await repository.ReadRelocationRepliesAsync(row.RelocationId, default))
+        );
+
+        Assert.Equal(normal, await store.RenewAsync(normal, default));
+        clock.Advance(TimeSpan.FromHours(1));
+        Assert.IsType<ZLinkStoreReadResult.Missing>(await provider.ReadAsync(row.Key));
+        Assert.IsType<ZLinkStoreReadResult.Found>(await provider.ReadAsync(normal.Key));
+    }
+
+    [Fact]
     public async Task OversizedResultUsesTheFailureReply()
     {
         var (_, _, store, row) = await SeedAsync();
