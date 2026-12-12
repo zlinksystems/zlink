@@ -8868,6 +8868,35 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     }
 
     [Fact]
+    public async Task SharedOpaqueProvider_StartupRecoveryKeepsCorruptTerminalInventory()
+    {
+        var fixture = await PrepareInventoryFixtureAsync(2);
+        var fence = fixture.Prepared.Fence;
+        Assert.Equal(
+            ZLinkAggregateCommitResult.Committed,
+            await fixture.Repository.CommitAggregateAsync(fence)
+        );
+        var key = new ZLinkStoreKey(InventoryPrefix(AggregatePrefix(fence)) + "root");
+        var corrupt = Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await fixture.Provider.WriteAsync(
+                new([new ZLinkStoreCondition.Missing(key)], [new ZLinkStoreMutation.Put(key, "{"u8.ToArray(), null)])
+            )
+        );
+        var next = fixture.Request with
+        {
+            AggregateId = Guid.NewGuid(),
+            Participants = [],
+            Capacity = new ZLinkCapacityVector(0, 0, null),
+        };
+        var recovering = new ZLinkProviderLocationRepository(fixture.Provider);
+
+        Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(await recovering.PrepareAggregateAsync(next));
+        var retained = Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(key));
+        Assert.Equal(corrupt.PutVersions[key], retained.Value.Version);
+        Assert.Equal("{"u8.ToArray(), retained.Value.Bytes.ToArray());
+    }
+
+    [Fact]
     public async Task SharedOpaqueProvider_AuthorityScanSkipsMalformedLogicalKey()
     {
         var (provider, repository, request) = await SeedInventoryFixtureAsync(1);

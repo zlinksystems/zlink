@@ -2186,7 +2186,7 @@ internal sealed partial class ZLinkProviderLocationRepository
             return await ReadInventoryEntriesAsync(fence, aggregate, cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (ZLinkRelocationDataLostException)
+        catch (ZLinkRelocationDataLostException error) when (error.IsMissingInventoryRecord)
         {
             // Cleanup can stop after deleting a page. Clearing markers requires a complete
             // inventory, so verify the authority rows before resuming child deletion.

@@ -864,7 +864,10 @@ internal static class ZLinkAggregateInventory
         await store.ReadAsync(key, cancellationToken).ConfigureAwait(false)
             is ZLinkStoreReadResult.Found found
             ? found.Value.Bytes
-            : throw DataLost(key);
+            : throw new ZLinkRelocationDataLostException($"Aggregate inventory record '{key.Value}' is missing.")
+            {
+                IsMissingInventoryRecord = true,
+            };
 
     internal static byte[] Encode<T>(T record) =>
         JsonSerializer.SerializeToUtf8Bytes(record, ZLinkCanonicalJson.Options);

@@ -53,7 +53,10 @@ internal sealed record ZLinkRelocationManifestReference(
 );
 
 internal sealed class ZLinkRelocationDataLostException(string message, Exception? innerException = null)
-    : IOException(message, innerException);
+    : IOException(message, innerException)
+{
+    internal bool IsMissingInventoryRecord { get; init; }
+}
 
 internal sealed class ZLinkRelocationPublicationConflictException(ZLinkAuthorityReadResult current)
     : InvalidOperationException("The relocation authority publication conflicted.")
