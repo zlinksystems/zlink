@@ -968,7 +968,7 @@ class spot_context_t
                                        std::type_index (typeid (TPayload)));
     }
 
-    template <typename TWork> auto run_cpu_worker (TWork work)
+    template <typename TWork> auto run_cpu_worker (TWork work) -> worker_call_t<detail::worker_sync_result_t<TWork>>
     {
         using result_type = detail::worker_sync_result_t<TWork>;
         auto scheduler = _worker_scheduler;
@@ -1010,7 +1010,7 @@ class spot_context_t
           scheduler ? scheduler->stop_token () : std::stop_token{});
     }
 
-    template <typename TWork> auto run_io_worker (TWork work)
+    template <typename TWork> auto run_io_worker (TWork work) -> worker_call_t<detail::task_result_t<detail::worker_async_task_t<TWork>>>
     {
         using task_type = detail::worker_async_task_t<TWork>;
         using result_type = detail::task_result_t<task_type>;
