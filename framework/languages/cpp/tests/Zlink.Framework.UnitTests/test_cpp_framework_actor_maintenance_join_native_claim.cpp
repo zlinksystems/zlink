@@ -328,7 +328,8 @@ TEST (NativeIntake, CanonicalPrivateFifoReturnsNativeClaimBeforeTerminal)
           wire::application_payload_t::from_parts (std::move (parts)), false);
         if (restored) {
             record->payload ()->frozen_record =
-              wire::summarize_frozen_application_record (*record->payload ()->application_record);
+              wire::freeze_saved_record (
+                wire::summarize_frozen_application_record (*record->payload ()->application_record));
             record->payload ()->application_record.reset ();
         }
         int native_returns = 0, handlers = 0;
