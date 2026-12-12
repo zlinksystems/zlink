@@ -2448,9 +2448,28 @@ TEST (RoutePayloadOwnership, BoundSessionUnreliablePushQueuedAtLocalStreamCloseI
     expect_held_stream_push (held_stream_action_t::local_close);
 }
 
+TEST (RoutePayloadOwnership, BoundSessionUnreliablePushQueuedAtDirectStreamReplacementIsUnavailable)
+{
+    expect_held_stream_push (held_stream_action_t::replace);
+}
+
 TEST (RoutePayloadOwnership, BoundSessionQueuedPushSurvivesRejectedDirectStreamReplacement)
 {
     expect_held_stream_push (held_stream_action_t::reject_replacement);
+}
+
+TEST (RoutePayloadOwnership, BoundSessionPushWithoutBindingIsInvalidOperation)
+{
+    serializer_registry_t serializers;
+    detail::actor_gateway_runtime_t gateway;
+    gateway.bind_serializers (serializers);
+    const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("actor-node"),
+                                                         "player", "unbound-actor", 1);
+    auto session = gateway.actor_context (actor).bound_session ();
+    EXPECT_EQ (session.send (42).async ().result ().error_kind (),
+               framework_error_kind_t::invalid_operation);
+    EXPECT_EQ (session.send (42).unreliable (3).async ().result ().error_kind (),
+               framework_error_kind_t::invalid_operation);
 }
 
 TEST (RoutePayloadOwnership, BoundSessionStateDestructionCompletesUnclaimedPushExactlyOnce)
