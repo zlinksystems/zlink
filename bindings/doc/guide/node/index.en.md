@@ -119,11 +119,12 @@ Request provides `submit_sync()` to block until the reply and `submit()` to retu
 `result` is `OK` you can await `reply` directly; the reply is that terminal result, not
 DATA received separately.
 
-Core owns retry after accepting a pre-admission operation; do not add a caller
-retry queue or resubmit its payload. The shared native
-`ZLINK_OPT_PENDING_MAX_MSGS/BYTES` limits cover pending SEND and REQUEST, with
-no send-only pending names. Completion confirms local admission, not peer
-delivery or an application acknowledgement.
+Core keeps no payload before admission. When a submit returns `BACKPRESSURED` with a
+wait token, the binding keeps the payload and resubmits the same operation after
+WRITABLE, so do not add a caller retry queue or resubmit the same payload.
+`ZLINK_OPT_PENDING_MAX_MSGS/BYTES` only store the value set for ABI compatibility
+and limit no pending work. Completion means local admission, not peer delivery or
+an application acknowledgement.
 
 Before submit, cancellation means omitting the call. Node exposes no public Core
 cancel after a successful submit; abandoning a Promise only stops caller

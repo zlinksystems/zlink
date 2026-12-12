@@ -119,11 +119,11 @@ Request도 두 terminal style을 사용합니다. `submit()`은 reply까지 bloc
 `async()`는 socket completion queue에서 완료되는 awaitable을 반환합니다. Reply는 이
 terminal의 결과이며 별도 DATA receive로 받지 않습니다.
 
-접수된 pre-admission operation의 retry는 Core가 소유합니다. Caller retry queue를 만들거나
-같은 payload를 다시 submit하지 않습니다. 공용 native
-`ZLINK_OPT_PENDING_MAX_MSGS/BYTES` 제한은 pending SEND와 REQUEST에 함께 적용되며,
-send 전용 pending option 이름은 없습니다. Completion은 local admission을 뜻할 뿐 peer
-delivery나 application acknowledgement가 아닙니다.
+Core는 admission 전에 payload를 보관하지 않습니다. Submit이 대기 토큰과 함께 `BACKPRESSURED`로
+돌아오면 binding이 payload를 보관했다가 WRITABLE 뒤 같은 operation을 다시 제출하므로, caller
+retry queue를 만들거나 같은 payload를 다시 submit하지 않습니다. `ZLINK_OPT_PENDING_MAX_MSGS/BYTES`는
+ABI 호환을 위해 set한 값을 저장할 뿐 어떤 pending도 제한하지 않습니다. Completion은 local
+admission을 뜻할 뿐 peer delivery나 application acknowledgement가 아닙니다.
 
 소비하지 않은 `async_result_t`를 파괴하면 caller waiter만 detach됩니다. Core submit 전에는
 Core를 호출하지 않고 language operation을 중단할 수 있지만, successful submit 뒤에는 Core가

@@ -122,11 +122,12 @@ Request uses the same two terminal styles: `submit()` blocks until the reply,
 while `async()` returns an awaitable completed from the socket completion queue.
 The reply is returned by that terminal; it is not DATA received separately.
 
-Core owns retry for an accepted pre-admission operation. Do not add a caller
-retry queue or resubmit the same payload. The shared native
-`ZLINK_OPT_PENDING_MAX_MSGS/BYTES` limits apply to pending SEND and REQUEST;
-there are no send-only pending option names. Completion means local admission,
-not peer delivery or an application acknowledgement.
+Core keeps no payload before admission. When a submit returns `BACKPRESSURED` with a
+wait token, the binding keeps the payload and resubmits the same operation after
+WRITABLE, so do not add a caller retry queue or resubmit the same payload.
+`ZLINK_OPT_PENDING_MAX_MSGS/BYTES` only store the value set for ABI compatibility
+and limit no pending work. Completion means local admission, not peer delivery or
+an application acknowledgement.
 
 Destroying an unconsumed `async_result_t` detaches only the caller waiter. Before
 Core submit, abandon the language operation without calling Core; after a
