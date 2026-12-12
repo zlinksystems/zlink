@@ -107,12 +107,16 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         }
     }
 
+    /**
+     * Returns the protobuf-serialized MetadataFrame captured from the most recent application
+     * call that carries metadata. An empty frame serializes as an empty byte array.
+     */
     public byte[] lastApplicationMetadata() {
         return lastApplicationMetadata.toByteArray();
     }
 
     private void captureApplicationMetadata(MetadataFrame metadata) {
-        lastApplicationMetadata = metadata == null ? MetadataFrame.getDefaultInstance() : metadata;
+        lastApplicationMetadata = metadata;
     }
 
     public void nextActorJoinReply(Message reply) {
@@ -257,6 +261,10 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         dispatchSpotRoute(packetName, payload, new byte[0]);
     }
 
+    /**
+     * @param metadata protobuf-serialized MetadataFrame bytes, or an empty array or null
+     *     for absent application metadata
+     */
     public void dispatchSpotRoute(String packetName, String payload, byte[] metadata) {
         FakeSpot spot = firstUserSpot();
         spot.enqueueRoute(packetName, payload, Optional.empty(), parseMetadata(metadata));
@@ -267,6 +275,10 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         dispatchSpotRequest(packetName, payload, requestSeq, new byte[0]);
     }
 
+    /**
+     * @param metadata protobuf-serialized MetadataFrame bytes, or an empty array or null
+     *     for absent application metadata
+     */
     public void dispatchSpotRequest(
             String packetName, String payload, long requestSeq, byte[] metadata) {
         FakeSpot spot = firstUserSpot();
@@ -292,6 +304,10 @@ public final class FakeZLinkBackendAdapterFactory implements ZLinkBackendAdapter
         dispatchSpotSubscription(topic, packetName, payload, new byte[0]);
     }
 
+    /**
+     * @param metadata protobuf-serialized MetadataFrame bytes, or an empty array or null
+     *     for absent application metadata
+     */
     public void dispatchSpotSubscription(
             String topic, String packetName, String payload, byte[] metadata) {
         FakeSpot spot = firstUserSpot();
