@@ -3236,6 +3236,66 @@ public sealed partial class SessionActorCoordinatorTests
         );
 
     [Fact]
+    public async Task Stored_V1_Binding_Token_Is_Unavailable_For_The_Current_Session()
+    {
+        // ZLAP v6 with an independently computed SHA-256 of the v1 binding bytes and CRC-32C.
+        var stored = Convert.FromHexString(
+            "5a4c415006000102030405060708090a0b0c0d0e0f1001011a666978747572652d736573"
+                + "73696f6e2d6f776e65722d6e6f64650b73657373696f6e2d726964400039413343324445"
+                + "313632323339443732343930433746384237344142313145434435344241413838443432"
+                + "363930394635383037424138443233353730383832010000000000000001000000000000"
+                + "00010000000000000006006163746f727301000000000000000100000000000000030000"
+                + "000000000000000000000000001a00666978747572652d73657373696f6e2d6f776e6572"
+                + "2d686f73740500000000000000420000005a4c4155010000000000340001001001410142"
+                + "010143000000000000000201014400000000000000030145014600000000000000040000"
+                + "00000000000000b23747978cb5da00"
+        );
+        Assert.True(ZLinkActorRelocationAuthorityPayloadCodec.TryDecode(stored, out var authority));
+        var route = authority.BoundSessionRoute;
+        var directory = new MissingActorDirectory();
+        var runtime = CreateRuntime(actorDirectory: directory);
+        var context = CreateSessionContext(runtime, "session-rid");
+        var actor = new ActorRef("actor-1", 1, "actors", RoutingId.From("actor-node"));
+        var bound = Assert.IsType<ZLinkSessionActor>(
+            await BindWithDescriptorFixtureAsync(context, actor, CancellationToken.None)
+        );
+        var restored = new ZLinkSessionActor(
+            context,
+            actor.ActorId,
+            route.SessionRid!.Value,
+            route.BindingToken!,
+            bound.Slot
+        );
+        using var payload = Message.From(new byte[] { 1, 2, 3 });
+        var header = new ZlinkStreamHeader(
+            ZlinkStreamMessageKind.Request,
+            ZlinkStreamCodec.Json,
+            ZlinkStreamHeaderFlags.HasRequestSeq,
+            new ZlinkStreamRequestSeq(1),
+            "ActorPingReq",
+            ZlinkStreamMetadata.Empty
+        );
+
+        var error = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await context.ActorCoordinator.RelayToActorAsync(
+                restored,
+                header,
+                payload,
+                static (_, _, _) => ValueTask.CompletedTask,
+                CancellationToken.None
+            )
+        );
+
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, error.Kind);
+        Assert.Equal(0, directory.Calls);
+        Assert.Same(bound, Assert.Single(context.Actors.Bound));
+        Assert.Equal(
+            "C76B7F175D3AB4AF09B742D54AFAB24CC06DC6D3526E2CDE4C9B2DB02108230E",
+            bound.BindingToken
+        );
+    }
+
+    [Fact]
     public async Task Conditional_Bound_Session_Send_Reports_SkippedNotBound_For_A_Stale_Token()
     {
         var runtime = CreateRuntime();
