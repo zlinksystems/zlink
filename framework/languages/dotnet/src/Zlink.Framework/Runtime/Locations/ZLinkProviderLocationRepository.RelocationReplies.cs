@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text;
 using Zlink.Framework.Internal;
 using Zlink.Framework.LocationProvider;
@@ -176,11 +175,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                 }
                 catch (ZLinkRelocationDataLostException error)
                 {
-                    Trace.TraceError(
-                        "DataLost for relocation reply at Location Store key '{0}': {1}",
-                        item.Key.Value,
-                        error.Message
-                    );
+                    ZLinkLocationStoreFailure.ObserveDataLost(item.Key.Value, error);
                 }
             }
             cursor = page.NextCursor;

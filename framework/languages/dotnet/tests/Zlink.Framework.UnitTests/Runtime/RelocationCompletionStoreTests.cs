@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
@@ -367,10 +368,40 @@ public sealed class RelocationCompletionStoreTests
         Assert.Equal(unreadable, after.Bytes.ToArray());
         Assert.Equal(before.Version, after.Version);
         Assert.Equal(before.ExpiresAt, after.ExpiresAt);
-        Assert.Equal(
-            normal,
-            Assert.Single(await repository.ReadRelocationRepliesAsync(row.RelocationId, default))
-        );
+        using var traceOutput = new StringWriter();
+        using var listener = new TextWriterTraceListener(traceOutput);
+        Trace.Listeners.Add(listener);
+        try
+        {
+            Assert.Equal(
+                normal,
+                Assert.Single(await repository.ReadRelocationRepliesAsync(row.RelocationId, default))
+            );
+            Assert.Contains(row.Key.Value.Replace("\0", @"\0", StringComparison.Ordinal), traceOutput.ToString());
+            Assert.Contains("DataLost at Location Store key", traceOutput.ToString());
+            traceOutput.GetStringBuilder().Clear();
+
+            var normalBefore = Assert.IsType<ZLinkStoreReadResult.Found>(
+                await provider.ReadAsync(normal.Key)
+            ).Value;
+            await store.RenewWriterRowsAsync([row, normal], default);
+            Assert.Contains(row.Key.Value.Replace("\0", @"\0", StringComparison.Ordinal), traceOutput.ToString());
+            Assert.Contains("DataLost at Location Store key", traceOutput.ToString());
+            var normalRenewed = Assert.IsType<ZLinkStoreReadResult.Found>(
+                await provider.ReadAsync(normal.Key)
+            ).Value;
+            Assert.True(normalRenewed.ExpiresAt > normalBefore.ExpiresAt);
+            var corruptAfterRenew = Assert.IsType<ZLinkStoreReadResult.Found>(
+                await provider.ReadAsync(row.Key)
+            ).Value;
+            Assert.Equal(unreadable, corruptAfterRenew.Bytes.ToArray());
+            Assert.Equal(before.Version, corruptAfterRenew.Version);
+            Assert.Equal(before.ExpiresAt, corruptAfterRenew.ExpiresAt);
+        }
+        finally
+        {
+            Trace.Listeners.Remove(listener);
+        }
 
         Assert.Equal(normal, await store.RenewAsync(normal, default));
         clock.Advance(TimeSpan.FromHours(1));

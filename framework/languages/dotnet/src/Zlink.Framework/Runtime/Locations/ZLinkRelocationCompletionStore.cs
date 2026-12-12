@@ -48,6 +48,26 @@ internal sealed class ZLinkRelocationCompletionStore(IZLinkLocationRepository au
             cancellationToken
         );
 
+    internal async ValueTask RenewWriterRowsAsync(
+        IReadOnlyList<ZLinkRelocationReplyRow> rows,
+        CancellationToken cancellationToken
+    )
+    {
+        foreach (var row in rows)
+        {
+            try
+            {
+                await RenewAsync(row, cancellationToken).ConfigureAwait(false);
+            }
+            catch (ZLinkRelocationDataLostException error)
+            {
+                ZLinkLocationStoreFailure.ObserveDataLost(
+                    new ZLinkAuthorityKey(row.Entry.ObjectKey), error, row.Key.Value
+                );
+            }
+        }
+    }
+
     private static ZLinkRelocationReplyRow BoundPendingResult(
         ZLinkRelocationReplyRow result,
         Func<string> failureReply

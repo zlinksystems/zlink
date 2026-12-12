@@ -29,11 +29,12 @@ internal static class ZLinkLocationStoreFailure
         ZLinkAuthorityKey authority,
         Exception error,
         string? storeKey = null
-    ) =>
+    ) => ObserveDataLost(storeKey ?? authority.Value, error, authority.Value);
+
+    internal static void ObserveDataLost(string storeKey, Exception error, string? authority = null) =>
         Trace.TraceError(
-            "DataLost for authority '{0}' at Location Store key '{1}': {2}",
-            authority.Value, (storeKey ?? authority.Value).Replace("\0", @"\0", StringComparison.Ordinal),
-            error.Message
+            "DataLost at Location Store key '{0}' (authority '{1}'): {2}",
+            storeKey.Replace("\0", @"\0", StringComparison.Ordinal), authority, error.Message
         );
 
     internal static bool CanReadTypedAuthorityPayload(
