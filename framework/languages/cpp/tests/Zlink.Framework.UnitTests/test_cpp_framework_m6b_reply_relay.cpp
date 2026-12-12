@@ -459,7 +459,7 @@ void verify_durable_reply_relay_single_winner ()
            return true;
        },
        [] { return true; },
-       [&] (auto &, auto &) {
+       [&] (const auto &, const auto &, auto &) {
            published = true;
            return stateful::raw_relocation_delivery_t::ready;
        }}));
@@ -566,7 +566,7 @@ void verify_durable_reply_relay_single_winner ()
            ++expiry_persisted;
            return true;
        },
-       [] (auto &, auto &) { return stateful::raw_relocation_delivery_t::source_lease_expired; }}));
+       [] (const auto &, const auto &, auto &) { return stateful::raw_relocation_delivery_t::source_lease_expired; }}));
     auto wrong_source = request_source;
     ++wrong_source.lease_generation;
     assert (!target_coordinator.confirm_terminal_source_lease_expired (
