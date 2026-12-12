@@ -2,7 +2,7 @@
 #pragma once
 
 #include "runtime/operations/call_id.hpp"
-#include "runtime/protocol/operation_reply.hpp"
+#include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/execution/state_lane.hpp"
 #include "runtime/foundation/operation_terminal.hpp"
 #include "runtime/diagnostics/mesh_request_metrics.hpp"
@@ -42,7 +42,7 @@ struct completion_payload_t
 {
     result_t<zlink::message_t> frame = result_t<zlink::message_t>::success ({});
     protocol::operation_reply_value_t reply;
-    std::shared_ptr<protocol::application_payload_t> application;
+    std::optional<protocol::application_payload_t> application;
 
     completion_payload_t () = default;
     completion_payload_t (zlink::message_t message) :
@@ -62,12 +62,12 @@ struct completion_payload_t
         return std::visit (
           [] (const auto &value) -> const protocol::reply_header_t * {
               using value_t = std::decay_t<decltype (value)>;
-              if constexpr (std::is_same_v<value_t, std::monostate>)
-                  return nullptr;
-              else if constexpr (std::is_same_v<value_t, protocol::reply_header_t>)
+              if constexpr (std::is_same_v<value_t, protocol::reply_header_t>)
                   return &value;
-              else
+              else if constexpr (requires { value.header; })
                   return &value.header;
+              else
+                  return nullptr;
           },
           reply);
     }
@@ -87,50 +87,47 @@ struct completion_payload_t
 // Copies share receiver ownership; synchronous codec projections add no task state.
 class completion_sink_t
 {
+    using frame_callback_t =
+      detail::request_callback_t<operation_terminal_t, result_t<zlink::message_t>>;
+    using reply_callback_t =
+      detail::request_callback_t<operation_terminal_t, completion_payload_t>;
+
   public:
     completion_sink_t () = default;
     completion_sink_t (std::nullptr_t) {}
     template <typename TCallback>
         requires (!std::is_same_v<std::decay_t<TCallback>, completion_sink_t>)
-    completion_sink_t (TCallback &&callback)
+    completion_sink_t (TCallback &&callback) :
+        _complete (frame_callback_t (std::forward<TCallback> (callback)))
     {
-        if constexpr (requires { static_cast<bool> (callback); }) {
-            if (!callback)
-                return;
-        }
-        _complete = [callback = std::forward<TCallback> (callback)] (
-                      operation_terminal_t terminal, completion_payload_t payload) mutable {
-            auto frame = take_frame (terminal, std::move (payload));
-            callback (terminal, std::move (frame));
-        };
     }
 
     template <typename TOwner, typename TInvoke>
-    completion_sink_t (std::shared_ptr<TOwner> owner, TInvoke) :
-        _complete (std::move (owner), [] (TOwner &stored, operation_terminal_t terminal,
-                                         completion_payload_t payload) {
-            if constexpr (std::is_invocable_v<TInvoke, TOwner &, operation_terminal_t,
-                                              completion_payload_t>)
-                TInvoke{} (stored, terminal, std::move (payload));
-            else {
-                auto frame = take_frame (terminal, std::move (payload));
-                TInvoke{} (stored, terminal, std::move (frame));
-            }
-        })
+    completion_sink_t (std::shared_ptr<TOwner> owner, TInvoke)
     {
+        if constexpr (std::is_invocable_v<TInvoke, TOwner &, operation_terminal_t,
+                                          completion_payload_t>) {
+            _complete = reply_callback_t (std::move (owner), TInvoke{});
+        } else {
+            _complete = frame_callback_t (std::move (owner), TInvoke{});
+        }
     }
 
     template <typename TCallback> static completion_sink_t with_reply (TCallback &&callback)
     {
         completion_sink_t sink;
-        sink._complete = std::forward<TCallback> (callback);
+        sink._complete = reply_callback_t (std::forward<TCallback> (callback));
         return sink;
     }
 
-    explicit operator bool () const noexcept { return bool (_complete); }
+    explicit operator bool () const noexcept
+    {
+        return std::visit ([] (const auto &callback) { return bool (callback); }, _complete);
+    }
     std::shared_ptr<void> completion_storage () const noexcept
     {
-        return _complete.completion_storage ();
+        return std::visit ([] (const auto &callback) { return callback.completion_storage (); },
+                           _complete);
     }
     completion_sink_t &&with_admission (std::shared_ptr<task_completion_source_t<void>> admitted) &&
     {
@@ -142,7 +139,7 @@ class completion_sink_t
   private:
     static result_t<zlink::message_t> take_frame (operation_terminal_t &terminal,
                                                   completion_payload_t payload);
-    detail::request_callback_t<operation_terminal_t, completion_payload_t> _complete;
+    std::variant<frame_callback_t, reply_callback_t> _complete;
     std::shared_ptr<task_completion_source_t<void>> _admitted;
 };
 

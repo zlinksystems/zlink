@@ -39,7 +39,7 @@ result_t<zlink::message_t> completion_sink_t::take_frame (operation_terminal_t &
                                                         completion_payload_t payload)
 {
     if (terminal == operation_terminal_t::completed
-        && (payload.reply_status () || payload.application)) {
+        && (!std::holds_alternative<std::monostate> (payload.reply) || payload.application)) {
         terminal = operation_terminal_t::protocol_error;
         return result_t<zlink::message_t>::failure (
           framework_error_kind_t::protocol_error, "Typed reply delivered to a frame-only completion");
@@ -61,7 +61,12 @@ void completion_sink_t::operator() (operation_terminal_t terminal,
                                                            : detail::boundary_error_t::disconnected,
               "request ended before admission"));
     }
-    _complete (terminal, std::move (payload));
+    if (const auto *frame = std::get_if<frame_callback_t> (&_complete)) {
+        auto result = take_frame (terminal, std::move (payload));
+        (*frame) (terminal, std::move (result));
+    } else {
+        std::get<reply_callback_t> (_complete) (terminal, std::move (payload));
+    }
 }
 
 struct operation_completion_item_t;
