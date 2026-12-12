@@ -1,0 +1,58 @@
+name: Framework C++ Terminator Inventory
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'framework/doc/contract-inventory/terminators.json'
+      - 'framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion.ko.md'
+      - 'framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion.en.md'
+      - 'framework/languages/cpp/framework/include/**'
+      - 'framework/languages/cpp/common/include/**'
+      - 'framework/languages/cpp/connector/core/include/**'
+      - 'framework/languages/cpp/connector/e2e-client/include/**'
+      - 'framework/languages/cpp/tests/Zlink.Framework.ContractTests/terminator_inventory/**'
+      - 'framework/languages/cpp/cmake/zlink-cpp-test-registration.cmake'
+      - 'framework/languages/cpp/CMakeLists.txt'
+      - 'framework/languages/cpp/vcpkg.json'
+      - 'bindings/cpp/include/**'
+      - 'core/include/**'
+      - 'scripts/ci/framework-cpp-install-system-deps.sh'
+      - '.github/workflows/framework-cpp-terminators.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  cpp-terminator-inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Install Clang tooling and consumer dependencies
+        run: bash scripts/ci/framework-cpp-install-system-deps.sh gate
+      - name: Prepare OpenTelemetry consumer headers
+        run: |
+          # Use the same API header version as the Framework's vcpkg build.
+          version="$(jq -er '.overrides[] | select(.name == "opentelemetry-cpp") | .version' \
+            framework/languages/cpp/vcpkg.json)"
+          archive="${RUNNER_TEMP}/opentelemetry.tar.gz"
+          /usr/bin/time -p curl --fail --silent --show-error --location --retry 3 \
+            "https://codeload.github.com/open-telemetry/opentelemetry-cpp/tar.gz/refs/tags/v${version}" \
+            -o "${archive}"
+          printf '%s  %s\n' 8a878777a18a013e0ee6604629d1b5f29b162354c14489ad1dccd370f14ac372 "${archive}" |
+            sha256sum --check --status
+          mkdir -p "${RUNNER_TEMP}/otel"
+          /usr/bin/time -p tar -xzf "${archive}" --strip-components=1 -C "${RUNNER_TEMP}/otel" \
+            "opentelemetry-cpp-${version}/api/include"
+      - name: Build and run the terminator gate
+        run: |
+          gate=framework/languages/cpp/tests/Zlink.Framework.ContractTests/terminator_inventory
+          build="${RUNNER_TEMP}/cpp-terminator-inventory"
+          /usr/bin/time -p cmake -S "${gate}" -B "${build}" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DTERMINATOR_OTEL_INCLUDE="${RUNNER_TEMP}/otel/api/include"
+          /usr/bin/time -p cmake --build "${build}" --parallel 2 --target test_cpp_framework_terminator_surface
+          /usr/bin/time -p ctest --test-dir "${build}" --no-tests=error \
+            -R '^test_cpp_framework_terminator_inventory$' --output-on-failure

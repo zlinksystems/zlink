@@ -96,7 +96,8 @@ jobs:
             -o APT::Keep-Downloaded-Packages=true \
             -o Binary::apt::APT::Keep-Downloaded-Packages=true \
             install -y \
-              build-essential cmake ninja-build git pkg-config curl openssl libssl-dev
+              build-essential cmake ninja-build git pkg-config curl openssl libssl-dev \
+              clang-18 llvm-18-dev libclang-18-dev libclang-cpp18-dev
 
       - name: Resolve the runner vcpkg
         id: vcpkg

@@ -27,6 +27,9 @@ while IFS= read -r -d '' path; do
       ;;
     framework/languages/cpp/*) cpp=true ;;
     framework/languages/dotnet/*) dotnet=true ;;
+    framework/doc/contract-inventory/terminators.json)
+      cpp=true
+      ;;
     framework/doc/contract-inventory/jvm-api-snapshots/java.api.sha256) java=true ;;
     framework/languages/java/*) java=true ;;
     framework/languages/node/*) node=true ;;
