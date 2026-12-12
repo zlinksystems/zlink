@@ -74,11 +74,7 @@ final class PerfMultiPacing {
     }
 
     static void requireSamples(PerfUtil.Metrics metrics) {
-        requireSamples(metrics.latencySampleCount());
-    }
-
-    static void requireSamples(long sampleCount) {
-        if (sampleCount == 0) {
+        if (metrics.latencySampleCount() == 0) {
             throw new NoLatencySamples();
         }
     }

@@ -273,7 +273,6 @@ final class PerfMultiSocketReqRep {
 
         SubmitDiagnostics diagnostics = DIAGNOSTICS
             ? new SubmitDiagnostics(clientCount, completion, heavyCompletion) : null;
-        long activeSamples;
 
         // Submit once per socket per turn, then progress admission and reply
         // completions through the public poller before the next turn. An OK
@@ -364,8 +363,6 @@ final class PerfMultiSocketReqRep {
             if (completedActive <= 0) {
                 throw new IllegalStateException("multi socket reqrep had no active replies");
             }
-            // Both phases feed one reservoir. A paced run still needs its own samples.
-            activeSamples = metrics.latencySampleCount();
             long epoch = System.nanoTime();
             long pacedEnd = completions.startPaced(epoch);
             double targetRate = heavy == null
@@ -458,7 +455,7 @@ final class PerfMultiSocketReqRep {
         if (diagnostics != null) {
             diagnostics.report(config, System.err);
         }
-        PerfMultiPacing.requireSamples(metrics.latencySampleCount() - activeSamples);
+        PerfMultiPacing.requireSamples(metrics);
         // No wire stop token here: PERF_POLICY.md:481 keeps STOP a runner
         // orchestration command, and the C request/reply server terminates on
         // the runner stdin STOP alone.
@@ -571,26 +568,18 @@ final class PerfMultiSocketReqRep {
         }
 
         void recordCompletion(Message payload, long receivedAt, boolean sampleLatency) {
-            PerfUtil.Header header = PerfUtil.decodeHeader(payload, size, receivedAt);
-            if (header == null) {
-                return;
-            }
-            int phase = header.phase();
+            int phase = PerfUtil.headerPhase(payload, size);
             if (phase == PHASE_ACTIVE && receivedAt < activeEnd) {
-                if (sampleLatency) {
-                    metrics.recordNanos(header.latencyNanos() / 2L);
-                } else {
-                    metrics.recordEvent();
-                }
+                metrics.recordEvent();
             } else if (phase == PHASE_LATENCY) {
-                long sentAt = header.sentTsNanos();
+                long sentAt = PerfUtil.decodeHeader(payload, size, receivedAt).sentTsNanos();
                 long start = sampleStart;
                 long end = start + latencyNs;
                 if (receivedAt >= start && receivedAt < end) {
                     pacedReceived.incrementAndGet();
                 }
                 if (sampleLatency && sentAt >= start && sentAt < end && receivedAt >= sentAt) {
-                    metrics.recordLatencySampleNanos(header.latencyNanos() / 2L);
+                    metrics.recordLatencySampleNanos((receivedAt - sentAt) / 2L);
                 }
             }
         }
