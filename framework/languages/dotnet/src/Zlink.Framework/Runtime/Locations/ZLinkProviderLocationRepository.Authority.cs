@@ -2217,6 +2217,8 @@ internal sealed partial class ZLinkProviderLocationRepository
             var page = ((ZLinkStoreScanResult.Page)scan).Value;
             foreach (var row in page.Items)
             {
+                if (!TryDecodeScannedAuthorityKey(row.Key, out _))
+                    continue;
                 try
                 {
                     if (ReadAuthorityMeta(row.Key, row.Value.Bytes).AggregateFence == fence)
@@ -3324,16 +3326,8 @@ internal sealed partial class ZLinkProviderLocationRepository
         bool requireTypedPayload = false
     )
     {
-        ZLinkAuthorityKey key;
-        try
-        {
-            key = DecodeAuthorityKey(storeKey);
-        }
-        catch (Exception error) when (error is InvalidDataException or ArgumentException)
-        {
-            ZLinkLocationStoreFailure.ObserveDataLost(storeKey.Value, error);
+        if (!TryDecodeScannedAuthorityKey(storeKey, out var key))
             return null;
-        }
         try
         {
             return await ReadAuthorityRecordAsync(
@@ -3958,6 +3952,21 @@ internal sealed partial class ZLinkProviderLocationRepository
                 nameof(prefix)
             ),
         };
+
+    private static bool TryDecodeScannedAuthorityKey(ZLinkStoreKey storeKey, out ZLinkAuthorityKey key)
+    {
+        try
+        {
+            key = DecodeAuthorityKey(storeKey);
+            return true;
+        }
+        catch (Exception error) when (error is InvalidDataException or ArgumentException)
+        {
+            ZLinkLocationStoreFailure.ObserveDataLost(storeKey.Value, error);
+            key = default;
+            return false;
+        }
+    }
 
     private static ZLinkAuthorityKey DecodeAuthorityKey(ZLinkStoreKey key)
     {
