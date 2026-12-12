@@ -275,10 +275,13 @@ internal static class ZLinkAggregateInventory
         bool membership
     ) =>
         new(
-            KeyPrefix(prefix, fence)
-                + FormattableString.Invariant($"participant:{index}:")
+            ParticipantPrefix(prefix, fence)
+                + FormattableString.Invariant($"{index}:")
                 + (membership ? "membershipMutation" : "authorityPayload")
         );
+
+    internal static string ParticipantPrefix(string prefix, ZLinkAggregateFence fence) =>
+        KeyPrefix(prefix, fence) + "participant:";
 
     internal static Participant[] PreparePublication(
         IReadOnlyList<ZLinkAggregateParticipant> participants
@@ -783,15 +786,12 @@ internal static class ZLinkAggregateInventory
                 cancellationToken
             )
             .ConfigureAwait(false);
-        var mutationKey = ParticipantKey(prefix, fence, entry.Index, true);
-        var mutation = await ReadBytesAsync(store, mutationKey, cancellationToken)
+        var mutation = await ReadParticipantRecordAsync(
+                store, prefix, fence, entry.Index, membership: true,
+                entry.MembershipMutationSha256, allowMissing: false, cancellationToken
+            )
             .ConfigureAwait(false);
-        if (
-            !ValidMembershipMutationLength(mutation.Length)
-            || ZLinkRelocationInventoryHash.Compute(mutation.Span) != entry.MembershipMutationSha256
-        )
-            throw DataLost(mutationKey);
-        return new Participant(entry, payload, mutation);
+        return new Participant(entry, payload, mutation!.Bytes);
     }
 
     internal static async ValueTask<ReadOnlyMemory<byte>> ReadPayloadAsync(
@@ -801,16 +801,78 @@ internal static class ZLinkAggregateInventory
         int index,
         string hash,
         CancellationToken cancellationToken
+    ) =>
+        (await ReadParticipantRecordAsync(
+            store, prefix, fence, index, membership: false, hash,
+            allowMissing: false, cancellationToken
+        ).ConfigureAwait(false))!.Bytes;
+
+    internal static async ValueTask<Dictionary<ZLinkStoreKey, ZLinkStoreVersion>>
+        ReadTerminalParticipantVersionsAsync(
+            IZLinkLocationStore store,
+            string prefix,
+            ZLinkAggregateFence fence,
+            IReadOnlyList<Entry> entries,
+            int concurrency,
+            CancellationToken cancellationToken
+        )
+    {
+        var versions = new (ZLinkStoreVersion? Payload, ZLinkStoreVersion? Mutation)[entries.Count];
+        await Parallel.ForEachAsync(
+            entries,
+            new ParallelOptions
+            {
+                MaxDegreeOfParallelism = concurrency,
+                CancellationToken = cancellationToken,
+            },
+            async (entry, token) =>
+            {
+                var payload = await ReadParticipantRecordAsync(
+                    store, prefix, fence, entry.Index, membership: false,
+                    entry.AuthorityPayloadSha256, allowMissing: true, token
+                ).ConfigureAwait(false);
+                var mutation = await ReadParticipantRecordAsync(
+                    store, prefix, fence, entry.Index, membership: true,
+                    entry.MembershipMutationSha256, allowMissing: true, token
+                ).ConfigureAwait(false);
+                versions[entry.Index] = (payload?.Version, mutation?.Version);
+            }
+        ).ConfigureAwait(false);
+
+        var verified = new Dictionary<ZLinkStoreKey, ZLinkStoreVersion>();
+        for (var index = 0; index < versions.Length; index++)
+        {
+            var (payload, mutation) = versions[index];
+            if (payload is { } payloadVersion)
+                verified.Add(ParticipantKey(prefix, fence, index, false), payloadVersion);
+            if (mutation is { } mutationVersion)
+                verified.Add(ParticipantKey(prefix, fence, index, true), mutationVersion);
+        }
+        return verified;
+    }
+
+    private static async ValueTask<ZLinkStoreValue?> ReadParticipantRecordAsync(
+        IZLinkLocationStore store,
+        string prefix,
+        ZLinkAggregateFence fence,
+        int index,
+        bool membership,
+        string hash,
+        bool allowMissing,
+        CancellationToken cancellationToken
     )
     {
-        var key = ParticipantKey(prefix, fence, index, false);
-        var payload = await ReadBytesAsync(store, key, cancellationToken).ConfigureAwait(false);
+        var key = ParticipantKey(prefix, fence, index, membership);
+        if (await store.ReadAsync(key, cancellationToken).ConfigureAwait(false)
+            is not ZLinkStoreReadResult.Found found)
+            return allowMissing ? null : throw MissingRecord(key);
+        var bytes = found.Value.Bytes;
         if (
-            payload.Length > MaxPageBytes
-            || ZLinkRelocationInventoryHash.Compute(payload.Span) != hash
+            (membership ? !ValidMembershipMutationLength(bytes.Length) : bytes.Length > MaxPageBytes)
+            || ZLinkRelocationInventoryHash.Compute(bytes.Span) != hash
         )
             throw DataLost(key);
-        return payload;
+        return found.Value;
     }
 
     private static bool ValidMembershipMutationLength(int length) =>
@@ -864,10 +926,13 @@ internal static class ZLinkAggregateInventory
         await store.ReadAsync(key, cancellationToken).ConfigureAwait(false)
             is ZLinkStoreReadResult.Found found
             ? found.Value.Bytes
-            : throw new ZLinkRelocationDataLostException($"Aggregate inventory record '{key.Value}' is missing.")
-            {
-                IsMissingInventoryRecord = true,
-            };
+            : throw MissingRecord(key);
+
+    private static ZLinkRelocationDataLostException MissingRecord(ZLinkStoreKey key) =>
+        new($"Aggregate inventory record '{key.Value}' is missing.")
+        {
+            IsMissingInventoryRecord = true,
+        };
 
     internal static byte[] Encode<T>(T record) =>
         JsonSerializer.SerializeToUtf8Bytes(record, ZLinkCanonicalJson.Options);
