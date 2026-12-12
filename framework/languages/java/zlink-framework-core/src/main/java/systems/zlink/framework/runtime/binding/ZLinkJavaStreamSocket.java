@@ -65,7 +65,11 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     // ConnectionReady and dropped when the connection ends.
     private final Map<RoutingId, CompletableFuture<ZLinkStreamRoute>> routes =
             new ConcurrentHashMap<>();
-    private final Map<RoutingId, CompletableFuture<Void>> routeWaiters = new HashMap<>();
+    private final Map<RoutingId, CompletableFuture<Boolean>> routeWaiters = new HashMap<>();
+    // Core assigns canonical STREAM RIDs in attach order and emits READY in that same socket
+    // turn (stream.cpp:245–257, 1303–1322). Once the reader has reached a RID, a missing
+    // route at or behind that point cannot still be waiting for its original READY.
+    private int observedRouteId;
     private final BoundSessionLifecycle boundSessionLifecycle;
     private final Map<BindingKey, SessionBinding> bindings = new ConcurrentHashMap<>();
     // Core admission waits belong to the affected Session/Actor binding, not this socket owner.
@@ -370,9 +374,10 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             failure = unknownTransport;
             reported = CompletableFuture.failedFuture(failure);
         }
-        CompletableFuture<Void> waiting;
+        CompletableFuture<Boolean> waiting;
         synchronized (routeWaiters) {
             if (closed.get()) return null;
+            observeRouteId(routingId);
             var previous = routes.putIfAbsent(routingId, reported);
             if (previous != null
                     && failure == null
@@ -388,7 +393,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             waiting = routeWaiters.remove(routingId);
         }
         if (waiting != null) {
-            if (failure == null) waiting.complete(null);
+            if (failure == null) waiting.complete(true);
             else waiting.completeExceptionally(failure);
         }
         return failure;
@@ -403,15 +408,20 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     }
 
     @Override
-    public CompletionStage<Void> routeReady(
+    public CompletionStage<Boolean> routeReady(
             RoutingId routingId, CompletionStage<Void> sessionClosing) {
         var closing = sessionClosing.toCompletableFuture();
-        CompletableFuture<Void> waiting;
+        CompletableFuture<Boolean> waiting;
         synchronized (routeWaiters) {
-            if (closing.isDone()) return closing;
+            if (closing.isDone()) return closing.thenApply(ignored -> false);
             if (closed.get()) return CompletableFuture.failedFuture(routeDisconnected(routingId));
             var reported = routes.get(routingId);
-            if (reported != null) return reported.thenAccept(route -> {});
+            if (reported != null) return reported.thenApply(route -> true);
+            if (observedRouteId != 0
+                    && routingId.size() == Integer.BYTES
+                    && streamRouteId(routingId) - observedRouteId <= 0) {
+                return CompletableFuture.failedFuture(routeDisconnected(routingId));
+            }
             waiting = routeWaiters.computeIfAbsent(routingId, ignored -> new CompletableFuture<>());
         }
         closing.whenComplete(
@@ -419,16 +429,29 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                     synchronized (routeWaiters) {
                         routeWaiters.remove(routingId, waiting);
                     }
-                    waiting.complete(null);
+                    waiting.complete(false);
                 });
         return waiting;
     }
 
-    private CompletableFuture<Void> detachRoute(RoutingId routingId) {
+    private CompletableFuture<Boolean> detachRoute(RoutingId routingId) {
         synchronized (routeWaiters) {
+            observeRouteId(routingId);
             routes.remove(routingId);
             return routeWaiters.remove(routingId);
         }
+    }
+
+    private void observeRouteId(RoutingId routingId) {
+        if (routingId.size() != Integer.BYTES) return;
+        int observed = streamRouteId(routingId);
+        // Core increments uint32 IDs and skips zero (stream.cpp:30–36). Signed distance
+        // keeps nearby RIDs ordered across wrap and ignores older disconnect callbacks.
+        if (observedRouteId == 0 || observed - observedRouteId > 0) observedRouteId = observed;
+    }
+
+    private static int streamRouteId(RoutingId routingId) {
+        return ByteBuffer.wrap(routingId.toBytes()).getInt();
     }
 
     private static IllegalStateException routeDisconnected(RoutingId routingId) {
@@ -1234,7 +1257,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
         // Binding close completes pending sends while their egress lanes are still draining.
         socket.close();
         closed.set(true);
-        Map<RoutingId, CompletableFuture<Void>> waiting;
+        Map<RoutingId, CompletableFuture<Boolean>> waiting;
         synchronized (routeWaiters) {
             routes.clear();
             waiting = new HashMap<>(routeWaiters);

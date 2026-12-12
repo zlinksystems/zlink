@@ -50,6 +50,7 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.configuration.ZLinkFrameworkRegistration;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
+import systems.zlink.framework.runtime.binding.ZLinkStreamRouteMonitorFixture;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorBindOperation;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorUnbindOperation;
@@ -620,6 +621,75 @@ final class ZLinkStreamRuntimeIngressTest {
             assertFalse(ready.isDone(), "liveness completed the backend's ready signal");
         } finally {
             ready.complete(null);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void completedRouteClosingCannotRunOnConnected(boolean routeReported) throws Exception {
+        Map<String, Map<RoutingId, ZLinkStreamRuntime.SessionState>> sessions = new HashMap<>();
+        var stream =
+                new FakeStream() {
+                    @Override
+                    public CompletionStage<Boolean> routeReady(
+                            RoutingId rid, CompletionStage<Void> sessionClosing) {
+                        sessions.get("stream").get(rid).serials().sealAdmission();
+                        sessionClosing.toCompletableFuture().complete(null);
+                        return sessionClosing.thenApply(ignored -> routeReported);
+                    }
+                };
+        var lane = new systems.zlink.framework.runtime.internal.execution.ZLinkStateLane();
+        startDeterministic(stream, new AtomicLong(), ignored -> {}, lane, sessions);
+
+        try {
+            stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
+            sessions.get("stream").get(PEER_A).serials()
+                    .executeControl(() -> CompletableFuture.completedFuture(null))
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            assertFalse(TestSession.connected.isDone());
+        } finally {
+            // The injected seal bypasses the normal disconnect callback and registry removal.
+            lane.awaitTurn(() -> sessions.get("stream").remove(PEER_A));
+        }
+    }
+
+    @Test
+    void ingressAfterDisconnectClosesTheLateSessionWithoutLiveness() throws Exception {
+        try (var monitor = new ZLinkStreamRouteMonitorFixture()) {
+            var rid = RoutingId.from(1L);
+            var stream =
+                    new FakeStream() {
+                        @Override
+                        public CompletionStage<Boolean> routeReady(
+                                RoutingId peer, CompletionStage<Void> sessionClosing) {
+                            return monitor.socket().routeReady(peer, sessionClosing);
+                        }
+                    };
+            var runtime =
+                    startDeterministic(
+                            stream,
+                            new AtomicLong(),
+                            b -> b.idleTimeout(Duration.ZERO));
+
+            monitor.deliverDisconnect(rid, stream.errorHandler);
+            assertEquals(0, runtime.sessionContextCount());
+            stream.enqueue(rid, frame("late", "{}"));
+
+            awaitCondition(
+                    () -> !TestSession.created.isEmpty(), "late ingress did not create a Session");
+            var session = TestSession.created.getFirst();
+            var callbacks = session.transportClosed.get(5, TimeUnit.SECONDS);
+            assertEquals(2, callbacks.size());
+            assertEquals("disconnected", callbacks.getLast());
+            assertEquals(1, session.transportErrors.size());
+            assertEquals(
+                    systems.zlink.framework.streams.ZLinkStreamSessionError.TRANSPORT_ERROR,
+                    session.transportErrors.getFirst().error());
+            assertFalse(TestSession.connected.isDone());
+            assertTrue(session.packetNames.isEmpty());
+            awaitCondition(
+                    () -> runtime.sessionContextCount() == 0, "late Session remained registered");
         }
     }
 
@@ -5200,12 +5270,14 @@ final class ZLinkStreamRuntimeIngressTest {
         }
 
         @Override
-        public CompletionStage<Void> routeReady(
+        public CompletionStage<Boolean> routeReady(
                 RoutingId rid, CompletionStage<Void> sessionClosing) {
             CompletableFuture<Void> gate = routeGates.get(rid);
             return gate == null
-                    ? CompletableFuture.completedFuture(null)
-                    : gate.applyToEither(sessionClosing, ignored -> null);
+                    ? CompletableFuture.completedFuture(true)
+                    : gate.thenApply(ignored -> true)
+                            .applyToEither(
+                                    sessionClosing.thenApply(ignored -> false), reported -> reported);
         }
 
         volatile Runnable readabilityObserver = () -> {};
