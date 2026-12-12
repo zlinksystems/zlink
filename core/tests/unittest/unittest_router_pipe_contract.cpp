@@ -3,6 +3,7 @@
 #include "testutil.hpp"
 #include "testutil_unity.hpp"
 #include "api/socket/socket_api_internal.hpp"
+#include "core/command.hpp"
 #include "core/flow_state_frame.hpp"
 #include "core/object.hpp"
 #include "core/pipe.hpp"
@@ -1371,11 +1372,19 @@ void read_credit_test_frame (void *reader_)
     TEST_ASSERT_SUCCESS_ERRNO (received.close ());
 }
 
+void read_two_credit_test_frames (void *reader_)
+{
+    read_credit_test_frame (reader_);
+    read_credit_test_frame (reader_);
+}
+
 enum credit_schedule_t
 {
     credit_after_refusal,
     partial_credit_after_refusal,
-    credit_before_recheck
+    credit_before_recheck,
+    credit_before_older_command,
+    credit_after_hwm_increase
 };
 
 void run_size_credit_wait (credit_schedule_t schedule_)
@@ -1416,6 +1425,19 @@ void run_size_credit_wait (credit_schedule_t schedule_)
     const bool before_recheck = schedule_ == credit_before_recheck;
     if (before_recheck)
         zlink::test_set_pipe_credit_wait_hook (&read_credit_test_frame, pipes[1]);
+    if (schedule_ == credit_before_older_command) {
+        // The first returned frame queues a command; the second makes the
+        // snapshot newer than that command. Fill the freed space before the
+        // writer processes the old command.
+        zlink::test_set_pipe_credit_wait_hook (&read_two_credit_test_frames,
+                                               pipes[1]);
+        const bool admitted_from_snapshot = pipes[0]->write_and_flush (&blocked);
+        zlink::test_set_pipe_credit_wait_hook (NULL, NULL);
+        TEST_ASSERT_TRUE (admitted_from_snapshot);
+        TEST_ASSERT_SUCCESS_ERRNO (blocked.init_size (payload_size));
+        TEST_ASSERT_TRUE (pipes[0]->write_and_flush (&blocked));
+        TEST_ASSERT_SUCCESS_ERRNO (blocked.init_size (payload_size));
+    }
     const bool admitted = pipes[0]->write_and_flush (&blocked);
     const int admission_errno = errno;
     zlink::test_set_pipe_credit_wait_hook (NULL, NULL);
@@ -1429,10 +1451,38 @@ void run_size_credit_wait (credit_schedule_t schedule_)
             process_socket_control_commands (writer_handle);
             TEST_ASSERT_EQUAL_INT (0, sink.write_activated_count);
         }
-        read_credit_test_frame (pipes[1]);
+        if (schedule_ == credit_before_older_command) {
+            zlink::socket_base_t *writer_core =
+              as_socket_handle (writer_handle).socket;
+            zlink::command_t command;
+            TEST_ASSERT_SUCCESS_ERRNO (writer_core->get_mailbox ()->recv (
+              &command, 0));
+            TEST_ASSERT_EQUAL_INT (zlink::command_t::activate_write,
+                                   command.type);
+            TEST_ASSERT_EQUAL_UINT64 (65600,
+                                      command.args.activate_write.bytes_read);
+            command.destination->process_command (command);
+            TEST_ASSERT_EQUAL_INT (0, sink.write_activated_count);
+            uint64_t cached_in_flight = 0;
+            pipes[0]->test_flow_probe (NULL, NULL, NULL, NULL,
+                                        &cached_in_flight);
+            TEST_ASSERT_EQUAL_UINT64 (984000, cached_in_flight);
+        }
+        if (schedule_ == credit_after_hwm_increase) {
+            pipes[0]->set_hwms (hwm, 1049600);
+            TEST_ASSERT_EQUAL_UINT64 (1049600, pipes[0]->planned_out_hwm ());
+            TEST_ASSERT_EQUAL_UINT64 (0, pipes[1]->get_bytes_read ());
+        } else {
+            read_credit_test_frame (pipes[1]);
+            const uint64_t expected_credit =
+              schedule_ == credit_before_older_command ? 3 * 65600
+                : partial_credit ? 66112 : 65600;
+            TEST_ASSERT_EQUAL_UINT64 (expected_credit,
+                                      pipes[1]->get_bytes_read ());
+        }
+    } else {
+        TEST_ASSERT_EQUAL_UINT64 (65600, pipes[1]->get_bytes_read ());
     }
-    TEST_ASSERT_EQUAL_UINT64 (partial_credit ? 66112 : 65600,
-                              pipes[1]->get_bytes_read ());
     TEST_ASSERT_TRUE (pipes[1]->check_read ());
     process_socket_control_commands (writer_handle);
     const int activations = sink.write_activated_count;
@@ -1454,8 +1504,9 @@ void run_size_credit_wait (credit_schedule_t schedule_)
 
     TEST_ASSERT_EQUAL_INT (before_recheck ? 0 : 1, activations);
     TEST_ASSERT_EQUAL_INT (activations, final_activations);
-    if (!before_recheck)
+    if (!before_recheck) {
         TEST_ASSERT_TRUE (resubmitted);
+    }
 }
 }
 
@@ -1472,6 +1523,16 @@ void test_size_credit_wait_ignores_insufficient_credit ()
 void test_size_credit_wait_rechecks_after_arming ()
 {
     run_size_credit_wait (credit_before_recheck);
+}
+
+void test_size_credit_wait_survives_an_older_command ()
+{
+    run_size_credit_wait (credit_before_older_command);
+}
+
+void test_size_credit_wait_rechecks_hwm_increase ()
+{
+    run_size_credit_wait (credit_after_hwm_increase);
 }
 
 void test_completion_pipe_does_not_apply_hwm_admission ()
@@ -2158,6 +2219,8 @@ int main ()
     RUN_TEST (test_size_credit_wait_wakes_below_lwm);
     RUN_TEST (test_size_credit_wait_ignores_insufficient_credit);
     RUN_TEST (test_size_credit_wait_rechecks_after_arming);
+    RUN_TEST (test_size_credit_wait_survives_an_older_command);
+    RUN_TEST (test_size_credit_wait_rechecks_hwm_increase);
     RUN_TEST (test_completion_pipe_does_not_apply_hwm_admission);
     RUN_TEST (test_session_completion_control_balances_registry_charge);
     RUN_TEST (test_conflate_replacement_releases_physical_queue_charge);

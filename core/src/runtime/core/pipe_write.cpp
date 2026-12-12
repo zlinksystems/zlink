@@ -150,24 +150,73 @@ bool zlink::pipe_t::remote_flow_blocks_next_message () const
     return remote_flow_blocked_unlocked ();
 }
 
-void zlink::pipe_t::arm_hwm_credit_wait_unlocked ()
+void zlink::pipe_t::publish_credit_wait_unlocked ()
+{
+    uint64_t required = credit_wait_batched;
+    if (_byte_credit_wait.record_bytes != 0
+        && !record_credit_requirement_unlocked (
+          _byte_credit_wait.record_bytes,
+          _byte_credit_wait.allow_empty_pipe_exception, required))
+        required = credit_wait_batched;
+    _byte_credit_wait.required.store (required, std::memory_order_release);
+    // Pair this store with the following peer-credit sample. The reader
+    // publishes its credit before observing the waiter with a matching fence.
+    std::atomic_thread_fence (std::memory_order_seq_cst);
+}
+
+void zlink::pipe_t::arm_hwm_credit_wait_unlocked (
+  uint64_t record_bytes_, bool allow_empty_pipe_exception_)
 {
     _out_active.store (false, std::memory_order_release);
-    _waiting_for_byte_credit.store (true, std::memory_order_release);
-    // Pair the waiter publication with the following peer-credit sample. A
-    // racing reader either observes the waiter and emits activate_write, or
-    // its already-published credit is consumed by the writer's recheck.
-    std::atomic_thread_fence (std::memory_order_seq_cst);
+    _byte_credit_wait.record_bytes = record_bytes_;
+    _byte_credit_wait.allow_empty_pipe_exception = allow_empty_pipe_exception_;
+    publish_credit_wait_unlocked ();
 #ifdef ZLINK_BUILD_TESTS
     if (credit_wait_test_hook)
         credit_wait_test_hook (credit_wait_test_userdata);
 #endif
 }
 
+bool zlink::pipe_t::wait_for_record_credit_unlocked (
+  uint64_t record_bytes_, bool allow_empty_pipe_exception_)
+{
+    if (_bytes_written.load (std::memory_order_acquire)
+        <= _peers_bytes_read.load (std::memory_order_acquire))
+        return false;
+
+    arm_hwm_credit_wait_unlocked (record_bytes_, allow_empty_pipe_exception_);
+    refresh_peer_credit_snapshot_unlocked ();
+    // An ineligible oversize multipart still refuses this submission.
+    // A batched wait lets the pipe recover for a later record.
+    if (_byte_credit_wait.required.load (std::memory_order_relaxed)
+          == credit_wait_batched
+        || !credit_wait_ready_unlocked ())
+        return false;
+
+    clear_hwm_credit_wait_unlocked ();
+    return true;
+}
+
+bool zlink::pipe_t::credit_wait_ready_unlocked () const
+{
+    const uint64_t required =
+      _byte_credit_wait.required.load (std::memory_order_relaxed);
+    if (required == credit_wait_none || required == credit_wait_batched)
+        return check_hwm_unlocked ();
+    return _peers_bytes_read.load (std::memory_order_acquire) >= required;
+}
+
+void zlink::pipe_t::discard_credit_wait_unlocked ()
+{
+    _byte_credit_wait.record_bytes = 0;
+    _byte_credit_wait.required.store (credit_wait_none,
+                                      std::memory_order_release);
+}
+
 void zlink::pipe_t::clear_hwm_credit_wait_unlocked ()
 {
     _out_active.store (true, std::memory_order_release);
-    _waiting_for_byte_credit.store (false, std::memory_order_release);
+    discard_credit_wait_unlocked ();
 }
 
 bool zlink::pipe_t::admit_owner_started_write_unlocked (
@@ -204,13 +253,12 @@ bool zlink::pipe_t::take_hwm_credit_recovery ()
 {
     scoped_lock_t lock (_out_sync);
     const bool recovery =
-      _waiting_for_byte_credit.load (std::memory_order_acquire);
-    // process_activate_write() releases _out_sync before notifying the socket.
-    // If another sender filled the pipe in that interval, _out_active is false
-    // and this marker belongs to the new wait, not the activation being
-    // delivered. Preserve it so the next peer drain still emits a wake.
+      _byte_credit_wait.required.load (std::memory_order_relaxed)
+      != credit_wait_none;
+    // A new refusal can arm another wait after the command activates the
+    // pipe and before its callback runs. Only consume an active pipe's wait.
     if (recovery && _out_active.load (std::memory_order_acquire))
-        _waiting_for_byte_credit.store (false, std::memory_order_release);
+        discard_credit_wait_unlocked ();
     return recovery;
 }
 
@@ -274,7 +322,8 @@ void zlink::pipe_t::test_flow_probe (bool *out_active_,
         *remote_paused_ = _remote_flow_paused;
     if (byte_credit_waiter_)
         *byte_credit_waiter_ =
-          _waiting_for_byte_credit.load (std::memory_order_acquire);
+          _byte_credit_wait.required.load (std::memory_order_relaxed)
+          != credit_wait_none;
     if (in_flight_bytes_) {
         const uint64_t bytes_written =
           _bytes_written.load (std::memory_order_acquire);
@@ -416,32 +465,9 @@ bool zlink::pipe_t::apply_remote_flow_state (
         //  published only when every cause is clear.
         if (!paused && _state == active && !_transport_pair_write_held
             && _out_active.load (std::memory_order_acquire)) {
-            //  A send refused by the remote cause never evaluated the HWM, so
-            //  no cause currently owns the pending wake. Hand it to the
-            //  byte-credit cause using the classic lost-wakeup discipline:
-            //  arm first, then re-read the credit the peer has published.
-            //
-            //  Arming first is what closes the race. A reader that publishes
-            //  credit after this store sees the armed waiter and sends the
-            //  activation itself; a reader that published before it is picked
-            //  up by the fresh re-read below. Deciding from the cached
-            //  snapshot instead would miss a sub-LWM read that published
-            //  credit while no waiter was registered - that read is the last
-            //  one that would ever have qualified.
-            //  Arm and re-read form a store-load pair, which is the one order
-            //  a release store does not constrain. The fence keeps the re-read
-            //  below from being hoisted above the arm above. The reader's own
-            //  half of this pair - it publishes credit before reading the
-            //  waiter - lives in the inbound accounting path and needs the
-            //  matching barrier there; see the worklog.
-            //
-            //  If _out_active was already false, byte-HWM admission owns the
-            //  wake. A remote resume must not replace that decision with the
-            //  coarser current-in-flight check: no peer credit was returned,
-            //  and the part that reached HWM can still be rejected.
-            _out_active.store (false, std::memory_order_release);
-            _waiting_for_byte_credit.store (true, std::memory_order_release);
-            std::atomic_thread_fence (std::memory_order_seq_cst);
+            // A send refused by PAUSE has not evaluated HWM. Give the
+            // existing credit wait the first opportunity to own its wake.
+            arm_hwm_credit_wait_unlocked ();
             if (check_hwm_with_peer_snapshot_unlocked ()) {
                 _out_active.store (true, std::memory_order_release);
                 notify = true;
@@ -656,6 +682,9 @@ bool zlink::pipe_t::append_pending_peer_controls_unlocked ()
           msgs_written == UINT64_MAX ? UINT64_MAX : msgs_written + 1;
         publish_outbound_ledger_unlocked (new_msgs_written,
                                           new_bytes_written);
+        // These controls can commit while a data record waits for credit.
+        // Their charge becomes part of that record's admission condition.
+        recheck_record_credit_wait_unlocked ();
         _out_complete_record_pending = true;
         const int reset_rc = command.init ();
         errno_assert (reset_rc == 0);
@@ -990,22 +1019,12 @@ bool zlink::pipe_t::write_single_message_and_flush_no_recursive_hwm_check (
         }
 
         if (unlikely (!can_commit_bytes_with_peer_snapshot_unlocked (
-                        frame_bytes, payload_bytes, true))) {
-            bool credit_ready = false;
-            if (_bytes_written.load (std::memory_order_acquire)
-                > _peers_bytes_read.load (std::memory_order_acquire)) {
-                arm_hwm_credit_wait_unlocked ();
-                credit_ready = can_commit_bytes_with_peer_snapshot_unlocked (
-                  frame_bytes, payload_bytes, true);
-                if (credit_ready)
-                    clear_hwm_credit_wait_unlocked ();
-            }
-            if (!credit_ready) {
-                errno = EAGAIN;
-                if (admission_out_)
-                    *admission_out_ = pipe_message_admission_hwm_full;
-                return false;
-            }
+                        frame_bytes, payload_bytes, true))
+            && !wait_for_record_credit_unlocked (frame_bytes, true)) {
+            errno = EAGAIN;
+            if (admission_out_)
+                *admission_out_ = pipe_message_admission_hwm_full;
+            return false;
         }
 
         _out_pipe->write (*msg_, false);
@@ -1257,18 +1276,9 @@ bool zlink::pipe_t::write_message_unlocked (const msg_t *msg_,
           && can_commit_bytes_with_peer_snapshot_unlocked (
             _out_incomplete_bytes, _out_incomplete_payload_bytes, true,
             &max_message_bytes);
-        if (!commit_credit_ready
-            && _bytes_written.load (std::memory_order_acquire)
-                 > _peers_bytes_read.load (std::memory_order_acquire)) {
-            arm_hwm_credit_wait_unlocked ();
-            commit_credit_ready =
-              can_commit_bytes_with_peer_snapshot_unlocked (
-                _out_incomplete_bytes, _out_incomplete_payload_bytes,
-                allow_empty_pipe_exception,
-                &max_message_bytes);
-            if (commit_credit_ready)
-                clear_hwm_credit_wait_unlocked ();
-        }
+        if (!commit_credit_ready)
+            commit_credit_ready = wait_for_record_credit_unlocked (
+              _out_incomplete_bytes, allow_empty_pipe_exception);
         if (!commit_credit_ready) {
             _out_incomplete_bytes = incomplete_before;
             _out_incomplete_payload_bytes = payload_before;

@@ -586,17 +586,6 @@ void test_dealer_size_credit_wakes_writable_token_below_lwm ()
     TEST_ASSERT_EQUAL_INT (ZLINK_BIND_OK, zlink_bind (receiver, endpoint));
     TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_connect (sender, endpoint));
 
-    zlink_socket_monitor_open_options_t options = {};
-    options.events = ZLINK_EVENT_CONNECTION_READY;
-    void *monitor = zlink_socket_monitor_open (sender, &options);
-    TEST_ASSERT_NOT_NULL (monitor);
-    zlink_monitor_status_t status = {};
-    status.struct_size = sizeof (status);
-    status.abi_version = ZLINK_MONITOR_STATUS_ABI_VERSION;
-    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
-                           zlink_monitor_status (monitor, &status));
-    TEST_ASSERT_EQUAL_UINT64 (hwm, status.auto_hwm_applied_sndhwm_bytes);
-
     std::string payload (65536, 'h');
     int context = 0;
     zlink_completion_id_t token = UINT64_MAX;
@@ -650,6 +639,18 @@ void test_dealer_size_credit_wakes_writable_token_below_lwm ()
     }
 
     TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_poller_destroy (&poller));
+    // Opening a monitor installs an async mailbox owner. Read the effective
+    // HWM after the synchronous poll and completion observations.
+    zlink_socket_monitor_open_options_t options = {};
+    options.events = ZLINK_EVENT_CONNECTION_READY;
+    void *monitor = zlink_socket_monitor_open (sender, &options);
+    TEST_ASSERT_NOT_NULL (monitor);
+    zlink_monitor_status_t status = {};
+    status.struct_size = sizeof (status);
+    status.abi_version = ZLINK_MONITOR_STATUS_ABI_VERSION;
+    TEST_ASSERT_EQUAL_INT (ZLINK_CONFIG_OK,
+                           zlink_monitor_status (monitor, &status));
+    TEST_ASSERT_EQUAL_UINT64 (hwm, status.auto_hwm_applied_sndhwm_bytes);
     TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_monitor_close (&monitor));
     test_context_socket_close_zero_linger (sender);
     test_context_socket_close_zero_linger (receiver);
