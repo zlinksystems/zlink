@@ -7,13 +7,8 @@ on:
       - "core/src/runtime/transports/udp/**"
       - "core/src/runtime/sockets/**"
       - "core/builds/cmake/msquic.cmake"
-      - "core/builds/cmake/ngtcp2.cmake"
-      - "core/quic-client/**"
-      - "core/third_party/ngtcp2/**"
       - "core/third_party/msquic/**"
       - "core/tests/integration/test_stream_quic_lifetime.cpp"
-      - "core/tests/integration/stream_quic*fixture.hpp"
-      - "core/tests/CMakeLists.txt"
   workflow_dispatch:
 
 permissions:
