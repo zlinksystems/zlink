@@ -415,13 +415,18 @@ void mesh_node_runtime_t::submit_node_request_reply (const zlink::routing_id_t &
               runtime::foundation::completion_payload_t payload) mutable {
                 try {
                     const auto &message = payload.frame.value ();
+                    const auto *reply_status = payload.reply_status ();
                     const auto status =
                       runtime::messaging::request_failure_mapper_t{}
-                        .operation_reply_status (terminal, payload.reply_status ())
+                        .operation_reply_status (terminal, reply_status)
                         .value ();
                     if (const auto failure = request_completion_failure (
                           status.terminal_result, status.failure_code, "MeshNode request"))
                         std::rethrow_exception (failure);
+                    if (message.is_empty () && reply_status) {
+                        complete (result_t<node_reply_t>::success (node_reply_t::success ({})));
+                        return;
+                    }
                     auto views = runtime::protocol::decode_service_multipart_views (
                       runtime::protocol::message_bytes (message), complete.resource ());
                     complete (result_t<node_reply_t>::success (
