@@ -54,7 +54,7 @@ internal static class ZLinkFrameworkDebugLog
 
     private static void Write(string message)
     {
-        Console.Error.WriteLine(message);
+        ZLinkMessageFlowDelivery.SubmitStderr(message);
     }
 }
 
