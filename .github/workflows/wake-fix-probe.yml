@@ -3,7 +3,7 @@ name: wake fix probe (macOS Intel)
 # Runs on push to the probe branch only (a workflow not on the default branch cannot be dispatched).
 on:
   push:
-    branches: [probe/wake16-macos]
+    branches: [probe/wake17-macos]
 permissions:
   contents: read
 jobs:
@@ -45,8 +45,18 @@ jobs:
         run: |
           set -uo pipefail
           unset ZLINK_ASIO_TCP_ASYNC_WRITE_SOME
+          # probe 17: kernel mbuf and IPC counters every 0.25 s around the run.
+          ( while :; do
+              python3 -c 'import time; print("SAMPLE wall=%.6f mono_ns=%d" % (time.time(), time.monotonic_ns()))'
+              netstat -m
+              sysctl kern.ipc
+              sleep 0.25
+            done ) > probe-logs/mbuf.log 2>&1 &
+          sampler=$!
           rc=0
           ctest --test-dir build -R '^test_wake_invariants$' -V > probe-logs/run-1-first-process.log 2>&1 || rc=$?
+          kill "$sampler" 2>/dev/null || true
+          wait "$sampler" 2>/dev/null || true
           prc=0
           ctest --test-dir build -R '^unittest_router_pipe_contract$' -V > probe-logs/pipe-contract.log 2>&1 || prc=$?
           printf 'sample=%s wake_rc=%s pipe_contract_rc=%s\n' "${{ matrix.sample }}" "$rc" "$prc" | tee probe-logs/result.txt
