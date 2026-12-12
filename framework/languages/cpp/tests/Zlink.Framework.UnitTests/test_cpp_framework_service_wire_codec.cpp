@@ -45,6 +45,43 @@ static_assert (
 static_assert (
   !std::is_convertible_v<zlink::framework::runtime::call_id_t, protocol::wire_operation_id_t>);
 
+void verify_service_record_transfer_catalog ()
+{
+    using transfer = protocol::service_wire::command_transfer;
+    constexpr std::array<std::string_view, 11> requests{
+      "node_request", "channel_request", "spot_request", "actor_request", "actor_join",
+      "bound_session_bind", "bound_session_close", "relocation_prepare", "user_spot_create",
+      "user_spot_close", "actor_create"};
+    constexpr std::array<std::string_view, 3> replies{
+      "reply", "relocation_ready", "relocation_failed"};
+    const auto *command = frozen_pb::ServiceRecord::descriptor ()->FindOneofByName ("command");
+    assert (static_cast<std::size_t> (command->field_count ())
+            == protocol::service_wire::COMMANDS.size ());
+    for (int i = 0; i < command->field_count (); ++i) {
+        const auto *field = command->field (i);
+        frozen_pb::ServiceRecord record;
+        record.GetReflection ()->MutableMessage (&record, field);
+        const auto &info = protocol::service_record_command (record);
+        assert (info.field == field->name ());
+        assert (info.id == field->number ());
+        if (record.has_instance_spot ()) {
+            assert (info.transfer == transfer::operation_kind);
+            record.mutable_instance_spot ()->set_operation_kind (
+              frozen_pb::INSTANCE_OPERATION_KIND_SEND);
+            assert (protocol::service_record_transfer (record, info) == transfer::send);
+            record.mutable_instance_spot ()->set_operation_kind (
+              frozen_pb::INSTANCE_OPERATION_KIND_REQUEST);
+            assert (protocol::service_record_transfer (record, info) == transfer::request);
+            continue;
+        }
+        const auto expected = std::ranges::find (requests, info.field) != requests.end ()
+                                ? transfer::request
+                              : std::ranges::find (replies, info.field) != replies.end ()
+                                ? transfer::reply : transfer::send;
+        assert (protocol::service_record_transfer (record, info) == expected);
+    }
+}
+
 int main (int argc, char **argv)
 {
     assert (protocol::native_wire_writer_bounds_test_access ());
@@ -123,6 +160,7 @@ int main (int argc, char **argv)
         messages.clear ();
         assert (retained.size () == 4096 && retained.bytes ().back () == std::byte{0x5a});
     }
+    verify_service_record_transfer_catalog ();
     verify_service_control_goldens ();
     verify_session_owner_identity_contract ();
     verify_actor_create_reply_canonical_union ();

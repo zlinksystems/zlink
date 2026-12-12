@@ -25,7 +25,7 @@
 #include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/protocol/instance_spot_service_record.hpp"
 
-#include <service_wire_codec.hpp>
+#include "service_wire_validator.generated.hpp"
 
 #include <zlink/Contracts/Core/byte_count.hpp>
 #include <zlink/Contracts/Core/context.hpp>
@@ -61,28 +61,6 @@ using ::zlink::framework::detail::mesh_trace_enabled;
 // Admission records keep the Core selected-route generation as their opaque
 // connection identity (Core ROUTER §10.1); only equality is meaningful.
 using detail::backend::route_connection_id;
-
-namespace
-{
-bool is_application_record (protocol::command kind)
-{
-    switch (kind) {
-        case protocol::command::nodeSend:
-        case protocol::command::nodeRequest:
-        case protocol::command::channelSend:
-        case protocol::command::channelRequest:
-        case protocol::command::spotSend:
-        case protocol::command::spotRequest:
-        case protocol::command::actorSend:
-        case protocol::command::actorRequest:
-        case protocol::command::logicalMulticast:
-        case protocol::command::boundSessionSend:
-            return true;
-        default:
-            return false;
-    }
-}
-}
 
 raw_mesh_pump_result_t
 raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
@@ -147,8 +125,9 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
         if (service_ingress.reply)
             reply_correlation = service_ingress.reply->second;
         const auto &control = service_ingress.record;
+        const auto &command = protocol::service_record_command (control);
         const protocol::service_wire_header_t header{
-          static_cast<protocol::command> (control.command_case ()), 0};
+          static_cast<protocol::command> (command.id), 0};
         if (mesh_trace_enabled ())
             trace_mesh ("receive kind=" + std::to_string (static_cast<int> (header.kind))
                         + " parts=" + std::to_string (received->parts ().size ()) + " replyToken="
@@ -169,7 +148,7 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                                                     control, source_rid.to_bytes ())},
                                               now);
         }
-        const bool application = is_application_record (header.kind);
+        const bool application = command.layer == "application";
         // Only application records can claim an ended admission for their route generation.
         const auto admitted = _topology.claim_ingress_peer (
           {source_rid.data (), source_rid.size ()}, route_generation, application);

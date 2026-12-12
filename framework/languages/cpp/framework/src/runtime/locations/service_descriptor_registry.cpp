@@ -148,8 +148,7 @@ bool service_descriptor_registry_t::valid (const service_descriptor_record_t &re
 {
     constexpr auto unspecified_bound = protocol::service_wire::runtime_rule_value<std::int64_t> (
       "complete-message-bound-integrity", 1);
-    constexpr auto maximum_bound = protocol::service_wire::runtime_rule_value<std::int64_t> (
-      "complete-message-bound-integrity", 2);
+    constexpr auto maximum_bound = protocol::service_wire::BOUNDS.uint32Max;
     static_assert (maximum_bound == std::numeric_limits<std::uint32_t>::max ());
     return !record.key.scope.empty () && !record.key.routing_id.empty ()
            && record.lifecycle_generation != 0 && record.descriptor_revision != 0
