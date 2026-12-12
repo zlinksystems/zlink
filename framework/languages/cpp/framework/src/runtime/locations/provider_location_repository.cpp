@@ -79,8 +79,12 @@ require_authority_payload (const authority_snapshot_t &snapshot,
 {
     const auto &allocation = snapshot.allocation;
     if (key.kind == authority_key_codec_detail::actor_kind
-        && allocation.state == placement_allocation_state_t::active)
-        return read_actor_authority_payload (snapshot.payload, key.object_id);
+        && allocation.state == placement_allocation_state_t::active) {
+        auto actor = decode_direct_actor_authority_payload (snapshot.payload, nullptr, key.object_id);
+        if (!actor)
+            throw std::invalid_argument ("Active Actor payload is unreadable or disagrees with the row");
+        return actor;
+    }
     if (key.kind != authority_key_codec_detail::spot_kind)
         return std::nullopt;
 
@@ -3064,8 +3068,6 @@ provider_location_repository_t::decode_authority_row (const store_key_t &key,
         return {std::move (record), std::move (snapshot)};
     }
     catch (const framework_exception_t &error) {
-        if (error.kind () == framework_error_kind_t::data_lost)
-            throw;
         throw authority_data_loss (key, error.what ());
     }
     catch (const nlohmann::json::exception &error) {

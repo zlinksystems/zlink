@@ -877,7 +877,8 @@ inline std::vector<std::byte> encode_actor_authority_payload (const actor_ref_t 
 
 inline std::optional<actor_authority_payload_t> decode_direct_actor_authority_payload (
   std::span<const std::byte> encoded,
-  actor_authority_detail::relocation_capture_identity_t *capture_identity = nullptr)
+  actor_authority_detail::relocation_capture_identity_t *capture_identity = nullptr,
+  std::optional<std::string_view> expected_actor = std::nullopt)
 {
     try {
         const auto canonical = decode_canonical_authority_payload (encoded);
@@ -894,7 +895,8 @@ inline std::optional<actor_authority_payload_t> decode_direct_actor_authority_pa
         const auto spot_id = actor_reader.text8 ();
         const auto spot_generation = actor_reader.u64be ();
         const auto spot_kind = static_cast<actor_authority_spot_kind_t> (actor_reader.u8 ());
-        if (!actor_reader.done () || spot_generation == 0
+        if (!actor_reader.done () || (expected_actor && actor_id != *expected_actor)
+            || spot_generation == 0
             || actor_authority_operation (state) != operation
             || (spot_kind != actor_authority_spot_kind_t::entry
                 && spot_kind != actor_authority_spot_kind_t::user))
@@ -946,8 +948,8 @@ inline std::optional<actor_authority_payload_t> decode_direct_actor_authority_pa
 inline actor_authority_payload_t
 read_actor_authority_payload (std::span<const std::byte> bytes, std::string_view actor_id)
 {
-    auto payload = decode_direct_actor_authority_payload (bytes);
-    if (!payload || payload->actor_id != actor_id)
+    auto payload = decode_direct_actor_authority_payload (bytes, nullptr, actor_id);
+    if (!payload)
         unreadable_actor_authority (actor_id);
     return std::move (*payload);
 }
