@@ -67,7 +67,7 @@ void test_envelope_round_trip (test_context_t &test)
       .application_state = {7, 8, 9},
       .pending_application = {turn_record_t{
         4, {}, protocol::application_payload_hwm_bytes (*canonical.application), std::nullopt,
-        canonical}},
+        protocol::freeze_saved_record (canonical)}},
       .timers = {{11, 100, 50, 3}}};
 
     const protocol::relocation_id_t relocation{0, 9};
@@ -240,7 +240,7 @@ void test_actor_join_recovery_round_trip (test_context_t &test)
                                 .stable_type = "sample.Actor",
                                 .application_state = {1, 2, 3},
                                 .pending_application = {turn_record_t{
-                                  1, {}, std::nullopt, std::nullopt, frozen}},
+                                  1, {}, std::nullopt, std::nullopt, protocol::freeze_saved_record (frozen)}},
                                 .timers = {}};
     std::uint32_t envelope_crc = 0;
     const auto envelope_bytes = maintenance_runtime_t::encode_envelope (
@@ -248,7 +248,8 @@ void test_actor_join_recovery_round_trip (test_context_t &test)
     const auto envelope = read_stream (envelope_bytes, envelope_bytes.size (), envelope_crc);
     test.require (
       envelope && envelope->application_version == 42 && envelope->saved_work.size () == 1
-        && protocol::decode_actor_join_recovery_saved_work (envelope->saved_work.front ().record),
+        && protocol::decode_actor_join_recovery_saved_work (
+             protocol::project_saved_record (envelope->saved_work.front ().record)),
       "Join relocation must carry descriptor applicationVersion and one canonical ZLJR record");
 }
 

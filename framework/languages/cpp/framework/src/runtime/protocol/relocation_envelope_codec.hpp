@@ -26,7 +26,7 @@ struct relocation_envelope_saved_work_t
 {
     std::uint64_t participant_id = 0;
     std::uint64_t order = 0;
-    frozen_record_t record;
+    stored_frozen_record_t record;
 
     friend bool operator== (const relocation_envelope_saved_work_t &,
                             const relocation_envelope_saved_work_t &) = default;
