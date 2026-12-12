@@ -8,7 +8,6 @@ using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
-[Collection("ConsoleErrorCollection")]
 public sealed class SpotPeerConnectorTests
 {
     [Fact]

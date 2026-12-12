@@ -10,7 +10,6 @@ using Zlink.Framework.Runtime.Dispatch;
 
 namespace Zlink.Framework.UnitTests;
 
-[Collection("ConsoleErrorCollection")]
 public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     [Fact]
