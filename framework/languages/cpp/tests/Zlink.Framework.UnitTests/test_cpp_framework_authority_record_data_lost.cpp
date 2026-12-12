@@ -174,5 +174,46 @@ int main ()
         wrapped.push_back (static_cast<std::byte> ((size >> shift) & 0xff));
     wrapped.insert (wrapped.end (), payload.begin (), payload.end ());
     rejected &= reject_stored (valid, std::move (wrapped), "legacy User Spot relocation wrapper");
+    {
+        in_memory_location_store_t store;
+        provider_location_repository_t repository (store);
+        const auto key = [] (std::string_view kind, std::string_view id) {
+            return store_key_t{std::string ("authority") + '\0' + std::string (kind)
+                               + '\0' + std::string (id)};
+        };
+        const auto good = key ("spot", "spot");
+        const auto corrupt = key ("spot", "first");
+        const auto actor = key ("actor", "broken");
+        auto invalid_actor = valid;
+        invalid_actor["allocation"]["objectKind"] = "actor";
+        invalid_actor["allocation"]["capacity"] = {{"actors", 1}, {"spots", 0}, {"spotType", nullptr}};
+        store_write_request_t seed;
+        for (const auto &[id, row] : {std::pair{good, valid}, std::pair{corrupt, invalid},
+                                      std::pair{actor, invalid_actor}}) {
+            const auto text = row.dump ();
+            const auto bytes = std::as_bytes (std::span (text));
+            seed.mutations.push_back (store_put_t{id, {bytes.begin (), bytes.end ()}, std::nullopt});
+        }
+        (void) store.write (std::move (seed)).result ().value ();
+        const auto listing = repository.list_authorities ("zla1:s:", std::nullopt, 8).result ();
+        const auto *page = listing ? std::get_if<authority_page_t> (&listing.value ()) : nullptr;
+        const bool continued = page && page->items.size () == 1
+                               && page->items.front ().key.value == spot_authority_key ("spot").value;
+        if (!continued)
+            std::cerr << "FAIL: authority scan did not return the valid row after DataLost\n";
+        rejected &= continued;
+
+        const auto before = std::get<store_found_t> (store.read (actor).result ().value ());
+        const auto deletion = repository.compare_exchange_authority (
+          actor_authority_key ("broken"), before.value.version.value, authority_delete_t{}).result ();
+        const auto after = store.read (actor).result ().value ();
+        const auto *unchanged = std::get_if<store_found_t> (&after);
+        const bool safe = !deletion && deletion.error_kind () == framework_error_kind_t::data_lost
+                          && unchanged && unchanged->value.version.value == before.value.version.value
+                          && unchanged->value.bytes == before.value.bytes;
+        if (!safe)
+            std::cerr << "FAIL: Actor delete must preserve an unreadable active authority row\n";
+        rejected &= safe;
+    }
     return rejected ? 0 : 1;
 }
