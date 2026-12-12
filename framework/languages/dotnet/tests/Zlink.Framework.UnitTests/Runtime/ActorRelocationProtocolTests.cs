@@ -227,9 +227,9 @@ public sealed class ActorRelocationProtocolTests
         {
             Participants = [inventory.Participants[0] with { AcceptedJobs = [job, job] }],
         };
-        var failure = Assert.Throws<InvalidDataException>(() =>
+        var failure = Assert.Throws<ArgumentException>(() =>
             ZLinkCanonicalActorRelocationWriter.CreateInitial(duplicate, 0));
-        Assert.Contains("duplicate operation identity", failure.Message);
+        Assert.Contains("Accepted job sequences must be strictly increasing", failure.Message);
     }
 
     [Fact]
