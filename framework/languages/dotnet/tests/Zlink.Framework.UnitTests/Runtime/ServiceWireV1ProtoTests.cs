@@ -1,5 +1,7 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Google.Protobuf;
+using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Zlink.Framework.Runtime.Service;
@@ -224,6 +226,7 @@ public sealed class ServiceWireV1ProtoTests
             var stream = Convert.FromHexString(vector.GetProperty("streamHex").GetString()!);
             var length = vector.GetProperty("streamLength").GetUInt64();
             var crc = vector.GetProperty("streamCrc32c").GetUInt64();
+            int[] recordEnds = [39, 46, 57, 62, 200, 252, 283, 322];
             for (var split = 0; split <= stream.Length; split++)
             {
                 var count = 0;
@@ -231,7 +234,11 @@ public sealed class ServiceWireV1ProtoTests
                     length, crc, onRecord: (_, _, _) => count++
                 );
                 Assert.Null(validator.Push(stream.AsSpan(0, split)));
+                Assert.Equal((ulong)split, ConsumedStreamBytes(validator));
+                Assert.Equal(recordEnds.Count(end => end <= split), count);
                 Assert.Null(validator.Push(stream.AsSpan(split)));
+                Assert.Equal(length, ConsumedStreamBytes(validator));
+                Assert.Null(BufferedStreamPayload(validator));
                 Assert.Null(validator.Finish());
                 Assert.Equal(vector.GetProperty("records").GetInt32(), count);
             }
@@ -250,6 +257,155 @@ public sealed class ServiceWireV1ProtoTests
             Assert.Equal(error, validator.Finish());
         }
     }
+
+    [Fact]
+    public void V2_relocation_stream_consumes_split_utf8_and_releases_large_record_payload()
+    {
+        using var document = ReadGolden("relocation-envelope-v2");
+        var golden = Convert.FromHexString(
+            document.RootElement.GetProperty("canonical")[0].GetProperty("streamHex").GetString()!);
+        var root = golden[..39];
+        "éom"u8.CopyTo(root.AsSpan(29, 4));
+
+        // Application state 1, present, with a raw 1 MiB payload. The header
+        // declares 0x100000 as a protobuf varint.
+        const int payloadLength = 1_048_576;
+        var header = Convert.FromHexString("0a088080401a0408011200");
+        var payload = new byte[payloadLength];
+        payload.AsSpan().Fill(0xa5);
+        byte[] stream = [.. root, .. header, .. payload];
+        const ulong length = 1_048_626;
+        Assert.Equal((int)length, stream.Length);
+        var crc = IndependentCrc32C(stream);
+        var callbacks = 0;
+        using var validator = new ServiceWireValidator.RelocationStreamValidator(
+            length, crc, onRecord: (record, bytes, _) =>
+            {
+                if (++callbacks == 1)
+                {
+                    Assert.Equal("éom", record.Root.Object.Case2.SpotId);
+                    Assert.Empty(bytes.ToArray());
+                    return;
+                }
+                Assert.Equal(1UL, record.ApplicationState.ParticipantId);
+                Assert.True(bytes.SequenceEqual(payload));
+            });
+
+        Feed(0, 30);
+        Assert.Equal(0, callbacks);
+        Assert.Equal(29, BufferedStreamBytes(validator));
+        Feed(30, 42);
+        Assert.Equal(1, callbacks);
+        Assert.Equal(2, BufferedStreamBytes(validator));
+        Feed(42, 50 + 4096);
+        Assert.Equal(1, callbacks);
+        Assert.Equal(4096, BufferedStreamBytes(validator));
+        Assert.Equal(payloadLength, BufferedStreamPayload(validator)!.Length);
+        Feed(50 + 4096, (int)length);
+        Assert.Equal(2, callbacks);
+        Assert.Equal(0, BufferedStreamBytes(validator));
+        Assert.Null(BufferedStreamPayload(validator));
+        Assert.Null(validator.Push([]));
+        Assert.Null(validator.Finish());
+        Assert.Equal("afterFinish", validator.Push([])?.Field);
+
+        // The same complete bytes must remain provisional through CRC validation.
+        var accepted = ZLinkRelocationEnvelopeCodec.DecodeOwned(stream, expectedStream: (length, crc));
+        Assert.Equal(1UL, Assert.Single(accepted.Participants).CanonicalParticipantId);
+        var badCrc = Assert.Throws<InvalidDataException>(() =>
+            ZLinkRelocationEnvelopeCodec.DecodeOwned(stream, expectedStream: (length, crc ^ 1)));
+        Assert.Contains("(relocation-stream-crc32c)", badCrc.Message);
+
+        void Feed(int start, int end)
+        {
+            var input = stream[start..end];
+            Assert.Null(validator.Push(input));
+            Assert.Equal((ulong)end, ConsumedStreamBytes(validator));
+            input.AsSpan().Clear();
+        }
+    }
+
+    [Theory]
+    [InlineData("prefix-overflow", 48, 49, 49, 49, "relocation-record-header-size", "headerLength")]
+    [InlineData("cumulative-limit", 39, 40, 39, 39, "relocation-stream-trailing-bytes", "receivedBytes")]
+    [InlineData("bounded-header-remainder", 39, 40, 40, 40, "relocation-record-header", "header")]
+    [InlineData("bounded-header-underrun", 37, 38, 38, 38, "relocation-record-header", "header")]
+    [InlineData("invalid-timer", 251, 252, 252, 322, "timer-overrun-policy-kind", "overrunPolicy")]
+    [InlineData("terminal-header-underrun", 283, 321, 321, 322, "relocation-record-incomplete", "record")]
+    [InlineData("terminal-payload-underrun", 55, 56, 56, 57, "relocation-record-incomplete", "record")]
+    public void V2_malformed_relocation_stream_fails_at_its_declared_chunk(
+        string fault, int split, int supplied, int consumed, int declared, string rule, string field)
+    {
+        using var document = ReadGolden("relocation-envelope-v2");
+        var vector = document.RootElement.GetProperty("canonical")[0];
+        var golden = Convert.FromHexString(vector.GetProperty("streamHex").GetString()!);
+        byte[] stream = fault switch
+        {
+            "prefix-overflow" => [.. golden[..39], 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80],
+            "cumulative-limit" => [.. golden[..39], 1],
+            "bounded-header-remainder" => [39, .. golden[1..39], 0],
+            "bounded-header-underrun" => [37, .. golden[1..38]],
+            _ => golden[..supplied],
+        };
+        if (fault == "invalid-timer")
+            stream[236] = 1;
+
+        using var validator = new ServiceWireValidator.RelocationStreamValidator(
+            (ulong)declared, vector.GetProperty("streamCrc32c").GetUInt64());
+        var first = stream[..split];
+        Assert.Null(validator.Push(first));
+        Assert.Equal((ulong)split, ConsumedStreamBytes(validator));
+        first.AsSpan().Clear();
+
+        var last = stream[split..];
+        var failure = validator.Push(last);
+        Assert.Equal((ulong)consumed, ConsumedStreamBytes(validator));
+        if (fault.StartsWith("terminal-", StringComparison.Ordinal))
+        {
+            Assert.Null(failure);
+            if (fault == "terminal-payload-underrun")
+            {
+                Assert.Equal(1, BufferedStreamBytes(validator));
+                Assert.NotNull(BufferedStreamPayload(validator));
+            }
+            failure = validator.Finish();
+        }
+
+        Assert.Equal(rule, failure?.Rule);
+        Assert.Equal(field, failure?.Field);
+        Assert.Null(BufferedStreamPayload(validator));
+        last.AsSpan().Clear();
+        Assert.Equal(failure, validator.Push([]));
+        Assert.Equal(failure, validator.Finish());
+        validator.Dispose();
+        Assert.Null(BufferedStreamHeader(validator));
+    }
+
+    private static uint IndependentCrc32C(ReadOnlySpan<byte> bytes)
+    {
+        uint crc = uint.MaxValue;
+        foreach (var value in bytes)
+        {
+            crc ^= value;
+            for (var bit = 0; bit < 8; bit++)
+                crc = (crc >> 1) ^ ((crc & 1) == 0 ? 0u : 0x82f63b78u);
+        }
+        return ~crc;
+    }
+
+    // The generated stream validator exposes records, while these gauges pin
+    // consumption and scratch storage at the chunk boundaries in this suite.
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_consumed")]
+    private static extern ref ulong ConsumedStreamBytes(ServiceWireValidator.RelocationStreamValidator validator);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_offset")]
+    private static extern ref int BufferedStreamBytes(ServiceWireValidator.RelocationStreamValidator validator);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_headerBytes")]
+    private static extern ref byte[]? BufferedStreamHeader(ServiceWireValidator.RelocationStreamValidator validator);
+
+    [UnsafeAccessor(UnsafeAccessorKind.Field, Name = "_payloadBytes")]
+    private static extern ref byte[]? BufferedStreamPayload(ServiceWireValidator.RelocationStreamValidator validator);
 
     [Fact]
     public void V2_relocation_stream_checks_binding_record_order_and_boundaries()
@@ -284,8 +440,10 @@ public sealed class ServiceWireV1ProtoTests
         }
     }
 
-    [Fact]
-    public void V2_relocation_stream_accepts_large_strictly_ordered_saved_work()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void V2_relocation_stream_accepts_large_strictly_ordered_saved_work(bool chunked)
     {
         using var document = ReadGolden("relocation-envelope-v2");
         var canonical = document.RootElement.GetProperty("canonical")[0];
@@ -315,8 +473,22 @@ public sealed class ServiceWireV1ProtoTests
                     Assert.Equal(++seen, work.Order);
             }
         );
-        Assert.Null(validator.Push(stream.ToArray()));
+        var input = stream.ToArray();
+        Assert.Equal(569_279, input.Length);
+        var chunkSize = chunked ? 4093 : input.Length;
+        for (var start = 0; start < input.Length; start += chunkSize)
+        {
+            var end = Math.Min(start + chunkSize, input.Length);
+            Assert.Null(validator.Push(input.AsSpan(start, end - start)));
+            Assert.Equal((ulong)end, ConsumedStreamBytes(validator));
+            Assert.InRange(BufferedStreamBytes(validator), 0, 128);
+            Assert.InRange(BufferedStreamHeader(validator)?.Length ?? 0, 0,
+                (int)ServiceWireValidator.BOUNDS.relocationRecordHeaderBytes);
+            Assert.InRange(BufferedStreamPayload(validator)?.Length ?? 0, 0, 16);
+            input.AsSpan(start, end - start).Clear();
+        }
         Assert.Null(validator.Finish());
+        Assert.Null(BufferedStreamPayload(validator));
         Assert.Equal(4096UL, seen);
     }
 
