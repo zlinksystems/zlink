@@ -3,11 +3,13 @@ using System.Security.Cryptography;
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.Contracts.Messaging;
+using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 
@@ -15,8 +17,12 @@ namespace Zlink.Framework.UnitTests.Runtime;
 
 public sealed partial class EntrySpotActorDispatchTests
 {
-    [Fact]
-    public async Task Remote_actor_create_reports_ShuttingDown_when_owner_admission_closes()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Remote_actor_create_distinguishes_closed_admission_from_callback_rejection(
+        bool rejectInCallback
+    )
     {
         const string actorId = "location-admission-closed";
         const string actorType = "probe";
@@ -45,7 +51,9 @@ public sealed partial class EntrySpotActorDispatchTests
             node,
             observer,
             messageFlowMode: ZLinkDiagnosticsLevel.Normal,
-            entrySpotType: typeof(AcceptingProbeEntrySpot),
+            entrySpotType: rejectInCallback
+                ? typeof(AdmissionClosingRejectingEntrySpot)
+                : typeof(AcceptingProbeEntrySpot),
             preseedActorOwnership: false,
             locationTimeProvider: time
         );
@@ -111,8 +119,42 @@ public sealed partial class EntrySpotActorDispatchTests
             );
             var operation = new ZLinkCreationOperationId(source.RoutingId, source.LifecycleGeneration, 1, 2);
 
-            // Expire the target's local admission while the Store reservation is still valid.
             Assert.True(runtime.IsOwnerAdmissionOpen);
+            if (rejectInCallback)
+            {
+                node.ActorLookupResult = null;
+                var (completion, reply) = await caller.CreateActorRemoteAsync(
+                    target.RoutingId, actorId, actorType, fence, operation,
+                    checked((ulong)DateTimeOffset.UtcNow.AddSeconds(5).ToUnixTimeMilliseconds()),
+                    TimeSpan.FromSeconds(5), CancellationToken.None
+                );
+                try
+                {
+                    Assert.False(runtime.IsOwnerAdmissionOpen);
+                    Assert.Equal(
+                        ActorCreateResult.Rejected,
+                        Assert.IsType<ActorCreateCompletion>(completion).Result
+                    );
+                    Assert.Empty(reply);
+                    Assert.IsType<ZLinkAuthorityReadResult.Missing>(await store.ReadAuthorityAsync(key));
+                    var retained = Assert.IsType<ZLinkCreationTerminalReadResult.Found>(
+                        await store.ReadCreationTerminalAsync(operation)
+                    );
+                    var terminal = ZLinkActorCreationTerminalCodec.DecodeRetained(
+                        retained.Record, actorId
+                    );
+                    Assert.Equal(RequestResult.Ok, ZLinkActorCreationTerminalCodec.Result(terminal));
+                    Assert.False(terminal.HasFailureCode);
+                    Assert.NotNull(terminal.Creation.Case3);
+                }
+                finally
+                {
+                    ZLinkMessageParts.DisposeAll(reply);
+                }
+                return;
+            }
+
+            // Expire the target's local admission while the Store reservation is still valid.
             time.AdvanceMonotonicOnly(TimeSpan.FromMinutes(1));
             Assert.False(runtime.IsOwnerAdmissionOpen);
 
@@ -138,6 +180,31 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             await runtime.StopAsync(CancellationToken.None);
         }
+    }
+
+    private sealed class AdmissionClosingRejectingEntrySpot(
+        IZLinkEntrySpotContext context,
+        ManualTimeProvider time
+    ) : IZLinkEntrySpot<ProbeActor>
+    {
+        public IZLinkEntrySpotContext Context { get; } = context;
+
+        public ValueTask<ZLinkActorCreateResponse> OnCreateActorAsync(
+            ProbeActor actor,
+            ZLinkMessage request,
+            CancellationToken cancellationToken
+        )
+        {
+            var response = ZLinkActorCreateResponse.Reject();
+            time.AdvanceMonotonicOnly(TimeSpan.FromMinutes(1));
+            return ValueTask.FromResult(response);
+        }
+
+        public ValueTask OnJoinedActorAsync(ProbeActor actor, CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask OnLeaveActorAsync(ProbeActor actor, CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
     }
 
     [Fact]
