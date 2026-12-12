@@ -418,6 +418,11 @@
       ]
     },
     "C++": {
+      "callTypeFilter": {
+        "namespacePrefix": "zlink::framework",
+        "nameSuffix": "_call_t",
+        "excludedNamespaceSegments": ["detail"]
+      },
       "terminators": {
         "async": "async",
         "blocking": "submit",
@@ -487,7 +492,7 @@
         },
         {
           "type": "zlink::framework::spot_create_call_t",
-          "source": "framework/languages/cpp/framework/include/zlink/framework/contracts/spots/spot.hpp:1769",
+          "source": "framework/languages/cpp/framework/include/zlink/framework/contracts/spots/spot.hpp:1764",
           "terminators": ["async", "submit", "yield"]
         },
         {
