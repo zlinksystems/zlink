@@ -602,6 +602,7 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
         const auto registrar = state->sync ([&] { return state->bound_session_registrar; });
         if (registrar)
             registrar (actor_ref).value ();
+        // The Session route is published. Settle the context before signaling local admission.
         detail::actor_gateway_state_t::settle_bound_session_replacement (
           state, *binding_context, actor_id, session_id, token, true);
         co_await detail::request_admitted_t{};
