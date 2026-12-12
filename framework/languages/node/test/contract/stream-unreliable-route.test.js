@@ -87,7 +87,12 @@ test('a session unreliable send before ConnectionReady reports Unavailable or Sh
 test('TCP session unreliable send reaches Core as a kind 6 header with the chosen channel', async () => {
   const socket = recordingSocket();
   const stream = connected(socket, 'tcp://127.0.0.1:1');
-  const frame = { header: sendHeader(), payload: Buffer.from('{"a":1}') };
+  const headerInput = sendHeader();
+  Object.defineProperty(headerInput, 'extraField', {
+    enumerable: true,
+    get() { assert.fail('encoding copied a field outside the STREAM header'); }
+  });
+  const frame = { header: headerInput, payload: Buffer.from('{"a":1}') };
   assert.equal((await stream.submitUnreliableFrame(frame, 9)).status, ZLinkSubmitStatus.Submitted);
   assert.equal(socket.unreliable.length, 1);
   const [sent] = socket.unreliable;

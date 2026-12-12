@@ -302,9 +302,15 @@ export class ZLinkManagedStream implements ZLinkStream {
         throw new Error('An unreliable STREAM packet must be a Send.');
       }
       encodedHeader = encodeStreamWireHeader({
-        ...header,
-        actorSlot,
         kind: byteStream ? ZLinkStreamMessageKind.Unreliable : ZLinkStreamMessageKind.Send,
+        codec: header.codec,
+        flags: header.flags,
+        name: header.name,
+        metadata: header.metadata,
+        correlationId: header.correlationId,
+        flowId: header.flowId,
+        flowOrigin: header.flowOrigin,
+        actorSlot,
         channel: byteStream ? channel : undefined,
         bindingGeneration: byteStream ? generation : undefined
       });
