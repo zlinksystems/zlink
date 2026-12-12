@@ -149,7 +149,8 @@ jobs:
             -DZLINK_WITH_QUIC_SERVER=ON -DZLINK_QUIC_OPENSSL_ROOT="${QUIC_OPENSSL_PREFIX}" \
             -DZLINK_QUIC_TEST_CLIENT_LIBRARY="${PWD}/build-quic-client/libzlink_quic_client.so" \
             -DZLINK_QUIC_TEST_CLIENT_SEAM_LIBRARY="${PWD}/build-quic-client/libzlink_quic_client_interop_seams.so"
-          cmake --build build-quic-interop --parallel 4 --target test_zlink_quic_client_interop test_zlink_quic_client_datagram_seams
+          cmake --build build-quic-interop --parallel 4 --target \
+            test_zlink_quic_client_interop test_zlink_quic_client_datagram_seams test_zlink_quic_client_lifetime
       - name: Run client interop against S1 Core
         run: |
-          ctest --test-dir build-quic-interop --no-tests=error --output-on-failure -R '^test_zlink_quic_client_(interop|datagram_seams)$'
+          ctest --test-dir build-quic-interop --no-tests=error --output-on-failure -R '^test_zlink_quic_client_(interop|datagram_seams|lifetime)$'

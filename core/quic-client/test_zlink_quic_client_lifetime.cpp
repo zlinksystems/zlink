@@ -1,0 +1,403 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+#include "zlink_quic_client.h"
+#include "stream_quic_listener_fixture.hpp"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <climits>
+#include <cstdio>
+#include <cstdlib>
+#include <dirent.h>
+#include <poll.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#include <random>
+#include <set>
+#include <string>
+#include <thread>
+
+namespace
+{
+constexpr unsigned workers = 6;
+constexpr int wait_ms = 3000;
+// The module reports the outcome of a connect attempt within its handshake
+// deadline (zlink_quic_client.c HANDSHAKE_SECONDS = 30). Wait for that outcome,
+// not for an arbitrary shorter time, so a slow sanitizer run is not a failure.
+constexpr int connect_outcome_wait_ms = 35000;
+constexpr std::array<uint8_t, 7> packet = {{0, 0, 0, 0, 0, 1, 42}};
+using clock_type = std::chrono::steady_clock;
+using token_t = std::array<uint8_t, ZLINK_QUIC_CONNECT_TOKEN_BYTES>;
+
+unsigned directory_entries (const char *path_)
+{
+    DIR *directory = opendir (path_);
+    TEST_ASSERT_NOT_NULL (directory);
+    unsigned entries = 0;
+    while (const auto *entry = readdir (directory))
+        entries += strcmp (entry->d_name, ".") && strcmp (entry->d_name, "..");
+    TEST_ASSERT_EQUAL_INT (0, closedir (directory));
+    return entries;
+}
+
+void require (bool condition_, const char *operation_, int result_ = 0, int error_ = 0)
+{
+    if (!condition_) {
+        fprintf (stderr, "%s: result=%d errno=%d\n", operation_, result_, error_);
+        std::abort ();
+    }
+}
+
+bool rejected (int result_, int error_, int invalid_, int disconnected_)
+{
+    return (result_ == invalid_ && error_ == EFAULT)
+           || (result_ == disconnected_ && error_ == ENOTCONN);
+}
+
+enum operation
+{
+    reliable,
+    datagram,
+    poll_packet,
+    stats,
+    close_client,
+    operation_count
+};
+
+bool call (zlink_quic_client *handle_,
+           operation op_,
+           uint8_t channel_,
+           std::atomic<unsigned> &disconnects_,
+           bool stale_ = false)
+{
+    errno = 0;
+    switch (op_) {
+        case reliable: {
+            const int rc = zlink_quic_client_send (handle_, packet.data (), packet.size ());
+            const int error = errno;
+            require (stale_ ? rc == -1 && error == EFAULT
+                            : rc == 0 || rc == ZLINK_QUIC_SEND_BUSY || rejected (rc, error, -1, -1),
+                     "send", rc, error);
+            return rc == 0;
+        }
+        case datagram: {
+            const int rc =
+              zlink_quic_client_send_unreliable (handle_, channel_, 1, 1, &packet.back (), 1);
+            const int error = errno;
+            require (stale_ ? rc == ZLINK_QUIC_SUBMIT_INVALID_HANDLE && error == EFAULT
+                            : rc == ZLINK_QUIC_SUBMIT_OK
+                                || rejected (rc, error, ZLINK_QUIC_SUBMIT_INVALID_HANDLE,
+                                             ZLINK_QUIC_SUBMIT_NOT_CONNECTED),
+                     "send_unreliable", rc, error);
+            return rc == ZLINK_QUIC_SUBMIT_OK;
+        }
+        case poll_packet: {
+            zlink_quic_packet_event events[8];
+            const size_t n = zlink_quic_client_poll_packet (handle_, events, 8);
+            const int error = errno;
+            require (stale_ ? n == size_t (-1) && error == EFAULT
+                            : n <= 8 || (n == size_t (-1) && error == EFAULT),
+                     "poll_packet", static_cast<int> (n), error);
+            for (size_t i = 0; i < n && n <= 8; ++i) {
+                if (events[i].event.type == ZLINK_QUIC_DISCONNECTED) {
+                    require (events[i].event.reason == ZLINK_QUIC_CLOSED_BY_APP,
+                             "disconnect reason", events[i].event.reason);
+                    require (disconnects_.fetch_add (1) == 0, "second DISCONNECTED");
+                } else {
+                    require (events[i].event.type == ZLINK_QUIC_MESSAGE, "unexpected event",
+                             events[i].event.type);
+                }
+                zlink_quic_event_release (&events[i].event);
+            }
+            return false;
+        }
+        case stats: {
+            zlink_quic_client_stats snapshot = {};
+            snapshot.size = sizeof snapshot;
+            const int rc = zlink_quic_client_get_stats (handle_, &snapshot);
+            const int error = errno;
+            require (stale_ ? rc == -1 && error == EFAULT
+                            : rc == 0 || (rc == -1 && error == EFAULT),
+                     "get_stats", rc, error);
+            return false;
+        }
+        case close_client: {
+            const int rc = zlink_quic_client_close (handle_);
+            const int error = errno;
+            require (stale_ ? rc == -1 && error == EFAULT
+                            : rc == 0 || (rc == -1 && error == EFAULT),
+                     "close", rc, error);
+            return false;
+        }
+        case operation_count:
+            std::abort ();
+    }
+    std::abort ();
+}
+
+void check_stale (zlink_quic_client *handle_)
+{
+    std::atomic<unsigned> disconnects{0};
+    for (unsigned op = 0; op < operation_count; ++op)
+        call (handle_, static_cast<operation> (op), 0, disconnects, true);
+    zlink_quic_event event = {};
+    errno = 0;
+    const auto count = zlink_quic_client_poll (handle_, &event, 1);
+    require (count == size_t (-1) && errno == EFAULT, "stale poll", count, errno);
+    const token_t token = {};
+    errno = 0;
+    const int rc = zlink_quic_client_connect (handle_, token.data (), token.size ());
+    require (rc == -1 && errno == EFAULT, "stale connect", rc, errno);
+    errno = 0;
+    zlink_quic_client_destroy (&handle_);
+    require (!handle_ && errno == EFAULT, "stale destroy");
+}
+
+bool race (zlink_quic_client *handle_, std::mt19937 &schedule_)
+{
+    std::atomic<unsigned> ready{0}, warmed{0}, disconnects{0};
+    std::atomic<bool> go{false}, may_close{false}, stop{false};
+    std::array<std::thread, workers> threads;
+    std::array<bool, workers> sent_reliable{}, sent_datagram{};
+    // Close-first trials keep the handle observable through DISCONNECTED.
+    const bool close_first = schedule_ () % 2 == 0;
+    const unsigned delay_us = schedule_ () % 200;
+    for (unsigned i = 0; i < workers; ++i) {
+        const auto seed = schedule_ ();
+        threads[i] = std::thread ([&, i, seed] {
+            std::mt19937 random (seed);
+            ++ready;
+            while (!go)
+                std::this_thread::yield ();
+            // Exercise all API families on a live connection before permitting close.
+            const bool datagram_first = random () % 2 == 0;
+            const auto first = datagram_first ? datagram : reliable;
+            const auto second = datagram_first ? reliable : datagram;
+            auto submit = [&] (operation op) {
+                const bool ok = call (handle_, op, i, disconnects);
+                (op == reliable ? sent_reliable : sent_datagram)[i] = ok;
+            };
+            submit (first);
+            submit (second);
+            ++warmed;
+            while (!stop) {
+                const auto op = static_cast<operation> (random () % operation_count);
+                if (op != close_client || may_close)
+                    call (handle_, op, static_cast<uint8_t> (random ()), disconnects);
+                if (random () % 4 == 0)
+                    std::this_thread::sleep_for (std::chrono::microseconds (20));
+            }
+        });
+    }
+    while (ready != workers)
+        std::this_thread::yield ();
+    go = true;
+    while (warmed != workers)
+        std::this_thread::yield ();
+    require (
+      std::any_of (sent_reliable.begin (), sent_reliable.end (), [] (bool ok) { return ok; }),
+      "no live reliable send");
+    require (
+      std::any_of (sent_datagram.begin (), sent_datagram.end (), [] (bool ok) { return ok; }),
+      "no live unreliable send");
+    may_close = true;
+    if (close_first) {
+        const auto deadline = clock_type::now () + std::chrono::milliseconds (wait_ms);
+        while (!disconnects && clock_type::now () < deadline)
+            std::this_thread::sleep_for (std::chrono::microseconds (100));
+        require (disconnects == 1, "missing DISCONNECTED after close");
+    } else if (delay_us != 0) {
+        std::this_thread::sleep_for (std::chrono::microseconds (delay_us));
+    }
+    auto *owner = handle_;
+    zlink_quic_client_destroy (&owner);
+    require (!owner, "destroy did not clear owner");
+    stop = true;
+    for (auto &thread : threads)
+        thread.join ();
+    check_stale (handle_);
+    return close_first;
+}
+
+void wait_connected (zlink_quic_client *handle_)
+{
+    const auto deadline = clock_type::now () + std::chrono::milliseconds (connect_outcome_wait_ms);
+    do {
+        zlink_quic_event event = {};
+        const auto n = zlink_quic_client_poll (handle_, &event, 1);
+        if (n == 1) {
+            require (event.type == ZLINK_QUIC_CONNECTED, "connection failed", event.reason);
+            zlink_quic_event_release (&event);
+            return;
+        }
+        require (n == 0, "connect poll", n, errno);
+        msleep (1);
+    } while (clock_type::now () < deadline);
+    require (false, "connect timed out");
+}
+
+struct core_listener_t
+{
+    tls_test_files_t certificates;
+    void *context = nullptr, *server = nullptr, *monitor = nullptr;
+
+    uint16_t open ()
+    {
+        certificates = make_tls_test_files ();
+        open_stream_quic_test_listener (context, server, monitor, certificates, wait_ms);
+        char endpoint[MAX_SOCKET_STRING];
+        test_bind (server, "udp://127.0.0.1:*", endpoint, sizeof endpoint);
+        return static_cast<uint16_t> (atoi (strrchr (endpoint, ':') + 1));
+    }
+
+    void drain () const
+    {
+        zlink_monitor_event_t event = {};
+        while (zlink_socket_monitor_recv (monitor, &event, ZLINK_RECV_FLAGS_DONTWAIT)
+               == ZLINK_RECV_OK) {
+        }
+        for (;;) {
+            zlink_msg_t header, body;
+            TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init (&header));
+            TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_init (&body));
+            const zlink_routing_id_t *rid = nullptr;
+            const auto result =
+              zlink_stream_recv_packet (server, &rid, &header, &body, ZLINK_RECV_FLAGS_DONTWAIT);
+            TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&header));
+            TEST_ASSERT_SUCCESS_ERRNO (zlink_msg_close (&body));
+            if (result == ZLINK_RECV_NO_DATA)
+                break;
+            TEST_ASSERT_EQUAL_INT (ZLINK_RECV_OK, result);
+        }
+    }
+
+    void shutdown ()
+    {
+        TEST_ASSERT_SUCCESS_ERRNO (zlink_monitor_close (&monitor));
+        TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_close (server));
+        TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_ctx_term (context));
+        cleanup_tls_test_files (certificates);
+    }
+};
+
+void run_core_listener ()
+{
+    core_listener_t listener;
+    const auto port = listener.open ();
+    printf ("S1 %u %s\n", port, listener.certificates.ca_cert.c_str ());
+    fflush (stdout);
+    // The driver closes stdin after its instrumented client process exits.
+    pollfd parent = {STDIN_FILENO, POLLIN, 0};
+    for (;;) {
+        const int result = ::poll (&parent, 1, 2);
+        if (result > 0)
+            break;
+        require (result == 0 || errno == EINTR, "listener poll", result, errno);
+        listener.drain ();
+    }
+    listener.shutdown ();
+}
+
+uint32_t seed = 0x852e;
+unsigned rounds = 1;
+uint16_t external_port = 0;
+const char *external_ca = nullptr;
+
+void warm_thread_runtime ()
+{
+    // TSan starts a process-wide helper on first pthread creation.
+    long tid = 0;
+    std::thread ([&] { tid = syscall (SYS_gettid); }).join ();
+    const auto worker = "/proc/self/task/" + std::to_string (tid);
+    const auto deadline = clock_type::now () + std::chrono::milliseconds (wait_ms);
+    while (access (worker.c_str (), F_OK) == 0 && clock_type::now () < deadline)
+        msleep (1);
+    require (access (worker.c_str (), F_OK) == -1 && errno == ENOENT,
+             "warmup thread still present");
+}
+
+void test_connected_lifetime ()
+{
+    warm_thread_runtime ();
+    const auto initial_fds = directory_entries ("/proc/self/fd");
+    const auto initial_tasks = directory_entries ("/proc/self/task");
+    core_listener_t listener;
+    const auto port = external_port ? external_port : listener.open ();
+    const auto *ca = external_ca ? external_ca : listener.certificates.ca_cert.c_str ();
+    const zlink_quic_client_config config = {sizeof config, "127.0.0.1", port, nullptr, ca};
+    std::set<zlink_quic_client *> retired;
+    std::mt19937 schedule (seed);
+    unsigned close_first = 0;
+    zlink_quic_client *previous = nullptr;
+    for (unsigned round = 0; round < rounds; ++round) {
+        for (unsigned trial = 0; trial < 100; ++trial) {
+            fprintf (stderr, "seed=%#x round=%u connection=%u\n", seed, round, trial);
+            auto *handle = zlink_quic_client_create (&config);
+            require (handle && retired.insert (handle).second, "reused handle");
+            if (previous)
+                check_stale (previous);
+            token_t token = {};
+            const uint64_t attempt = static_cast<uint64_t> (round) * 100 + trial;
+            memcpy (token.data (), &attempt, sizeof attempt);
+            TEST_ASSERT_EQUAL_INT (
+              0, zlink_quic_client_connect (handle, token.data (), token.size ()));
+            wait_connected (handle);
+            if (previous)
+                check_stale (previous);
+            close_first += race (handle, schedule);
+            previous = handle;
+
+            if (!external_port)
+                listener.drain ();
+        }
+    }
+    if (!external_port)
+        listener.shutdown ();
+
+    const auto deadline = clock_type::now () + std::chrono::milliseconds (wait_ms);
+    while (directory_entries ("/proc/self/task") > initial_tasks && clock_type::now () < deadline)
+        msleep (1);
+    const auto final_fds = directory_entries ("/proc/self/fd");
+    const auto final_tasks = directory_entries ("/proc/self/task");
+    printf ("seed=%#x connections=%zu close-first=%u destroy-overlap=%zu fds=%u->%u tasks=%u->%u\n",
+            seed, retired.size (), close_first, retired.size () - close_first, initial_fds,
+            final_fds, initial_tasks, final_tasks);
+    TEST_ASSERT_EQUAL_UINT (initial_fds, final_fds);
+    TEST_ASSERT_EQUAL_UINT (initial_tasks, final_tasks);
+}
+}
+
+void setUp ()
+{
+}
+void tearDown ()
+{
+}
+
+int main (int argc, char **argv)
+{
+    if (argc == 2 && strcmp (argv[1], "--listener") == 0) {
+        setup_test_environment (30 * 60);
+        UNITY_BEGIN ();
+        RUN_TEST (run_core_listener);
+        return UNITY_END ();
+    }
+    if (argc > 1)
+        seed = static_cast<uint32_t> (strtoul (argv[1], nullptr, 0));
+    if (argc > 2)
+        rounds = static_cast<unsigned> (strtoul (argv[2], nullptr, 0));
+    if (rounds == 0 || rounds > INT_MAX / 20 || (argc > 3 && argc != 5))
+        return 2;
+    if (argc == 5) {
+        const auto port = strtoul (argv[3], nullptr, 10);
+        if (port == 0 || port > UINT16_MAX)
+            return 2;
+        external_port = static_cast<uint16_t> (port);
+        external_ca = argv[4];
+    }
+    setup_test_environment (std::max (60, static_cast<int> (rounds) * 20));
+    UNITY_BEGIN ();
+    RUN_TEST (test_connected_lifetime);
+    return UNITY_END ();
+}

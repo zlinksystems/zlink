@@ -1434,9 +1434,9 @@ set(ZLINK_QUIC_TEST_CLIENT_LIBRARY "" CACHE FILEPATH
   "Standalone QUIC client shared library for the Core interop test")
 set(ZLINK_QUIC_TEST_CLIENT_SEAM_LIBRARY "" CACHE FILEPATH
   "Standalone QUIC client fixture library for DATAGRAM replacement and congestion tests")
-function(add_quic_client_interop_test target client_library)
+function(add_quic_client_interop_test target source client_library)
   add_executable(${target}
-    "${ZLINK_CORE_SOURCE_DIR}/quic-client/test_zlink_quic_client_interop.cpp"
+    "${ZLINK_CORE_SOURCE_DIR}/quic-client/${source}"
     "${ZLINK_MSQUIC_OBJECT}")
   target_include_directories(${target} PRIVATE
     "${ZLINK_CORE_SOURCE_DIR}/quic-client" "${CMAKE_CURRENT_SOURCE_DIR}/integration")
@@ -1448,10 +1448,11 @@ function(add_quic_client_interop_test target client_library)
   set_tests_properties(${target} PROPERTIES TIMEOUT 45)
 endfunction()
 if(ZLINK_WITH_QUIC_SERVER AND ZLINK_QUIC_TEST_CLIENT_LIBRARY)
-  add_quic_client_interop_test(test_zlink_quic_client_interop "${ZLINK_QUIC_TEST_CLIENT_LIBRARY}")
+  add_quic_client_interop_test(test_zlink_quic_client_interop test_zlink_quic_client_interop.cpp "${ZLINK_QUIC_TEST_CLIENT_LIBRARY}")
+  add_quic_client_interop_test(test_zlink_quic_client_lifetime test_zlink_quic_client_lifetime.cpp "${ZLINK_QUIC_TEST_CLIENT_LIBRARY}")
 endif()
 if(ZLINK_WITH_QUIC_SERVER AND ZLINK_QUIC_TEST_CLIENT_SEAM_LIBRARY)
-  add_quic_client_interop_test(test_zlink_quic_client_datagram_seams "${ZLINK_QUIC_TEST_CLIENT_SEAM_LIBRARY}")
+  add_quic_client_interop_test(test_zlink_quic_client_datagram_seams test_zlink_quic_client_interop.cpp "${ZLINK_QUIC_TEST_CLIENT_SEAM_LIBRARY}")
   target_compile_definitions(test_zlink_quic_client_datagram_seams PRIVATE ZLINK_QUIC_CLIENT_INTEROP_TEST)
 endif()
 
