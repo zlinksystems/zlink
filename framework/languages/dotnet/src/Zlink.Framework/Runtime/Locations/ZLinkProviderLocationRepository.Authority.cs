@@ -2673,7 +2673,10 @@ internal sealed partial class ZLinkProviderLocationRepository
                     )
                     .ConfigureAwait(false);
             }
-            catch (ZLinkRelocationDataLostException error)
+            catch (Exception error) when (
+                error is ZLinkRelocationDataLostException
+                    or ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.DataLost }
+            )
             {
                 ZLinkLocationStoreFailure.ObserveDataLost(key.Value, error);
             }
