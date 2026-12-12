@@ -24,6 +24,9 @@ class pipe_t;
 
 class stream_t ZLINK_FINAL : public routing_socket_base_t
 {
+  protected:
+    uint64_t pipe_monitor_ready_event_mask () const ZLINK_OVERRIDE;
+
   public:
     stream_t (zlink::ctx_t *parent_, uint32_t tid_, int sid_);
     ~stream_t () ZLINK_OVERRIDE;

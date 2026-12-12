@@ -610,12 +610,7 @@ void zlink::socket_base_t::event_transport_pair_lane_ready (
 
 uint64_t zlink::socket_base_t::pipe_monitor_ready_event_mask () const
 {
-    // STREAM readiness starts at route publication with its canonical RID.
-    // The common pipe lifecycle only reports its disconnect and retires the
-    // route's monitor entry. Network engines still report count snapshots.
-    return socket_type () == ZLINK_CORE_SOCKET_STREAM
-             ? 0u
-             : static_cast<uint64_t> (ZLINK_EVENT_CONNECTION_READY);
+    return ZLINK_EVENT_CONNECTION_READY;
 }
 
 void zlink::socket_base_t::emit_inproc_connection_ready (pipe_t *pipe_)

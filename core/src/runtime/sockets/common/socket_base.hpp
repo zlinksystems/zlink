@@ -705,7 +705,6 @@ class socket_base_t : public own_t,
     void pipe_peer_terminating (pipe_t *pipe_) ZLINK_FINAL;
     void pipe_peer_terminated (pipe_t *pipe_, bool drain_complete_ = true) ZLINK_FINAL;
     void pipe_terminated (pipe_t *pipe_) ZLINK_FINAL;
-    uint64_t pipe_monitor_ready_event_mask () const;
     //  Releases the gauge slot and closes the pause duration for a pair that
     //  is torn down while paused, which never gets a RESUMED of its own.
     void flow_pause_released_on_termination (pipe_t *pipe_);
@@ -878,6 +877,7 @@ class socket_base_t : public own_t,
     virtual void xattach_pipe (zlink::pipe_t *pipe_,
                                bool subscribe_to_all_ = false,
                                bool locally_initiated_ = false) = 0;
+    virtual uint64_t pipe_monitor_ready_event_mask () const;
 
     //  A paired Router may learn the peer routing ID before the Completion
     //    lane makes the transport pair ready. Concrete routing sockets can
