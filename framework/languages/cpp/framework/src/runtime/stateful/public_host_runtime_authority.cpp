@@ -548,8 +548,8 @@ task_t<bool> public_host_runtime_t::activate_instance_spot_remote (
                                     foundation::completion_payload_t reply_payload) mutable {
             const auto *reply = reply_payload.reply_status ();
             std::optional<protocol::application_payload_t> application_reply;
-            if (reply_payload.application)
-                application_reply = std::move (*reply_payload.application);
+            if (reply_payload.application ())
+                application_reply = std::move (*reply_payload.application ());
             completion (terminal, reply ? *reply : protocol::reply_header_t{},
                         std::move (application_reply));
         }));
@@ -580,16 +580,16 @@ public_host_runtime_t::create_user_spot_remote (const zlink::routing_id_t &targe
       [completion = std::move (completion)] (
         foundation::operation_terminal_t terminal,
         foundation::completion_payload_t reply_payload) mutable {
-          if (!reply_payload.frame) {
+          if (!reply_payload.frame ()) {
               completion (terminal,
                           detail::propagate_failure<protocol::user_spot_create_reply_t> (
-                            reply_payload.frame, "User Spot creation failed"),
+                            reply_payload.frame (), "User Spot creation failed"),
                           std::nullopt);
               return;
           }
           std::optional<protocol::application_payload_t> application_reply;
-          if (reply_payload.application)
-              application_reply = std::move (*reply_payload.application);
+          if (reply_payload.application ())
+              application_reply = std::move (*reply_payload.application ());
           completion (terminal,
                       result_t<protocol::user_spot_create_reply_t>::success (
                         reply_payload.take_typed_reply<protocol::user_spot_create_reply_t> ()),
@@ -644,8 +644,8 @@ public_host_runtime_t::create_actor_remote (zlink::routing_id_t target_node,
         foundation::operation_terminal_t terminal,
         foundation::completion_payload_t reply_payload) mutable {
           std::optional<protocol::application_payload_t> application_reply;
-          if (reply_payload.application)
-              application_reply = std::move (*reply_payload.application);
+          if (reply_payload.application ())
+              application_reply = std::move (*reply_payload.application ());
           completion (terminal, reply_payload.take_typed_reply<protocol::actor_create_reply_t> (),
                       std::move (application_reply));
       }));

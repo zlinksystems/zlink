@@ -456,8 +456,10 @@ task_t<bool> public_host_runtime_t::seal_session_remote (
       foundation::completion_sink_t::with_reply (
         [response] (foundation::operation_terminal_t terminal,
                     foundation::completion_payload_t payload) {
-            auto *sealed = std::get_if<protocol::session_relocation_sealed_t> (&payload.reply);
-            (*response) (terminal, sealed ? std::optional{std::move (*sealed)} : std::nullopt);
+            const auto *sealed = payload.sealed ();
+            (*response) (terminal, sealed
+                                     ? std::optional{protocol::read_session_relocation_sealed (**sealed)}
+                                     : std::nullopt);
         }));
 }
 
