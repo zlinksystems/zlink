@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Zlink.Framework.Runtime.Execution;
 
 namespace Zlink.Framework.Runtime.Host;
 
@@ -13,7 +14,8 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
     private readonly ZLinkTelemetrySubmission _telemetrySubmission;
     private readonly Func<Task> _stopMeshMonitoring;
     private readonly CancellationTokenSource _shutdownDeadline = new();
-    private int _shutdownRequested;
+    private readonly object _shutdownGate = new();
+    private DateTimeOffset? _shutdownAt;
 
     public ZLinkFrameworkDrainExecutor(
         ZLinkFrameworkRuntime runtime,
@@ -31,7 +33,10 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
             routeMeshRuntime.StopAsync,
             runtime.TelemetrySubmission,
             runtime.Registration.TimeProvider
-        ) { }
+        )
+    {
+        runtime.BindShutdownDeadline(ShutdownCancellationToken);
+    }
 
     internal ZLinkFrameworkDrainExecutor(
         IZLinkRuntimeFailureReporter failureReporter,
@@ -56,17 +61,41 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
 
     public CancellationToken ShutdownCancellationToken => _shutdownDeadline.Token;
 
+    public DateTimeOffset? ShutdownDeadline
+    {
+        get
+        {
+            lock (_shutdownGate)
+                return _shutdownAt;
+        }
+    }
+
     public void RequestShutdown(TimeSpan deadline)
     {
         if (deadline <= TimeSpan.Zero)
             throw new ArgumentOutOfRangeException(nameof(deadline));
-        if (Interlocked.Exchange(ref _shutdownRequested, 1) != 0)
+        if (!ArmShutdownDeadline(deadline))
             return;
-        _shutdownDeadline.CancelAfter(deadline);
         Zlink.Framework.Runtime.Diagnostics.ZLinkFrameworkDebugLog.SpotDiscovery(
             $"admission_sealed site=request_shutdown"
         );
         _operations.SealApplicationAdmissions(_shutdownDeadline.Token);
+    }
+
+    private bool ArmShutdownDeadline(TimeSpan timeout)
+    {
+        lock (_shutdownGate)
+        {
+            if (_shutdownAt is not null)
+                return false;
+            _shutdownAt = _timeProvider.GetUtcNow() + timeout;
+            _ = ZLinkDeadlineDelay.ScheduleUtc(
+                _shutdownAt.Value,
+                _timeProvider,
+                _shutdownDeadline.Cancel
+            );
+            return true;
+        }
     }
 
     public ValueTask<ZLinkDrainForceReason?> ExecuteAsync(
@@ -108,14 +137,18 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
         CancellationToken deadlineToken
     )
     {
+        DateTimeOffset absoluteDeadline;
         var sealCancellationToken = deadlineToken;
         if (intent == ZLinkFrameworkLifecycleIntent.Shutdown)
         {
-            if (Interlocked.CompareExchange(ref _shutdownRequested, 1, 0) == 0)
-                _shutdownDeadline.CancelAfter(deadline);
+            ArmShutdownDeadline(deadline);
+            absoluteDeadline = ShutdownDeadline!.Value;
             sealCancellationToken = _shutdownDeadline.Token;
+            if (!deadlineToken.CanBeCanceled)
+                deadlineToken = sealCancellationToken;
         }
-        var absoluteDeadline = _timeProvider.GetUtcNow() + deadline;
+        else
+            absoluteDeadline = _timeProvider.GetUtcNow() + deadline;
         ulong committedUnitCount = 0;
         var relocationFence =
             intent == ZLinkFrameworkLifecycleIntent.Relocate
@@ -185,8 +218,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
                             )
                             .ConfigureAwait(false);
                     }
-                    catch (OperationCanceledException)
-                        when (Volatile.Read(ref _shutdownRequested) != 0)
+                    catch (OperationCanceledException) when (ShutdownDeadline is not null)
                     {
                         throw new ZLinkDrainBlockedException(
                             ZLinkFrameworkRelocationReason.ShutdownRequested
@@ -356,7 +388,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
                 );
         }
 
-        bool ShutdownRequested() => Volatile.Read(ref _shutdownRequested) != 0;
+        bool ShutdownRequested() => ShutdownDeadline is not null;
     }
 
     private async ValueTask<ZLinkDrainExecutionResult> RollBackBlockedRetireAsync(
@@ -416,7 +448,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
                 )
                 : ZLinkDrainExecutionResult.ForceStop(ZLinkDrainForceReason.TeardownFailed);
 
-        bool ShutdownRequested() => Volatile.Read(ref _shutdownRequested) != 0;
+        bool ShutdownRequested() => ShutdownDeadline is not null;
     }
 
     private async ValueTask<ZLinkDrainExecutionResult> RestorePartialRelocationAsync(
@@ -504,7 +536,7 @@ internal sealed class ZLinkFrameworkDrainExecutor : IZLinkDrainExecutor
             committedUnitCount
         );
 
-        bool ShutdownRequested() => Volatile.Read(ref _shutdownRequested) != 0;
+        bool ShutdownRequested() => ShutdownDeadline is not null;
     }
 
     public async ValueTask ForceStopAsync(

@@ -239,7 +239,6 @@ internal sealed partial class ZLinkProviderLocationRepository
             AuthorityMeta? meta = null;
             if (mutation is ZLinkAuthorityMutation.Restore restore)
             {
-                ValidateAuthorityPayload(restore.Payload);
                 if (
                     current.Snapshot.OwnerId != restore.ExpectedOwner.OwnerId
                     || current.Snapshot.OwnerLeaseGeneration
@@ -292,7 +291,6 @@ internal sealed partial class ZLinkProviderLocationRepository
             else
             {
                 var put = (ZLinkAuthorityMutation.Put)mutation;
-                ValidateAuthorityPayload(put.Payload);
                 if (
                     (
                         await AddMembershipCommitConditionsAsync(
@@ -624,6 +622,10 @@ internal sealed partial class ZLinkProviderLocationRepository
         cancellationToken.ThrowIfCancellationRequested();
         ValidateReservation(request);
         var reservationId = Guid.NewGuid().ToString("N");
+        var creationRequest = request.CreationRequest.ToArray();
+        var pending = (request with { CreationRequest = creationRequest }).DescribeCreation(
+            reservationId
+        );
         string? reclaimVersion = null;
         for (; ; )
         {
@@ -728,12 +730,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                 request.TargetOwner.OwnerId,
                 request.TargetOwner.LeaseGeneration,
                 allocation,
-                new ZLinkReservedObjectCreation(
-                    reservationId,
-                    request.CreationIntentReference,
-                    request.CreationIntentHash.ToArray(),
-                    request.CreationIntentEncodedSize
-                )
+                pending
             );
             var metaKey = AuthorityMetaKey(request.Key);
             var conditions = new List<ZLinkStoreCondition>
@@ -747,6 +744,12 @@ internal sealed partial class ZLinkProviderLocationRepository
             {
                 new ZLinkStoreMutation.Put(metaKey, Encode(meta), null),
             };
+            if (ZLinkReservedObjectCreation.KindKeepsRecord(request.ObjectKind))
+            {
+                var requestKey = CreationRequestKey(reservationId);
+                conditions.Add(new ZLinkStoreCondition.Missing(requestKey));
+                mutations.Add(new ZLinkStoreMutation.Put(requestKey, creationRequest, null));
+            }
             objectCounter.Issue(conditions, mutations);
             authorityCounter.Issue(conditions, mutations);
             AddCapacityMutations(mutations, allocation, pending: 1);
@@ -936,6 +939,7 @@ internal sealed partial class ZLinkProviderLocationRepository
         {
             new ZLinkStoreMutation.Delete(AuthorityMetaKey(current.Key)),
         };
+        AddCreationRequestDelete(mutations, current.Snapshot);
         // §6.1: every remaining member must be an ended-owner member. Each one
         // is released in the same batch, fenced by its authority version and
         // by the observed state of its own owner lease.
@@ -1245,10 +1249,10 @@ internal sealed partial class ZLinkProviderLocationRepository
                 pending: -1,
                 active: completion is ZLinkObjectCreationCompletion.Created ? 1 : 0
             );
+            AddCreationRequestDelete(mutations, current.Snapshot);
             AuthorityMeta? readyMeta = null;
             if (completion is ZLinkObjectCreationCompletion.Created created)
             {
-                ValidateAuthorityPayload(created.ReadyPayload);
                 if (
                     (
                         await AddMembershipCommitConditionsAsync(
@@ -1353,7 +1357,8 @@ internal sealed partial class ZLinkProviderLocationRepository
             {
                 new ZLinkStoreMutation.Delete(AuthorityMetaKey(reservation.Key)),
             };
-            AddCapacityMutations(mutations, current!.Snapshot.Allocation, pending: -1);
+            AddCreationRequestDelete(mutations, current!.Snapshot);
+            AddCapacityMutations(mutations, current.Snapshot.Allocation, pending: -1);
             var result = await _provider
                 .WriteAsync(
                     new ZLinkStoreWriteRequest(
@@ -3181,7 +3186,6 @@ internal sealed partial class ZLinkProviderLocationRepository
     {
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(reservation);
-        ValidateAuthorityPayload(readyPayload);
         var counterRetry = 0;
         var retryDeadline = operationDeadline is null
             ? Stopwatch.GetElapsedTime(0) + WriteConflictRetryWindow
@@ -3252,6 +3256,7 @@ internal sealed partial class ZLinkProviderLocationRepository
             {
                 new ZLinkStoreMutation.Put(AuthorityMetaKey(reservation.Key), Encode(meta), null),
             };
+            AddCreationRequestDelete(mutations, current.Snapshot);
             AddCapacityMutations(mutations, current.Snapshot.Allocation, pending: -1, active: 1);
             var result = await _provider
                 .WriteAsync(new ZLinkStoreWriteRequest(conditions, mutations), cancellationToken)
@@ -3677,28 +3682,45 @@ internal sealed partial class ZLinkProviderLocationRepository
         conditions.Add(condition);
     }
 
+    // Opaque record key (Location runtime section 3.4): preimage creation-request\0{reservationId}.
+    internal static ZLinkStoreKey CreationRequestKey(string reservationId) =>
+        OpaqueRecordKey("creation-request", reservationId);
+
+    public async ValueTask<ReadOnlyMemory<byte>?> ReadCreationRequestAsync(
+        string reservationId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var read = await _provider
+            .ReadAsync(CreationRequestKey(reservationId), cancellationToken)
+            .ConfigureAwait(false);
+        return read is ZLinkStoreReadResult.Found found
+            ? found.Value.Bytes
+            : (ReadOnlyMemory<byte>?)null;
+    }
+
+    private static void AddCreationRequestDelete(
+        List<ZLinkStoreMutation> mutations,
+        ZLinkAuthoritySnapshot snapshot
+    )
+    {
+        if (
+            ZLinkReservedObjectCreation.KindKeepsRecord(snapshot.Allocation.ObjectKind)
+            && snapshot.ReservedCreation is { } pending
+        )
+            mutations.Add(new ZLinkStoreMutation.Delete(CreationRequestKey(pending.ReservationId)));
+    }
+
     private static void ValidateAuthorityKey(ZLinkAuthorityKey key) =>
         ArgumentException.ThrowIfNullOrWhiteSpace(key.Value);
-
-    private static void ValidateAuthorityPayload(ReadOnlyMemory<byte> payload)
-    {
-        if (payload.Length > 1024 * 1024)
-            throw new ArgumentOutOfRangeException(nameof(payload));
-    }
 
     private static void ValidateReservation(ZLinkObjectReservationRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
         ValidateAuthorityKey(request.Key);
         ArgumentException.ThrowIfNullOrWhiteSpace(request.StableType);
-        ArgumentException.ThrowIfNullOrWhiteSpace(request.CreationIntentReference);
-        if (
-            request.CreationIntentHash.Length != 32
-            || request.CreationIntentEncodedSize is < 0 or > 1024 * 1024
-            || request.CreatingPayload.Length > 1024 * 1024
-            || request.TargetNodeLifecycleGeneration == 0
-            || request.TargetOwner.LeaseGeneration <= 0
-        )
+        request.ValidateCreationContent();
+        if (request.TargetNodeLifecycleGeneration == 0 || request.TargetOwner.LeaseGeneration <= 0)
             throw new ArgumentOutOfRangeException(nameof(request));
     }
 
@@ -3721,7 +3743,7 @@ internal sealed partial class ZLinkProviderLocationRepository
             request.Participants.Any(participant =>
                 string.IsNullOrWhiteSpace(participant.Key.Value)
                 || string.IsNullOrWhiteSpace(participant.ExpectedStoreVersion)
-                || participant.AuthorityPayload.Length > 1024 * 1024
+                || participant.AuthorityPayload.Length > ZLinkLocationStoreLimits.MaximumValueBytes
                 || participant.OwnerTransition
                     is not (
                         ZLinkAuthorityGenerationTransition.Preserve
@@ -3735,7 +3757,7 @@ internal sealed partial class ZLinkProviderLocationRepository
     private static void ValidateTerminal(ZLinkCreationTerminalPublication publication)
     {
         ValidateCreationOperation(publication.Operation);
-        if (publication.TerminalEnvelope.Length > 1024 * 1024)
+        if (publication.TerminalEnvelope.Length > ZLinkLocationStoreLimits.MaximumValueBytes)
             throw new ArgumentException(
                 "The creation terminal publication is invalid.",
                 nameof(publication)
@@ -3754,6 +3776,47 @@ internal sealed partial class ZLinkProviderLocationRepository
 
     private static byte[] Encode<T>(T value) =>
         JsonSerializer.SerializeToUtf8Bytes(value, ZLinkJsonSerializerOptions.Default);
+
+    // The only place that decides whether an authority record fits the Location Store value
+    // limit (Location runtime section 4; Store spec section 3). It runs on the full encoded
+    // record (canonical JSON including the base64 payload), before anything is written, and
+    // rejects the create or save request as a caller error. There is no separate payload limit.
+    // This overload wins over Encode<T> for every authority record write in this file.
+    private static byte[] Encode(AuthorityMeta meta)
+    {
+        var encoded = Encode<AuthorityMeta>(meta);
+        if (encoded.Length > ZLinkLocationStoreLimits.MaximumValueBytes)
+            throw new ArgumentException(
+                "The encoded authority record exceeds the Location Store value limit.",
+                "request"
+            );
+        return encoded;
+    }
+
+    internal static void RequireAuthorityRecordWithinStoreLimit(
+        ZLinkAuthoritySnapshot snapshot,
+        ParticipantMarker? participant = null
+    )
+    {
+        var aggregate = ZLinkAuthorityAggregateCodec.Replace(null, snapshot.Relocation);
+        if (participant is not null)
+            aggregate = ZLinkAuthorityAggregateCodec.WithParticipant(aggregate, participant);
+        _ = Encode(
+            new AuthorityMeta(
+                snapshot.Payload.ToArray(),
+                snapshot.ObjectGeneration,
+                snapshot.AuthorityOwnerGeneration,
+                snapshot.OwnerId,
+                snapshot.OwnerLeaseGeneration,
+                snapshot.Allocation,
+                snapshot.ReservedCreation
+            )
+            {
+                Aggregate = aggregate,
+                VisibleStoreVersion = participant is null ? null : snapshot.StoreVersion,
+            }
+        );
+    }
 
     private static byte[] EncodeGenerationCounter(ulong value) =>
         Encoding.UTF8.GetBytes(value.ToString(CultureInfo.InvariantCulture));

@@ -1406,6 +1406,14 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     internal CancellationToken ForceStopToken =>
         _state?.ForceStopTokenSource.Token ?? new CancellationToken(canceled: true);
 
+    private CancellationToken _shutdownDeadlineToken;
+
+    internal void BindShutdownDeadline(CancellationToken deadline) =>
+        _shutdownDeadlineToken = deadline;
+
+    internal CancellationTokenSource CreateSourceStopDeadline() =>
+        CancellationTokenSource.CreateLinkedTokenSource(_shutdownDeadlineToken, ForceStopToken);
+
     internal void RunDetached(string name, Func<CancellationToken, ValueTask> callback)
     {
         _ = TryRunDetached(name, callback);
@@ -1738,18 +1746,19 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
         async ValueTask JoinActorsUntilShutdownAsync(Task terminal)
         {
-            var remaining = deadline - Registration.TimeProvider.GetUtcNow();
+            using var deadlineCancellation = new CancellationTokenSource();
+            using var timer = ZLinkDeadlineDelay.ScheduleUtcCancellation(
+                deadline,
+                Registration.TimeProvider,
+                deadlineCancellation
+            );
             try
             {
-                await terminal
-                    .WaitAsync(
-                        remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero,
-                        Registration.TimeProvider
-                    )
-                    .ConfigureAwait(false);
+                await terminal.WaitAsync(deadlineCancellation.Token).ConfigureAwait(false);
                 return;
             }
-            catch (TimeoutException) when (!terminal.IsFaulted)
+            catch (OperationCanceledException error)
+                when (error.CancellationToken == deadlineCancellation.Token)
             {
                 // Expiry ends the drain wait. Signal shutdown before joining
                 // the Actor turn that still owns its terminal cleanup.

@@ -308,11 +308,9 @@ internal sealed class ZLinkInMemoryProviderLocationStore(TimeProvider? timeProvi
         }
         foreach (var put in request.Mutations.OfType<ZLinkStoreMutation.Put>())
         {
-            // Mirrors ZLinkRedisLocationStore.Opaque.cs's MaximumValueBytes:
-            // the collapsed authority row (checklist C-2b) embeds its
-            // base64 payload inline, so the per-key bound must exceed the
-            // old 1 MiB to still admit a maximum-size (1 MiB, spec §6)
-            // creation/authority payload once base64-inflated.
+            // Mirrors ZLinkRedisLocationStore.Opaque.cs's MaximumValueBytes (1 MiB, Store spec
+            // section 3). The authority record embeds its base64 payload, so the repository
+            // checks the whole encoded record against this same limit before it writes.
             if (
                 put.Bytes.Length > ZLinkLocationStoreLimits.MaximumValueBytes
                 || put.Retention is { } retention && retention <= TimeSpan.Zero

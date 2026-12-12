@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Zlink.Framework.LocationProvider;
@@ -113,9 +112,7 @@ public sealed class AuthorityAggregateRelocationTests
                     ZLinkPlacementObjectKind.Actor,
                     key,
                     "Game.Actor",
-                    "golden-intent",
-                    SHA256.HashData("intent"u8),
-                    6,
+                    "intent"u8.ToArray(),
                     new("mesh", source.Rid),
                     source.LifecycleGeneration,
                     owner,

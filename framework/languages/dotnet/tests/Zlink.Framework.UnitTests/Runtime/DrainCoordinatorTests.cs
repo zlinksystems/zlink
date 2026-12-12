@@ -767,6 +767,41 @@ public sealed class DrainCoordinatorTests : RegistrationValidationSupport
     }
 
     [Fact]
+    public void Shutdown_timer_rechecks_the_published_wall_clock_deadline()
+    {
+        var clock = new ControllableTimeProvider();
+        var probe = new DrainExecutionProbe();
+        var stopSignals = 0;
+        var executor = new ZLinkFrameworkDrainExecutor(
+            new Zlink.Framework.UnitTests.Runtime.AuditRuntimeFailureReporter(),
+            probe.Operations,
+            new ZLinkLocationOptions(),
+            timeProvider: clock
+        );
+        using var registration = executor.ShutdownCancellationToken.Register(() => stopSignals++);
+        var timeout = TimeSpan.FromSeconds(10);
+        var beforeDeadline = TimeSpan.FromSeconds(9);
+        var remaining = timeout - beforeDeadline;
+        var absoluteDeadline = clock.GetUtcNow() + timeout;
+        executor.RequestShutdown(timeout);
+
+        Assert.True(clock.HasTimerDueIn(timeout));
+        clock.Advance(beforeDeadline);
+        // Advance the timer independently of UTC, as after a backwards clock adjustment.
+        clock.AdvanceMonotonic(remaining);
+
+        Assert.False(executor.ShutdownCancellationToken.IsCancellationRequested);
+        Assert.True(clock.HasTimerDueIn(remaining));
+        Assert.Equal(0, stopSignals);
+
+        clock.Advance(remaining);
+
+        Assert.Equal(absoluteDeadline, clock.GetUtcNow());
+        Assert.True(executor.ShutdownCancellationToken.IsCancellationRequested);
+        Assert.Equal(1, stopSignals);
+    }
+
+    [Fact]
     public async Task Shutdown_Seals_And_Waits_Accepted_Work_Then_Closes_Spots_Without_Relocating_Actors()
     {
         var probe = new DrainExecutionProbe();

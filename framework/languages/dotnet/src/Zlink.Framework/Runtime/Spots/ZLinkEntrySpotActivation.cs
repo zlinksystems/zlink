@@ -580,10 +580,11 @@ internal sealed partial class ZLinkEntrySpotActivation
         ZLinkSpotActorLifecycleDescriptor descriptor,
         IZLinkActor actor,
         ZLinkMessage request,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool durableCreation
     )
     {
-        var call = new ActorCreateCallState(descriptor, actor, request);
+        var call = new ActorCreateCallState(descriptor, actor, request, durableCreation);
         await ExecuteAsync(
                 static async (activation, state, ct) =>
                 {
@@ -593,14 +594,22 @@ internal sealed partial class ZLinkEntrySpotActivation
                         activation._runtime.Flow.CaptureEnabled,
                         ZLinkFlowOrigin.Lifecycle
                     );
-                    state.Response = await activation
-                        ._invoker.InvokeActorCreateAsync(
-                            state.Descriptor,
-                            state.Actor,
-                            state.Request,
-                            ct
-                        )
-                        .ConfigureAwait(false);
+                    try
+                    {
+                        state.Response = await activation
+                            ._invoker.InvokeActorCreateAsync(
+                                state.Descriptor,
+                                state.Actor,
+                                state.Request,
+                                ct
+                            )
+                            .ConfigureAwait(false);
+                    }
+                    catch (Exception cause)
+                        when (state.DurableCreation && !ct.IsCancellationRequested)
+                    {
+                        throw new ZLinkCreationApplicationException(cause);
+                    }
                 },
                 call,
                 cancellationToken
@@ -655,12 +664,14 @@ internal sealed partial class ZLinkEntrySpotActivation
     private sealed class ActorCreateCallState(
         ZLinkSpotActorLifecycleDescriptor descriptor,
         IZLinkActor actor,
-        ZLinkMessage request
+        ZLinkMessage request,
+        bool durableCreation
     )
     {
         public ZLinkSpotActorLifecycleDescriptor Descriptor { get; } = descriptor;
         public IZLinkActor Actor { get; } = actor;
         public ZLinkMessage Request { get; } = request;
+        public bool DurableCreation { get; } = durableCreation;
         public ZLinkActorCreateResponse Response { get; set; } = ZLinkActorCreateResponse.Accept();
     }
 }

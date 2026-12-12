@@ -31,7 +31,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
     private bool _stopSourceDisposed;
     private ZLinkActorOperationTarget? _actorOperationTarget;
     private ZLinkInstanceSpotActivationTarget? _instanceSpotActivationTarget;
-    private IUserSpotOperationTarget? _userSpotOperationTarget;
+    private ZLinkUserSpotOperationTarget? _userSpotOperationTarget;
     private IRelocationReplyRelayTarget? _relocationReplyRelayTarget;
     private ZLinkCanonicalRelocationTargetOwner? _canonicalRelocationTargetOwner;
     private ZLinkSessionRelocationBarrierOwner? _sessionRelocationBarrierOwner;
@@ -423,7 +423,8 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                     reservation,
                     deadlineUnixMs
                 ),
-                deadline.Token
+                deadline.Token,
+                preserveApplicationException: true
             )
             .ConfigureAwait(false);
         if (

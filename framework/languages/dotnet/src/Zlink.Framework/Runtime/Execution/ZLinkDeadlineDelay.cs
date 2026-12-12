@@ -1,7 +1,7 @@
 namespace Zlink.Framework.Runtime.Execution;
 
 /// <summary>
-/// The single owner of waiting for an absolute deadline on a <see cref="TimeProvider"/> clock.
+/// Waits for deadlines on a <see cref="TimeProvider"/> clock.
 /// </summary>
 internal static class ZLinkDeadlineDelay
 {
@@ -31,6 +31,99 @@ internal static class ZLinkDeadlineDelay
         {
             var delay = TimeSpan.FromMilliseconds(Math.Ceiling(remaining.TotalMilliseconds));
             await Task.Delay(delay, clock, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    internal static IDisposable ScheduleUtc(
+        DateTimeOffset deadline,
+        TimeProvider clock,
+        Action onDeadline
+    ) => new UtcTimer(deadline, clock, onDeadline);
+
+    internal static IDisposable ScheduleUtcCancellation(
+        DateTimeOffset deadline,
+        TimeProvider clock,
+        CancellationTokenSource source
+    ) =>
+        ScheduleUtc(
+            deadline,
+            clock,
+            () =>
+            {
+                try
+                {
+                    source.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // The operation completed as the timer woke.
+                }
+            }
+        );
+
+    private sealed class UtcTimer : IDisposable
+    {
+        private readonly object _gate = new();
+        private readonly DateTimeOffset _deadline;
+        private readonly TimeProvider _clock;
+        private readonly Action _onDeadline;
+        private ITimer? _timer;
+
+        internal UtcTimer(DateTimeOffset deadline, TimeProvider clock, Action onDeadline)
+        {
+            _deadline = deadline;
+            _clock = clock;
+            _onDeadline = onDeadline;
+            using var flow = ExecutionContext.IsFlowSuppressed()
+                ? default
+                : ExecutionContext.SuppressFlow();
+            lock (_gate)
+            {
+                _timer = clock.CreateTimer(
+                    static state => ((UtcTimer)state!).Wake(),
+                    this,
+                    TimerDelay(deadline - clock.GetUtcNow()),
+                    Timeout.InfiniteTimeSpan
+                );
+            }
+        }
+
+        private static TimeSpan TimerDelay(TimeSpan remaining) =>
+            TimeSpan.FromMilliseconds(
+                Math.Clamp(
+                    Math.Ceiling(remaining.TotalMilliseconds),
+                    0,
+                    MaxTimerDelay.TotalMilliseconds
+                )
+            );
+
+        private void Wake()
+        {
+            lock (_gate)
+            {
+                if (_timer is null)
+                    return;
+                var remaining = _deadline - _clock.GetUtcNow();
+                if (remaining > TimeSpan.Zero)
+                {
+                    _timer.Change(TimerDelay(remaining), Timeout.InfiniteTimeSpan);
+                    return;
+                }
+                DisposeTimer();
+            }
+            _onDeadline();
+        }
+
+        public void Dispose()
+        {
+            lock (_gate)
+                DisposeTimer();
+        }
+
+        private void DisposeTimer()
+        {
+            _timer?.Dispose();
+            _timer = null;
         }
     }
 }

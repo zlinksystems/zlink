@@ -101,6 +101,8 @@ internal interface IZLinkDrainExecutor
 {
     CancellationToken ShutdownCancellationToken => CancellationToken.None;
 
+    DateTimeOffset? ShutdownDeadline => null;
+
     void RequestShutdown(TimeSpan deadline) { }
 
     ValueTask<ZLinkDrainForceReason?> ExecuteAsync(
@@ -204,6 +206,8 @@ internal sealed class ZLinkDrainCoordinator : IDisposable
     }
 
     internal CancellationToken ShutdownCancellationToken => _executor.ShutdownCancellationToken;
+
+    internal DateTimeOffset? ShutdownDeadline => _executor.ShutdownDeadline;
 
     public ValueTask<ZLinkDrainResult> DrainAsync(CancellationToken cancellationToken = default) =>
         DrainAsync(

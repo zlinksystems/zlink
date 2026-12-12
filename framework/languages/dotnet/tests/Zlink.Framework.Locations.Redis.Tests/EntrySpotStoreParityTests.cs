@@ -121,13 +121,17 @@ public sealed class EntrySpotStoreParityTests(RedisTestFixture fixture)
             kind,
             ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(EntrySpotId),
             StableType,
-            "inline-v1:",
-            new byte[32],
-            0,
+            ReadOnlyMemory<byte>.Empty,
             new ZLinkMeshNodeDescriptorKey(MeshName, RoutingId.From(owner.OwnerId)),
             1,
             owner,
             new byte[] { 1 },
             new ZLinkCapacityVector(0, 1, new ZLinkSpotTypeCapacityDelta(kind, StableType, 1))
-        );
+        )
+        {
+            ActivationRecovery =
+                kind == ZLinkPlacementObjectKind.InstanceSpot
+                    ? new("fixture-recovery", new byte[32], 0)
+                    : null,
+        };
 }

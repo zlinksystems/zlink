@@ -107,6 +107,11 @@ internal abstract class LocationStoreContractExample : IZLinkLocationRepository
         CancellationToken cancellationToken = default
     ) => Unsupported<ZLinkAuthorityScanResult>();
 
+    public virtual ValueTask<ReadOnlyMemory<byte>?> ReadCreationRequestAsync(
+        string reservationId,
+        CancellationToken cancellationToken = default
+    ) => Unsupported<ReadOnlyMemory<byte>?>();
+
     public virtual ValueTask<ZLinkObjectReserveResult> ReserveAsync(
         ZLinkObjectReservationRequest request,
         CancellationToken cancellationToken = default

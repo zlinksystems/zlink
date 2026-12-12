@@ -1022,11 +1022,11 @@ internal sealed class ZLinkSpotNodeCatalog(
         if (existingPrepared is not null)
             return existingPrepared;
 
-        IZLinkBackendSpot? nativeSpot = null;
+        IZLinkBackendSpot? unclaimedSpot = null;
         ZLinkSpotActivation? activation = null;
         try
         {
-            nativeSpot = node.GetOrCreateReservedSpot(
+            unclaimedSpot = node.GetOrCreateReservedSpot(
                 requestedSpotId,
                 objectGeneration,
                 authorityOwnerGeneration,
@@ -1037,11 +1037,21 @@ internal sealed class ZLinkSpotNodeCatalog(
                     ZLinkFrameworkErrorKind.Unavailable,
                     $"SPOT '{requestedSpotId}' is already materialized."
                 );
+            // The activation factory owns the native Spot once preparation starts.
+            var nativeSpot = unclaimedSpot;
+            unclaimedSpot = null;
             ZLinkSpotCreateResponse? response;
             if (invokeCreate)
             {
                 var creation = await _activationFactory
-                    .CreateAsync(spotType, nativeSpot, requestedSpotId, request, cancellationToken)
+                    .CreateAsync(
+                        spotType,
+                        nativeSpot,
+                        requestedSpotId,
+                        request,
+                        cancellationToken,
+                        durableCreation: true
+                    )
                     .ConfigureAwait(false);
                 activation = creation.Activation;
                 response = creation.Response;
@@ -1081,8 +1091,8 @@ internal sealed class ZLinkSpotNodeCatalog(
                 .ConfigureAwait(false);
             if (activation is not null)
                 await activation.DisposeAsync().ConfigureAwait(false);
-            else if (nativeSpot is not null)
-                await nativeSpot.DisposeAsync().ConfigureAwait(false);
+            else if (unclaimedSpot is not null)
+                await unclaimedSpot.DisposeAsync().ConfigureAwait(false);
             admission!.Release();
             await EndCreationAsync().ConfigureAwait(false);
             throw;

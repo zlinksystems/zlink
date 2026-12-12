@@ -3703,9 +3703,11 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         switch (transition)
         {
             case "Reserve":
-                Assert.IsType<ZLinkObjectReserveResult.Reserved>(
-                    await repository.ReserveAsync(request)
-                );
+                reservation = Assert
+                    .IsType<ZLinkObjectReserveResult.Reserved>(
+                        await repository.ReserveAsync(request)
+                    )
+                    .Reservation;
                 break;
             case "Commit":
                 Assert.IsType<ZLinkObjectCommitResult.Committed>(
@@ -3719,7 +3721,29 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 break;
         }
         Assert.Equal(republish ? 2 : 1, writes.Count);
-        Assert.Equal(transition == "Reserve" ? (userSpot ? 7 : 6) : 3, writes[0].Conditions.Count);
+        Assert.Equal(transition == "Reserve" ? (userSpot ? 8 : 7) : 3, writes[0].Conditions.Count);
+        var requestKey = ZLinkProviderLocationRepository.CreationRequestKey(
+            reservation.ReservationVersion
+        );
+        foreach (var write in writes)
+        {
+            if (transition == "Reserve")
+            {
+                Assert.Contains(new ZLinkStoreCondition.Missing(requestKey), write.Conditions);
+                var put = Assert.Single(
+                    write.Mutations.OfType<ZLinkStoreMutation.Put>(),
+                    p => p.Key == requestKey
+                );
+                Assert.Equal(request.CreationRequest.ToArray(), put.Bytes.ToArray());
+                Assert.Null(put.Retention);
+            }
+            else
+            {
+                Assert.Contains(new ZLinkStoreMutation.Delete(requestKey), write.Mutations);
+            }
+        }
+        if (transition != "Reserve")
+            Assert.IsType<ZLinkStoreReadResult.Missing>(await inner.ReadAsync(requestKey));
         Assert.Equal(
             transition == "Reserve" ? (userSpot ? 2 : 1) : 0,
             writes[0].Conditions.OfType<ZLinkStoreCondition.SumAtMost>().Count()
@@ -4422,9 +4446,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                     ZLinkPlacementObjectKind.UserSpot,
                     ZLinkAuthorityKeyCodec.EncodeSpot("spot-canonical"),
                     "방&<>",
-                    "inline:spot-canonical",
-                    SHA256.HashData(reservationIntent),
-                    reservationIntent.Length,
+                    reservationIntent,
                     new ZLinkMeshNodeDescriptorKey(descriptor.MeshName, descriptor.Rid),
                     descriptor.LifecycleGeneration,
                     owner,
@@ -6280,8 +6302,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         Assert.Equal(targetGeneration, moved.Snapshot.AuthorityOwnerGeneration);
     }
 
-    [Fact]
-    public async Task Stale_Authority_Delete_Submits_The_Expected_Version_Fence()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Stale_Authority_Delete_Submits_The_Expected_Version_Fence(bool stopAfterRead)
     {
         var inner = new ZLinkInMemoryProviderLocationStore();
         var provider = new ApplyThenThrowLocationStore(inner);
@@ -6338,14 +6362,32 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         );
 
         var deleteBatchesBefore = provider.DeleteBatchCalls;
-        var stale = await source.CompareExchangeAuthorityAsync(
-            createRequest.Key,
-            created.StoreVersion,
-            new ZLinkAuthorityMutation.Delete()
-        );
-
-        Assert.IsType<ZLinkAuthorityCompareExchangeResult.Conflict>(stale);
-        Assert.Equal(deleteBatchesBefore + 1, provider.DeleteBatchCalls);
+        using var stopDeadline = new CancellationTokenSource();
+        if (stopAfterRead)
+        {
+            provider.AfterRead = stopDeadline.Cancel;
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                source
+                    .CompareExchangeAuthorityAsync(
+                        createRequest.Key,
+                        created.StoreVersion,
+                        new ZLinkAuthorityMutation.Delete(),
+                        stopDeadline.Token
+                    )
+                    .AsTask()
+            );
+            Assert.Equal(deleteBatchesBefore, provider.DeleteBatchCalls);
+        }
+        else
+        {
+            var stale = await source.CompareExchangeAuthorityAsync(
+                createRequest.Key,
+                created.StoreVersion,
+                new ZLinkAuthorityMutation.Delete()
+            );
+            Assert.IsType<ZLinkAuthorityCompareExchangeResult.Conflict>(stale);
+            Assert.Equal(deleteBatchesBefore + 1, provider.DeleteBatchCalls);
+        }
         var current = Assert.IsType<ZLinkAuthorityReadResult.Found>(
             await target.ReadAuthorityAsync(createRequest.Key)
         );
@@ -9189,9 +9231,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 ? ZLinkAuthorityKeyCodec.EncodeActor(actorId)
                 : ZLinkAuthorityKeyCodec.EncodeSpot(actorId),
             "player",
-            $"inline:{actorId}",
-            SHA256.HashData(intent),
-            intent.Length,
+            objectKind == ZLinkPlacementObjectKind.InstanceSpot
+                ? ReadOnlyMemory<byte>.Empty
+                : intent,
             new ZLinkMeshNodeDescriptorKey(descriptor.MeshName, descriptor.Rid),
             descriptor.LifecycleGeneration,
             owner,
@@ -9203,7 +9245,13 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                     1,
                     new ZLinkSpotTypeCapacityDelta(objectKind, "player", 1)
                 )
-        );
+        )
+        {
+            ActivationRecovery =
+                objectKind == ZLinkPlacementObjectKind.InstanceSpot
+                    ? new($"inline:{actorId}", SHA256.HashData(intent), intent.Length)
+                    : null,
+        };
     }
 
     private static ZLinkAggregatePrepareRequest AggregateRequest(
@@ -9308,6 +9356,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         public bool BlockWrites { get; set; }
         public Func<ZLinkStoreWriteRequest, bool>? WriteToInterrupt { get; set; }
         public Func<ZLinkStoreWriteRequest, Task>? BeforeWrite { get; set; }
+        public Action? AfterRead { get; set; }
         public Action? OnWriteInterrupted { get; init; }
         public int DeleteBatchCalls { get; private set; }
         private int _inventoryReadCount;
@@ -9323,7 +9372,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         {
             if (key.Value.StartsWith("zlink:v11:aggregate-inventory:", StringComparison.Ordinal))
                 Interlocked.Increment(ref _inventoryReadCount);
-            return await inner.ReadAsync(key, cancellationToken);
+            var result = await inner.ReadAsync(key, cancellationToken);
+            AfterRead?.Invoke();
+            return result;
         }
 
         public async ValueTask<ZLinkStoreWriteResult> WriteAsync(

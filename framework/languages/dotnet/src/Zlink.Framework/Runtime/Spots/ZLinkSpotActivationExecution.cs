@@ -681,18 +681,26 @@ internal abstract partial class ZLinkSpotActivation
 
     public async ValueTask<ZLinkSpotCreateResponse> InitializeAsync(
         ZLinkMessage request,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool durableCreation
     )
     {
-        var create = new SpotCreateCallState(request);
+        var create = new SpotCreateCallState(request, durableCreation);
         await _serial.ExecuteApplicationCallbackAsync(
             static async (activation, state, ct) =>
             {
-                state.Response = await activation.UserSpot.OnCreateAsync(state.Request, ct);
-                if (!state.Response.Accepted)
-                    return;
+                try
+                {
+                    state.Response = await activation.UserSpot.OnCreateAsync(state.Request, ct);
+                    if (!state.Response.Accepted)
+                        return;
 
-                await activation.UserSpot.OnInitializeAsync(ct);
+                    await activation.UserSpot.OnInitializeAsync(ct);
+                }
+                catch (Exception cause) when (state.DurableCreation && !ct.IsCancellationRequested)
+                {
+                    throw new ZLinkCreationApplicationException(cause);
+                }
             },
             create,
             cancellationToken
@@ -3432,10 +3440,11 @@ internal abstract partial class ZLinkSpotActivation
         }
     }
 
-    private sealed class SpotCreateCallState(ZLinkMessage request)
+    private sealed class SpotCreateCallState(ZLinkMessage request, bool durableCreation)
     {
         public ZLinkMessage Request { get; } = request;
 
+        public bool DurableCreation { get; } = durableCreation;
         public ZLinkSpotCreateResponse Response { get; set; }
     }
 

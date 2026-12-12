@@ -1,6 +1,9 @@
+extern alias redisprovider;
+
 using System.Security.Cryptography;
 using System.Text;
 using Zlink.Framework.Runtime.Locations;
+using ZLinkLocationStoreLimits = redisprovider::Zlink.Framework.Internal.ZLinkLocationStoreLimits;
 
 namespace Zlink.Framework.Locations.Redis.Tests;
 
@@ -106,6 +109,47 @@ public sealed class RedisProviderRepositoryAuthorityTests(RedisTestFixture fixtu
         Assert.Equal(created.ObjectGeneration, observed.ObjectGeneration);
         Assert.Equal(targetGeneration, observed.AuthorityOwnerGeneration);
         Assert.Equal(targetDescriptor.Rid, observed.Allocation.Descriptor.Rid);
+    }
+
+    /// <summary>Stores a creation request at the provider value limit.</summary>
+    [SkippableFact]
+    public async Task ReserveStoresOneMiBCreationRequest()
+    {
+        Skip.IfNot(fixture.RedisAvailable, fixture.SkipReason);
+        await using var store = fixture.CreateStore(out _);
+        var repository = new ZLinkProviderLocationRepository(store);
+        var owner = await ClaimAsync(repository, "one-mib-owner");
+        var node = Descriptor("source", owner);
+        Assert.Equal(
+            ZLinkLocationWriteStatus.Stored,
+            (await repository.UpdateMeshNodeAsync(node, ZLinkLocationWriteIntent.NewClaim)).Status
+        );
+
+        var request = new byte[ZLinkLocationStoreLimits.MaximumValueBytes];
+        new Random(19).NextBytes(request);
+        var actorId = $"actor:redis:{Guid.NewGuid():N}";
+        var create = Reservation(actorId, node, owner) with { CreationRequest = request };
+        Assert.Equal(ZLinkLocationStoreLimits.MaximumValueBytes, create.CreationRequest.Length);
+
+        var reserved = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
+            await repository.ReserveAsync(create)
+        );
+        var read = Assert.IsType<ZLinkAuthorityReadResult.Found>(
+            await repository.ReadAuthorityAsync(create.Key)
+        );
+        var pending = Assert.IsType<ZLinkReservedObjectCreation>(read.Snapshot.ReservedCreation);
+        Assert.Equal(ZLinkLocationStoreLimits.MaximumValueBytes, pending.RequestEncodedSize);
+        Assert.Equal("record-v1", pending.RequestContentReference);
+        Assert.Equal(reserved.Reservation.ReservationVersion, pending.ReservationId);
+        var requestKey = ZLinkProviderLocationRepository.CreationRequestKey(pending.ReservationId);
+        var stored = Assert.IsType<ZLinkStoreReadResult.Found>(await store.ReadAsync(requestKey));
+        Assert.Equal(request, stored.Value.Bytes.ToArray());
+        Assert.Equal(ZLinkLocationStoreLimits.MaximumValueBytes, stored.Value.Bytes.Length);
+        Assert.Equal(SHA256.HashData(request), pending.RequestSha256.ToArray());
+        Assert.IsType<ZLinkObjectCommitResult.Committed>(
+            await repository.CommitAsync(reserved.Reservation, new byte[] { 0x41 })
+        );
+        Assert.IsType<ZLinkStoreReadResult.Missing>(await store.ReadAsync(requestKey));
     }
 
     [SkippableTheory]
@@ -358,9 +402,7 @@ public sealed class RedisProviderRepositoryAuthorityTests(RedisTestFixture fixtu
             ZLinkPlacementObjectKind.Actor,
             ZLinkAuthorityKeyCodec.EncodeActor(actorId),
             "player",
-            $"inline:{actorId}",
-            SHA256.HashData(intent),
-            intent.Length,
+            intent,
             new ZLinkMeshNodeDescriptorKey(descriptor.MeshName, descriptor.Rid),
             descriptor.LifecycleGeneration,
             owner,
