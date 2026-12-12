@@ -85,6 +85,8 @@ if(NOT ZLINK_FRAMEWORK_CPP_RUNTIME_DIR)
 endif()
 # zlink-wire output (bash scripts/wire/fetch-wire.sh); every wire path below derives from this.
 set(ZLINK_FRAMEWORK_CPP_WIRE_DIR "${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/wire")
+set(ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR
+  "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/validators/cpp")
 if(NOT EXISTS "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/schema/service-wire-v1.proto"
     OR NOT EXISTS "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/validators/cpp/service_wire_validator.generated.hpp"
     OR NOT EXISTS "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/validators/cpp/service_wire_validator.generated.cpp"
@@ -355,7 +357,8 @@ add_library(zlink_framework_m6a_runtime STATIC
   $<TARGET_OBJECTS:zlink_framework_service_wire_proto>)
 target_compile_features(zlink_framework_m6a_runtime PUBLIC cxx_std_20)
 target_include_directories(zlink_framework_m6a_runtime PUBLIC
-  ${ZLINK_FRAMEWORK_CPP_DIR}/framework/include)
+  ${ZLINK_FRAMEWORK_CPP_DIR}/framework/include
+  ${ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR})
 target_link_libraries(zlink_framework_m6a_runtime PUBLIC
   opentelemetry-cpp::api
   zlink::cpp
@@ -541,10 +544,10 @@ target_include_directories(zlink_framework PUBLIC
   $<BUILD_INTERFACE:${ZLINK_FRAMEWORK_CPP_DIR}/framework/include>
   $<BUILD_INTERFACE:${ZLINK_FRAMEWORK_CPP_DIR}/common/include>
   $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>
+  $<BUILD_INTERFACE:${ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR}>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_include_directories(zlink_framework PRIVATE
   ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
-  ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/validators/cpp
   ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
 add_dependencies(zlink_framework zlink_framework_service_wire_proto)
 target_link_libraries(zlink_framework PUBLIC zlink::cpp zlink::framework_provider_abstractions)
@@ -784,8 +787,6 @@ protobuf_generate(
   IMPORT_DIRS ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/schema
   PROTOC_OUT_DIR ${CMAKE_CURRENT_BINARY_DIR})
 
-set(ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR
-  "${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/validators/cpp")
 add_library(zlink_framework_service_wire_proto OBJECT
   ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/schema/service-wire-v1.proto
   ${ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR}/service_wire_validator.generated.cpp)
@@ -1379,7 +1380,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
   target_compile_definitions(test_cpp_framework_error_mapping PRIVATE
     ZLINK_ERROR_MAPPING_CONFORMANCE_PATH="${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/conformance/framework-error-mapping-v1.json")
-  target_link_libraries(test_cpp_framework_error_mapping PRIVATE zlink::cpp nlohmann_json::nlohmann_json)
+  target_link_libraries(test_cpp_framework_error_mapping PRIVATE
+    zlink::cpp nlohmann_json::nlohmann_json opentelemetry-cpp::api
+    zlink_framework_service_wire_proto)
   zlink_framework_cpp_add_test(NAME test_cpp_framework_error_mapping
     COMMAND test_cpp_framework_error_mapping LABELS "framework-unit;framework-foundation;protocol" TIMEOUT 30)
 

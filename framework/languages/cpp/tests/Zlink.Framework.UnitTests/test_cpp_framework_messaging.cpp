@@ -14,7 +14,7 @@
 #include "runtime/mesh/user_spot_terminal_mapping.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
 
-#include <service_wire_constants.hpp>
+#include "../support/reply_failure_fixture.hpp"
 
 #include <nlohmann/json.hpp>
 
@@ -524,10 +524,7 @@ int main ()
               framework_error_kind_t::internal_failure}) {
             const auto wire = mapper.target_failure_reply (kind);
             if (!wire
-                || !zlink::framework::runtime::protocol::valid_terminal_failure (
-                  wire->terminal_result,
-                  static_cast<zlink::framework::runtime::protocol::framework_error_code> (
-                    wire->failure_code))
+                || !zlink::framework::test::valid_service_reply_failure (*wire)
                 || mapper
                        .reply_header_exception (wire->terminal_result, wire->failure_code,
                                                 "Instance activation")
@@ -553,13 +550,18 @@ int main ()
                 return 26;
         }
         {
-            namespace wire = zlink::framework::runtime::protocol;
+            namespace pb = zlink::framework::service::v1;
+            namespace enums = zlink::framework::runtime::protocol::wire_enum;
             const auto alias = mapper.reply_header_exception (
-              static_cast<std::uint32_t> (wire::request_terminal_result::timedOut),
-              static_cast<std::uint32_t> (wire::framework_error_code::actorTypeMismatch), "alias");
+              static_cast<std::uint32_t> (enums::decode (pb::REQUEST_TERMINAL_RESULT_TIMED_OUT,
+                                                        enums::terminal_results)),
+              static_cast<std::uint32_t> (enums::decode (pb::FRAMEWORK_ERROR_CODE_ACTOR_TYPE_MISMATCH,
+                                                        enums::failure_codes)), "alias");
             const auto failed = mapper.reply_header_exception (
-              static_cast<std::uint32_t> (wire::request_terminal_result::ok),
-              static_cast<std::uint32_t> (wire::framework_error_code::requestFailed), "compound");
+              static_cast<std::uint32_t> (enums::decode (pb::REQUEST_TERMINAL_RESULT_OK,
+                                                        enums::terminal_results)),
+              static_cast<std::uint32_t> (enums::decode (pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED,
+                                                        enums::failure_codes)), "compound");
             if (alias.kind () != framework_error_kind_t::type_mismatch
                 || std::string (alias.what ())
                      != "alias failed because the object type did not match."
