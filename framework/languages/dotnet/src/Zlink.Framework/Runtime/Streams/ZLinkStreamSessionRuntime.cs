@@ -590,7 +590,8 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
     {
         TryScheduleTerminal(
             ZlinkStreamCloseReason.ClientClose,
-            () => CompleteAfterTransportClosedAsync(notifyDisconnected: true)
+            () => CompleteAfterTransportClosedAsync(notifyDisconnected: true),
+            socketClose: true
         );
         await CloseTransportAsync().ConfigureAwait(false);
     }
@@ -600,7 +601,8 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         cancellationToken.ThrowIfCancellationRequested();
         TryScheduleTerminal(
             ZlinkStreamCloseReason.ClientClose,
-            () => CompleteAfterTransportClosedAsync(notifyDisconnected: false)
+            () => CompleteAfterTransportClosedAsync(notifyDisconnected: false),
+            socketClose: true
         );
 
         await CloseTransportAsync().WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -1147,6 +1149,17 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
 
     internal bool IsTransportTerminating => Volatile.Read(ref _terminalClose) is not null;
 
+    internal ZLinkMessageFlowReason? EgressStopReason =>
+        Volatile.Read(ref _terminalClose)?.EgressStopReason;
+
+    private static ZLinkMessageFlowReason GetEgressStopReason(
+        ZlinkStreamCloseReason reason,
+        bool socketClose = false
+    ) =>
+        socketClose || reason == ZlinkStreamCloseReason.ServerDrain
+            ? ZLinkMessageFlowReason.Shutdown
+            : ZLinkMessageFlowReason.StaleTarget;
+
     private bool IsClosing =>
         IsTransportTerminating || Volatile.Read(ref _actorBindingReplacementClosing) != 0;
 
@@ -1241,7 +1254,11 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         return ValueTask.CompletedTask;
     }
 
-    private bool TryScheduleTerminal(ZlinkStreamCloseReason reason, Func<ValueTask> finalWork)
+    private bool TryScheduleTerminal(
+        ZlinkStreamCloseReason reason,
+        Func<ValueTask> finalWork,
+        bool socketClose = false
+    )
     {
         var (scheduled, rejected) = AwaitStateLane(
             _lane.RunAsync(() =>
@@ -1249,11 +1266,16 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                 if (_terminalClose is not null)
                     return (Scheduled: false, Rejected: false);
 
-                SetTerminalClose(reason, disposeOwnsClose: false);
+                var terminal = new TerminalClose(
+                    reason,
+                    GetEgressStopReason(reason, socketClose),
+                    DisposeOwnsClose: false
+                );
+                SetTerminalClose(terminal);
                 if (EnqueueTerminalOutsideStateLane(finalWork))
                     return (Scheduled: true, Rejected: false);
 
-                _terminalClose = new TerminalClose(reason, DisposeOwnsClose: true);
+                Volatile.Write(ref _terminalClose, terminal with { DisposeOwnsClose = true });
                 return (Scheduled: false, Rejected: true);
             })
         );
@@ -1270,9 +1292,10 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         return scheduled;
     }
 
-    private void SetTerminalClose(ZlinkStreamCloseReason reason, bool disposeOwnsClose)
+    private void SetTerminalClose(TerminalClose terminal)
     {
-        _terminalClose = new TerminalClose(reason, disposeOwnsClose);
+        Volatile.Write(ref _terminalClose, terminal);
+        _runtime.StopSessionEgress(_context);
         _livenessTimer?.Dispose();
         _livenessTimer = null;
     }
@@ -1296,7 +1319,10 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
             {
                 if (_terminalClose is { } terminalClose)
                     return terminalClose.DisposeOwnsClose;
-                SetTerminalClose(ZlinkStreamCloseReason.TransportError, disposeOwnsClose: true);
+                const ZlinkStreamCloseReason reason = ZlinkStreamCloseReason.TransportError;
+                SetTerminalClose(
+                    new TerminalClose(reason, GetEgressStopReason(reason, socketClose: true), true)
+                );
                 return true;
             })
         );
@@ -1552,7 +1578,11 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                 };
     }
 
-    private sealed record TerminalClose(ZlinkStreamCloseReason Reason, bool DisposeOwnsClose);
+    private sealed record TerminalClose(
+        ZlinkStreamCloseReason Reason,
+        ZLinkMessageFlowReason EgressStopReason,
+        bool DisposeOwnsClose
+    );
 
     private readonly record struct ActorBindingReplacementIdentity(
         string ActorId,

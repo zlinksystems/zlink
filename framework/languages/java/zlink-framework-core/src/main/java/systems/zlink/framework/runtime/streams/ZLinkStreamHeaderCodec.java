@@ -21,6 +21,11 @@ public final class ZLinkStreamHeaderCodec {
     private static final int FLAGS_OFFSET = 3;
     private static final int ACTOR_SLOT_FLAG = ZLinkStreamHeaderFlag.HAS_ACTOR_SLOT.value();
 
+    /** Wire kind byte of an unreliable one-way packet (spec 4.2); the model kind stays SEND. */
+    private static final int UNRELIABLE_WIRE_KIND = 6;
+
+    private static final int UNRELIABLE_FIXED_BYTES = 3;
+
     private ZLinkStreamHeaderCodec() {}
 
     static int actorSlotOffset(ByteBuffer header, int slot) {
@@ -48,6 +53,58 @@ public final class ZLinkStreamHeaderCodec {
         output.putShort((short) slot);
     }
 
+    /**
+     * Length of the header {@link #writeUnreliableActorSlot} writes for a Send header whose actor
+     * slot starts at {@code slotOffset}.
+     */
+    static int unreliableActorSlotLength(int slotOffset) {
+        return slotOffset + Short.BYTES + UNRELIABLE_FIXED_BYTES;
+    }
+
+    /**
+     * Writes a bound Actor's Send header as the kind 6 header for one session in a single pass: the
+     * session's actor slot and the channel and binding generation go in together, so nothing is
+     * decoded and encoded a second time (stream-connector spec 4.2, 5.1).
+     */
+    static void writeUnreliableActorSlot(
+            ByteBuffer header,
+            int slotOffset,
+            int slot,
+            int channel,
+            int bindingGeneration,
+            ByteBuffer output) {
+        ZLinkStreamHeader.Unreliable fixed =
+                new ZLinkStreamHeader.Unreliable(channel, bindingGeneration);
+        if (Byte.toUnsignedInt(header.get(1)) != ZLinkStreamMessageKind.SEND.value()
+                || (header.get(FLAGS_OFFSET) & ZLinkStreamHeaderFlag.PAYLOAD_COMPRESSED.value())
+                        != 0
+                || fixed.bindingGeneration() == 0) {
+            throw new IllegalArgumentException(
+                    "Only an uncompressed Send packet with a binding generation can be sent"
+                            + " unreliably to an Actor slot.");
+        }
+        output.put(header.get(0));
+        output.put((byte) UNRELIABLE_WIRE_KIND);
+        output.put(header.get(2));
+        output.put((byte) (header.get(FLAGS_OFFSET) | ACTOR_SLOT_FLAG));
+        output.put((byte) fixed.channel());
+        output.putShort((short) fixed.bindingGeneration());
+        output.put(header.slice(FLAGS_OFFSET + 1, slotOffset - FLAGS_OFFSET - 1));
+        output.putShort((short) slot);
+    }
+
+    /**
+     * UDP carries only Send plus the Core unreliable prefix, so a kind 6 packet received on a UDP
+     * connection is a decode error (stream-connector spec 5.1). The node runtime (packet with the
+     * Core prefix) and the session (route known to be a datagram) both apply this one rule.
+     */
+    public static void rejectUnreliableOnDatagram(ZLinkStreamHeader header) {
+        if (header.unreliable().isPresent()) {
+            throw new IllegalArgumentException(
+                    "An Unreliable packet received on a UDP connection is a decode error.");
+        }
+    }
+
     public static ZLinkStreamHeader decodeOrPlain(byte[] bytes) {
         if (bytes.length < 5 || Byte.toUnsignedInt(bytes[0]) != FORMAT_MARKER) {
             throw new IllegalArgumentException(
@@ -57,6 +114,21 @@ public final class ZLinkStreamHeaderCodec {
         int codec = Byte.toUnsignedInt(bytes[2]);
         int flags = Byte.toUnsignedInt(bytes[3]);
         int offset = 4;
+        boolean wireUnreliable = kind == UNRELIABLE_WIRE_KIND;
+        Optional<ZLinkStreamHeader.Unreliable> unreliable = Optional.empty();
+        if (wireUnreliable) {
+            if (bytes.length - offset < UNRELIABLE_FIXED_BYTES) {
+                throw new IllegalArgumentException("STREAM unreliable header is incomplete");
+            }
+            unreliable =
+                    Optional.of(
+                            new ZLinkStreamHeader.Unreliable(
+                                    Byte.toUnsignedInt(bytes[offset]),
+                                    Short.toUnsignedInt(
+                                            ByteBuffer.wrap(bytes, offset + 1, Short.BYTES)
+                                                    .getShort())));
+            offset += UNRELIABLE_FIXED_BYTES;
+        }
         Optional<Long> requestSeq = Optional.empty();
         if ((flags & ZLinkStreamHeaderFlag.HAS_REQUEST_SEQUENCE.value()) != 0) {
             if (bytes.length - offset < Long.BYTES) {
@@ -151,7 +223,8 @@ public final class ZLinkStreamHeaderCodec {
                     "STREAM control packet must use raw codec and must not contain flags");
         }
         return new ZLinkStreamHeader(
-                ZLinkStreamMessageKind.fromValue(kind),
+                ZLinkStreamMessageKind.fromValue(
+                        wireUnreliable ? ZLinkStreamMessageKind.SEND.value() : kind),
                 ZLinkStreamCodec.fromValue(codec),
                 flagsFromValue(flags),
                 requestSeq,
@@ -160,7 +233,8 @@ public final class ZLinkStreamHeaderCodec {
                 correlationId,
                 flowId,
                 flowOrigin,
-                actorSlot);
+                actorSlot,
+                unreliable);
     }
 
     public static byte[] encode(ZLinkStreamHeader header) {
@@ -175,7 +249,9 @@ public final class ZLinkStreamHeaderCodec {
             effective = effective.withFlow(current.flowId(), current.origin());
         }
         return encode(
-                effective.kind().value(),
+                effective.unreliable().isPresent()
+                        ? UNRELIABLE_WIRE_KIND
+                        : effective.kind().value(),
                 effective.codec().value(),
                 effective.wireFlags(),
                 effective.packetName(),
@@ -184,7 +260,8 @@ public final class ZLinkStreamHeaderCodec {
                 effective.correlationId(),
                 effective.flowId(),
                 effective.flowOrigin(),
-                effective.actorSlot());
+                effective.actorSlot(),
+                effective.unreliable());
     }
 
     private static byte[] encode(
@@ -197,7 +274,8 @@ public final class ZLinkStreamHeaderCodec {
             Optional<String> correlationId,
             Optional<String> flowId,
             Optional<ZLinkFlowOrigin> flowOrigin,
-            Optional<Integer> actorSlot) {
+            Optional<Integer> actorSlot,
+            Optional<ZLinkStreamHeader.Unreliable> unreliable) {
         boolean reply = isReply(kind);
         if (!reply && (packetName == null || packetName.isBlank())) {
             throw new IllegalArgumentException("packetName is required");
@@ -260,11 +338,17 @@ public final class ZLinkStreamHeaderCodec {
                                 + (hasMetadata ? 2 + metadataBytes.length : 0)
                                 + (hasCorrelationId ? 1 + correlationBytes.length : 0)
                                 + (hasFlow ? ZLinkFlowContext.FLOW_ID_TEXT_LENGTH + 1 : 0)
-                                + (hasActorSlot ? Short.BYTES : 0));
+                                + (hasActorSlot ? Short.BYTES : 0)
+                                + (unreliable.isPresent() ? UNRELIABLE_FIXED_BYTES : 0));
         buffer.put((byte) FORMAT_MARKER);
         buffer.put((byte) kind);
         buffer.put((byte) codec);
         buffer.put((byte) flags);
+        unreliable.ifPresent(
+                fixed -> {
+                    buffer.put((byte) fixed.channel());
+                    buffer.putShort((short) fixed.bindingGeneration());
+                });
         requestSeq.ifPresent(
                 value -> {
                     if (value == 0) {
