@@ -43,6 +43,10 @@ const packageFilters = {
     nameSuffix: 'Call'
   }
 };
+const publishedDists = Object.values(packageFilters)
+  .flatMap((filter) => filter.packages)
+  .concat('framework')
+  .map((name) => path.resolve(workspace, 'packages', name, 'dist') + path.sep);
 const connectorEmptyTypes = new Set(['ZlinkStreamExpectNoneCall', 'ZlinkStreamSequenceCall']);
 const alternateCallbackNames = { ZlinkStreamRequestCall: ['submitCallback'] };
 const kinds = ['async', 'blocking', 'yield'];
@@ -350,7 +354,14 @@ function publicTypes(directory, sectionNames) {
     const declaration = symbol?.getDeclarations()?.find((node) =>
       path.resolve(node.getSourceFile().fileName).startsWith(packageDist)
     );
-    if (!declaration && !item.exportName) continue;
+    if (!declaration && !item.exportName) {
+      const publishedDeclaration = symbol?.getDeclarations()?.some((node) =>
+        publishedDists.some((dist) => path.resolve(node.getSourceFile().fileName).startsWith(dist))
+      );
+      assert.ok(!symbol?.name.startsWith('ZLink') || publishedDeclaration,
+        `${name}: return type ${symbol?.name} is outside scanned package dists`);
+      continue;
+    }
     const key = `${declaration?.getSourceFile().fileName ?? item.exportName}:${declaration?.pos ?? ''}:${checker.typeToString(type)}:${item.exportName ?? ''}`;
     if (visited.has(key)) continue;
     visited.add(key);

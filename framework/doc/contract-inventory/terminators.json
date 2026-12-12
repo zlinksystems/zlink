@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "description": "§16 표의 기계 판본",
+  "description": "§16 표의 기계 판본. overloadCounts에는 regular 또는 callback 한 종류가 2개 이상일 때만 그 이름을 기록한다; 생략된 종류는 1개 이하이다.",
   "source": "framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion.ko.md:638-656",
   "scope": "framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion.ko.md:19-36",
   "languages": {
@@ -165,6 +165,9 @@
       "excludedPackages": [
         {"name": "zlink-framework-binding-internal", "reason": "JPMS exports only to named ZLink modules."},
         {"name": "zlink-framework-json-internal", "reason": "JPMS exports only to named ZLink modules."}
+      ],
+      "excludedBuildBindings": [
+        {"name": "systems.zlink:zlink", "reason": "The included build supplies the local binding dependency and is not a Framework Maven publication."}
       ],
       "terminators": {
         "async": "submit",
@@ -514,6 +517,10 @@
           "header": "framework/languages/cpp/framework/include/zlink/framework/contracts/dispatch/request_task.hpp"
         }
       ],
+      "callbackExceptions": [
+        {"name": "zlink::http_client::request_builder_t::async", "signature": "template <typename T, typename TCallback> void async(TCallback &&callback) const", "header": "framework/languages/cpp/http-client/include/zlink/http_client/contracts/client.hpp", "reason": "The public HTTP builder accepts an unconstrained forwarding callback and the callback type is not inferable from its declaration constraints."},
+        {"name": "zlink::http_client::server_request_builder_t::async", "signature": "template <typename T, typename TCallback> void async(TCallback &&callback) const", "header": "framework/languages/cpp/http-client/include/zlink/http_client/contracts/client.hpp", "reason": "The public HTTP builder accepts an unconstrained forwarding callback and the callback type is not inferable from its declaration constraints."}
+      ],
       "callTypes": [
         {
           "type": "zlink::framework::actor_create_call_t",
@@ -629,7 +636,7 @@
           "callTypeFilter": {
             "namePrefix": "ZLink",
             "nameSuffix": "Call",
-            "outputs": ["zlink.framework.provider.abstractions", "zlink.framework.testkit"]
+            "outputs": ["zlink-framework-provider-abstractions", "zlink-framework-testkit"]
           },
           "callTypes": []
         }
@@ -715,7 +722,7 @@
           "callTypeFilter": {
             "namePrefix": "ZLink",
             "nameSuffix": "Call",
-            "outputs": ["zlink.stream.connector"]
+            "outputs": ["zlink-stream-connector"]
           },
           "callTypes": [
             {
@@ -1017,7 +1024,7 @@
           "callTypeFilter": {
             "namePrefix": "ZLink",
             "nameSuffixes": ["RequestBuilder", "HttpExecutionTurn"],
-            "outputs": ["zlink.http.client"]
+            "outputs": ["zlink-http-client"]
           },
           "callTypes": [
             {
@@ -1148,7 +1155,7 @@
           "callTypeFilter": {
             "namePrefix": "ZLink",
             "nameSuffix": "Call",
-            "outputs": ["systems.zlink.framework.codecs.msgpack", "systems.zlink.framework.codecs.protobuf", "systems.zlink.framework.locations.etcd", "systems.zlink.framework.locations.redis", "systems.zlink.framework.spring"]
+            "outputs": ["zlink-framework-codec-msgpack", "zlink-framework-codec-protobuf", "zlink-framework-locations-etcd", "zlink-framework-locations-redis", "zlink-framework-spring-boot-starter"]
           },
           "callTypes": []
         },

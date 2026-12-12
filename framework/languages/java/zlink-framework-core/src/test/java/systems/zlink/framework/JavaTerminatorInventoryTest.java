@@ -113,8 +113,8 @@ final class JavaTerminatorInventoryTest {
                 "systems.zlink.httpclient.ZLinkFrameworkHttpExecutionTurn", Set.of("yield"));
         JvmTerminatorInventory.assertFilter(
                 inventory, Map.of("namePrefix", "ZLink", "nameSuffixes",
-                        List.of("RequestBuilder", "HttpExecutionTurn"),
-                        "outputs", List.of("zlink.http.client")));
+                        List.of("RequestBuilder", "HttpExecutionTurn"), "outputs", List.of("zlink-http-client")));
+        JvmTerminatorInventory.assertOutputFilter(inventory, List.of("zlink-http-client"), ZLinkHttpRequestBuilder.class);
         JvmTerminatorInventory.assertPackageSurface(
                 inventory, "Java", JvmTerminatorInventory.javaSurface(ZLinkHttpRequestBuilder.class),
                 type -> JvmTerminatorInventory.matches(type, "ZLink", "RequestBuilder")
@@ -128,7 +128,8 @@ final class JavaTerminatorInventoryTest {
         var inventory = JvmTerminatorInventory.packageLanguage("streamConnector", "Java");
         JvmTerminatorInventory.assertFilter(
                 inventory, Map.of("namePrefix", "ZLink", "nameSuffix", "Call",
-                        "outputs", List.of("zlink.stream.connector")));
+                        "outputs", List.of("zlink-stream-connector")));
+        JvmTerminatorInventory.assertOutputFilter(inventory, List.of("zlink-stream-connector"), ZLinkStreamConnector.class);
         String lifecycle = "systems.zlink.stream.connector.ZLinkStreamLifecycleCall";
         JvmTerminatorInventory.assertPackageSurface(
                 inventory, "Java", JvmTerminatorInventory.javaSurface(ZLinkStreamConnector.class),
@@ -139,14 +140,14 @@ final class JavaTerminatorInventoryTest {
     @Test
     void javaExtensionsMatchManifest() throws Exception {
         var inventory = JvmTerminatorInventory.packageLanguage("extensions", "Java");
-        var packages = List.of(
-                "systems.zlink.framework.codecs.msgpack",
-                "systems.zlink.framework.codecs.protobuf",
-                "systems.zlink.framework.locations.etcd",
-                "systems.zlink.framework.locations.redis",
-                "systems.zlink.framework.spring");
+        var outputs = List.of("zlink-framework-codec-msgpack", "zlink-framework-codec-protobuf",
+                "zlink-framework-locations-etcd", "zlink-framework-locations-redis",
+                "zlink-framework-spring-boot-starter");
         JvmTerminatorInventory.assertFilter(inventory, Map.of(
-                "namePrefix", "ZLink", "nameSuffix", "Call", "outputs", packages));
+                "namePrefix", "ZLink", "nameSuffix", "Call", "outputs", outputs));
+        JvmTerminatorInventory.assertOutputFilter(inventory, outputs,
+                ZLinkMessagePackCodec.class, ZLinkProtobufCodec.class, ZLinkEtcdLocationOptions.class,
+                ZLinkRedisLocationOptions.class, ZLinkFrameworkConfigurer.class);
         var surface = JvmTerminatorInventory.javaSurface(
                 ZLinkMessagePackCodec.class, ZLinkProtobufCodec.class, ZLinkEtcdLocationOptions.class,
                 ZLinkRedisLocationOptions.class, ZLinkFrameworkConfigurer.class);
@@ -159,13 +160,20 @@ final class JavaTerminatorInventoryTest {
     @Test
     void publishedJvmPackagesMatchTheScan() throws Exception {
         var inventory = JvmTerminatorInventory.language("Java");
-        var scanned = Set.of(
-                "zlink-framework-core", "zlink-framework-kotlin",
-                "zlink-http-client", "zlink-http-client-kotlin", "zlink-stream-connector",
-                "zlink-framework-codec-msgpack", "zlink-framework-codec-protobuf",
-                "zlink-framework-locations-etcd", "zlink-framework-locations-redis",
-                "zlink-framework-spring-boot-starter",
-                "zlink-framework-provider-abstractions", "zlink-framework-testkit");
+        var scanAnchors = List.of(
+                ZLinkFrameworkOptions.class,
+                Class.forName("systems.zlink.framework.kotlin.stream.ZLinkKotlinRequestCall"),
+                ZLinkHttpRequestBuilder.class,
+                Class.forName("systems.zlink.httpclient.kotlin.HttpClientCoroutinesKt"),
+                ZLinkStreamConnector.class, ZLinkMessagePackCodec.class,
+                ZLinkProtobufCodec.class, ZLinkEtcdLocationOptions.class,
+                ZLinkRedisLocationOptions.class, ZLinkFrameworkConfigurer.class,
+                ZLinkStoreKey.class, FakeZLinkBackendAdapterFactory.class);
+        var scanned = new TreeSet<String>();
+        for (var anchor : scanAnchors) {
+            JvmTerminatorInventory.javaSurface(anchor);
+            scanned.add(JvmTerminatorInventory.outputId(anchor));
+        }
         var excluded = Map.of(
                 "zlink-framework-binding-internal", "JPMS exports only to named ZLink modules.",
                 "zlink-framework-json-internal", "JPMS exports only to named ZLink modules.");
@@ -180,6 +188,16 @@ final class JavaTerminatorInventoryTest {
                     "Duplicate excluded JVM package " + name);
         }
         assertEquals(excluded, recordedExclusions, "JVM excluded packages");
+        var excludedBindings = inventory.required("excludedBuildBindings");
+        assertEquals(1, excludedBindings.size(), "JVM excluded included-build bindings");
+        assertEquals("systems.zlink:zlink", excludedBindings.get(0).required("name").asText());
+        assertEquals(
+                "The included build supplies the local binding dependency and is not a Framework Maven publication.",
+                excludedBindings.get(0).required("reason").asText());
+        var bindingSettings = Files.readString(JvmTerminatorInventory.repositoryRoot()
+                .resolve("framework/languages/java/gradle/zlink-local-packages.settings.gradle.kts"));
+        assertTrue(bindingSettings.contains("includeBuild(file(zlinkBindingsSource))"));
+        assertTrue(bindingSettings.contains("substitute(module(\"systems.zlink:zlink\"))"));
         for (var anchor : List.of(MeshMonitorEvent.class, ZLinkJsonDiagnostic.class)) {
             var output = Path.of(anchor.getProtectionDomain().getCodeSource().getLocation().toURI());
             var modules = ModuleFinder.of(output).findAll();
@@ -197,9 +215,11 @@ final class JavaTerminatorInventoryTest {
     @Test
     void javaSharedPackagesMatchManifest() throws Exception {
         var inventory = JvmTerminatorInventory.packageLanguage("shared", "Java");
-        var outputs = List.of("zlink.framework.provider.abstractions", "zlink.framework.testkit");
+        var outputs = List.of("zlink-framework-provider-abstractions", "zlink-framework-testkit");
         JvmTerminatorInventory.assertFilter(inventory, Map.of(
                 "namePrefix", "ZLink", "nameSuffix", "Call", "outputs", outputs));
+        JvmTerminatorInventory.assertOutputFilter(inventory, outputs, ZLinkStoreKey.class,
+                FakeZLinkBackendAdapterFactory.class);
         var surface = JvmTerminatorInventory.javaSurface(
                 ZLinkStoreKey.class, FakeZLinkBackendAdapterFactory.class);
         JvmTerminatorInventory.assertPackageSurface(

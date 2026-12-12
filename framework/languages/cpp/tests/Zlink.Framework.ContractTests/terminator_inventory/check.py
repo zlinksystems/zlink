@@ -174,6 +174,8 @@ def installed_header_roots():
 
 def check(scanner, clang, *includes):
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+    require("overloadCounts에는 regular 또는 callback 한 종류가 2개 이상일 때만" in manifest["description"],
+            "manifest description must state the overloadCounts omission rule")
     cpp = manifest["languages"]["C++"]
     require(cpp["terminators"] == TERMINATORS, f"C++ terminators must equal {TERMINATORS}")
     for lang in ("ko", "en"):
@@ -230,7 +232,19 @@ def check(scanner, clang, *includes):
         )
 
     require(cpp["unresolvedReturnExceptions"] == COROUTINE_HOOKS, "incorrect C++ unresolvedReturnExceptions")
+    callback_exceptions = cpp.get("callbackExceptions", [])
+    require(len(callback_exceptions) == 2 and all(
+        entry.get("reason") and entry.get("signature") and entry.get("header")
+        and entry.get("name", "").endswith("::async")
+        for entry in callback_exceptions
+    ), "C++ callbackExceptions must record each exact async signature and reason")
     scan = json.loads(subprocess.check_output([scanner, clang, *(CPP / root for root in roots), "--", *includes]))
+    scanned_surface = {row["name"]: row for row in scan["surface"].values()}
+    for exception in callback_exceptions:
+        owner, method = exception["name"].rsplit("::", 1)
+        require(method == "async" and owner in scanned_surface
+                and method in scanned_surface[owner]["callbacks"],
+                f"manifest callback exception is not an observed callback: {exception['name']}")
     unresolved = []
     failures = []
     for row in scan["unresolvedReturns"]:

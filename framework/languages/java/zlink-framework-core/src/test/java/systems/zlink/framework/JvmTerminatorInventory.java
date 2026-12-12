@@ -67,6 +67,35 @@ public final class JvmTerminatorInventory {
         assertEquals(new ObjectMapper().valueToTree(filter), inventory.required("callTypeFilter"));
     }
 
+    static void assertOutputFilter(JsonNode inventory, List<String> expected, Class<?>... anchors)
+            throws Exception {
+        assertEquals(new TreeSet<>(expected), names(inventory.required("callTypeFilter").required("outputs")));
+        var actual = new TreeSet<String>();
+        for (Class<?> anchor : anchors) {
+            Path output = Path.of(anchor.getProtectionDomain().getCodeSource().getLocation().toURI());
+            Path project = output;
+            while (project != null && !Files.isRegularFile(project.resolve("build.gradle.kts"))) {
+                project = project.getParent();
+            }
+            assertTrue(project != null, "Cannot resolve Gradle project output for " + anchor.getName());
+            if (Files.exists(output.resolve("module-info.class"))) {
+                var modules = ModuleFinder.of(output).findAll();
+                assertEquals(1, modules.size(), "Expected one JPMS module in " + output);
+                assertFalse(modules.iterator().next().descriptor().isAutomatic(), "Automatic module " + output);
+            }
+            actual.add(project.getFileName().toString());
+        }
+        assertEquals(new TreeSet<>(expected), actual, "Manifest outputs must identify scanned Gradle class outputs");
+    }
+
+    static String outputId(Class<?> anchor) throws URISyntaxException {
+        Path output = Path.of(anchor.getProtectionDomain().getCodeSource().getLocation().toURI());
+        for (Path project = output; project != null; project = project.getParent()) {
+            if (Files.isRegularFile(project.resolve("build.gradle.kts"))) return project.getFileName().toString();
+        }
+        throw new AssertionError("Cannot resolve Gradle project output for " + anchor.getName());
+    }
+
     public static boolean matches(Class<?> type, String prefix, String suffix) {
         return type.getSimpleName().startsWith(prefix) && type.getSimpleName().endsWith(suffix);
     }
@@ -74,35 +103,12 @@ public final class JvmTerminatorInventory {
     static Map<Class<?>, List<Method>> javaSurface(Class<?>... anchors)
             throws IOException, URISyntaxException {
         Map<Class<?>, List<Method>> surface = new HashMap<>();
+        Set<Path> scannedOutputs = new HashSet<>();
         for (Class<?> anchor : anchors) {
             var location = anchor.getProtectionDomain().getCodeSource().getLocation();
             Path output = Path.of(location.toURI());
-            int previousSize = surface.size();
-            if (Files.isDirectory(output) && !Files.exists(output.resolve("module-info.class"))) {
-                // The classpath-only extensions publish all their public classes.
-                try (var files = Files.walk(output)) {
-                    for (Path file : files.filter(path -> path.toString().endsWith(".class")).toList()) {
-                        addPublicClass(surface, anchor, output.relativize(file).toString().replace('\\', '/'));
-                    }
-                }
-            } else {
-                var modules = ModuleFinder.of(output).findAll();
-                assertEquals(1, modules.size(), "Expected one Java module in " + output);
-                var module = modules.iterator().next();
-                var exports = new HashSet<String>();
-                module.descriptor().exports().stream().filter(export -> !export.isQualified())
-                        .forEach(export -> exports.add(export.source()));
-                try (var reader = module.open(); var entries = reader.list()) {
-                    for (String entry : entries.filter(name -> name.endsWith(".class")).toList()) {
-                        int separator = entry.lastIndexOf('/');
-                        if (module.descriptor().isAutomatic()
-                                || (separator >= 0 && exports.contains(entry.substring(0, separator).replace('/', '.')))) {
-                            addPublicClass(surface, anchor, entry);
-                        }
-                    }
-                }
-            }
-            assertTrue(surface.size() > previousSize, "No new public classes found in " + output);
+            scannedOutputs.add(output.toRealPath());
+            scanOutput(surface, anchor, output);
         }
 
         // Exported types and types reached through their return signatures are callable.
@@ -123,9 +129,24 @@ public final class JvmTerminatorInventory {
             } else if (type instanceof Class<?> returned) {
                 if (returned.isArray()) {
                     pending.add(returned.componentType());
+                } else if (returned.getPackageName().startsWith("systems.zlink.")) {
+                    var codeSource = returned.getProtectionDomain().getCodeSource();
+                    if (codeSource == null) throw new AssertionError("ZLink return type has no output: " + returned.getName());
+                    Path output = Path.of(codeSource.getLocation().toURI()).toRealPath();
+                    if (!scannedOutputs.contains(output)) {
+                        if (isExcludedOutput(output)) continue;
+                        if (!isPublishedOutput(output)) {
+                            throw new AssertionError("Return type is outside scanned ZLink outputs: " + returned.getName());
+                        }
+                        continue;
+                    }
+                    if (!surface.containsKey(returned)) {
+                        var methods = publicMethods(returned);
+                        surface.put(returned, methods);
+                        methods.forEach(method -> pending.add(method.getGenericReturnType()));
+                    }
                 } else if (returned.getProtectionDomain().getCodeSource() != null
-                        && Arrays.stream(anchors).anyMatch(anchor -> anchor.getProtectionDomain()
-                                .getCodeSource().equals(returned.getProtectionDomain().getCodeSource()))
+                        && scannedOutputs.contains(Path.of(returned.getProtectionDomain().getCodeSource().getLocation().toURI()).toRealPath())
                         && !surface.containsKey(returned)) {
                     var methods = publicMethods(returned);
                     surface.put(returned, methods);
@@ -135,6 +156,74 @@ public final class JvmTerminatorInventory {
         }
         assertFalse(surface.isEmpty(), "Java public surface is empty");
         return surface;
+    }
+
+    private static boolean isExcludedOutput(Path output) throws IOException {
+        var language = language("Java");
+        String file = output.getFileName().toString();
+        String artifact = file.endsWith(".jar") ? file.substring(0, file.length() - 4).replaceFirst("-\\d.*$", "") : file;
+        if (Files.isDirectory(output)) {
+            for (Path project = output; project != null; project = project.getParent()) {
+                if (Files.isRegularFile(project.resolve("build.gradle.kts"))) {
+                    artifact = project.getFileName().toString();
+                    break;
+                }
+            }
+        }
+        for (var exclusion : language.required("excludedPackages")) {
+            if (artifact.equals(text(exclusion.required("name")))) return true;
+        }
+        for (var exclusion : language.required("excludedBuildBindings")) {
+            String name = text(exclusion.required("name"));
+            if (name.equals("systems.zlink:zlink")
+                    && (artifact.equals("zlink") || output.toString().contains("/bindings/java/"))) return true;
+        }
+        return false;
+    }
+
+    private static boolean isPublishedOutput(Path output) {
+        String artifact = output.getFileName().toString();
+        if (artifact.endsWith(".jar")) artifact = artifact.substring(0, artifact.length() - 4).replaceFirst("-\\d.*$", "");
+        if (Files.isDirectory(output)) {
+            for (Path project = output; project != null; project = project.getParent()) {
+                if (Files.isRegularFile(project.resolve("build.gradle.kts"))) {
+                    artifact = project.getFileName().toString();
+                    break;
+                }
+            }
+        }
+        String packages = System.getProperty("zlink.framework.publishedPackages", "");
+        return Arrays.asList(packages.split(",")).contains(artifact);
+    }
+
+    private static void scanOutput(Map<Class<?>, List<Method>> surface, Class<?> anchor, Path output)
+            throws IOException {
+        int previousSize = surface.size();
+        if (Files.isDirectory(output) && !Files.exists(output.resolve("module-info.class"))) {
+                // The classpath-only extensions publish all their public classes.
+                try (var files = Files.walk(output)) {
+                    for (Path file : files.filter(path -> path.toString().endsWith(".class")).toList()) {
+                        addPublicClass(surface, anchor, output.relativize(file).toString().replace('\\', '/'));
+                    }
+                }
+        } else {
+                var modules = ModuleFinder.of(output).findAll();
+                assertEquals(1, modules.size(), "Expected one Java module in " + output);
+                var module = modules.iterator().next();
+                var exports = new HashSet<String>();
+                module.descriptor().exports().stream().filter(export -> !export.isQualified())
+                        .forEach(export -> exports.add(export.source()));
+                try (var reader = module.open(); var entries = reader.list()) {
+                    for (String entry : entries.filter(name -> name.endsWith(".class")).toList()) {
+                        int separator = entry.lastIndexOf('/');
+                        if (module.descriptor().isAutomatic()
+                                || (separator >= 0 && exports.contains(entry.substring(0, separator).replace('/', '.')))) {
+                            addPublicClass(surface, anchor, entry);
+                        }
+                    }
+                }
+        }
+        assertTrue(surface.size() > previousSize, "No new public classes found in " + output);
     }
 
     private static void addPublicClass(Map<Class<?>, List<Method>> surface, Class<?> anchor, String entry) {
