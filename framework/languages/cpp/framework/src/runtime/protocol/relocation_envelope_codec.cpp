@@ -267,44 +267,6 @@ std::optional<std::uint64_t> read_reply_route (const pb::FrozenReplyRoute &wire)
     }
 }
 
-frozen_record_kind_t frozen_kind (pb::FrozenRecordBody::SelectedCaseCase selected)
-{
-    switch (selected) {
-        case pb::FrozenRecordBody::kCase1:
-            return frozen_record_kind_t::node_send;
-        case pb::FrozenRecordBody::kCase2:
-            return frozen_record_kind_t::node_request;
-        case pb::FrozenRecordBody::kCase3:
-            return frozen_record_kind_t::channel_send;
-        case pb::FrozenRecordBody::kCase4:
-            return frozen_record_kind_t::channel_request;
-        case pb::FrozenRecordBody::kCase5:
-            return frozen_record_kind_t::spot_send;
-        case pb::FrozenRecordBody::kCase6:
-            return frozen_record_kind_t::spot_request;
-        case pb::FrozenRecordBody::kCase7:
-            return frozen_record_kind_t::spot_multicast;
-        case pb::FrozenRecordBody::kCase8:
-            return frozen_record_kind_t::spot_control;
-        case pb::FrozenRecordBody::kCase9:
-            return frozen_record_kind_t::actor_send;
-        case pb::FrozenRecordBody::kCase10:
-            return frozen_record_kind_t::actor_request;
-        case pb::FrozenRecordBody::kCase11:
-            return frozen_record_kind_t::completion;
-        case pb::FrozenRecordBody::kCase12:
-            return frozen_record_kind_t::send_ready;
-        case pb::FrozenRecordBody::kCase13:
-            return frozen_record_kind_t::relocation_control;
-        case pb::FrozenRecordBody::kCase14:
-            return frozen_record_kind_t::instance_spot_activation;
-        case pb::FrozenRecordBody::kJoinRelocationSavedWork:
-            return frozen_record_kind_t::join_relocation_saved_work;
-        default:
-            throw service_wire_error_t ("missing frozen record body");
-    }
-}
-
 pb::PayloadDescriptor *write_saved_body (const frozen_record_t &record, pb::FrozenRecordBody &wire)
 {
     const auto write_spot = [&] (auto &body) -> pb::PayloadDescriptor * {
@@ -355,7 +317,8 @@ pb::PayloadDescriptor *write_saved_body (const frozen_record_t &record, pb::Froz
         case frozen_record_kind_t::send_ready:
         case frozen_record_kind_t::relocation_control:
             if (!record.control_body.record
-                || frozen_kind (record.control_body.record->selected_case_case ()) != record.kind)
+                || record.control_body.record->selected_case_case ()
+                     != static_cast<pb::FrozenRecordBody::SelectedCaseCase> (record.kind))
                 throw service_wire_error_t ("invalid frozen infrastructure body");
             wire.CopyFrom (*record.control_body.record);
             return nullptr;
@@ -562,7 +525,7 @@ frozen_record_t read_frozen_service_record (const pb::FrozenRecord &wire,
         read_join_relocation_record (record, wire, *attachment);
         return record;
     }
-    record.kind = frozen_kind (wire.body ().selected_case_case ());
+    record.kind = static_cast<frozen_record_kind_t> (wire.body ().selected_case_case ());
     read_source (wire.source (), record);
     read_metadata (wire.metadata (), record);
     if (wire.has_operation_kind ())
