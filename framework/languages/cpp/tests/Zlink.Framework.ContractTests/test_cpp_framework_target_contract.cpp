@@ -806,7 +806,7 @@ int main ()
         && source_finalizer.find ("send_to_spot (") == std::string::npos
         && spot_route_dispatcher.find ("protocol::encode_actor_left") != std::string::npos
         && spot_route_dispatcher.find ("send_actor_leave_notification (") != std::string::npos
-        && mesh_node_runtime.find ("completion_request") == std::string::npos
+        && !std::regex_search (mesh_node_runtime, std::regex (R"(completion_request)"))
         && spot_runtime.find ("poll_deferred_actor_join_completions") == std::string::npos
         && spot_route_packets.find ("coreReserveMessageCount") == std::string::npos
         && spot_route_packets.find ("coreReserveByteCount") == std::string::npos
@@ -1542,11 +1542,15 @@ int main ()
       replacement_begin == std::string::npos || replacement_end == std::string::npos
         ? std::string{}
         : stream_host_session.substr (replacement_begin, replacement_end - replacement_begin);
+    const auto replacement_timer = replacement_source.find ("asio::steady_timer");
+    const auto replacement_expiry =
+      replacement_source.find ("expires_after (session_replacement_close_delay)");
+    const auto replacement_wait = replacement_source.find ("async_wait");
     gate.require (
-      replacement_source.find ("asio::steady_timer") != std::string::npos
-        && replacement_source.find ("expires_after (std::chrono::milliseconds (100))")
-             != std::string::npos
-        && replacement_source.find ("async_wait") != std::string::npos
+      stream_host_session.find ("CONSTANTS.actor_binding_replacement_close_delay_ms")
+          != std::string::npos
+        && replacement_timer < replacement_expiry && replacement_expiry < replacement_wait
+        && replacement_wait != std::string::npos
         && replacement_source.find ("std::this_thread::sleep_for") == std::string::npos
         && replacement_source.find ("condition_variable") == std::string::npos,
       "CPP-SESS-004",
