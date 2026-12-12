@@ -318,9 +318,11 @@ task_t<bool> public_host_runtime_test_access_t::activate_stale_actor_attempt (
   std::string stable_type)
 {
     const public_host_runtime_t::relocation_attempt_key_t key{1, 2, 3};
+    const auto empty_assembly = [] {
+        return stateful::relocation_state_assembly_t{{}, 0, {}, {}, {}};
+    };
     auto pending = std::make_shared<public_host_runtime_t::pending_relocation_assembly_t> (
-      public_host_runtime_t::pending_relocation_assembly_t{
-        .assembly = stateful::relocation_state_assembly_t{{}, 0, {}, {}, {}}});
+      public_host_runtime_t::pending_relocation_assembly_t{.assembly = empty_assembly ()});
     pending->prepare.relocation = {1, 2};
     pending->prepare.target_attempt_generation = 3;
     auto staging = std::make_shared<public_host_runtime_t::relocation_assembly_staging_t> ();
@@ -363,7 +365,7 @@ task_t<bool> public_host_runtime_test_access_t::activate_stale_actor_attempt (
                         std::make_shared<public_host_runtime_t::pending_relocation_assembly_t> (
                           public_host_runtime_t::pending_relocation_assembly_t{
                             .prepare = pending->prepare,
-                            .assembly = pending->assembly,
+                            .assembly = empty_assembly (),
                             .expires_at = pending->expires_at,
                             .ready = pending->ready,
                             .cancellation = pending->cancellation});

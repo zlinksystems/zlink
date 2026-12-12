@@ -511,7 +511,7 @@ int leave_notification_travels_node_level_and_reaches_source_entry_spot_once ()
     // constructed with, never the host, so a null host is a faithful stand
     // -in here for the lifecycle_generation() check
     // submit_remote_actor_leave makes.
-    const auto native_entry_spot = std::make_shared<service::spot_t> (
+    const auto native_entry_spot = std::make_shared<runtime::host::spot_t> (
       nullptr, stateful::object_ref_t{stateful::object_kind_t::user_spot, "actor-a-entry", 7, 0,
                                       "mesh", "actor-a"});
     entry_spot->native_spot = native_entry_spot;

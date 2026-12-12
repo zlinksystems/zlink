@@ -15,6 +15,7 @@
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/execution/task_result.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
+#include "service_wire_validator.generated.hpp"
 
 #include <algorithm>
 #include <cstring>
