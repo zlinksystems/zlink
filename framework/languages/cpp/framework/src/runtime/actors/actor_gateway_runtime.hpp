@@ -222,6 +222,12 @@ class session_actor_binding_context_t
     std::uint32_t next_actor_slot = 1;
 };
 
+enum class bound_session_stop_reason_t
+{
+    binding_lost,
+    shutdown
+};
+
 class session_actor_manager_access_t
 {
   public:
@@ -246,9 +252,12 @@ class session_actor_manager_access_t
       const zlink::message_t &payload,
       const std::function<task_t<void> (const stream_header_t &, const zlink::message_t &)>
         &submit);
-    static void disconnect (session_actor_manager_t &manager) noexcept;
+    static void disconnect (
+      session_actor_manager_t &manager,
+      bound_session_stop_reason_t reason = bound_session_stop_reason_t::binding_lost) noexcept;
     static task_t<void> disconnect_async (
       session_actor_manager_t &manager,
+      bound_session_stop_reason_t reason,
       std::function<std::vector<runtime::stateful::stream_binding_t> ()> close = {});
     static void bind_disconnect (
       session_actor_manager_t &manager,
@@ -355,12 +364,6 @@ class actor_gateway_state_t
     using bound_session_send_queues_t =
       std::map<bound_session_send_queue_key_t,
                std::deque<std::shared_ptr<pending_bound_session_send_t>>>;
-
-    enum class bound_session_stop_reason_t
-    {
-        binding_lost,
-        shutdown
-    };
 
     ~actor_gateway_state_t ();
     bound_session_send_queues_t take_bound_session_sends_on_lane (const std::string &actor_id);
@@ -565,8 +568,8 @@ class actor_gateway_runtime_t
     void unbind_session_stream (std::string actor_id,
                                 std::string session_id = {},
                                 std::uint64_t binding_token = 0,
-                                actor_gateway_state_t::bound_session_stop_reason_t reason =
-                                  actor_gateway_state_t::bound_session_stop_reason_t::binding_lost);
+                                bound_session_stop_reason_t reason =
+                                  bound_session_stop_reason_t::binding_lost);
     void restore_session_stream (std::string actor_id,
                                  const std::string &session_id,
                                  std::uint64_t binding_token,

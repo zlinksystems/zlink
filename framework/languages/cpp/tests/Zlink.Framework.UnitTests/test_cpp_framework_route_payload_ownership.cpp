@@ -2325,7 +2325,15 @@ TEST (RoutePayloadOwnership, BoundSessionUnreliablePushLosingRouteAfterAdmission
     expect_queued_push_unavailable (binding_loss_t::retire);
 }
 
-TEST (RoutePayloadOwnership, BoundSessionUnreliablePushQueuedAtStreamCloseCompletes)
+namespace
+{
+enum class held_stream_action_t
+{
+    peer_close,
+    local_close
+};
+
+void expect_held_stream_push (held_stream_action_t action)
 {
     serializer_registry_t serializers;
     auto state = std::make_shared<detail::actor_gateway_state_t> ();
@@ -2345,7 +2353,8 @@ TEST (RoutePayloadOwnership, BoundSessionUnreliablePushQueuedAtStreamCloseComple
     std::atomic_size_t writer_calls{0};
     streams.attach_transport_writer (
       stream, [&] (const detail::stream_header_t &header, const zlink::message_t &) {
-          if (header.kind () == detail::stream_message_kind_t::send && writer_calls++ == 0) {
+          if ((header.kind () == detail::stream_message_kind_t::send || header.unreliable)
+              && writer_calls++ == 0) {
               entered.set_value ();
               release_writer.wait ();
           }
@@ -2366,14 +2375,33 @@ TEST (RoutePayloadOwnership, BoundSessionUnreliablePushQueuedAtStreamCloseComple
                              const std::optional<runtime::stateful::stream_binding_t> &) {
           return disconnect_terminal->task ();
       };
-    streams.mark_disconnected (stream);
-    auto disconnected = detail::session_actor_manager_access_t::disconnect_async (manager);
+    const bool peer_close = action == held_stream_action_t::peer_close;
+    if (peer_close)
+        streams.mark_disconnected (stream);
+    else
+        streams.mark_connection_closed (stream);
+    auto disconnected = detail::session_actor_manager_access_t::disconnect_async (
+      manager, peer_close ? detail::bound_session_stop_reason_t::binding_lost
+                          : detail::bound_session_stop_reason_t::shutdown);
     EXPECT_TRUE (queued.await_ready ()) << "queued push remains pending during STREAM close";
     disconnect_terminal->complete (result_t<void>::success ());
     ASSERT_TRUE (disconnected.result ());
     ASSERT_TRUE (queued.await_ready ());
-    EXPECT_EQ (queued.result ().error_kind (), framework_error_kind_t::shutting_down);
+    EXPECT_EQ (queued.result ().error_kind (),
+               action == held_stream_action_t::peer_close ? framework_error_kind_t::unavailable
+                                                          : framework_error_kind_t::shutting_down);
     EXPECT_EQ (writer_calls.load (), 1u);
+}
+} // namespace
+
+TEST (RoutePayloadOwnership, BoundSessionUnreliablePushQueuedAtPeerStreamCloseIsUnavailable)
+{
+    expect_held_stream_push (held_stream_action_t::peer_close);
+}
+
+TEST (RoutePayloadOwnership, BoundSessionUnreliablePushQueuedAtLocalStreamCloseIsShuttingDown)
+{
+    expect_held_stream_push (held_stream_action_t::local_close);
 }
 
 TEST (RoutePayloadOwnership, UnconnectedObjectClientNodeDirectTargetIsNotFound)

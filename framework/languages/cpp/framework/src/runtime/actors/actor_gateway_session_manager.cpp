@@ -312,7 +312,7 @@ result_t<session_actor_t> session_actor_manager_t::get_or_create_erased (
         return std::nullopt;
     });
     detail::actor_gateway_state_t::finish_bound_session_sends (
-      cancelled, detail::actor_gateway_state_t::bound_session_stop_reason_t::binding_lost);
+      cancelled, detail::bound_session_stop_reason_t::binding_lost);
     if (existing)
         return std::move (*existing);
     return create_erased (std::move (actor_type), std::move (actor_id), std::move (request));
@@ -538,7 +538,7 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
             state->sync (publish_stream);
         detail::actor_gateway_state_t::finish_bound_session_sends (
           std::exchange (publication->cancelled, {}),
-          detail::actor_gateway_state_t::bound_session_stop_reason_t::binding_lost);
+          detail::bound_session_stop_reason_t::binding_lost);
         const auto disconnect_binding = [state, actor_ref, token, binding_context] {
             return session_actor_t (state, actor_ref, token, binding_context)
               .notify_disconnected ();
@@ -582,7 +582,7 @@ session_actor_manager_t::bind_current_session (actor_ref_t actor_ref, bool reuse
         });
         detail::actor_gateway_state_t::finish_bound_session_sends (
           publication->cancelled,
-          detail::actor_gateway_state_t::bound_session_stop_reason_t::binding_lost);
+          detail::bound_session_stop_reason_t::binding_lost);
         throw;
     }
     co_return bound_actor ();
@@ -746,10 +746,11 @@ void detail::session_actor_manager_access_t::bind_disconnect (
     });
 }
 
-void detail::session_actor_manager_access_t::disconnect (session_actor_manager_t &manager) noexcept
+void detail::session_actor_manager_access_t::disconnect (
+  session_actor_manager_t &manager, bound_session_stop_reason_t reason) noexcept
 {
     try {
-        auto pending = std::make_shared<task_t<void>> (disconnect_async (manager));
+        auto pending = std::make_shared<task_t<void>> (disconnect_async (manager, reason));
         detail::observe_task_completion (*pending, [pending] (const result_t<void> &) {});
     }
     catch (const std::exception &) {
@@ -758,6 +759,7 @@ void detail::session_actor_manager_access_t::disconnect (session_actor_manager_t
 
 task_t<void> detail::session_actor_manager_access_t::disconnect_async (
   session_actor_manager_t &manager,
+  bound_session_stop_reason_t reason,
   std::function<std::vector<runtime::stateful::stream_binding_t> ()> close)
 {
     const auto state = manager._state;
@@ -807,7 +809,6 @@ task_t<void> detail::session_actor_manager_access_t::disconnect_async (
                                state->disconnect_dispatcher, found->second.disconnected, notify});
         }
     });
-    constexpr auto reason = actor_gateway_state_t::bound_session_stop_reason_t::shutdown;
     actor_gateway_state_t::finish_bound_session_sends (cancelled, reason);
     std::sort (issued.begin (), issued.end (), [] (const auto &left, const auto &right) {
         return std::tie (left.slot, left.actor_id, left.token)

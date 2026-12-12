@@ -657,7 +657,8 @@ request_task_t<void> stream_host_service_t::listener_t::bind_actor_session (
 task_t<void> stream_host_service_t::listener_t::retire_actor_session_bindings (
   runtime::stateful::stream_connection_t connection,
   zlink::routing_id_t session_rid,
-  session_actor_manager_t &actors)
+  session_actor_manager_t &actors,
+  detail::bound_session_stop_reason_t reason)
 {
     /* Detached coroutine (retire_actor_session_bindings_async): copy the
      * mesh-node handle into the frame so iteration 2+ after a co_await
@@ -668,7 +669,7 @@ task_t<void> stream_host_service_t::listener_t::retire_actor_session_bindings (
     const auto local = _mesh_node->native_node ().status ();
     auto actor_gateway = _services->get_required<detail::actor_gateway_runtime_t> ();
     std::vector<runtime::stateful::stream_binding_t> bindings;
-    co_await detail::session_actor_manager_access_t::disconnect_async (actors, [&] {
+    co_await detail::session_actor_manager_access_t::disconnect_async (actors, reason, [&] {
         auto closed = _mesh_node->native_node ().sessions ().close (connection);
         bindings = std::move (closed.bindings);
         return bindings;
@@ -751,10 +752,11 @@ void stream_host_service_t::listener_t::retire_actor_session_bindings_async (
   runtime::stateful::stream_connection_t connection,
   zlink::routing_id_t session_rid,
   session_actor_manager_t &actors,
+  detail::bound_session_stop_reason_t reason,
   std::function<void ()> completed)
 {
     auto pending = std::make_shared<task_t<void>> (
-      retire_actor_session_bindings (connection, session_rid, actors));
+      retire_actor_session_bindings (connection, session_rid, actors, reason));
     detail::observe_task_completion (
       *pending, [pending, completed = std::move (completed)] (const result_t<void> &) mutable {
           if (completed)

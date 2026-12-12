@@ -31,7 +31,7 @@ namespace zlink::framework::detail
 {
 
 using namespace actor_gateway_detail;
-using bound_session_stop_reason_t = actor_gateway_state_t::bound_session_stop_reason_t;
+using bound_session_stop_reason_t = bound_session_stop_reason_t;
 
 namespace
 {
