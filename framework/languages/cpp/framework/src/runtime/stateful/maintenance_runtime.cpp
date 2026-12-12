@@ -523,15 +523,13 @@ protocol::reply_relay_t maintenance_runtime_t::terminal_identity (
   const protocol::wire_operation_id_t &operation,
   std::uint64_t reply_route_id)
 {
-    return {operation,
-            reply_route_id,
-            relocation,
-            target_attempt_generation,
-            coordinator,
-            participant_id,
-            operation.low != 0 ? operation.low : operation.high,
-            0,
-            protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
+    return {.operation = operation,
+            .reply_route_id = reply_route_id,
+            .relocation = relocation,
+            .target_attempt_generation = target_attempt_generation,
+            .coordinator = coordinator,
+            .participant_id = participant_id,
+            .sequence = operation.low != 0 ? operation.low : operation.high};
 }
 
 task_t<stateful_error_t> maintenance_runtime_t::abort_relocation_before_cutover (
