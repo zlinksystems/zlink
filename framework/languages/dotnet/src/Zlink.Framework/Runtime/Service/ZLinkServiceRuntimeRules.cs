@@ -7,43 +7,29 @@ internal static class ZLinkServiceRuntimeRules
     internal const uint MaximumCompleteMessageBytes = ServiceWireValidator.BOUNDS.uint32Max;
 
     internal static readonly TimeSpan ActorBindingReplacementCloseDelay = TimeSpan.FromMilliseconds(
-        ReadNumber("callback-terminal-then-fixed-100ms-delay-then-framework-close", 2)
+        ServiceWireValidator.CONSTANTS.ActorBindingReplacementCloseDelayMs
     );
 
     internal static readonly TimeSpan ActorCreationTerminalRetention = TimeSpan.FromMilliseconds(
-        ReadNumber("actor-create-terminal-operation-integrity", 3)
+        ServiceWireValidator.CONSTANTS.ActorCreationTerminalRetentionMs
     );
 
-    private const string OwnerLeaseTimingRule = "owner-lease-timing-integrity";
-
     internal static readonly TimeSpan OwnerLeaseRenewInterval = TimeSpan.FromMilliseconds(
-        ReadNumber(OwnerLeaseTimingRule, 1)
+        ServiceWireValidator.CONSTANTS.OwnerLeaseRenewIntervalMs
     );
 
     internal static readonly TimeSpan OwnerLeaseTtl = TimeSpan.FromMilliseconds(
-        ReadNumber(OwnerLeaseTimingRule, 2)
+        ServiceWireValidator.CONSTANTS.OwnerLeaseTtlMs
     );
 
     internal static readonly TimeSpan OwnerLeaseRenewTimeout = TimeSpan.FromMilliseconds(
-        ReadNumber(OwnerLeaseTimingRule, 3)
+        ServiceWireValidator.CONSTANTS.OwnerLeaseRenewTimeoutMs
     );
 
     internal static readonly TimeSpan OwnerLeaseFencingMargin = TimeSpan.FromMilliseconds(
-        ReadNumber(OwnerLeaseTimingRule, 4)
+        ServiceWireValidator.CONSTANTS.OwnerLeaseFencingMarginMs
     );
 
     internal static readonly string FrameworkJsonContentType =
-        ReadValue("framework-json-v1-integrity", 1).Text!;
-
-    private static long ReadNumber(string name, int index) => ReadValue(name, index).Number!.Value;
-
-    private static RuntimeRuleValue ReadValue(string name, int index)
-    {
-        foreach (var rule in ServiceWireValidator.RUNTIME_RULES)
-        {
-            if (StringComparer.Ordinal.Equals(rule.Name, name))
-                return rule.Tuple[index];
-        }
-        throw new InvalidOperationException($"The generated service wire rule '{name}' is missing.");
-    }
+        ServiceWireValidator.CONSTANTS.FrameworkJsonContentType;
 }
