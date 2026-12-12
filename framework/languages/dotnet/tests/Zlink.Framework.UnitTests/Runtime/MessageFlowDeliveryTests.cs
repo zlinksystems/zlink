@@ -9,6 +9,7 @@ using Zlink.Framework.Runtime.Dispatch;
 
 namespace Zlink.Framework.UnitTests;
 
+[Collection("ConsoleErrorCollection")]
 public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     [Fact]
@@ -589,7 +590,8 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
             return;
 
         var previous = Console.Error;
-        using var stderr = new StringWriter();
+        var capturedStderr = new StringWriter();
+        using var stderr = TextWriter.Synchronized(capturedStderr);
         try
         {
             Console.SetError(stderr);
@@ -613,7 +615,7 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
 
         Assert.Equal(
             $"ZLink telemetry Logger provider failed: InvalidOperationException: first\\nsecond\\nthird{Environment.NewLine}",
-            stderr.ToString()
+            capturedStderr.ToString()
         );
     }
 
