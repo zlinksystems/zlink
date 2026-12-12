@@ -234,23 +234,8 @@ internal sealed partial class ZLinkFrameworkRuntime
         void OnOwnerLeaseRenewed(ZLinkOwnerLeaseRenewal _) =>
             RunDetached(
                 "renew accepted relocation reply rows",
-                async token =>
-                {
-                    var store = new ZLinkRelocationCompletionStore(repository);
-                    foreach (var row in acceptedRows)
-                    {
-                        try
-                        {
-                            await store.RenewAsync(row, token).ConfigureAwait(false);
-                        }
-                        catch (ZLinkRelocationDataLostException error)
-                        {
-                            ZLinkLocationStoreFailure.ObserveDataLost(
-                                new(row.Entry.ObjectKey), error, row.Key.Value
-                            );
-                        }
-                    }
-                }
+                token => new ZLinkRelocationCompletionStore(repository)
+                    .RenewWriterRowsAsync(acceptedRows, token)
             );
     }
 
