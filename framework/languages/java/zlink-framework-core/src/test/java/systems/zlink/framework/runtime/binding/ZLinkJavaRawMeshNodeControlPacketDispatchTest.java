@@ -15,6 +15,8 @@ import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
@@ -136,7 +138,7 @@ final class ZLinkJavaRawMeshNodeControlPacketDispatchTest {
                         source.spotNode()
                                 .requestToNode(
                                         targetRid,
-                                        null,
+                                        MetadataFrame.getDefaultInstance(),
                                         List.of(packet, body),
                                         Duration.ofSeconds(5),
                                         null,

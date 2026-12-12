@@ -239,7 +239,7 @@ public final class ZLinkSendFrameContainerAllocationTest {
             for (int index = 0; index < count; index++) {
                 try (Message payload = Message.from(PAYLOAD)) {
                     source.spotNode()
-                            .sendToNode(targetId, included ? metadata : null, List.of(payload))
+                            .sendToNode(targetId, included ? metadata : MetadataFrame.getDefaultInstance(), List.of(payload))
                             .toCompletableFuture()
                             .join();
                 }

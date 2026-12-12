@@ -1568,7 +1568,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
                         var reply =
                                 source.requestNode(
                                         targetRid,
-                                        null,
+                                        MetadataFrame.getDefaultInstance(),
                                         List.of(packet, payload),
                                         Duration.ofSeconds(5),
                                         null,

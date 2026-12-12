@@ -23,6 +23,8 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CompletionException;
@@ -613,11 +615,11 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
             assertEquals(0, node.readyChannelMemberCount("orders"));
             assertTrue(node.selectPlacementTarget().isEmpty());
             try (var body = Message.from(new byte[] {1})) {
-                assertNotReady(node.sendNode(remoteRid, null, List.of(body)));
+                assertNotReady(node.sendNode(remoteRid, MetadataFrame.getDefaultInstance(), List.of(body)));
                 var pendingRequest =
                         node.requestNode(
                                         remoteRid,
-                                        null,
+                                        MetadataFrame.getDefaultInstance(),
                                         List.of(body),
                                         IO_DEADLINE,
                                         null,
@@ -628,10 +630,10 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
                 assertTrue(pendingRequest.cancel(false));
                 assertThrows(
                         java.util.concurrent.CancellationException.class, pendingRequest::join);
-                assertNotReady(node.sendChannel("orders", null, List.of(body)));
+                assertNotReady(node.sendChannel("orders", MetadataFrame.getDefaultInstance(), List.of(body)));
                 assertNotReady(
                         node.requestChannel(
-                                "orders", null, List.of(body), IO_DEADLINE, null, null, null));
+                                "orders", MetadataFrame.getDefaultInstance(), List.of(body), IO_DEADLINE, null, null, null));
             }
             var lane = node.descriptorStateLaneForTest();
             lane.runAsync(() -> node.publishLocalDescriptor(descriptor(localRid, 2)))
@@ -700,14 +702,14 @@ final class ZLinkJavaRawMeshNodeHelloRetryTest {
                     1, readyEvents.count.get(), "duplicate ADMIT must not announce ready again");
             assertEquals(1, node.readyChannelMemberCount("orders"));
             try (var body = Message.from(new byte[] {1})) {
-                node.sendNode(remoteRid, null, List.of(body))
+                node.sendNode(remoteRid, MetadataFrame.getDefaultInstance(), List.of(body))
                         .toCompletableFuture()
                         .get(2, java.util.concurrent.TimeUnit.SECONDS);
                 assertEquals(
                         ServiceRecord.NODE_SEND_FIELD_NUMBER,
                         receive(peerPort, peer, wire),
                         "duplicate ADMIT must not emit an UPDATE");
-                node.sendChannel("orders", null, List.of(body))
+                node.sendChannel("orders", MetadataFrame.getDefaultInstance(), List.of(body))
                         .toCompletableFuture()
                         .get(2, java.util.concurrent.TimeUnit.SECONDS);
                 assertEquals(
