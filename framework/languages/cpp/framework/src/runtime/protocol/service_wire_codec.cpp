@@ -922,8 +922,7 @@ bool operator== (const application_payload_t &left, const application_payload_t 
            && same_application_body (left, right);
 }
 
-template <typename Buffer, typename Payload>
-Buffer encode_application_payload_into (const Payload &payload)
+std::vector<std::uint8_t> encode_application_payload (const application_payload_t &payload)
 {
     if (payload.flow_id.has_value () != payload.flow_origin.has_value ()) {
         throw service_wire_error_t (
@@ -939,7 +938,7 @@ Buffer encode_application_payload_into (const Payload &payload)
     if (body_size > service_wire::BOUNDS.uint32Max) {
         throw service_wire_error_t ("application payload envelope exceeds u32");
     }
-    auto result = allocate_wire_buffer<Buffer> (5 + body_size);
+    auto result = allocate_wire_buffer<std::vector<std::uint8_t>> (5 + body_size);
     result.push_back (payload.flow_id ? application_payload_flow_version
                                       : application_payload_version);
     append_u32 (result, static_cast<std::uint32_t> (body_size));
@@ -970,16 +969,6 @@ zlink::message_t encode_service_payload_frame (const application_payload_t &appl
     auto result = native_wire_writer_t (application_body_size (application));
     append_application_body (result, application);
     return std::move (result).take ();
-}
-
-std::vector<std::uint8_t> encode_application_payload (const application_payload_t &payload)
-{
-    return encode_application_payload_into<std::vector<std::uint8_t>> (payload);
-}
-
-zlink::message_t encode_application_payload_message (const application_payload_t &payload)
-{
-    return encode_application_payload_into<native_wire_writer_t> (payload).take ();
 }
 
 namespace

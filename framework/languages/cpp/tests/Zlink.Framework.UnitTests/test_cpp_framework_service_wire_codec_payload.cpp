@@ -231,8 +231,7 @@ void test_native_service_headers ()
     const protocol::application_payload_t inline_payload{"p", "c", {}};
     const auto inline_wire = from_hex ("01000000080170016300000000");
     assert (protocol::encode_application_payload (inline_payload) == inline_wire);
-    assert (protocol::encode_application_payload_message (inline_payload).to_bytes ()
-            == inline_wire);
+    assert (protocol::encode_service_payload_frame (inline_payload).to_bytes ().empty ());
 
     for (const auto correlation : {std::uint64_t{1}, std::uint64_t{INT64_MAX}}) {
         frozen_pb::ServiceRecord expected;
@@ -321,12 +320,6 @@ void test_native_service_headers ()
 
 void test_native_service_wire_length_boundaries_and_goldens ()
 {
-    const auto assert_native_and_vector = [] (zlink::message_t native,
-                                              const std::vector<std::uint8_t> &vector,
-                                              const std::vector<std::uint8_t> &expected) {
-        assert (native.to_bytes () == expected);
-        assert (vector == expected);
-    };
     const auto assert_rejected = [] (auto &&encode) {
         bool rejected = false;
         try {
@@ -472,8 +465,8 @@ void test_native_service_wire_length_boundaries_and_goldens ()
     inline_golden.push_back (0xaa);
     put_text8 (inline_golden, flow_id);
     inline_golden.push_back (3);
-    assert_native_and_vector (protocol::encode_application_payload_message (traced_inline),
-                              protocol::encode_application_payload (traced_inline), inline_golden);
+    assert (protocol::encode_application_payload (traced_inline) == inline_golden);
+    assert (protocol::encode_service_payload_frame (traced_inline).to_bytes () == from_hex ("aa"));
 
     protocol::application_payload_t::multipart_t payload_parts;
     payload_parts.push_back (zlink::message_t::from (std::vector<std::uint8_t>{0x10, 0x20}));
@@ -497,9 +490,9 @@ void test_native_service_wire_length_boundaries_and_goldens ()
     multipart_golden.push_back (0x30);
     put_text8 (multipart_golden, flow_id);
     multipart_golden.push_back (3);
-    assert_native_and_vector (
-      protocol::encode_application_payload_message (traced_multipart_with_flow),
-      protocol::encode_application_payload (traced_multipart_with_flow), multipart_golden);
+    assert (protocol::encode_application_payload (traced_multipart_with_flow) == multipart_golden);
+    assert (protocol::encode_service_payload_frame (traced_multipart).to_bytes ()
+            == from_hex ("000000020000000210200000000130"));
 }
 
 void test_instance_spot_application_envelope ()
@@ -643,10 +636,10 @@ void test_retained_multipart_wire_bytes ()
             assert (projected.failure_code == wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED);
             assert (protocol::encode_route_mesh_reply (protocol::service_command_t::kBoundSessionClose,
                                                        projected) == reply);
-            const auto native_payload = protocol::encode_application_payload_message (retained);
-            assert (native_payload.to_bytes () == expected);
+            const auto native_payload = protocol::encode_service_payload_frame (retained);
+            assert (native_payload.to_bytes () == frozen_parts);
             for (const auto &head : {request, reply, send}) {
-                const std::vector<std::vector<std::uint8_t>> expected_wire{head, expected};
+                const std::vector<std::vector<std::uint8_t>> expected_wire{head, frozen_parts};
                 std::vector<std::vector<std::uint8_t>> actual_wire{head,
                                                                    native_payload.to_bytes ()};
                 assert (actual_wire == expected_wire);

@@ -322,8 +322,8 @@ int main (int argc, char **argv)
     const auto traced_application_wire = protocol::encode_application_payload (traced_application);
     assert (traced_application_wire.front () == 2);
     assert (protocol::decode_application_payload (traced_application_wire) == traced_application);
-    assert (protocol::encode_application_payload_message (traced_application).to_bytes ()
-            == traced_application_wire);
+    assert (protocol::encode_service_payload_frame (traced_application).to_bytes ()
+            == std::vector<std::uint8_t> ({4, 5, 6}));
     /* spec 27 §4: capture_flow=false skips the observation-only flow pair
      * structurally — no validation, no materialization — so malformed flow
      * fields cannot reject a frame at Off or at frame-integrity guards. */
@@ -1954,6 +1954,13 @@ int main (int argc, char **argv)
             zlink::message_t original;
             auto frames = decode_frames (row);
             const auto head = frames.front ().to_bytes ();
+            // Keep the external backing alive through both native message handles.
+            if (!reply && frames.size () == 2) {
+                backing = frames[1].to_bytes ();
+                original = zlink::advanced::external_message_t::from (
+                  std::span (backing), [] (void *, void *) {}, nullptr);
+                frames[1] = original.copy ();
+            }
             if (reply) {
                 const auto name = row.at ("name").get<std::string> ();
                 using result_t = protocol::actor_join_result_t;
@@ -2021,7 +2028,8 @@ int main (int argc, char **argv)
                     const auto *native = join.payload->service_frame ();
                     assert (native);
                     const auto view = join.payload->payload_view ();
-                    assert (view.data () == protocol::message_bytes (*native).data ());
+                    assert (view.data () == protocol::message_bytes (original).data ());
+                    assert (view.data () == backing.data ());
                     assert (std::ranges::equal (
                       view, from_hex (json ? "7b226e616d65223a22416461227d" : "00ff10")));
                     assert (join.payload->service_frame () == native);
