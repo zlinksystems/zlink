@@ -72,7 +72,8 @@ TEST (ZLinkFrameworkInstanceSpotActivation, MissingRequestRechecksPlacementBefor
         }
 
         fw::task_t<fw::authority_read_result_t>
-        read_authority_core (fw::authority_key_t key, std::stop_token cancellation) override
+        read_authority_core (fw::authority_key_t key,
+                             zlink::framework::location_store_cancellation_t cancellation) override
         {
             if (key.value == rt::spot_authority_key ("placement-room").value)
                 stale_view = false;

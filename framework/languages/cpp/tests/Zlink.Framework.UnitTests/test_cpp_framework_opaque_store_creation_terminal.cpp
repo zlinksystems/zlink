@@ -179,6 +179,7 @@ class CreationTerminalTest : public ::testing::TestWithParam<completion_kind_t>
         reserve_request.target = {"terminal-mesh", node_rid_t::from_string ("terminal-target"), 1,
                                   owner->token};
         reserve_request.creating_payload = bytes ("creating");
+        reserve_request.creation_request = bytes ("request");
         reserve_request.capacity_bundle.actor_slots = 1;
         const auto reserved = repository.reserve (reserve_request).result ().value ();
         const auto *reservation = std::get_if<object_reserved_t> (&reserved);
@@ -213,12 +214,33 @@ class CreationTerminalTest : public ::testing::TestWithParam<completion_kind_t>
         return {reserve_request.key, fence, std::move (completion)};
     }
 
+    void expect_creation_request_count (std::size_t expected)
+    {
+        const auto scan =
+          provider.scan ({.prefix = std::string ("creation-request") + '\0', .cursor = std::nullopt, .limit = 10})
+            .result ()
+            .value ();
+        const auto *page = std::get_if<store_scan_page_t> (&scan);
+        ASSERT_NE (page, nullptr);
+        EXPECT_EQ (page->items.size (), expected);
+        EXPECT_FALSE (page->next_cursor);
+    }
+
     void expect_published_terminal_and_replay ()
     {
+        expect_creation_request_count (0);
         ASSERT_EQ (provider.writes, 1u);
         ASSERT_TRUE (provider.attempted);
         const std::string terminal_key = std::string ("creation-terminal") + '\0' + "00ff10" + '\0'
                                          + "7" + '\0' + "00000000000000010000000000abcdef";
+        const auto request_key = std::string ("creation-request") + '\0' + fence.reservation_id;
+        const auto drops_request = [&] (const store_mutation_t &mutation) {
+            const auto *deletion = std::get_if<store_delete_t> (&mutation);
+            return deletion && deletion->key.value == request_key;
+        };
+        EXPECT_EQ (std::count_if (provider.attempted->mutations.begin (),
+                                  provider.attempted->mutations.end (), drops_request),
+                   1);
         bool authority = false, capacity = false, terminal_condition = false;
         const store_put_t *terminal = nullptr;
         unsigned terminal_mutations = 0;
@@ -373,7 +395,29 @@ void CreationTerminalTest::verify_creation_conditions (bool user_spot)
           std::count_if (conditions.begin (), conditions.end (), [] (const auto &condition) {
               return std::holds_alternative<store_sum_at_most_condition_t> (condition);
           }));
-        EXPECT_EQ (conditions.size (), transition == 0 ? 5u + limited_dimensions : 3u);
+        EXPECT_EQ (conditions.size (), transition == 0 ? 6u + limited_dimensions : 3u);
+        const auto request_key = std::string ("creation-request") + '\0' + fence.reservation_id;
+        const auto &mutations = provider.creation_writes.front ().mutations;
+        const auto missing_request = [&] (const store_condition_t &condition) {
+            const auto *missing = std::get_if<store_missing_condition_t> (&condition);
+            return missing && missing->key.value == request_key;
+        };
+        const auto puts_request = [&] (const store_mutation_t &mutation) {
+            const auto *put = std::get_if<store_put_t> (&mutation);
+            return put && put->key.value == request_key
+                   && put->bytes == reserve_request.creation_request && !put->retention;
+        };
+        const auto deletes_request = [&] (const store_mutation_t &mutation) {
+            const auto *deletion = std::get_if<store_delete_t> (&mutation);
+            return deletion && deletion->key.value == request_key;
+        };
+        EXPECT_EQ (std::count_if (conditions.begin (), conditions.end (), missing_request),
+                   transition == 0 ? 1 : 0);
+        EXPECT_EQ (std::count_if (mutations.begin (), mutations.end (), puts_request),
+                   transition == 0 ? 1 : 0);
+        EXPECT_EQ (std::count_if (mutations.begin (), mutations.end (), deletes_request),
+                   transition == 0 ? 0 : 1);
+        expect_creation_request_count (transition == 0 ? 1 : 0);
         EXPECT_EQ (sums, transition == 0 ? limited_dimensions : 0u);
         EXPECT_TRUE (std::any_of (conditions.begin (), conditions.end (), [&] (const auto &c) {
             const auto *v = std::get_if<store_value_condition_t> (&c);
@@ -506,6 +550,7 @@ TEST_P (CreationTerminalTest, ExpiredTargetReleasesPendingCapacity)
     EXPECT_EQ (json, 0);
     EXPECT_TRUE (std::holds_alternative<object_commit_conflict_t> (
       repository.commit ({reserve_request.key, fence, bytes ("late")}).result ().value ()));
+    expect_creation_request_count (0);
 }
 
 TEST_P (CreationTerminalTest, MissingPendingCounterReportsDataLostWithoutReleasingAuthority)
@@ -632,6 +677,7 @@ TEST_P (CreationTerminalTest, OwnerSweepReleasesEndedLifecycleReservation)
     EXPECT_EQ (after.items.front ().lifecycle_generation, 2u);
     EXPECT_EQ (after.items.front ().capacity.actors.reserved, 0u);
     EXPECT_EQ (repository.remove_all_by_owner (fence.target.owner).result ().value (), 0);
+    expect_creation_request_count (0);
 }
 
 TEST_P (CreationTerminalTest, OwnerSweepRetainsReservationWhenLeaseChangesDuringEndedRelease)
@@ -779,6 +825,7 @@ TEST_P (CreationTerminalTest, DefaultDeadlineRequalifiesUnchangedReservation)
     }
     EXPECT_EQ (provider.fault, creation_terminal_failure_store_t::fault_t::none);
     EXPECT_EQ (capacity_count (provider, provider.conflicting_capacity_key), 0u);
+    expect_creation_request_count (0);
 }
 
 TEST_P (CreationTerminalTest, LoweredCapacityLimitKeepsExistingReservations)

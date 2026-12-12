@@ -17,19 +17,20 @@ namespace m6c_test
 {
 
 zlink::framework::task_t<zlink::framework::owner_lease_read_result_t>
-public_memory_authority_store_t::read_owner_lease (std::string owner_id)
+public_memory_authority_store_t::read_owner_lease (
+  std::string owner_id, zlink::framework::location_store_cancellation_t cancellation)
 {
     if (fail_owner_lease_read)
         throw std::runtime_error ("scripted lease read failure");
     if (owner_lease_read)
         return completed (*owner_lease_read);
     return zlink::framework::runtime::in_memory_location_repository_t::read_owner_lease (
-      std::move (owner_id));
+      std::move (owner_id), cancellation);
 }
 
 zlink::framework::task_t<zlink::framework::authority_read_result_t>
-public_memory_authority_store_t::read_authority_core (zlink::framework::authority_key_t key,
-                                                      std::stop_token)
+public_memory_authority_store_t::read_authority_core (
+  zlink::framework::authority_key_t key, zlink::framework::location_store_cancellation_t)
 {
     if (!authority_rows.empty ()) {
         const auto current = authority_rows.find (key.value);
@@ -48,7 +49,7 @@ public_memory_authority_store_t::compare_exchange_authority_core (
   zlink::framework::authority_key_t key,
   std::string expected_store_version,
   zlink::framework::authority_mutation_t mutation,
-  std::stop_token)
+  zlink::framework::location_store_cancellation_t)
 {
     observed_keys.push_back (std::move (key.value));
     const auto *put = std::get_if<zlink::framework::authority_put_t> (&mutation);

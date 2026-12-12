@@ -160,6 +160,7 @@ class spot_node_builder_state_t
         std::string spot_name;
         std::shared_ptr<task_completion_source_t<void>> completion;
         std::uint64_t reservation = 0;
+        std::uint64_t object_generation = 0;
         // Queue resource only; the existing preparation operation owns application admission.
         std::weak_ptr<spot_context_state_t> context;
     };
@@ -1688,6 +1689,7 @@ class spot_node_runtime_t
                                    std::function<void ()> seal = {}) const;
     task_t<result_t<void>> open_local_actor_handoff (actor_ref_t actor_ref,
                                                      std::string expected_source_transfer = {});
+    task_t<void> track_reserved_actor (actor_ref_t actor);
     void cancel_local_actor_handoff (const actor_ref_t &actor_ref);
     // In-flight handoff (spot-actor §10): drains the packets preserved while the
     // actor was moving, in arrival order. The commit path calls this once to fill
@@ -1934,11 +1936,11 @@ class spot_node_runtime_t
         return std::string (actor_type) + ":" + std::string (actor_id);
     }
 
-    /* `refuse_destroyed` re-checks the destroy tombstone in the same lane turn
-     * that installs, so a destroy landing inside the factory window cannot be
-     * resurrected by a late install; the caller then reports the actor as
-     * destroyed. Join paths pass false: a join legitimately recreates a
-     * destroyed actor in a new generation and clears the tombstone on commit. */
+    /* `refuse_destroyed` checks the generation and destroy tombstone in the
+     * install turn. A cancelled initial Entry join cannot publish its late
+     * factory result after the pending Actor was discarded. Relocation may
+     * recreate an Actor for an accepted transfer and clears its tombstone
+     * when the membership is committed. */
     std::shared_ptr<void> install_actor_instance (const actor_ref_t &actor_ref,
                                                   const std::string &key,
                                                   std::shared_ptr<void> instance,

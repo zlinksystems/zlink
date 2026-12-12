@@ -114,8 +114,9 @@ class activation_admission_t : public std::enable_shared_from_this<activation_ad
     std::shared_ptr<void> enter_scoped (std::string key)
     {
         if (!try_enter (key))
-            throw framework_exception_t (framework_error_kind_t::unavailable,
-                                         "Object activation concurrency limit was reached");
+            throw make_framework_origin_exception (
+              framework_error_kind_t::unavailable,
+              "Object activation concurrency limit was reached");
         auto self = shared_from_this ();
         return std::shared_ptr<void> (
           nullptr, [self, key = std::move (key)] (void *) { self->leave (key); });

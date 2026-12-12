@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -61,12 +62,36 @@ location_write_intent_t mesh_new_claim_intent (
   const std::vector<std::shared_ptr<detail::mesh_node_builder_state_t>> &registrations,
   const mesh_node_descriptor_t &descriptor);
 
-std::vector<std::byte> encode_actor_creation_intent (const std::string &content_type,
-                                                     std::vector<std::uint8_t> body);
+std::vector<std::byte> encode_creation_intent (const std::string &content_type,
+                                               std::vector<std::uint8_t> body);
 
-std::optional<std::vector<std::byte>>
-read_actor_creation_request (const std::shared_ptr<location_repository_t> &store,
-                             const protocol::actor_create_header_t &request);
+std::optional<std::vector<std::byte>> decode_creation_intent (const std::vector<std::byte> &stored);
+
+task_t<std::optional<pending_object_creation_t>>
+read_actor_creation_reservation (location_repository_t &store,
+                                 const protocol::actor_create_header_t &request);
+
+std::optional<framework_error_kind_t>
+creation_interruption (std::chrono::system_clock::time_point deadline,
+                       std::exception_ptr failure = {});
+
+// The one typed Failed terminal of a creation (01-location-runtime.ko.md:1189, 07-framework-error-model.ko.md:72):
+// internalError with actorCreateFailed or spotCreateFailed by object kind.
+std::vector<std::byte> creation_failed_envelope (placement_object_kind_t kind);
+
+std::optional<host::actor_create_operation_result_t>
+decode_actor_creation_terminal_reply (const std::vector<std::byte> &envelope,
+                                      const protocol::actor_create_header_t &request);
+
+struct user_spot_creation_terminal_t
+{
+    protocol::user_spot_create_reply_t reply;
+    std::optional<protocol::application_payload_t> application_reply;
+};
+
+std::optional<user_spot_creation_terminal_t>
+decode_user_spot_creation_terminal (const std::vector<std::byte> &envelope,
+                                    const protocol::user_spot_create_header_t &request);
 
 std::vector<std::byte> actor_terminal_envelope (
   protocol::generated::detail::request_terminal_result_t terminal_result,

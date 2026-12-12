@@ -429,6 +429,9 @@ class state_lane_t
                 return failed (
                   detail::result_access_t::failure<value_t> (std::current_exception ()));
             }
+            catch (const std::invalid_argument &) {
+                return failed (detail::current_exception_result<value_t> ());
+            }
             catch (const std::exception &error) {
                 return failed (result_t<value_t>::failure (framework_error_kind_t::internal_failure,
                                                            error.what ()));

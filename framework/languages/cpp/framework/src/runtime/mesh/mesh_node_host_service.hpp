@@ -126,7 +126,7 @@ class mesh_node_host_service_t final : public hosted_service_t, public hosted_se
       const mesh_node_descriptor_t &target,
       actor_id_t &actor_id,
       std::string &stable_type,
-      const std::optional<message_t> &request,
+      const pending_object_creation_t &pending,
       std::chrono::milliseconds timeout,
       const object_creation_key_t &reserve_key,
       const object_reservation_fence_t &fence,

@@ -132,14 +132,17 @@ class held_lease_repository_t final : public runtime::in_memory_location_reposit
         co_return co_await in_memory_location_repository_t::renew_owner_lease (std::move (token),
                                                                                ttl);
     }
-    task_t<owner_lease_read_result_t> read_owner_lease (std::string owner_id) override
+    task_t<owner_lease_read_result_t>
+    read_owner_lease (std::string owner_id,
+                      zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
         // A timed-out background renewal must not confirm itself before the test
         // releases the renewal input. Discovery can report this error without blocking startup.
         if (hold_renewals && !release_renew.task ().await_ready ())
             co_return result_t<owner_lease_read_result_t>::failure (
               framework_error_kind_t::unavailable, "renewal confirmation held by test");
-        co_return co_await in_memory_location_repository_t::read_owner_lease (std::move (owner_id));
+        co_return co_await in_memory_location_repository_t::read_owner_lease (std::move (owner_id),
+                                                                              cancellation);
     }
     task_t<location_write_result_t> update_mesh_node (mesh_node_descriptor_t descriptor,
                                                       location_write_intent_t intent) override

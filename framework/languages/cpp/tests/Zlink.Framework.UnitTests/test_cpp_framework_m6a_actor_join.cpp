@@ -607,7 +607,8 @@ class actor_join_target_authority_store_t final : public runtime::in_memory_loca
     }
 
     zlink::framework::task_t<zlink::framework::authority_read_result_t>
-    read_authority_core (zlink::framework::authority_key_t key, std::stop_token) override
+    read_authority_core (zlink::framework::authority_key_t key,
+                         zlink::framework::location_store_cancellation_t) override
     {
         using read_t = zlink::framework::authority_read_result_t;
         if (key.value == runtime::spot_authority_key ("spot-5").value)

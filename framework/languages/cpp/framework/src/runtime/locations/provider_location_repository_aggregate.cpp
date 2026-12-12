@@ -430,10 +430,11 @@ provider_location_repository_t::read_relocation_inventory (aggregate_fence_t fen
     co_return co_await read_inventory (fence, digest, &rejection);
 }
 
-task_t<bool> provider_location_repository_t::delete_relocation_inventory (aggregate_fence_t fence)
+task_t<bool> provider_location_repository_t::delete_relocation_inventory (
+  aggregate_fence_t fence, location_store_cancellation_t cancellation)
 {
     const auto aggregate_key = key_aggregate (fence);
-    const auto aggregate = co_await _store.read (aggregate_key);
+    const auto aggregate = co_await _store.read (aggregate_key, cancellation);
     const auto condition = condition_for (aggregate_key, aggregate);
     const auto *terminal = std::get_if<store_found_t> (&aggregate);
     if (terminal) {
@@ -444,17 +445,18 @@ task_t<bool> provider_location_repository_t::delete_relocation_inventory (aggreg
         if (state != aggregate_status::committed && state != aggregate_status::aborted)
             co_return true;
         if (std::holds_alternative<store_found_t> (
-              co_await _store.read (key_inventory_root (fence)))) {
+              co_await _store.read (key_inventory_root (fence), cancellation))) {
             const auto participants = co_await read_inventory (
-              fence, record.at (location_record_fields::inventoryDigestSha256).get<std::string> ());
+              fence, record.at (location_record_fields::inventoryDigestSha256).get<std::string> (),
+              nullptr, cancellation);
             if (!participants)
                 co_return false;
             const auto id = aggregate_inventory::uuid (fence.aggregate_id);
             for (std::size_t index = 0; index < participants->size (); ++index) {
                 const auto &participant = (*participants)[index];
                 const auto key = key_authority (participant.key.value);
-                auto row = co_await _store.read (key);
-                const auto observed = co_await resolve_authority_async (key, row);
+                auto row = co_await _store.read (key, cancellation);
+                const auto observed = co_await resolve_authority_async (key, row, cancellation);
                 if (!observed)
                     continue;
                 const auto &snapshot = observed->snapshot;
@@ -476,8 +478,9 @@ task_t<bool> provider_location_repository_t::delete_relocation_inventory (aggreg
                 store_write_request_t normalize{
                   {condition, version_condition (key, found.value.version)},
                   {store_put_t{key, encode_authority (snapshot), std::nullopt}}};
-                if (!std::holds_alternative<store_write_applied_t> (
-                      co_await write_async (std::move (normalize))))
+                if (!std::holds_alternative<store_write_applied_t> (co_await write_async (
+                      std::move (normalize), nullptr, {}, "compare_exchange",
+                      std::chrono::steady_clock::time_point::max (), cancellation)))
                     co_return false;
             }
         }
@@ -486,7 +489,8 @@ task_t<bool> provider_location_repository_t::delete_relocation_inventory (aggreg
     std::vector<store_version_condition_t> records;
     std::optional<store_scan_cursor_t> cursor;
     do {
-        auto result = co_await _store.scan ({prefix, cursor, location_page_item_limit});
+        auto result =
+          co_await _store.scan ({prefix, cursor, location_page_item_limit}, cancellation);
         auto *page = std::get_if<store_scan_page_t> (&result);
         if (!page)
             co_return false;
@@ -500,18 +504,21 @@ task_t<bool> provider_location_repository_t::delete_relocation_inventory (aggreg
     for (const auto &record : records) {
         store_write_request_t remove{{condition, record}, {store_delete_t{record.key}}};
         if (std::holds_alternative<store_write_applied_t> (
-              co_await write_async (std::move (remove))))
+              co_await write_async (std::move (remove), nullptr, {}, "compare_exchange",
+                                    std::chrono::steady_clock::time_point::max (), cancellation)))
             continue;
-        const auto current = co_await _store.read (record.key);
+        const auto current = co_await _store.read (record.key, cancellation);
         if (!std::holds_alternative<store_missing_t> (current))
             co_return false;
     }
     if (terminal) {
         store_write_request_t remove{{condition}, {store_delete_t{aggregate_key}}};
-        const auto written = co_await write_async (std::move (remove));
+        const auto written =
+          co_await write_async (std::move (remove), nullptr, {}, "compare_exchange",
+                                std::chrono::steady_clock::time_point::max (), cancellation);
         if (!std::holds_alternative<store_write_applied_t> (written))
             co_return std::holds_alternative<store_missing_t> (
-              co_await _store.read (aggregate_key));
+              co_await _store.read (aggregate_key, cancellation));
     }
     co_return true;
 }

@@ -20,22 +20,18 @@ namespace zlink::framework::runtime::mesh_node_host_service_detail
 
 namespace terminal_codec = zlink::framework::runtime::protocol::generated::detail;
 
+std::optional<terminal_codec::creation_operation_terminal_v1_t>
+decode_creation_terminal (const std::vector<std::byte> &envelope);
+
 actor_create_result_t actor_result_from_terminal (const creation_terminal_record_t &terminal,
                                                   const node_rid_t &target_node_rid,
                                                   const std::string &stable_type,
                                                   auto &&wrap_message)
 {
-    std::vector<std::uint8_t> bytes;
-    bytes.reserve (terminal.terminal_envelope.size ());
-    for (const auto byte : terminal.terminal_envelope)
-        bytes.push_back (std::to_integer<std::uint8_t> (byte));
-    const terminal_codec::codec_context_t context{1024 * 1024, 1024 * 1024};
-    terminal_codec::reader_t reader{bytes};
-    terminal_codec::creation_operation_terminal_v1_t decoded;
-    if (terminal_codec::decode_value_creation_operation_terminal_v1 (reader, decoded, context)
-          != terminal_codec::error_code::ok
-        || !reader.empty ())
+    const auto parsed = decode_creation_terminal (terminal.terminal_envelope);
+    if (!parsed)
         throw std::invalid_argument ("creation terminal schema decoding failed");
+    const auto &decoded = *parsed;
     if (decoded.terminalResult != terminal_codec::request_terminal_result_t::ok)
         throw framework_exception_t (framework_error_kind_t::internal_failure,
                                      "Actor creation operation previously failed");

@@ -252,9 +252,11 @@ class live_location_reader_t final
         return _store->read_authority (std::move (key));
     }
 
-    task_t<bool> owner_available (location_owner_token_t owner)
+    task_t<bool> owner_available (location_owner_token_t owner,
+                                  location_store_cancellation_t cancellation = {})
     {
-        auto result = co_await await_result (_store->read_owner_lease (owner.owner_id));
+        auto result =
+          co_await await_result (_store->read_owner_lease (owner.owner_id, cancellation));
         if (!result.has_value ())
             co_return detail::propagate_failure<bool> (result, "owner lease lookup failed");
         const auto *found = std::get_if<owner_lease_found_t> (&result.value ());

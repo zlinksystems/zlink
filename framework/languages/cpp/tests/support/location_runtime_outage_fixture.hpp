@@ -255,8 +255,9 @@ class outage_memory_t final : public in_memory_location_repository_t
     bool hold_renew = false;
     std::vector<owner_lease_read_result_t> injected_owner_reads;
     task_completion_source_t<void> resume;
-    task_t<authority_read_result_t> read_authority_core (authority_key_t key,
-                                                         std::stop_token cancellation = {}) override
+    task_t<authority_read_result_t>
+    read_authority_core (authority_key_t key,
+                         zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
         if (forbid_io) {
             ++forbidden_calls;
@@ -277,11 +278,11 @@ class outage_memory_t final : public in_memory_location_repository_t
         }
         return in_memory_location_repository_t::read_authority_core (std::move (key), cancellation);
     }
-    task_t<authority_compare_exchange_result_t>
-    compare_exchange_authority_core (authority_key_t key,
-                                     std::string version,
-                                     authority_mutation_t mutation,
-                                     std::stop_token cancellation = {}) override
+    task_t<authority_compare_exchange_result_t> compare_exchange_authority_core (
+      authority_key_t key,
+      std::string version,
+      authority_mutation_t mutation,
+      zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
         if (forbid_io) {
             ++forbidden_calls;
@@ -375,7 +376,9 @@ class outage_memory_t final : public in_memory_location_repository_t
               });
         return in_memory_location_repository_t::renew_owner_lease (std::move (token), ttl);
     }
-    task_t<owner_lease_read_result_t> read_owner_lease (std::string owner) override
+    task_t<owner_lease_read_result_t>
+    read_owner_lease (std::string owner,
+                      zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
         if (!injected_owner_reads.empty ()) {
             auto read = std::move (injected_owner_reads.front ());
@@ -388,10 +391,11 @@ class outage_memory_t final : public in_memory_location_repository_t
               framework_error_kind_t::internal_failure, "injected outage read"));
         if (hold_read)
             return continue_task<owner_lease_read_result_t> (
-              resume.task (), [this, owner = std::move (owner)] () mutable {
-                  return in_memory_location_repository_t::read_owner_lease (std::move (owner));
+              resume.task (), [this, owner = std::move (owner), cancellation] () mutable {
+                  return in_memory_location_repository_t::read_owner_lease (std::move (owner),
+                                                                            cancellation);
               });
-        return in_memory_location_repository_t::read_owner_lease (std::move (owner));
+        return in_memory_location_repository_t::read_owner_lease (std::move (owner), cancellation);
     }
 };
 

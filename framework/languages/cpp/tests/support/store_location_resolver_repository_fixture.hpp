@@ -190,12 +190,13 @@ class test_location_repository_t : public zlink::framework::location_repository_
     }
 
     zlink::framework::task_t<zlink::framework::owner_lease_read_result_t>
-    read_owner_lease (std::string owner_id) override
+    read_owner_lease (std::string owner_id,
+                      zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
         ++owner_read_count;
         if (auto hook = std::exchange (before_owner_read, {}))
             hook ();
-        return _inner.read_owner_lease (std::move (owner_id));
+        return _inner.read_owner_lease (std::move (owner_id), cancellation);
     }
 
     zlink::framework::task_t<zlink::framework::owner_lease_renew_result_t>
@@ -219,7 +220,7 @@ class test_location_repository_t : public zlink::framework::location_repository_
 
     zlink::framework::task_t<zlink::framework::authority_read_result_t>
     read_authority_core (zlink::framework::authority_key_t key,
-                         std::stop_token cancellation = {}) override
+                         zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
         ++authority_read_count;
         if (fail_authority_queries) {
@@ -241,10 +242,11 @@ class test_location_repository_t : public zlink::framework::location_repository_
     }
 
     zlink::framework::task_t<zlink::framework::authority_compare_exchange_result_t>
-    compare_exchange_authority_core (zlink::framework::authority_key_t key,
-                                     std::string expected_store_version,
-                                     zlink::framework::authority_mutation_t mutation,
-                                     std::stop_token cancellation = {}) override
+    compare_exchange_authority_core (
+      zlink::framework::authority_key_t key,
+      std::string expected_store_version,
+      zlink::framework::authority_mutation_t mutation,
+      zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
         return _inner.compare_exchange_authority (
           std::move (key), std::move (expected_store_version), std::move (mutation), cancellation);
@@ -290,7 +292,11 @@ class test_location_repository_t : public zlink::framework::location_repository_
     complete_creation_core (zlink::framework::object_complete_creation_request_t request,
                             std::stop_token cancellation = {}) override
     {
-        return _inner.complete_creation (std::move (request), cancellation);
+        const bool failed = std::holds_alternative<object_creation_failed_t> (request.completion);
+        auto completed = co_await _inner.complete_creation (std::move (request), cancellation);
+        if (failed && std::holds_alternative<object_creation_completed_result_t> (completed))
+            failed_creation_count.fetch_add (1, std::memory_order_relaxed);
+        co_return completed;
     }
 
     zlink::framework::task_t<zlink::framework::object_commit_result_t>
@@ -332,6 +338,7 @@ class test_location_repository_t : public zlink::framework::location_repository_
     }
 
     std::atomic_size_t abort_count{0};
+    std::atomic_size_t failed_creation_count{0};
     std::atomic_size_t resolve_spot_count{0};
     std::atomic_size_t resolve_actor_count{0};
     std::atomic_size_t authority_read_count{0};
@@ -339,8 +346,20 @@ class test_location_repository_t : public zlink::framework::location_repository_
     std::atomic_bool force_reserve_conflict{false};
 
   private:
+    class fixture_store_t : public in_memory_location_repository_t
+    {
+      public:
+        using in_memory_location_repository_t::read_creation_request_bytes;
+    };
+
+    zlink::framework::task_t<std::optional<std::vector<std::byte>>>
+    read_creation_request_bytes (std::string reservation_id) override
+    {
+        return _inner.read_creation_request_bytes (std::move (reservation_id));
+    }
+
     std::map<std::string, zlink::framework::authority_snapshot_t> authorities;
-    in_memory_location_repository_t _inner;
+    fixture_store_t _inner;
 };
 
 template <typename Store>

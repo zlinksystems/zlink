@@ -885,7 +885,7 @@ TEST (CppFrameworkOpaqueLocationStore, ReincarnateAtomicallyIssuesPairAndPreserv
     EXPECT_EQ (capacity_before, capacity_record (provider, descriptor));
 }
 
-TEST (CppFrameworkOpaqueLocationStore, ReservationLivesOnlyInReservedAuthorityRow)
+TEST (CppFrameworkOpaqueLocationStore, ReservationKeepsRequestBytesInSeparateRecord)
 {
     in_memory_location_store_t provider;
     provider_location_repository_t repository (provider);
@@ -916,9 +916,7 @@ TEST (CppFrameworkOpaqueLocationStore, ReservationLivesOnlyInReservedAuthorityRo
     object_reserve_request_t request;
     request.key = {placement_object_kind_t::actor, "single-row-actor"};
     request.intent.stable_type = "player";
-    request.intent.request_content_reference = "inline-v1:cmVxdWVzdA";
-    request.intent.request_sha256 = sha256 (bytes ("request"));
-    request.intent.request_encoded_size = 7;
+    request.creation_request = bytes ("request");
     request.target = {"single-row-mesh", node_rid_t::from_string ("single-row-node"), 1,
                       owner->token};
     request.creating_payload = bytes ("creating");
@@ -934,11 +932,15 @@ TEST (CppFrameworkOpaqueLocationStore, ReservationLivesOnlyInReservedAuthorityRo
     EXPECT_EQ (snapshot->allocation.state, placement_allocation_state_t::reserved);
     ASSERT_TRUE (snapshot->pending_creation);
     EXPECT_EQ (snapshot->pending_creation->reservation_id, reservation->fence.reservation_id);
-    EXPECT_EQ (snapshot->pending_creation->request_content_reference,
-               request.intent.request_content_reference);
-    EXPECT_EQ (snapshot->pending_creation->request_sha256, request.intent.request_sha256);
-    EXPECT_EQ (snapshot->pending_creation->request_encoded_size,
-               request.intent.request_encoded_size);
+    EXPECT_EQ (snapshot->pending_creation->request_content_reference, "record-v1");
+    EXPECT_EQ (snapshot->pending_creation->request_sha256, sha256 (request.creation_request));
+    EXPECT_EQ (snapshot->pending_creation->request_encoded_size, 7u);
+    const store_key_t request_key{std::string ("creation-request") + '\0' + reservation->fence.reservation_id};
+    const auto stored_request = provider.read (request_key).result ().value ();
+    const auto *stored_bytes = std::get_if<store_found_t> (&stored_request);
+    ASSERT_NE (stored_bytes, nullptr);
+    EXPECT_EQ (stored_bytes->value.bytes, request.creation_request);
+    EXPECT_FALSE (stored_bytes->value.expires_at);
 
     const auto reservation_rows =
       provider
@@ -955,6 +957,93 @@ TEST (CppFrameworkOpaqueLocationStore, ReservationLivesOnlyInReservedAuthorityRo
     ASSERT_NE (ready, nullptr);
     EXPECT_EQ (ready->ready.allocation.state, placement_allocation_state_t::active);
     EXPECT_FALSE (ready->ready.pending_creation);
+    EXPECT_TRUE (
+      std::holds_alternative<store_missing_t> (provider.read (request_key).result ().value ()));
+
+    ASSERT_TRUE (std::holds_alternative<authority_deleted_t> (
+      repository
+        .compare_exchange_authority (actor_authority_key (request.key.global_id),
+                                     ready->ready.store_version, authority_delete_t{})
+        .result ()
+        .value ()));
+    const auto corrupt =
+      std::get<object_reserved_t> (repository.reserve (request).result ().value ());
+    const store_key_t corrupt_request_key{std::string ("creation-request") + '\0'
+                                          + corrupt.fence.reservation_id};
+    const store_key_t authority_key{std::string ("authority") + '\0' + "actor" + '\0'
+                                    + request.key.global_id};
+    const auto found = std::get<store_found_t> (provider.read (authority_key).result ().value ());
+    std::string encoded (reinterpret_cast<const char *> (found.value.bytes.data ()),
+                         found.value.bytes.size ());
+    const auto reference = encoded.find ("record-v1");
+    ASSERT_NE (reference, std::string::npos);
+    encoded.replace (reference, std::string_view ("record-v1").size (), "unrecognized");
+    ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
+      provider
+        .write ({{store_version_condition_t{authority_key, found.value.version}},
+                 {store_put_t{authority_key, bytes (encoded), std::nullopt}}})
+        .result ()
+        .value ()));
+    ASSERT_TRUE (std::holds_alternative<store_found_t> (
+      provider.read (corrupt_request_key).result ().value ()));
+    EXPECT_EQ (repository.remove_all_by_owner (owner->token).result ().value (), 1);
+    EXPECT_TRUE (std::holds_alternative<store_missing_t> (
+      provider.read (corrupt_request_key).result ().value ()));
+}
+
+TEST (CppFrameworkOpaqueLocationStore, OversizedAuthorityRecordIsRejectedAsCallerError)
+{
+    in_memory_location_store_t provider;
+    provider_location_repository_t repository (provider);
+    repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    const auto lease = repository.claim_owner_lease ("single-row-owner", 30s).result ().value ();
+    const auto *owner = std::get_if<owner_lease_claimed_t> (&lease);
+    ASSERT_NE (owner, nullptr);
+
+    mesh_node_descriptor_t descriptor;
+    descriptor.mesh_name = "single-row-mesh";
+    descriptor.rid = zlink::routing_id_t::from (std::string{"single-row-node"});
+    descriptor.lifecycle_generation = 1;
+    descriptor.descriptor_revision = 1;
+    descriptor.endpoint = "tcp://127.0.0.1:7001";
+    descriptor.owner_id = owner->token.owner_id;
+    descriptor.lease_generation = owner->token.lease_generation;
+    descriptor.object_role = object_role_t::server;
+    descriptor.state = framework_runtime_state_t::serving;
+    descriptor.object_capabilities.push_back (
+      {placement_object_kind_t::actor, "player", maintenance_policy_kind_t::recreate, false, 0});
+    descriptor.capacity.actors.limit = 1;
+    ASSERT_EQ (repository.update_mesh_node (descriptor, location_write_intent_t::new_claim)
+                 .result ()
+                 .value ()
+                 .status,
+               location_write_status_t::stored);
+
+    object_reserve_request_t request;
+    request.key = {placement_object_kind_t::actor, "oversize-actor"};
+    request.intent.stable_type = "player";
+    request.creation_request = bytes ("request");
+    request.target = {"single-row-mesh", node_rid_t::from_string ("single-row-node"), 1,
+                      owner->token};
+    // 900 KiB of payload is under the limit, but its base64 authority record is not.
+    request.creating_payload = std::vector<std::byte> (900 * 1024);
+    request.capacity_bundle.actor_slots = 1;
+
+    // 01-location-runtime.ko.md:488: encode before writing and enforce the 1 MiB value limit.
+    EXPECT_THROW ((void) repository.reserve (request).result ().value (), std::invalid_argument);
+
+    const auto authority =
+      repository.read_authority (actor_authority_key (request.key.global_id)).result ().value ();
+    EXPECT_EQ (std::get_if<authority_snapshot_t> (&authority), nullptr);
+    const auto requests = provider
+                            .scan ({.prefix = std::string ("creation-request") + '\0',
+                                    .cursor = std::nullopt,
+                                    .limit = 10})
+                            .result ()
+                            .value ();
+    const auto *request_page = std::get_if<store_scan_page_t> (&requests);
+    ASSERT_NE (request_page, nullptr);
+    EXPECT_TRUE (request_page->items.empty ());
 }
 
 TEST (CppFrameworkOpaqueLocationStore, RetargetUsesCapacityRowsAtomically)

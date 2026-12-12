@@ -902,10 +902,10 @@ task_t<termination_result_t> app_t::shutdown (std::chrono::milliseconds deadline
         }
         if (!operation.started) {
             operation.metric_started = std::chrono::steady_clock::now ();
+            _state->delays.request_stop (std::chrono::steady_clock::now () + deadline);
             operation.started = true;
             operation.deadline = deadline;
             operation.deadline_at = std::chrono::system_clock::now () + deadline;
-            _state->delays.request_stop (std::chrono::steady_clock::now () + deadline);
             _state->runtime_state.store (framework_runtime_state_t::draining,
                                          std::memory_order_release);
             _state->draining->store (true, std::memory_order_release);

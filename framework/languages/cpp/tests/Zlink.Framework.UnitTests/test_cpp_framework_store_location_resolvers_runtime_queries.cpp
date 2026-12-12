@@ -138,7 +138,8 @@ class renew_failure_owner_lease_store_t final : public test_location_repository_
     }
 
     zlink::framework::task_t<zlink::framework::owner_lease_read_result_t>
-    read_owner_lease (std::string owner_id) override
+    read_owner_lease (std::string owner_id,
+                      zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
         _confirmation_read_count.fetch_add (1, std::memory_order_relaxed);
         if (_confirmation_mode == owner_lease_confirmation_mode_t::missing) {
@@ -153,7 +154,7 @@ class renew_failure_owner_lease_store_t final : public test_location_repository_
                 zlink::framework::framework_error_kind_t::unavailable,
                 "owner lease confirmation read failed"));
         }
-        return test_location_repository_t::read_owner_lease (std::move (owner_id));
+        return test_location_repository_t::read_owner_lease (std::move (owner_id), cancellation);
     }
 
   private:
