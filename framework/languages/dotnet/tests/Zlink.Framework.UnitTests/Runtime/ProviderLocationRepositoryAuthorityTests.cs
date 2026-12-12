@@ -8483,10 +8483,12 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var corruptKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey("unrelated-corrupt-authority");
         var corruptMeta = ZLinkProviderLocationRepository.AuthorityMetaKey(corruptKey);
         var corruptBytes = "{"u8.ToArray();
+        var malformedKey = new ZLinkStoreKey("authority\0actor");
         var written = Assert.IsType<ZLinkStoreWriteResult.Applied>(await fixture.Provider.WriteAsync(
             new ZLinkStoreWriteRequest([], [
                 new ZLinkStoreMutation.Put(rootKey, root.Value.Bytes, null),
                 new ZLinkStoreMutation.Put(corruptMeta, corruptBytes, null),
+                new ZLinkStoreMutation.Put(malformedKey, corruptBytes, null),
             ])
         ));
 
@@ -8495,6 +8497,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var retained = Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(corruptMeta));
         Assert.Equal(written.PutVersions[corruptMeta], retained.Value.Version);
         Assert.Equal(corruptBytes, retained.Value.Bytes.ToArray());
+        var malformed = Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(malformedKey));
+        Assert.Equal(written.PutVersions[malformedKey], malformed.Value.Version);
+        Assert.Equal(corruptBytes, malformed.Value.Bytes.ToArray());
         var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
             fixture.Repository.ReadTypedAuthorityAsync(corruptKey).AsTask());
         Assert.Equal(ZLinkFrameworkErrorKind.DataLost, failure.Kind);
