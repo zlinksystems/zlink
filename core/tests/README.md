@@ -161,3 +161,94 @@ Recommended per-test budget:
   runs the same raw monitor thread-safe regression lane against that build
   tree.
 - CURVE/libsodium and GSSAPI are not supported in zlink.
+
+## QUIC STREAM V8·V9 하니스
+
+`stream_quic_bench`는 Linux에서 Core STREAM 수명과 신뢰 PACKET의 backpressure를 확인한다.
+QUIC 서버는 Core의 `udp://` bind를 사용하고, 클라이언트는 통합 시험과 같은 공개 MsQuic API를
+사용한다. TLS 비교에서는 서버를 `tls://`로 바꾸고 OpenSSL 클라이언트로 같은 PACKET을 보낸다.
+이 타깃은 명시적으로 빌드한다. 실행은 두 프로세스가 별도의 TCP 제어 포트로 단계를 맞춘다.
+
+```bash
+cmake -S core -B build-quic -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DZLINK_BUILD_TESTS=ON -DZLINK_WITH_QUIC_SERVER=ON -DWITH_TLS=ON \
+  -DWITH_UDP=OFF -DENABLE_LTO=OFF -DZLINK_QUIC_OPENSSL_ROOT="$quic_openssl"
+cmake --build build-quic -j4 --target stream_quic_bench
+openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=localhost \
+  -addext 'subjectAltName=DNS:localhost' -keyout key.pem -out cert.pem
+```
+
+ws1에서 서버를 시작한 뒤 ws2에서 같은 시나리오와 연결 수로 클라이언트를 시작한다.
+`WS1_IP`에는 측정망의 서버 IPv4 주소를 넣는다. 기본 데이터 포트는 13576이며 기본 제어 포트는
+13577/TCP다. 두 포트는 `--port`, `--control-port`로 지정할 수 있다. 측정망에서만 사용한다.
+클라이언트에는 공개 테스트 인증서만 복사한다. QUIC 클라이언트는 통합 시험과 같이 인증서 검증을
+끄며 TLS 클라이언트는 `--cert`를 신뢰하고 `--tls-name`으로 서버 이름을 확인한다.
+래퍼는 FD 한도 65536, ws1 CPU 16–23과 ws2 CPU 8–31, 프로세스별 `pidstat`를 사용한다.
+`ws1`과 `local-server`는 같은 저장소 perf lock을 얻은 뒤 서버를 실행한다.
+로컬 클라이언트는 `local-client`로 실행한다. CPU 집합은 `ZLINK_BENCH_CPUS`로 지정할 수 있다.
+
+```bash
+# ws1
+scripts/perf/run-stream-quic.sh ws1 build-quic/bin/stream_quic_bench logs/v8.server churn \
+  --host "$WS1_IP" --connections 10000 --seed 85 --cert cert.pem --key key.pem
+# ws2
+scripts/perf/run-stream-quic.sh ws2 build-quic/bin/stream_quic_bench logs/v8.client churn \
+  --host "$WS1_IP" --connections 10000 --seed 85
+```
+
+| 시나리오 | 동작과 판정에 쓰는 관측값 |
+| --- | --- |
+| `churn` | 양방향 수신을 확인한 뒤 seed로 섞은 목록의 앞 10%(최소 1개)를 양쪽이 닫는다. 양쪽은 나머지 연결을 나누어 송신과 종료를 진행한다. 각 연결의 DISCONNECTED를 한 번 확인하고, 겹쳐 닫은 RID는 다시 조회할 수 없어야 한다. |
+| `handshake` | 연결 N−1개를 READY까지 진행한다. UDP 릴레이는 마지막 연결의 분할 Initial을 전달하고 서버 응답을 보류한다. 서버 활성 연결 N개와 READY N−1개를 확인한 뒤 서버를 닫아 `ListenerStop`을 실행한다. |
+| `term` | 모든 연결이 READY인 상태에서 별도 스레드가 `zlink_ctx_term`을 시작한다. STREAM 수신에서 `ETERM`을 확인한 뒤 소켓을 닫고 컨텍스트 종료를 기다린다. 종료가 모니터를 닫으므로 이 시나리오는 종료 전 ACCEPTED·READY와 종료 후 공개 QUIC 카운터를 사용한다. |
+| `limit` | `--connections`를 서버 상한으로 사용한다. 전체 READY 이후 추가 접속을 한 번 시도한다. 추가 READY가 없고 서버 `CONN_APP_REJECT`가 1 증가했는지 확인한다. |
+| `cycles --cycles K` | 같은 리스너에서 N개 연결을 열고 닫는 작업을 K회 반복한다. 다음 주기에 N개가 모두 READY가 되는지 확인해 슬롯 재사용을 관측한다. 각 주기의 `closed` RSS, 활성 연결·stream 카운터와 FD를 비교한다. |
+| `pause-client` | 클라이언트의 읽기를 멈추고 서버에서 송신한다. |
+| `pause-server` | 서버 앱의 읽기를 멈추고 클라이언트에서 송신한다. |
+| `pause-both` | 양쪽 앱의 읽기를 멈추고 모든 연결에 두 방향으로 송신한다. |
+
+V8의 ASan 및 TSan 실행에는 각각 별도 빌드 디렉터리에서 같은 타깃을 빌드하고
+`-DENABLE_ASAN=ON -DQUIC_ENABLE_ASAN=ON` 또는
+`-DENABLE_TSAN=ON -DQUIC_ENABLE_TSAN=ON`을 추가한다. TSan 구성에는 Clang을 사용한다.
+모니터의 연결 ID로 ACCEPTED와 READY를 맞추고 READY의 RID를 DISCONNECTED와 대조한다.
+모니터 HWM은 64 MiB다. 공개 이벤트 폐기 카운터가 없어 실제 건수를 기대 건수와 대조한다.
+`monitor_counts`와 활성 연결 카운터로 이벤트 증거가 부족한 경우를 확인한다. 종료 시 활성
+핸들 수, sanitizer 진단, 종료 소요 시간과 FD를 확인한다.
+
+| V8 클라이언트 항목 | 범위 |
+| --- | --- |
+| 송신 중 닫기 | MsQuic 시험 클라이언트 경로 — 제품 클라이언트(S2) 미시험 |
+| 다른 스레드에서 핸들 해제 | MsQuic 시험 클라이언트 경로 — 제품 클라이언트(S2) 미시험 |
+| 백그라운드 전환 흉내 | MsQuic 시험 클라이언트 경로 — 제품 클라이언트(S2) 미시험. 종료 이후 제출을 멈추고 해제를 다른 스레드로 넘기는 동작을 확인한다. |
+
+V9는 두 호스트에서 `--transport quic` 또는 `--transport tls`를 동일하게 지정한다.
+TLS 클라이언트에도 `--cert cert.pem`을 준다. 두 전송에서 같은 `--frame`(기본 16384),
+`--sndhwm`, `--rcvhwm`(기본 각각 65536)을 사용한다. TLS 양쪽의 커널 버퍼 설정을
+고정하려면 두 역할 모두에 `--tls-socket-buffer BYTES`를 지정한다. `tls_buffers`는
+연결별 `getsockopt` 결과를 기록하며 커널의 배수 적용과 상한이 반영된다.
+`--batch`는 연결 시작과 churn 종료의 묶음 크기이며 기본값은 128이다. 일반 단계의 시한은
+`--timeout-ms`(기본 120000 + 연결 수 × 15 ms, 10000개면 270000)다. 스케일 비교는 1000, 5000, 10000개 연결로 각각 실행한다.
+
+두 역할은 송신하는 모든 경로에서 막힘을 관측한 뒤 읽기를 재개한다. 서버는 EAGAIN의
+RID별 WRITABLE 대기 토큰을 센다. QUIC 클라이언트는 미완료 송신이 있고 공개 stream 통계의
+흐름 제어 대기 시간이 증가한 경로를 센다. TLS 클라이언트는 OpenSSL WANT_READ·WANT_WRITE
+이후 소켓 준비를 기다리는 경로를 센다. `fill`에 관측 경로 수와 기대 경로 수를 기록한다.
+90초 시한에 기대 수에 못 미치면 실패로 끝나며 관측 수가 0인 경우도 기록한다.
+서버 앱 읽기 정지 중에는 `server_receive_queue`에 Core의 전체 수신 큐 바이트와 적용
+RCVHWM을 기록한다. 공개 STREAM 모니터에서 RID별 수신 큐 점유량을 조회할 수 없어 해당
+경로 수는 `per_route_unavailable`로 남긴다. 송신 측 수락 바이트는 읽기 재개 전후의
+상대 수신 바이트 합과 대조한다.
+
+- `sample`은 단계·주기별 RSS와 VmHWM(KiB), FD, READY 경로 수, 공개 QUIC 카운터를 기록한다.
+  QUIC V9에서 설계 §2.13 제안식 `N × (64 KiB + 64 KiB + 21 KiB)`를 비교 기준으로 둔다.
+  서버 설정 예산은 `N × (QUIC 수신 창 + QUIC 수신 창 / 2 + RCVHWM + SNDHWM + 21 KiB)`다.
+  수신 창의 절반(128 KiB 창에서 64 KiB)은 MsQuic이 버퍼를 확장할 때 외부 참조가 남아 보류하는 이전 chunk의 예산이다.
+  제품 서버의 MsQuic 설정 핸들은 공개되지 않으므로 `quic_receive_window`에 [제품의 128 KiB 상수](../src/runtime/transports/udp/quic_listener.cpp#L28)를 복사했다는 표시를 남긴다.
+- `traffic`은 행에 표시된 프로세스의 송신 수락 바이트와 반대 방향의 수신 바이트를 기록한다. Core의 `eagain`과 `writable`은 제출 거절과 RID별 완료 건수다. `resume`은 재개 이후까지 집계한 송신 준비 건수다. QUIC 클라이언트의 `client_cap_stalls`와 `flow_blocked_us`는 각각 하니스 송신 제한과 공개 MsQuic 흐름 제어 대기 시간이다.
+- `lifetime`은 READY 성공 건수, 실패한 점검 수, 이벤트별 건수와 짝 불일치, 종료 시간(ms)을 기록한다. 조기 오류는 래퍼의 종료 코드와 stderr에서 확인한다.
+- 래퍼의 `.meta`에는 실행 시 HEAD와 `git status --porcelain`, 실행물에 삽입한 빌드 SHA와 빌드 시 변경 여부, 실행물 해시, CPU 집합과 실행 인자가 있다. `.csv` 첫 줄은 빌드 SHA다. `.stderr`와 `.pidstat`은 프로세스별로 기록한다.
+
+장시간 RSS는 `cycles`의 같은 위상끼리 비교한다. `closed`에서 활성 핸들이 0으로
+돌아온 주기들의 RSS가 계속 증가하면 같은 조건의 별도 Massif 실행으로 할당 위치를 대조한다.
+Massif에는 `--tool=massif --threshold=0.0 --depth=20 --time-unit=B`를 사용하고
+`mem_heap_B`와 RSS를 각각 비교한다. 평탄화 판정에는 주기별 변화와 공개 카운터를 함께 사용한다.
