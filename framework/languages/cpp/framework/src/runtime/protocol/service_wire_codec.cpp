@@ -2123,6 +2123,8 @@ operation_reply_t complete_service_infrastructure_reply (
             break;
         }
         case service_command_t::kBoundSessionClose:
+            if (wire.has_payload_descriptor ())
+                throw service_wire_error_t ("Bound Session close reply carries an application payload");
             break;
         case service_command_t::kUserSpotCreate: {
             const auto &tail = wire.tail ().case_5 ();
