@@ -607,6 +607,22 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         }
     }
 
+    [Theory]
+    [InlineData("truncated-descriptor")]
+    [InlineData("extra-frame")]
+    public void Actor_join_rejects_malformed_payload_envelope_and_extra_frame(string fault)
+    {
+        using var fixture = ReadJson("golden/actor-join-request-v2.json");
+        var valid = fixture.RootElement.GetProperty("canonical").EnumerateArray()
+            .Single(item => item.GetProperty("name").GetString() == "json-payload");
+        var frames = ReadProtobufFrames(valid);
+        Assert.True(TryDecodeProtobufCommand(frames, out _));
+        var malformed = fault == "truncated-descriptor"
+            ? new[] { frames[0][..^1], frames[1] }
+            : new[] { frames[0], frames[1], new byte[] { 0 } };
+        AssertRejectedCommand(malformed);
+    }
+
     private static void AddProtobufCommandCases(List<Action> cases, string legacyFormat)
     {
         var format = legacyFormat.Replace("-v1", "-v2", StringComparison.Ordinal);
