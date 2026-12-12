@@ -2,6 +2,7 @@
 
 #include "runtime/utils/available_processor_count.hpp"
 #include "../support/runtime_failure_fixture.hpp"
+#include "../support/service_control_fixture.hpp"
 #include "test_completion_poller_driver.hpp"
 #include "test_runtime_options_owner_pause.hpp"
 #include "runtime/channels/channel_host_service.hpp"
@@ -380,19 +381,17 @@ TEST (ManualIngressWait, OnlyAdmittedPeerReceivesDescriptorUpdates)
             ASSERT_EQ (static_cast<int> (zlink::recv_result_t::ok), result);
             ASSERT_EQ (1u, received.parts ().size ());
             const auto bytes = fw::runtime::protocol::message_bytes (received.parts ().front ());
-            try {
-                const auto update = fw::runtime::protocol::decode_client_server_server_admission (
-                  bytes, fw::runtime::protocol::command::update);
+            const auto control = fw::test::decode_service_control (bytes);
+            if (control.has_update ()) {
+                const auto update = fw::runtime::protocol::client_server_descriptor (control);
                 EXPECT_EQ (38u, update.weight);
                 EXPECT_GT (update.descriptor_revision, descriptor.descriptor_revision);
                 received.close ();
                 updated = true;
                 break;
             }
-            catch (const fw::runtime::protocol::service_wire_error_t &) {
-                const auto liveness = fw::runtime::protocol::decode_client_server_liveness (bytes);
-                EXPECT_EQ (fw::runtime::protocol::command::livenessProbe, liveness.kind);
-            }
+            const auto liveness = fw::runtime::protocol::service_liveness (control);
+            EXPECT_EQ (fw::runtime::protocol::command::livenessProbe, liveness.kind);
             received.close ();
         }
         EXPECT_TRUE (updated) << "admitted peer did not receive its descriptor update";

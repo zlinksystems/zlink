@@ -69,8 +69,6 @@
 namespace zlink::framework
 {
 
-namespace service = runtime::host;
-
 namespace detail
 {
 
@@ -212,7 +210,7 @@ void spot_node_runtime_t::deliver_actor_join_completion_async (
           std::shared_ptr<spot_node_builder_state_t::join_delivery_work_t> work, bool accepted,
           result_t<void> result, std::function<void (result_t<void>)> completed) -> task_t<void> {
         const auto failures = node->runtime_failures ();
-        std::shared_ptr<service::mesh_node_t> native;
+        std::shared_ptr<runtime::host::mesh_node_t> native;
         std::optional<runtime::stateful::object_ref_t> owner;
         try {
             work->waiting.store ("spot_lane_settlement", std::memory_order_relaxed);

@@ -31,7 +31,6 @@
 
 namespace zlink::framework
 {
-namespace service = runtime::host;
 
 namespace
 {
@@ -476,7 +475,7 @@ framework_exception_t spot_context_state_t::admission_error () const
 }
 
 task_t<void>
-spot_context_state_t::discard_preparation (std::shared_ptr<service::spot_t> native,
+spot_context_state_t::discard_preparation (std::shared_ptr<runtime::host::spot_t> native,
                                            std::function<void ()> release_admitted_work)
 {
     struct discard_preparation_t
@@ -649,8 +648,8 @@ void spot_context_state_t::leave_callback (std::function<void ()> settle_owner_s
           message_flow_result_t::failed, std::nullopt, "failed", decision.settle_error);
 }
 
-void spot_context_state_t::request_close (service::spot_close_begin_t begin,
-                                          service::spot_close_done_t done,
+void spot_context_state_t::request_close (runtime::host::spot_close_begin_t begin,
+                                          runtime::host::spot_close_done_t done,
                                           spot_close_reason_t reason,
                                           std::chrono::system_clock::time_point deadline,
                                           std::stop_token cleanup_cancellation)
@@ -659,7 +658,7 @@ void spot_context_state_t::request_close (service::spot_close_begin_t begin,
      * discards the item before it runs reports ShuttingDown once. */
     struct close_report_t
     {
-        explicit close_report_t (service::spot_close_done_t value) : done (std::move (value)) {}
+        explicit close_report_t (runtime::host::spot_close_done_t value) : done (std::move (value)) {}
         ~close_report_t ()
         {
             if (!reported.exchange (true))
@@ -671,7 +670,7 @@ void spot_context_state_t::request_close (service::spot_close_begin_t begin,
             if (!reported.exchange (true))
                 done (std::move (result));
         }
-        service::spot_close_done_t done;
+        runtime::host::spot_close_done_t done;
         std::atomic_bool reported{false};
     };
     auto report = std::make_shared<close_report_t> (std::move (done));
@@ -694,7 +693,7 @@ void spot_context_state_t::request_close (service::spot_close_begin_t begin,
         (*report) (result_t<bool>::success (false));
         return;
     }
-    auto shared_begin = std::make_shared<service::spot_close_begin_t> (std::move (begin));
+    auto shared_begin = std::make_shared<runtime::host::spot_close_begin_t> (std::move (begin));
     auto run = [state = shared_from_this (), shared_begin, reason, deadline, cleanup_cancellation,
                 report] (std::function<void ()> finished, detail::task_scheduler_t resume,
                          std::shared_ptr<spot_serial_executor_t::preparation_t> operation) {
@@ -747,12 +746,12 @@ void spot_context_state_t::request_close (service::spot_close_begin_t begin,
       });
 }
 
-service::spot_close_begin_t spot_context_state_t::local_close_step ()
+runtime::host::spot_close_begin_t spot_context_state_t::local_close_step ()
 {
     return [] {
-        return task_t<service::spot_close_commit_t> (
-          result_t<service::spot_close_commit_t>::success (
-            service::spot_close_commit_t{result_t<bool>::success (true), [] {
+        return task_t<runtime::host::spot_close_commit_t> (
+          result_t<runtime::host::spot_close_commit_t>::success (
+            runtime::host::spot_close_commit_t{result_t<bool>::success (true), [] {
                                              return task_t<bool> (result_t<bool>::success (true));
                                          }}));
     };

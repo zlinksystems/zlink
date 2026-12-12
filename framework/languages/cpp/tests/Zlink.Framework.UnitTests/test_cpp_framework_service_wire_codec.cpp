@@ -681,10 +681,10 @@ int main (int argc, char **argv)
             rejected_intent = true;
         }
         assert (rejected_intent);
-        const auto *intent = route->GetDescriptor ()->FindFieldByName ("instance_intent");
-        assert (intent);
+        const auto *intent_field = route->GetDescriptor ()->FindFieldByName ("instance_intent");
+        assert (intent_field);
         route->GetReflection ()->MutableUnknownFields (route)->AddLengthDelimited (
-          intent->number (), "1");
+          intent_field->number (), "1");
         expect_wire_rejection (
           [&] {
               const auto head = zlink::message_t::from (ready_ingress.record.SerializeAsString ());

@@ -462,6 +462,17 @@ void verify_shutdown_waits_for_callback_capture_destruction ()
 void verify_frame_only_sink_rejects_typed_reply ()
 {
     using terminal_t = foundation::operation_terminal_t;
+    std::ifstream input (ZLINK_ERROR_MAPPING_CONFORMANCE_PATH);
+    const auto fixture = nlohmann::json::parse (input);
+    const auto error_reply = [&] (std::string_view code) {
+        for (const auto &entry : fixture.at ("receive")) {
+            if (entry.at ("code").get_ref<const std::string &> () == code)
+                return runtime::protocol::reply_header_t{
+                  1, entry.at ("terminalResult").get<std::uint32_t> (),
+                  entry.at ("failureCode").get<std::uint32_t> ()};
+        }
+        throw std::runtime_error ("Missing error mapping for " + std::string (code));
+    };
     int calls = 0;
     const foundation::completion_sink_t sink =
       [&] (terminal_t terminal, zlink::framework::result_t<zlink::message_t> frame) {
@@ -480,12 +491,8 @@ void verify_frame_only_sink_rejects_typed_reply ()
       };
     sink (terminal_t::completed, zlink::message_t::allocate (1));
     sink (terminal_t::completed, runtime::protocol::reply_header_t{1, 0, 0});
-    sink (terminal_t::timed_out, runtime::protocol::reply_header_t{
-                                 1, static_cast<std::uint32_t> (runtime::protocol::request_terminal_result::internalError),
-                                 static_cast<std::uint32_t> (runtime::protocol::framework_error_code::workerTimedOut)});
-    sink (terminal_t::transport_failed, runtime::protocol::reply_header_t{
-                                        1, static_cast<std::uint32_t> (runtime::protocol::request_terminal_result::internalError),
-                                        static_cast<std::uint32_t> (runtime::protocol::framework_error_code::routeNotConnected)});
+    sink (terminal_t::timed_out, error_reply ("workerTimedOut"));
+    sink (terminal_t::transport_failed, error_reply ("routeNotConnected"));
     assert (calls == 4);
 }
 
