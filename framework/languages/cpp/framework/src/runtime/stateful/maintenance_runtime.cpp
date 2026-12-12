@@ -501,7 +501,8 @@ maintenance_runtime_t::build_boundary_records (
             for (const auto &turn : batch_participant.records) {
                 if (!turn.application_record)
                     return std::nullopt;
-                auto record = protocol::summarize_frozen_application_record (*turn.application_record);
+                auto record = protocol::freeze_saved_record (
+                  protocol::summarize_frozen_application_record (*turn.application_record));
                 records.push_back ({context.relocation, context.target_attempt_generation,
                                     context.coordinator, protocol::relocation_role_t::source,
                                     object, std::move (record)});

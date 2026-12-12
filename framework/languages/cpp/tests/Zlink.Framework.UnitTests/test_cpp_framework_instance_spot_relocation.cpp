@@ -321,7 +321,7 @@ void test_instance_spot_relocation (test_context_t &test)
     const wire::relocation_id_t relocation{1, 2};
     const wire::relocation_coordinator_fence_t fence{"source-owner", 11, sender, 7,
                                                      "store-version"};
-    std::vector<wire::frozen_record_t> staged;
+    std::vector<wire::stored_frozen_record_t> staged;
     auto participant = object;
     participant.expected_authority_owner_generation = target.authority_owner_generation;
     test.require (coordinator.register_target ({relocation,
@@ -351,16 +351,16 @@ void test_instance_spot_relocation (test_context_t &test)
         const auto &data_record = std::get<wire::relocation_data_t> (control);
         test.require (data_record.object.expected_authority_owner_generation == 0,
                       "wire Instance identity leaves authority generation to the Store");
-        test.require (data_record.record.application->payload_view ().data ()
+        test.require (wire::message_bytes (data_record.record.payload).data ()
                         == wire::message_bytes (mailbox.parts ().at (1)).data (),
                       "Command 31 must retain the received payload frame");
         mailbox.classify ({wire::service_command_t::kRelocationData, 0});
         mailbox.relocation_control =
-          std::make_unique<const wire::relocation_control_t> (std::move (control));
+          std::make_unique<wire::relocation_control_t> (std::move (control));
         return await_task (coordinator.process (mailbox));
     };
-    const auto send = wire::decode_frozen_record (instance_saved_turn (false));
-    const auto request = wire::decode_frozen_record (instance_saved_turn (true));
+    const auto send = wire::decode_saved_record (instance_saved_turn (false));
+    const auto request = wire::decode_saved_record (instance_saved_turn (true));
     auto data =
       wire::relocation_data_t{relocation, 1, fence, wire::relocation_role_t::source, object, send};
     const auto send_frames = wire::encode_relocation_service_frames (data);
@@ -401,9 +401,10 @@ void test_instance_spot_relocation (test_context_t &test)
     auto other_generation = fw::tests::saved_turn_header (instance_saved_turn (true));
     other_generation.mutable_body ()->mutable_case_14 ()->mutable_route ()->mutable_case_1 ()
       ->mutable_authority ()->set_object_generation (18);
-    data.record = wire::decode_frozen_record (
+    data.record = wire::decode_saved_record (
       fw::tests::frame_saved_turn (other_generation, instance_payload));
-    test.require (data.record.target && data.record.target->object_generation == 18,
+    const auto projected = wire::project_saved_record_header (data.record.record);
+    test.require (projected.target && projected.target->object_generation == 18,
                   "the mismatched record must target a different Spot generation");
     test.require (receive (data) == replay_result::stale_fence,
                   "Command 31 must reject a different Spot incarnation");
@@ -930,7 +931,7 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
       [&] { (void) requester.unregister_local_operation (slot); });
     wire::relocation_data_t data{relocation,  stateful::first_target_attempt_generation,
                                        coordinator, wire::relocation_role_t::source,
-                                       object,      request};
+                                       object,      wire::freeze_saved_record (request)};
     stateful::relocation_boundary_checksum_t cutover_checksum;
     wire::prepare_relocation_data (data);
     cutover_checksum.add (data.frozen_wire_bytes);
@@ -942,7 +943,7 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
     wire::relocation_data_t duplicate_send{
       relocation,  stateful::first_target_attempt_generation,
       coordinator, wire::relocation_role_t::source,
-      object,      send};
+      object,      wire::freeze_saved_record (send)};
     stateful::relocation_boundary_checksum_t duplicate_checksum;
     wire::prepare_relocation_data (duplicate_send);
     duplicate_checksum.add (duplicate_send.frozen_wire_bytes);

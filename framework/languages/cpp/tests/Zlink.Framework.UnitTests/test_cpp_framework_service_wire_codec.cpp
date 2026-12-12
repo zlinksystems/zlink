@@ -1237,7 +1237,7 @@ int main (int argc, char **argv)
         assert (std::get<protocol::relocation_failed_t> (decoded) == failure);
     }
     assert (data.sender_role == protocol::relocation_role_t::source);
-    assert (data.record.kind == protocol::frozen_record_kind_t::spot_request);
+    assert (data.record.record.body ().selected_case_case () == frozen_pb::FrozenRecordBody::kCase6);
     assert (cutover.sender_role == protocol::relocation_role_t::source);
     assert (prepare.initiator_role == protocol::relocation_role_t::source);
     assert (prepare.deadline_unix_ms != 0);
@@ -1662,7 +1662,7 @@ int main (int argc, char **argv)
     }
     {
         auto data = std::get<protocol::relocation_data_t> (decoded_controls[1]);
-        auto frozen = protocol::decode_frozen_record (frozen_records[1]);
+        auto frozen = protocol::decode_saved_record (frozen_records[1]);
         data.record = std::move (frozen);
         const auto encoded = protocol::encode_relocation_service_frames (data);
         const auto decoded = std::get<protocol::relocation_data_t> (decode_control (encoded));
