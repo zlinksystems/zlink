@@ -53,20 +53,12 @@ class location_aggregate_fixture_t : public testing::Test
     {
         if (key.kind == placement_object_kind_t::user_spot)
             return spot_authority_fixture (key, "room", placement, false);
-        return runtime::encode_actor_authority_payload ({
-          .stable_type = "player",
-          .actor_id = key.global_id,
-          .current_spot_id = "entry",
-          .current_spot_generation = placement.node_lifecycle_generation,
-          .current_spot_kind = runtime::actor_authority_spot_kind_t::entry,
-          .owner_id = placement.owner.owner_id,
-          .owner_lease_generation = static_cast<std::uint64_t> (placement.owner.lease_generation),
-          .mesh_name = placement.mesh_name,
-          .node_rid = placement.node_rid,
-          .node_generation = placement.node_lifecycle_generation});
+        return opaque_store::ready_actor_record (key.global_id, "player", "entry", placement);
     }
 
-    aggregate_prepare_request_t make_request (location_repository_t &repository)
+    aggregate_prepare_request_t make_request (
+      location_repository_t &repository,
+      std::vector<std::vector<std::byte>> *source_payloads = nullptr)
     {
         source = publish (repository, "source");
         target = publish (repository, "target");
@@ -94,8 +86,11 @@ class location_aggregate_fixture_t : public testing::Test
                 reserve.creating_payload = spot_authority_fixture (reserve, true);
             const auto reserved = repository.reserve (reserve).result ().value ();
             const auto fence = std::get<object_reserved_t> (reserved).fence;
+            auto source_payload = ready_payload (reserve.key, source);
+            if (source_payloads)
+                source_payloads->push_back (source_payload);
             const auto result =
-              repository.commit ({reserve.key, fence, ready_payload (reserve.key, source)})
+              repository.commit ({reserve.key, fence, std::move (source_payload)})
                 .result ()
                 .value ();
             const auto snapshot = std::get<object_committed_t> (result).ready;
