@@ -446,6 +446,18 @@
         "blocking": "submit",
         "yield": "yield"
       },
+      "unresolvedReturnExceptions": [
+        {
+          "name": "zlink::framework::request_task_t::promise_type::await_transform",
+          "signature": "auto (detail::request_admission_source_t)",
+          "header": "framework/languages/cpp/framework/include/zlink/framework/contracts/dispatch/request_task.hpp"
+        },
+        {
+          "name": "zlink::framework::request_task_t::promise_type::await_transform",
+          "signature": "decltype(auto) (T &&)",
+          "header": "framework/languages/cpp/framework/include/zlink/framework/contracts/dispatch/request_task.hpp"
+        }
+      ],
       "callTypes": [
         {
           "type": "zlink::framework::actor_create_call_t",
@@ -781,6 +793,12 @@
           }
         },
         "C++": {
+          "callTypeFilter": {
+            "includeRoots": ["connector/core/include", "connector/e2e-client/include", "connector/throwing-adapter/include"],
+            "namespacePrefixes": ["zlink::stream_connector", "zlink::stream_connector_throwing", "zlink::stream_e2e_client"],
+            "nameSuffix": "_call_t",
+            "excludedNamespaceSegments": ["detail"]
+          },
           "callTypes": [
             {
               "type": "zlink::stream_connector::expect_none_call_t",
@@ -803,6 +821,7 @@
             {
               "type": "zlink::stream_connector::wait_call_t",
               "source": "framework/languages/cpp/connector/core/include/zlink/stream_connector/contracts/calls/zlink_stream_calls.hpp:402",
+              "otherMethods": ["to_future"],
               "terminators": ["submit"],
               "callbackTerminators": ["submit"]
             },
@@ -818,7 +837,7 @@
               "source": "framework/languages/cpp/connector/e2e-client/include/zlink/stream_e2e_client/coroutine.hpp:289",
               "scope": "lifecycle",
               "terminators": [],
-              "otherMethods": ["async", "submit"]
+              "otherMethods": ["async", "submit", "error_code"]
             },
             {
               "type": "zlink::stream_e2e_client::coroutine_expect_none_call_t",
@@ -841,6 +860,7 @@
             {
               "type": "zlink::stream_e2e_client::coroutine_wait_call_t",
               "source": "framework/languages/cpp/connector/e2e-client/include/zlink/stream_e2e_client/coroutine.hpp:134",
+              "otherMethods": ["to_future"],
               "terminators": ["async", "submit"],
               "callbackTerminators": ["submit"]
             },
@@ -849,6 +869,38 @@
               "source": "framework/languages/cpp/connector/e2e-client/include/zlink/stream_e2e_client/coroutine.hpp:241",
               "scope": "observation",
               "terminators": ["async", "submit"],
+              "callbackTerminators": ["submit"]
+            },
+            {
+              "type": "zlink::stream_e2e_client::expect_none_call_t",
+              "source": "framework/languages/cpp/connector/e2e-client/include/zlink/stream_e2e_client/coroutine.hpp:22",
+              "scope": "observation",
+              "terminators": ["submit"],
+              "callbackTerminators": ["submit"]
+            },
+            {
+              "type": "zlink::stream_e2e_client::request_call_t",
+              "source": "framework/languages/cpp/connector/e2e-client/include/zlink/stream_e2e_client/coroutine.hpp:26",
+              "terminators": ["submit"],
+              "callbackTerminators": ["submit"]
+            },
+            {
+              "type": "zlink::stream_e2e_client::send_call_t",
+              "source": "framework/languages/cpp/connector/e2e-client/include/zlink/stream_e2e_client/coroutine.hpp:28",
+              "terminators": ["submit"]
+            },
+            {
+              "type": "zlink::stream_e2e_client::wait_call_t",
+              "source": "framework/languages/cpp/connector/e2e-client/include/zlink/stream_e2e_client/coroutine.hpp:29",
+              "terminators": ["submit"],
+              "callbackTerminators": ["submit"],
+              "otherMethods": ["to_future"]
+            },
+            {
+              "type": "zlink::stream_e2e_client::wait_for_sequence_call_t",
+              "source": "framework/languages/cpp/connector/e2e-client/include/zlink/stream_e2e_client/coroutine.hpp:30",
+              "scope": "observation",
+              "terminators": ["submit"],
               "callbackTerminators": ["submit"]
             }
           ]
@@ -955,16 +1007,24 @@
           }
         },
         "C++": {
+          "callTypeFilter": {
+            "includeRoots": ["http-client/include"],
+            "namespacePrefixes": ["zlink::http_client"],
+            "nameSuffix": "request_builder_t",
+            "excludedNamespaceSegments": ["detail"]
+          },
           "callTypes": [
             {
               "type": "zlink::http_client::request_builder_t",
               "source": "framework/languages/cpp/http-client/include/zlink/http_client/contracts/client.hpp:146",
+              "callbackTerminators": ["async"],
               "terminators": ["async", "submit"],
               "otherMethods": ["async_raw", "submit_raw", "fetch", "download"]
             },
             {
               "type": "zlink::http_client::server_request_builder_t",
               "source": "framework/languages/cpp/http-client/include/zlink/http_client/contracts/client.hpp:297",
+              "callbackTerminators": ["async"],
               "terminators": ["async", "submit", "yield"],
               "otherMethods": ["async_raw", "submit_raw", "yield_raw", "fetch", "download"]
             }
@@ -1006,6 +1066,15 @@
             "namePrefix": "ZLink",
             "nameSuffix": "Call",
             "outputs": ["systems.zlink.framework.codecs.msgpack", "systems.zlink.framework.codecs.protobuf", "systems.zlink.framework.locations.etcd", "systems.zlink.framework.locations.redis", "systems.zlink.framework.spring"]
+          },
+          "callTypes": []
+        },
+        "C++": {
+          "callTypeFilter": {
+            "includeRoots": ["extensions/framework-codec-messagepack/include", "extensions/framework-codec-protobuf/include", "extensions/framework-locations-etcd/include", "extensions/framework-locations-redis/include"],
+            "namespacePrefixes": ["zlink::framework::etcd", "zlink::framework::redis", "zlink::framework_codecs", "zlink::stream_connector::codecs"],
+            "nameSuffix": "_call_t",
+            "excludedNamespaceSegments": ["detail"]
           },
           "callTypes": []
         },

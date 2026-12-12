@@ -14,7 +14,6 @@ function(zlink_framework_cpp_add_terminator_inventory)
     PATHS "${llvm_prefix}/lib" NO_DEFAULT_PATH NO_CMAKE_FIND_ROOT_PATH REQUIRED)
 
   set(directory "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
-  get_filename_component(cpp "${directory}/../../.." ABSOLUTE)
   add_executable(test_cpp_framework_terminator_surface "${directory}/surface.cpp")
   target_compile_features(test_cpp_framework_terminator_surface PRIVATE cxx_std_20)
   target_include_directories(test_cpp_framework_terminator_surface SYSTEM PRIVATE "${terminator_clang_include}")
@@ -24,7 +23,6 @@ function(zlink_framework_cpp_add_terminator_inventory)
     NAME test_cpp_framework_terminator_inventory
     COMMAND "${Python3_EXECUTABLE}" "${directory}/check.py"
       "$<TARGET_FILE:test_cpp_framework_terminator_surface>" "${terminator_clang}"
-      "${cpp}/common/include" "${cpp}/connector/core/include" "${cpp}/connector/e2e-client/include"
       "$<REMOVE_DUPLICATES:${ARGN}>"
     COMMAND_EXPAND_LISTS)
   set_tests_properties(test_cpp_framework_terminator_inventory PROPERTIES

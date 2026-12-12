@@ -13,7 +13,7 @@ SPEC = (
     ROOT / "framework/doc/framework/common/spec/server/01-execution"
     / "01-submit-and-completion"
 )
-INCLUDE = ROOT / "framework/languages/cpp/framework/include"
+CPP = ROOT / "framework/languages/cpp"
 FILTER = {
     "namespacePrefix": "zlink::framework",
     "nameSuffix": "_call_t",
@@ -23,6 +23,54 @@ EMPTY_TYPES = {
     "zlink::framework::actor_join_call_t",
     "zlink::framework::spot_relocation_ready_call_t",
 }
+PACKAGE_FILTERS = {
+    "extensions": {
+        "includeRoots": [
+            "extensions/framework-codec-messagepack/include",
+            "extensions/framework-codec-protobuf/include",
+            "extensions/framework-locations-etcd/include",
+            "extensions/framework-locations-redis/include",
+        ],
+        "namespacePrefixes": [
+            "zlink::framework::etcd", "zlink::framework::redis",
+            "zlink::framework_codecs", "zlink::stream_connector::codecs",
+        ],
+        "nameSuffix": "_call_t",
+        "excludedNamespaceSegments": ["detail"],
+    },
+    "httpClient": {
+        "includeRoots": ["http-client/include"],
+        "namespacePrefixes": ["zlink::http_client"],
+        "nameSuffix": "request_builder_t",
+        "excludedNamespaceSegments": ["detail"],
+    },
+    "streamConnector": {
+        "includeRoots": [
+            "connector/core/include", "connector/e2e-client/include",
+            "connector/throwing-adapter/include",
+        ],
+        "namespacePrefixes": [
+            "zlink::stream_connector", "zlink::stream_connector_throwing",
+            "zlink::stream_e2e_client",
+        ],
+        "nameSuffix": "_call_t",
+        "excludedNamespaceSegments": ["detail"],
+    },
+}
+LIFECYCLE = {
+    "zlink::stream_e2e_client::coroutine_connector_t::lifecycle_call_t": {"async", "submit"},
+}
+COROUTINE_HOOKS = [
+    {
+        "name": "zlink::framework::request_task_t::promise_type::await_transform",
+        "signature": signature,
+        "header": (
+            "framework/languages/cpp/framework/include/zlink/framework/contracts/"
+            "dispatch/request_task.hpp"
+        ),
+    }
+    for signature in ("auto (detail::request_admission_source_t)", "decltype(auto) (T &&)")
+]
 TERMINATORS = {"async": "async", "blocking": "submit", "yield": "yield"}
 SPEC_COLUMNS = {
     "ko": {
@@ -75,59 +123,107 @@ def spec_names(path, lang):
     return names
 
 
-def matches_filter(name):
+def matches_filter(name, filter_rule):
+    prefixes = filter_rule.get("namespacePrefixes") or [filter_rule["namespacePrefix"]]
     return (
-        name.startswith(FILTER["namespacePrefix"] + "::")
-        and name.endswith(FILTER["nameSuffix"])
-        and set(name.split("::")).isdisjoint(FILTER["excludedNamespaceSegments"])
+        any(name.startswith(prefix + "::") for prefix in prefixes)
+        and name.endswith(filter_rule["nameSuffix"])
+        and set(name.split("::")).isdisjoint(filter_rule["excludedNamespaceSegments"])
     )
 
 
+def read_methods(row, field):
+    values = row[field] if field == "terminators" else row.get(field, [])
+    require(
+        isinstance(values, list)
+        and all(isinstance(value, str) and value for value in values)
+        and len(values) == len(set(values)),
+        f"{row['type']}: invalid {field} {values}",
+    )
+    return set(values)
+
+
 def check(scanner, clang, *includes):
-    cpp = json.loads(MANIFEST.read_text(), object_pairs_hook=unique_object)["languages"]["C++"]
-    require(cpp["callTypeFilter"] == FILTER, f"C++ callTypeFilter must equal {FILTER}")
+    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+    cpp = manifest["languages"]["C++"]
     require(cpp["terminators"] == TERMINATORS, f"C++ terminators must equal {TERMINATORS}")
     for lang in ("ko", "en"):
         path = SPEC.with_suffix(f".{lang}.md")
         require(spec_names(path, lang) == cpp["terminators"], f"{path}: C++ §16 names differ from manifest")
 
+    # Scan the CMake install roots together so aliases and return types can cross components.
+    # The common headers are installed by both Framework and StreamConnector.
+    roots = ["common/include", "framework/include"]
+    inventories = {}
+    for package, rule in PACKAGE_FILTERS.items():
+        inventories[package] = manifest["packages"][package]["languages"]["C++"]
+        roots.extend(rule["includeRoots"])
+    inventories["framework"] = cpp
+    filters = {**PACKAGE_FILTERS, "framework": FILTER}
+    empty = {"framework": EMPTY_TYPES, "streamConnector": set(LIFECYCLE)}
+
+    def package_of(name):
+        return next((key for key, rule in filters.items() if matches_filter(name, rule)), None)
+
     registered = {}
-    for row in cpp["callTypes"]:
-        name, methods = row["type"], row["terminators"]
-        require(name not in registered, f"duplicate manifest call type {name}")
-        require(matches_filter(name), f"manifest call type outside filter {name}")
+    section_names = set(TERMINATORS.values())
+    for package, inventory in inventories.items():
+        require(inventory["callTypeFilter"] == filters[package], f"{package}: incorrect C++ callTypeFilter")
+        rows = inventory["callTypes"]
+        require(isinstance(rows, list), f"{package}: C++ callTypes must be an array")
+        empty_rows = set()
+        for row in rows:
+            name = row["type"]
+            require(name not in registered, f"duplicate manifest call type {name}")
+            require(package_of(name) == package, f"{package}: manifest call type outside filter {name}")
+            terminators = read_methods(row, "terminators")
+            callbacks = read_methods(row, "callbackTerminators")
+            other = read_methods(row, "otherMethods")
+            require(terminators | callbacks <= section_names, f"{name}: invalid §16 terminators")
+            require(other & section_names == LIFECYCLE.get(name, set()), f"{name}: unexpected §16 name in otherMethods")
+            require(terminators.isdisjoint(other), f"{name}: terminators overlap otherMethods")
+            if package == "framework":
+                require(other == ({"defer"} if name in EMPTY_TYPES else set()), f"{name}: unexpected otherMethods")
+                require(not callbacks, f"{name}: unexpected callbackTerminators")
+            if not terminators:
+                empty_rows.add(name)
+            registered[name] = row
         require(
-            isinstance(methods, list)
-            and len(methods) == len(set(methods))
-            and set(methods) <= set(TERMINATORS.values()),
-            f"{name}: invalid manifest terminators {methods}",
+            empty_rows == empty.get(package, set()),
+            f"{package}: manifest empty-terminator types {sorted(empty_rows)} differ from {sorted(empty.get(package, set()))}",
         )
-        if name in EMPTY_TYPES:
-            require(row.get("otherMethods") == ["defer"], f"{name}: expected otherMethods [defer]")
+
+    require(cpp["unresolvedReturnExceptions"] == COROUTINE_HOOKS, "incorrect C++ unresolvedReturnExceptions")
+    scan = json.loads(subprocess.check_output([scanner, clang, *(CPP / root for root in roots), "--", *includes]))
+    unresolved = []
+    failures = []
+    for row in scan["unresolvedReturns"]:
+        path, _ = row["source"].rsplit(":", 1)
+        hook = {"name": row["name"], "signature": row["signature"], "header": str(Path(path).relative_to(ROOT))}
+        unresolved.append(hook)
+        if hook in COROUTINE_HOOKS:
+            print(f"NOTE {hook['name']}: undeduced coroutine hook {hook['signature']} ({row['source']})")
         else:
-            require("otherMethods" not in row, f"{name}: unexpected otherMethods")
-        registered[name] = row
+            failures.append(f"{hook['name']}: cannot resolve returned type {hook['signature']} ({row['source']})")
     require(
-        {name for name, row in registered.items() if not row["terminators"]} == EMPTY_TYPES,
-        f"manifest empty-terminator types must equal {sorted(EMPTY_TYPES)}",
+        sorted(unresolved, key=lambda row: tuple(sorted(row.items())))
+        == sorted(COROUTINE_HOOKS, key=lambda row: tuple(sorted(row.items()))),
+        "\nFAIL ".join(failures or ["C++ unresolved coroutine hooks differ from the fixed exceptions"]),
     )
 
-    scan = json.loads(subprocess.check_output([scanner, str(INCLUDE), clang, *includes]))
+    counts = dict.fromkeys(inventories, 0)
     actual = set()
-    failures = []
-    observed_empty = set()
     for visible, row in scan["surface"].items():
-        methods = set(row["methods"]) & set(TERMINATORS.values())
+        methods = set(row["methods"]) & section_names
         name = row["name"]
-        if not row["named"] or not matches_filter(name):
+        package = package_of(name) if row["named"] else None
+        if package is None:
             if methods:
                 failures.append(f"outside filter: {visible} exposes {sorted(methods)} ({row['source']})")
             continue
-        actual.add(name)
-        if not methods:
-            observed_empty.add(name)
-        if name in EMPTY_TYPES and "defer" not in row["methods"]:
-            failures.append(f"{visible}: public defer missing ({row['source']})")
+        if name not in actual:
+            counts[package] += 1
+            actual.add(name)
         if name not in registered:
             failures.append(f"header only: {visible} ({row['source']})")
             continue
@@ -135,20 +231,32 @@ def check(scanner, clang, *includes):
         if visible == name:
             path, line = row["source"].rsplit(":", 1)
             path = Path(path).relative_to(ROOT)
+            package_roots = filters[package].get("includeRoots", ["framework/include", "common/include"])
+            if not any((ROOT / path).is_relative_to(CPP / root) for root in package_roots):
+                failures.append(f"{name}: {path} is outside the {package} installed header roots")
             match = re.fullmatch(r"(.+):([1-9][0-9]*)", expected["source"])
             if not match or str(path) != match[1]:
                 failures.append(f"{name}: manifest source {expected['source']} differs from {path}:{line}")
             elif line != match[2]:
                 print(f"NOTE {name}: manifest line {match[2]}, declaration line {line}")
-        if methods != set(expected["terminators"]):
-            failures.append(f"{visible}: header {sorted(methods)}, manifest {expected['terminators']}")
-    require(actual, "no public call types found")
+        if package == "framework":
+            observed = {"terminators": methods, "otherMethods": set(row["methods"]) & {"defer"}}
+        else:
+            completions = set(row["completion"])
+            observed = {
+                "terminators": (completions & section_names) - LIFECYCLE.get(name, set()),
+                "otherMethods": (completions - section_names) | (completions & LIFECYCLE.get(name, set())),
+                "callbackTerminators": set(row["callbacks"]),
+            }
+        for field, observed_names in observed.items():
+            if observed_names != read_methods(expected, field):
+                failures.append(f"{visible}: {field} header {sorted(observed_names)}, manifest {expected.get(field, [])}")
     for name in sorted(registered.keys() - actual):
         failures.append(f"manifest only: {name} ({registered[name]['source']})")
-    if observed_empty != EMPTY_TYPES:
-        failures.append(f"header empty-terminator types {sorted(observed_empty)} differ from {sorted(EMPTY_TYPES)}")
     require(not failures, "\nFAIL ".join(failures))
-    print(f"PASS {scan['headers']} installed headers, {len(actual)} call types, {len(observed_empty)} defer-only types, §16 ko/en")
+    require(all(counts[key] for key in counts if key != "extensions"), "C++ package call inventory is empty")
+    totals = ", ".join(f"{name} {count}" for name, count in counts.items())
+    print(f"PASS {scan['headers']} installed headers, call types ({totals}), §16 ko/en")
 
 
 if __name__ == "__main__":
