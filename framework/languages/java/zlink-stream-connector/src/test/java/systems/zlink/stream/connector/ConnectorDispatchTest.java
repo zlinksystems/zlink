@@ -159,6 +159,39 @@ final class ConnectorDispatchTest {
     }
 
     @Test
+    void unreliableAdmissionNamesReachTheOrdinarySendHandlers() throws Exception {
+        var config =
+                ZLinkStreamConnectorConfiguration.from(
+                        ZLinkStreamConnectorOptions.createDefault(
+                                java.net.URI.create("tcp://127.0.0.1:1")));
+        var queue = new ZLinkStreamDispatchQueue();
+        var names = List.of(ZLinkStreamAdmissionQueue.POSITION, ZLinkStreamAdmissionQueue.TICKET);
+        var received = new ArrayList<String>();
+        ZLinkStreamMessageHandler<ZLinkStreamEncodedPayload> handler =
+                message -> {
+                    received.add(message.packetName());
+                    message.payload().payload().close();
+                    return CompletableFuture.completedFuture(null);
+                };
+        var dispatcher =
+                new ZLinkStreamReceiveDispatcher(
+                        config,
+                        Map.of(names.get(0), List.of(handler), names.get(1), List.of(handler)),
+                        queue,
+                        ZLinkStreamPendingRequestsTest.pendingRequests(),
+                        new ZLinkStreamConnectorPayloadCodec(config),
+                        ignored -> {},
+                        ignored -> CompletableFuture.completedFuture(null),
+                        ignored -> {},
+                        new ZLinkStreamActorRegistry(null, config, queue, ignored -> {}));
+        for (String name : names) {
+            dispatcher.dispatch(null, kindSix(name, 0, 3, 0, null), new byte[] {1});
+        }
+        queue.drainAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
+        assertEquals(names, received);
+    }
+
+    @Test
     void malformedUnreliableHeaderIsADecodeErrorThatEndsTheConnection() throws Exception {
         // compressed flag (0x04) is not allowed on an Unreliable packet (spec 4.3, 4.5)
         try (TcpStreamConnectorTestServer server = new TcpStreamConnectorTestServer()) {

@@ -79,7 +79,8 @@ final class ZLinkStreamReceiveDispatcher {
         if (header.unreliable() != null && !acceptUnreliable(header)) {
             return;
         }
-        if (header.kind() == ZLinkStreamWireProtocol.KIND_SEND
+        if (header.unreliable() == null
+                && header.kind() == ZLinkStreamWireProtocol.KIND_SEND
                 && (ZLinkStreamAdmissionQueue.POSITION.equals(header.name())
                         || ZLinkStreamAdmissionQueue.TICKET.equals(header.name()))) {
             pendingRequests.queue.pushed(
@@ -170,11 +171,6 @@ final class ZLinkStreamReceiveDispatcher {
      * connection stays open.
      */
     private boolean acceptUnreliable(ZLinkStreamWireProtocol.Header header) {
-        if (ZLinkStreamAdmissionQueue.POSITION.equals(header.name())
-                || ZLinkStreamAdmissionQueue.TICKET.equals(header.name())) {
-            unreliableDrops.incrementAndGet();
-            return false;
-        }
         int generation = 0;
         if (header.actorSlot() != null) {
             ZLinkStreamActorRegistry.DefaultActor actor = actors.actorOrNull(header.actorSlot());
