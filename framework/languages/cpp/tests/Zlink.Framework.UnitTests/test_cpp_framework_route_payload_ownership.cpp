@@ -2404,6 +2404,30 @@ TEST (RoutePayloadOwnership, BoundSessionUnreliablePushQueuedAtLocalStreamCloseI
     expect_held_stream_push (held_stream_action_t::local_close);
 }
 
+TEST (RoutePayloadOwnership, BoundSessionStateDestructionCompletesUnclaimedPushExactlyOnce)
+{
+    using state_t = detail::actor_gateway_state_t;
+    auto state = std::make_shared<state_t> ();
+    unsigned completions = 0;
+    auto &queue = state->pending_bound_session_sends[{"actor", {}, {}}];
+    auto terminal = [&] (result_t<void> result) {
+        EXPECT_EQ (result.error_kind (), framework_error_kind_t::shutting_down);
+        ++completions;
+    };
+    auto claimed = std::make_shared<state_t::pending_bound_session_send_t> ();
+    claimed->completion = terminal;
+    queue.push_back (claimed);
+    auto queued = std::make_shared<state_t::pending_bound_session_send_t> ();
+    queued->dispatch = [] (auto) -> task_t<result_t<void>> {
+        ADD_FAILURE () << "destruction must not dispatch queued work";
+        co_return result_t<void>::success ();
+    };
+    queued->completion = terminal;
+    queue.push_back (queued);
+    state.reset ();
+    EXPECT_EQ (completions, 1u);
+}
+
 TEST (RoutePayloadOwnership, UnconnectedObjectClientNodeDirectTargetIsNotFound)
 {
     // 02-channel-messaging section 8: an Object Client RID is not a Node
