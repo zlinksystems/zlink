@@ -160,11 +160,12 @@ Request also has one idiomatic terminal:
 error directly after its socket completion is drained. The reply is not DATA
 received separately. Send and request do not expose callback terminals.
 
-Core owns retry after accepting a pre-admission operation; do not add a caller
-retry queue or resubmit its payload. The native
-`ZLINK_OPT_PENDING_MAX_MSGS/BYTES` caps are shared by pending SEND and REQUEST,
-with no send-only pending names. Completion means local admission, not peer
-delivery or an application acknowledgement.
+Core keeps no payload before admission. When a submit returns `BACKPRESSURED` with a
+wait token, the binding keeps the payload and resubmits the same operation after
+WRITABLE, so do not add a caller retry queue or resubmit the same payload.
+`ZLINK_OPT_PENDING_MAX_MSGS/BYTES` only store the value set for ABI compatibility
+and limit no pending work. Completion means local admission, not peer delivery or
+an application acknowledgement.
 
 Canceling the `context.Context` can stop a pre-submit call or the Go waiter. If
 Core already accepted the payload, admission or request processing may continue
