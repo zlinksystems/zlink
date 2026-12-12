@@ -609,7 +609,10 @@ frozen_record_t project_saved_record (const stored_frozen_record_t &saved)
                                       saved.join_attachment ? &*saved.join_attachment : nullptr);
 }
 
-stored_frozen_record_t decode_saved_record (std::span<const std::uint8_t> bytes)
+namespace
+{
+template <typename Consumer>
+auto read_saved_record (std::span<const std::uint8_t> bytes, Consumer &&consume)
 {
     if (bytes.size () > service_wire::BOUNDS.relocationEnvelopeBytes)
         throw service_wire_error_t ("Saved turn exceeds the relocation wire bound");
@@ -629,16 +632,29 @@ stored_frozen_record_t decode_saved_record (std::span<const std::uint8_t> bytes)
     service_wire::RelocationAttachment attachment;
     require_valid (service_wire::validate_relocation_record_payload (
       header, std::as_bytes (payload), attachment));
-    stored_frozen_record_t saved{std::move (*header.mutable_saved_work ()->mutable_record ()),
-                                {payload.begin (), payload.end ()}, std::nullopt};
-    if (auto *join = std::get_if<pb::JoinRelocationSavedWorkPayload> (&attachment))
-        saved.join_attachment.emplace (std::move (*join));
-    return saved;
+    return std::forward<Consumer> (consume) (
+      *header.mutable_saved_work ()->mutable_record (), payload,
+      std::get_if<pb::JoinRelocationSavedWorkPayload> (&attachment));
+}
+} // namespace
+
+stored_frozen_record_t decode_saved_record (std::span<const std::uint8_t> bytes)
+{
+    return read_saved_record (bytes, [] (pb::FrozenRecord &record, auto payload, auto *join) {
+        stored_frozen_record_t saved{std::move (record), {payload.begin (), payload.end ()},
+                                    std::nullopt};
+        if (join)
+            saved.join_attachment.emplace (std::move (*join));
+        return saved;
+    });
 }
 
 frozen_record_t decode_frozen_record (std::span<const std::uint8_t> bytes)
 {
-    auto record = project_saved_record (decode_saved_record (bytes));
+    auto record = read_saved_record (bytes, [] (const pb::FrozenRecord &wire, auto payload,
+                                                const auto *join) {
+        return read_frozen_service_record (wire, payload, join);
+    });
     record.canonical_bytes.assign (bytes.begin (), bytes.end ());
     return record;
 }
