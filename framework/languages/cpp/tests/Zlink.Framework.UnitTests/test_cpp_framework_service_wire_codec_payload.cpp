@@ -575,6 +575,16 @@ void test_moved_multipart_ownership ()
 // layout. Include empty parts and both small-message and heap storage sizes.
 void test_retained_multipart_wire_bytes ()
 {
+    const auto request_head = from_hex (
+      "8a014408888e98a8c0e08081011a380a175a4c696e6b4672616d65776f726b4d756c746970617274121d6170706c6963"
+      "6174696f6e2f782d7a6c696e6b2d6d756c746970617274");
+    const auto send_head = from_hex (
+      "82013a12380a175a4c696e6b4672616d65776f726b4d756c746970617274121d6170706c69636174696f6e2f782d7a6c"
+      "696e6b2d6d756c746970617274");
+    const auto reply_head = from_hex ("a2011008888e98a8c0e0808101100122024200");
+    const auto durable_descriptor = from_hex (
+      "175a4c696e6b4672616d65776f726b4d756c7469706172741d6170706c69636174696f6e2f782d7a6c696e6b2d6d"
+      "756c746970617274");
     for (const auto count : {1u, 2u, 7u}) {
         for (const auto size : {0u, 1u, 32u, 1024u, 4096u}) {
             std::vector<std::uint8_t> frozen_parts;
@@ -592,40 +602,17 @@ void test_retained_multipart_wire_bytes ()
                 }
                 return protocol::application_payload_t::from_parts (parts);
             }();
-            std::vector<std::uint8_t> frozen_body;
-            put_text8 (frozen_body, "ZLinkFrameworkMultipart");
-            put_text8 (frozen_body, "application/x-zlink-multipart");
-            put_u32 (frozen_body, frozen_parts.size ());
-            frozen_body.insert (frozen_body.end (), frozen_parts.begin (), frozen_parts.end ());
-            std::vector<std::uint8_t> expected{1};
-            put_u32 (expected, frozen_body.size ());
-            expected.insert (expected.end (), frozen_body.begin (), frozen_body.end ());
-            frozen_pb::ServiceRecord expected_head;
-            const auto describe = [&] (auto &operation) {
-                operation.mutable_payload_descriptor ()->set_packet_name (retained.packet_name ());
-                operation.mutable_payload_descriptor ()->set_content_type (retained.content_type ());
-            };
-            auto &node_request = *expected_head.mutable_node_request ();
-            node_request.set_correlation (0x0102030405060708);
-            describe (node_request);
-            const auto request_bytes = expected_head.SerializeAsString ();
             const auto request = protocol::encode_route_mesh_send (
               std::nullopt, retained, frozen_parts.size (), 0x0102030405060708).to_bytes ();
-            assert (std::ranges::equal (request, request_bytes, [] (auto a, auto b) {
-                return a == static_cast<std::uint8_t> (b);
-            }));
-            describe (*expected_head.mutable_node_send ());
-            const auto send_bytes = expected_head.SerializeAsString ();
+            assert (request == request_head);
             const auto send = protocol::encode_route_mesh_send (
               std::nullopt, retained, frozen_parts.size ()).to_bytes ();
-            assert (std::ranges::equal (send, send_bytes, [] (auto a, auto b) {
-                return a == static_cast<std::uint8_t> (b);
-            }));
+            assert (send == send_head);
             const auto reply = protocol::encode_route_mesh_reply (
               protocol::service_command_t::kBoundSessionClose,
               {0x0102030405060708, wire_pb::REQUEST_TERMINAL_RESULT_OK,
                wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED});
-            assert (reply == from_hex ("a2011008888e98a8c0e0808101100122024200"));
+            assert (reply == reply_head);
             assert (zlink::framework::detail::backend::materialize_binding_part (reply).to_bytes ()
                     == reply);
             const auto projected = std::get<protocol::reply_header_t> (
@@ -638,17 +625,26 @@ void test_retained_multipart_wire_bytes ()
                                                        projected) == reply);
             const auto native_payload = protocol::encode_service_payload_frame (retained);
             assert (native_payload.to_bytes () == frozen_parts);
-            for (const auto &head : {request, reply, send}) {
-                const std::vector<std::vector<std::uint8_t>> expected_wire{head, frozen_parts};
-                std::vector<std::vector<std::uint8_t>> actual_wire{head,
-                                                                   native_payload.to_bytes ()};
+            const std::array encoded_heads{&request, &reply, &send};
+            const std::array fixture_heads{&request_head, &reply_head, &send_head};
+            for (std::size_t index = 0; index < encoded_heads.size (); ++index) {
+                const std::vector<std::vector<std::uint8_t>> expected_wire{*fixture_heads[index],
+                                                                          frozen_parts};
+                std::vector<std::vector<std::uint8_t>> actual_wire{*encoded_heads[index],
+                                                                 native_payload.to_bytes ()};
                 assert (actual_wire == expected_wire);
                 actual_wire[1].back () ^= 1;
                 assert (actual_wire != expected_wire);
             }
             const auto in_flight = retained;
-            assert (protocol::encode_application_payload (retained) == expected);
-            assert (protocol::encode_application_payload (in_flight) == expected);
+            std::vector<std::uint8_t> durable_bytes{1};
+            put_u32 (durable_bytes, durable_descriptor.size () + 4 + frozen_parts.size ());
+            durable_bytes.insert (durable_bytes.end (), durable_descriptor.begin (),
+                                  durable_descriptor.end ());
+            put_u32 (durable_bytes, frozen_parts.size ());
+            durable_bytes.insert (durable_bytes.end (), frozen_parts.begin (), frozen_parts.end ());
+            assert (protocol::encode_application_payload (retained) == durable_bytes);
+            assert (protocol::encode_application_payload (in_flight) == durable_bytes);
         }
     }
 }
