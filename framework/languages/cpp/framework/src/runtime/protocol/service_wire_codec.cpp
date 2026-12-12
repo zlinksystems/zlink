@@ -627,7 +627,7 @@ namespace
 {
 bool framework_multipart_profile (std::string_view packet, std::string_view content) noexcept
 {
-    return packet == framework_multipart_packet_name && content == framework_multipart_content_type;
+    return packet == service_wire::CONSTANTS.frameworkMultipartPacketName.data () && content == service_wire::CONSTANTS.frameworkMultipartContentType.data ();
 }
 
 application_payload_t::multipart_t
@@ -645,12 +645,12 @@ namespace
 {
 const std::string &multipart_packet_name_text ()
 {
-    static const std::string value (framework_multipart_packet_name);
+    static const std::string value (service_wire::CONSTANTS.frameworkMultipartPacketName.data ());
     return value;
 }
 const std::string &multipart_content_type_text ()
 {
-    static const std::string value (framework_multipart_content_type);
+    static const std::string value (service_wire::CONSTANTS.frameworkMultipartContentType.data ());
     return value;
 }
 } // namespace
@@ -1244,8 +1244,8 @@ std::size_t application_payload_hwm_bytes (std::span<const std::uint8_t> bytes)
     if (body_offset != body.size ()) {
         throw service_wire_error_t ("application payload has trailing fields");
     }
-    if (packet_name != framework_multipart_packet_name
-        || content_type != framework_multipart_content_type) {
+    if (packet_name != service_wire::CONSTANTS.frameworkMultipartPacketName.data ()
+        || content_type != service_wire::CONSTANTS.frameworkMultipartContentType.data ()) {
         return payload_length;
     }
 
