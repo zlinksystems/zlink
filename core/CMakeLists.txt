@@ -1212,6 +1212,12 @@ endif()
 # output
 option(BUILD_SHARED "Whether or not to build the shared object" ON)
 option(BUILD_STATIC "Whether or not to build the static archive" ON)
+option(ZLINK_WAKE_TRACE_PROBE "Instrument shared libzlink for the wake probe (Linux/macOS)" OFF)
+if(ZLINK_WAKE_TRACE_PROBE AND
+   (NOT BUILD_SHARED OR NOT CMAKE_SYSTEM_NAME MATCHES "^(Darwin|Linux)$"))
+  message(FATAL_ERROR "ZLINK_WAKE_TRACE_PROBE requires shared libzlink on Linux or macOS")
+endif()
+set(zlink_shared_compile_target libzlink)
 
 if(MSVC)
   # Suppress linker warnings caused by #ifdef omission of file content.
@@ -1310,7 +1316,9 @@ else()
     # compiler-conditional path here on purpose: GCC, clang and MSVC all
     # take the same route, so there is nothing left to detect.
     set(ZLINK_STATIC_COMPILE_OWN_SOURCES FALSE)
-    if(BUILD_STATIC AND CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+    # The probe instruments the objects used by libzlink. Keep the static
+    # archive on its uninstrumented sources when it would reuse those objects.
+    if(BUILD_STATIC AND (CMAKE_INTERPROCEDURAL_OPTIMIZATION OR ZLINK_WAKE_TRACE_PROBE))
       set(ZLINK_STATIC_COMPILE_OWN_SOURCES TRUE)
     endif()
   endif()
@@ -1326,6 +1334,7 @@ else()
         else()
            add_library(libzlink SHARED $<TARGET_OBJECTS:objects> ${public_headers} ${html-docs} ${readme-docs}
                                      ${zlink-pkgconfig} ${CMAKE_CURRENT_BINARY_DIR}/version.rc)
+           set(zlink_shared_compile_target objects)
         endif()
 
     endif()
@@ -1340,10 +1349,19 @@ else()
     # otherwise interpose a consumer's own copies at load time, which crashes
     # when the two sides were compiled with different configurations.
     if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-      target_link_options(libzlink PRIVATE
-        "LINKER:--version-script=${CMAKE_CURRENT_SOURCE_DIR}/src/libzlink.vers")
-      set_property(TARGET libzlink APPEND PROPERTY
-        LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/libzlink.vers")
+      set(zlink_export_map "${CMAKE_CURRENT_SOURCE_DIR}/src/libzlink.vers")
+      if(ZLINK_WAKE_TRACE_PROBE)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${zlink_export_map}")
+        file(READ "${zlink_export_map}" zlink_export_map_contents)
+        string(REPLACE "  global:" "  global:
+    zlink_probe_wake_set_active;
+    zlink_probe_wake_pollout;
+    zlink_probe_wake_dump;" zlink_export_map_contents "${zlink_export_map_contents}")
+        set(zlink_export_map "${CMAKE_CURRENT_BINARY_DIR}/libzlink-wake-probe.vers")
+        file(GENERATE OUTPUT "${zlink_export_map}" CONTENT "${zlink_export_map_contents}")
+      endif()
+      target_link_options(libzlink PRIVATE "LINKER:--version-script=${zlink_export_map}")
+      set_property(TARGET libzlink APPEND PROPERTY LINK_DEPENDS "${zlink_export_map}")
     endif()
     if(ZLINK_BUILD_FRAMEWORK)
       set_target_properties(
@@ -1383,6 +1401,11 @@ else()
     set_target_properties(
       libzlink-static PROPERTIES PUBLIC_HEADER "${public_headers}" OUTPUT_NAME "${ZLINK_OUTPUT_BASENAME}" PREFIX "lib")
   endif()
+endif()
+
+if(ZLINK_WAKE_TRACE_PROBE)
+  target_compile_definitions(${zlink_shared_compile_target} PRIVATE ZLINK_WAKE_TRACE_PROBE=1)
+  target_sources(${zlink_shared_compile_target} PRIVATE src/runtime/core/wake_state_dump.cpp)
 endif()
 
 if(BUILD_STATIC)

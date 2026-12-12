@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 #include "utils/precompiled.hpp"
+
+#include "core/wake_trace.hpp"
 #include <stdio.h>
 #include <new>
 #include <stddef.h>
@@ -60,6 +62,8 @@ void zlink::pipe_t::process_activate_read ()
     // the atomic members. The lock is kept only for the head-reclassify
     // branch below, which reads the outbound topology cluster.
     const lifecycle_state_t state = _state.load (std::memory_order_acquire);
+    ZLINK_WAKE_RECORD ("activate_read_apply pipe state was_active", this, state,
+                       _in_active.load (std::memory_order_relaxed));
     if (state != active && state != waiting_for_delimiter)
         return;
     if (!_in_active.load (std::memory_order_acquire)) {
@@ -120,6 +124,10 @@ void zlink::pipe_t::process_activate_write (uint64_t generation_,
                      && check_hwm_unlocked ();
         }
 
+        ZLINK_WAKE_RECORD ("credit_apply_enter pipe generation bytes local_generation cached required",
+                           this, generation_, bytes_read_, _out_generation,
+                           _peers_bytes_read.load (std::memory_order_relaxed),
+                           _byte_credit_wait.required.load (std::memory_order_relaxed));
         if (generation_ == _out_generation) {
             apply_peer_credit_unlocked (msgs_read_, bytes_read_);
 
@@ -133,8 +141,16 @@ void zlink::pipe_t::process_activate_write (uint64_t generation_,
                 //  this pipe PAUSED the send-ready edge stays suppressed; the
                 //  resume transition publishes it once every cause is clear.
                 notify = !remote_flow_blocked_unlocked ();
+                ZLINK_WAKE_RECORD ("credit_cas pipe generation bytes active notify",
+                                   this, generation_, bytes_read_, true, notify);
             }
         }
+        ZLINK_WAKE_RECORD ("credit_apply_return pipe generation bytes local_generation cached required notify active",
+                           this, generation_, bytes_read_, _out_generation,
+                           _peers_bytes_read.load (std::memory_order_relaxed),
+                           _byte_credit_wait.required.load (std::memory_order_relaxed),
+                           notify, _out_active.load (std::memory_order_relaxed));
+        ZLINK_WAKE_PIPE_WRITER ();
     }
 
     if (correlation_released)

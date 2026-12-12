@@ -1230,6 +1230,10 @@ add_executable(
   test_wake_invariants
   ${INTEGRATION_TEST_ROOT}/test_wake_invariants.cpp)
 target_link_libraries(test_wake_invariants ${TESTUTIL_LIB})
+if(ZLINK_WAKE_TRACE_PROBE)
+  target_compile_definitions(test_wake_invariants PRIVATE ZLINK_WAKE_TRACE_PROBE=1)
+  target_include_directories(test_wake_invariants PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../src/runtime/core")
+endif()
 
 add_executable(
   test_two_poller_wake

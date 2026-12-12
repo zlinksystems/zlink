@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 #include "utils/precompiled.hpp"
+
+#include "core/wake_trace.hpp"
 #if defined ZLINK_IOTHREAD_POLLER_USE_ASIO
 
 #include "engine/asio/asio_poller.hpp"
@@ -447,7 +449,9 @@ void zlink::asio_poller_t::loop ()
         //  scenarios like ROUTER patterns where multiple messages arrive rapidly.
 
         //  Step 1: Process all ready events non-blocking
+        ZLINK_WAKE_RECORD ("poll_enter poller executor", this, &_io_context);
         std::size_t events_processed = _io_context.poll ();
+        ZLINK_WAKE_RECORD ("poll_return poller events", this, events_processed);
         ASIO_DBG ("loop: poll() processed %zu events", events_processed);
 
         //  Step 2: Only wait if no events were ready
@@ -462,7 +466,10 @@ void zlink::asio_poller_t::loop ()
             }
 
             ASIO_DBG ("loop: run_for %d ms (no ready events)", poll_timeout_ms);
-            _io_context.run_for (std::chrono::milliseconds (poll_timeout_ms));
+            ZLINK_WAKE_RECORD ("run_for_enter poller timeout_ms", this, poll_timeout_ms);
+            ZLINK_WAKE_ONLY (const std::size_t wake_events =)
+              _io_context.run_for (std::chrono::milliseconds (poll_timeout_ms));
+            ZLINK_WAKE_RECORD ("run_for_return poller events", this, wake_events);
         }
         //  else: Events were processed, continue loop immediately to check
         //  for more ready events (batching effect)

@@ -36,9 +36,13 @@ jobs:
           cmake -S core -B build -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_SHARED=ON -DBUILD_STATIC=ON -DBUILD_TESTS=ON \
             -DZLINK_CXX_STANDARD=17 -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_MACOSX_RPATH=ON \
-            -DOPENSSL_ROOT_DIR="$ssl"
+            -DZLINK_WAKE_TRACE_PROBE=ON -DOPENSSL_ROOT_DIR="$ssl"
           cmake --build build --target test_wake_invariants unittest_router_pipe_contract --parallel "$(sysctl -n hw.ncpu)"
       - name: Run the first process once
+        env:
+          ZLINK_WAKE_DUMP: '1'
+          ZLINK_WAKE_OBSERVE: '1'
+          ZLINK_WAKE_DUMP_DIR: ${{ github.workspace }}/probe-logs
         run: |
           set -uo pipefail
           rc=0
