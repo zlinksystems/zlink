@@ -246,18 +246,8 @@
         "nameSuffix": "Call",
         "description": "zlink-framework-kotlin main 출력 전체에서 서버 계약의 공개 interface 이름에 적용한다."
       },
-      "excludedTypes": [
-        {"type": "systems.zlink.framework.kotlin.ZLinkKotlinLifecycleCall", "reason": "Stream Connector는 서버 §16 gate 범위 밖(.NET gate #188과 같은 범위); §1의 Connector 행은 Connector gate가 맡는다."},
-        {"type": "systems.zlink.framework.kotlin.ZLinkKotlinRawRequestCall", "reason": "Stream Connector는 서버 §16 gate 범위 밖(.NET gate #188과 같은 범위); §1의 Connector 행은 Connector gate가 맡는다."},
-        {"type": "systems.zlink.framework.kotlin.ZLinkKotlinSendCall", "reason": "Stream Connector는 서버 §16 gate 범위 밖(.NET gate #188과 같은 범위); §1의 Connector 행은 Connector gate가 맡는다."},
-        {"type": "systems.zlink.framework.kotlin.ZLinkStreamTypedExpectNoneCall", "reason": "Stream Connector는 서버 §16 gate 범위 밖(.NET gate #188과 같은 범위); §1의 Connector 행은 Connector gate가 맡는다."},
-        {"type": "systems.zlink.framework.kotlin.ZLinkStreamTypedSequenceCall", "reason": "Stream Connector는 서버 §16 gate 범위 밖(.NET gate #188과 같은 범위); §1의 Connector 행은 Connector gate가 맡는다."},
-        {"type": "systems.zlink.framework.kotlin.ZLinkStreamTypedWaitCall", "reason": "Stream Connector는 서버 §16 gate 범위 밖(.NET gate #188과 같은 범위); §1의 Connector 행은 Connector gate가 맡는다."},
-        {"type": "systems.zlink.framework.kotlin.stream.ZLinkKotlinRequestCall", "reason": "Stream Connector는 서버 §16 gate 범위 밖(.NET gate #188과 같은 범위); §1의 Connector 행은 Connector gate가 맡는다."}
-      ],
       "facadeTerminatorFunctions": [
-        {"facade": "systems.zlink.framework.kotlin.ZLinkCoroutineTurnAwaitKt", "name": "await", "receiver": "CompletionStage", "reason": "일반 CompletionStage helper로 ZLink call type API 밖이다."},
-        {"facade": "systems.zlink.framework.kotlin.ZLinkConnectorExtensionsKt", "name": "await", "receiver": "ZLinkStreamRequestCall", "reason": "Stream Connector convenience extension으로 서버 §16 gate 범위 밖이다."}
+        {"facade": "systems.zlink.framework.kotlin.ZLinkCoroutineTurnAwaitKt", "name": "await", "receiver": "CompletionStage", "reason": "일반 CompletionStage helper로 ZLink call type API 밖이다."}
       ],
       "callTypes": [
         {
@@ -633,6 +623,11 @@
           ]
         },
         "Java": {
+          "callTypeFilter": {
+            "namePrefix": "ZLink",
+            "nameSuffix": "Call",
+            "outputs": ["zlink.stream.connector"]
+          },
           "callTypes": [
             {
               "type": "systems.zlink.stream.connector.ZLinkStreamExpectNoneCall",
@@ -681,6 +676,15 @@
           ]
         },
         "Kotlin": {
+          "callTypeFilter": {
+            "memberNamePrefixes": ["ZLinkKotlin", "ZLinkStreamTyped"],
+            "memberNameSuffix": "Call",
+            "memberKind": "class",
+            "facades": ["systems.zlink.framework.kotlin.ZLinkConnectorExtensionsKt"],
+            "receiverPackage": "systems.zlink.stream.connector",
+            "receiverNamePrefix": "ZLinkStream",
+            "receiverNameSuffix": "Call"
+          },
           "callTypes": [
             {
               "type": "systems.zlink.framework.kotlin.ZLinkKotlinLifecycleCall",
@@ -877,22 +881,49 @@
           ]
         },
         "Java": {
+          "callTypeFilter": {
+            "namePrefix": "ZLink",
+            "nameSuffixes": ["RequestBuilder", "HttpExecutionTurn"],
+            "outputs": ["zlink.http.client"]
+          },
           "callTypes": [
+            {
+              "type": "systems.zlink.httpclient.ZLinkFrameworkHttpExecutionTurn",
+              "source": "framework/languages/java/zlink-http-client/src/main/java/systems/zlink/httpclient/ZLinkFrameworkHttpExecutionTurn.java:12",
+              "scope": "execution-adapter",
+              "terminators": [],
+              "otherMethods": ["async", "callbackScheduler", "yield"]
+            },
+            {
+              "type": "systems.zlink.httpclient.ZLinkHttpExecutionTurn",
+              "source": "framework/languages/java/zlink-http-client/src/main/java/systems/zlink/httpclient/ZLinkHttpExecutionTurn.java:8",
+              "scope": "execution-adapter",
+              "terminators": [],
+              "otherMethods": ["async", "callbackScheduler", "yield"]
+            },
             {
               "type": "systems.zlink.httpclient.ZLinkHttpRequestBuilder",
               "source": "framework/languages/java/zlink-http-client/src/main/java/systems/zlink/httpclient/ZLinkHttpRequestBuilder.java:28",
               "terminators": ["submit"],
+              "callbackTerminators": ["submit"],
               "otherMethods": ["submitRaw", "fetch", "download"]
             },
             {
               "type": "systems.zlink.httpclient.ZLinkHttpServerRequestBuilder",
               "source": "framework/languages/java/zlink-http-client/src/main/java/systems/zlink/httpclient/ZLinkHttpServerRequestBuilder.java:8",
               "terminators": ["submit", "yield"],
+              "callbackTerminators": ["submit"],
               "otherMethods": ["submitRaw"]
             }
           ]
         },
         "Kotlin": {
+          "callTypeFilter": {
+            "facadePackage": "systems.zlink.httpclient.kotlin",
+            "receiverPackage": "systems.zlink.httpclient",
+            "receiverNamePrefix": "ZLinkHttp",
+            "receiverNameSuffix": "RequestBuilder"
+          },
           "callTypes": [
             {
               "type": "systems.zlink.httpclient.ZLinkHttpRequestBuilder",
@@ -967,6 +998,14 @@
           "callTypeFilter": {
             "assemblies": ["Zlink.Framework.AspNetCore", "Zlink.Framework.Codecs.MessagePack", "Zlink.Framework.Codecs.Protobuf", "Zlink.Framework.Locations.Etcd", "Zlink.Framework.Locations.Postgresql", "Zlink.Framework.Locations.Redis"],
             "namePatterns": [["IZLink", "Call"], ["ZLink", "RequestBuilder"]]
+          },
+          "callTypes": []
+        },
+        "Java": {
+          "callTypeFilter": {
+            "namePrefix": "ZLink",
+            "nameSuffix": "Call",
+            "outputs": ["systems.zlink.framework.codecs.msgpack", "systems.zlink.framework.codecs.protobuf", "systems.zlink.framework.locations.etcd", "systems.zlink.framework.locations.redis", "systems.zlink.framework.spring"]
           },
           "callTypes": []
         },

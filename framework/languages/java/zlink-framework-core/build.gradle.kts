@@ -243,6 +243,14 @@ tasks.named("test") {
 }
 
 dependencies {
+    testImplementation(project(":zlink-http-client"))
+    testImplementation(project(":zlink-stream-connector"))
+    testImplementation(project(":zlink-framework-spring-boot-starter"))
+    testRuntimeOnly("io.micrometer:micrometer-core:1.15.8")
+    testImplementation(project(":zlink-framework-codec-msgpack"))
+    testImplementation(project(":zlink-framework-codec-protobuf"))
+    testImplementation(project(":zlink-framework-locations-redis"))
+    testImplementation(project(":zlink-framework-locations-etcd"))
     testFixturesImplementation("io.lettuce:lettuce-core:7.6.0.RELEASE")
     testFixturesImplementation("org.junit.jupiter:junit-jupiter-api:5.10.2")
     add("integrationTestImplementation", project(":zlink-framework-locations-redis"))
