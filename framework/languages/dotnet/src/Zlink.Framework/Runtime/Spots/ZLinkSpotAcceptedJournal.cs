@@ -121,8 +121,8 @@ internal static class ZLinkSpotAcceptedJournal
             length = checked(
                 length
                 + 2 * sizeof(int)
-                + Encoding.UTF8.GetByteCount(route.Authority.OwnerId.Value)
-                + Encoding.UTF8.GetByteCount(route.Authority.StoreVersion.Value)
+                + Encoding.UTF8.GetByteCount(route.Authority.OwnerId)
+                + Encoding.UTF8.GetByteCount(route.Authority.StoreVersion)
             );
         var metadataLength = received.WireMetadata?.CalculateSize() ?? 0;
         length = checked(length + 4 + metadataLength + 4);
@@ -166,8 +166,8 @@ internal static class ZLinkSpotAcceptedJournal
         writer.Write(received.ReadyInstanceRoute is not null);
         if (received.ReadyInstanceRoute is { } route)
         {
-            WriteText(writer, route.Authority.OwnerId.Value);
-            WriteText(writer, route.Authority.StoreVersion.Value);
+            WriteText(writer, route.Authority.OwnerId);
+            WriteText(writer, route.Authority.StoreVersion);
         }
         WriteBytes(writer, received.WireMetadata?.ToByteArray() ?? []);
         writer.Write(received.Parts.Count);

@@ -314,7 +314,7 @@ internal sealed class ZLinkBackendSpotWrapper
         SendFlags flags,
         CancellationToken cancellationToken,
         Pb.MetadataFrame? metadata = default,
-        Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.InstanceRouteV1Case0? readyRoute =
+        Pb.InstanceRouteV1.Types.Case1? readyRoute =
             null
     ) =>
         RequireManagedNode()
@@ -339,7 +339,7 @@ internal sealed class ZLinkBackendSpotWrapper
         TimeSpan timeout,
         CancellationToken cancellationToken,
         Pb.MetadataFrame? metadata = default,
-        Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.InstanceRouteV1Case0? readyRoute =
+        Pb.InstanceRouteV1.Types.Case1? readyRoute =
             null,
         ZLinkRequestAdmission? requestAdmission = null
     ) =>

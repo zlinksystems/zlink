@@ -15830,7 +15830,7 @@ public sealed partial class EntrySpotActorDispatchTests
             SendFlags flags,
             CancellationToken cancellationToken,
             Pb.MetadataFrame? metadata = default,
-            Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.InstanceRouteV1Case0? readyRoute =
+            Pb.InstanceRouteV1.Types.Case1? readyRoute =
                 null
         )
         {
@@ -15860,7 +15860,7 @@ public sealed partial class EntrySpotActorDispatchTests
             TimeSpan timeout,
             CancellationToken cancellationToken,
             Pb.MetadataFrame? metadata = default,
-            Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.InstanceRouteV1Case0? readyRoute =
+            Pb.InstanceRouteV1.Types.Case1? readyRoute =
                 null,
             Zlink.Framework.Runtime.Messaging.ZLinkRequestAdmission? requestAdmission = null
         )

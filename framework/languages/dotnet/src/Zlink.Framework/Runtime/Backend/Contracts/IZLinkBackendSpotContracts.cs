@@ -662,7 +662,7 @@ internal interface IZLinkBackendSpot : IAsyncDisposable
         SendFlags flags,
         CancellationToken cancellationToken,
         Pb.MetadataFrame? metadata = default,
-        Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.InstanceRouteV1Case0? readyRoute =
+        Pb.InstanceRouteV1.Types.Case1? readyRoute =
             null
     ) =>
         ValueTask.FromException(
@@ -678,7 +678,7 @@ internal interface IZLinkBackendSpot : IAsyncDisposable
         TimeSpan timeout,
         CancellationToken cancellationToken,
         Pb.MetadataFrame? metadata = default,
-        Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.InstanceRouteV1Case0? readyRoute =
+        Pb.InstanceRouteV1.Types.Case1? readyRoute =
             null,
         ZLinkRequestAdmission? requestAdmission = null
     ) =>

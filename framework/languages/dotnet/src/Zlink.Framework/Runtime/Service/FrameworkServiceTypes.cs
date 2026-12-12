@@ -493,7 +493,7 @@ internal sealed record SpotTargetAdmission(
     Func<Task<bool>> Confirm,
     Action Reject,
     ZLinkRequestAdmission? Admission = null,
-    ServiceWireCodec.InstanceRouteV1Case0? ReadyInstanceRoute = null
+    Pb.InstanceRouteV1.Types.Case1? ReadyInstanceRoute = null
 ) : MeshRecordPayload;
 
 internal interface ICanonicalRelocationTarget
@@ -927,7 +927,7 @@ internal struct MeshReceiveRecord
         Func<RequestResult, uint, SubmitResult>? terminalReply = null,
         ZLinkMultipartPayloadView? applicationPayloadView = null,
         bool instanceIntent = false,
-        ServiceWireCodec.InstanceRouteV1Case0? readyInstanceRoute = null,
+        Pb.InstanceRouteV1.Types.Case1? readyInstanceRoute = null,
         ZlinkSubmitException? submitFailure = null,
         ZLinkManagedMeshNode.NativeApplicationReply? nativeApplicationReply = null,
         Google.Protobuf.IMessage? actorPacket = null
@@ -986,8 +986,8 @@ internal struct MeshReceiveRecord
     public ulong ReplyRouteId { get; }
     public ulong DeadlineUnixMs { get; }
     internal bool InstanceIntent { get; }
-    internal ServiceWireCodec.InstanceRouteV1Case0? ReadyInstanceRoute =>
-        _kindData as ServiceWireCodec.InstanceRouteV1Case0
+    internal Pb.InstanceRouteV1.Types.Case1? ReadyInstanceRoute =>
+        _kindData as Pb.InstanceRouteV1.Types.Case1
         ?? SpotTargetAdmission?.ReadyInstanceRoute;
     public MeshRecordPayload? KindData => _kindData as MeshRecordPayload;
     internal ZLinkMultipartPayloadView? ApplicationPayloadView { get; }

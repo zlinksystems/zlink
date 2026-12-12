@@ -7,7 +7,6 @@ using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
 using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
-using Wire = Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -279,7 +278,7 @@ public sealed partial class EntrySpotActorDispatchTests
             inventory,
             "room",
             RelocatedRoomType,
-            route.TargetNodeRid.RoutingId,
+            RoutingId.From(route.TargetNodeRid.Span),
             0
         );
         var wire = Assert.Single(Assert.Single(saved.Participants).AcceptedJobs).RequireFrozenRecord().Head;
@@ -290,23 +289,30 @@ public sealed partial class EntrySpotActorDispatchTests
         Assert.Equal(operation.High, wire.OperationId?.High ?? 0);
         Assert.Equal(operation.Low, wire.OperationId?.Low ?? 0);
         var instance = wire.Body.Case14;
-        Assert.Equal(route.Authority.ObjectGeneration.Value, instance.Route.Case1.Authority.ObjectGeneration);
-        Assert.Equal(route.Authority.OwnerId.Value, instance.Route.Case1.Authority.OwnerId);
-        Assert.Equal(route.Authority.AuthorityOwnerGeneration.Value, instance.Route.Case1.Authority.AuthorityOwnerGeneration);
-        Assert.Equal(route.Authority.LeaseGeneration.Value, instance.Route.Case1.Authority.LeaseGeneration);
-        Assert.Equal(route.Authority.StoreVersion.Value, instance.Route.Case1.Authority.StoreVersion);
+        Assert.Equal(route.Authority.ObjectGeneration, instance.Route.Case1.Authority.ObjectGeneration);
+        Assert.Equal(route.Authority.OwnerId, instance.Route.Case1.Authority.OwnerId);
+        Assert.Equal(route.Authority.AuthorityOwnerGeneration, instance.Route.Case1.Authority.AuthorityOwnerGeneration);
+        Assert.Equal(route.Authority.LeaseGeneration, instance.Route.Case1.Authority.LeaseGeneration);
+        Assert.Equal(route.Authority.StoreVersion, instance.Route.Case1.Authority.StoreVersion);
         Assert.Equal(request ? Pb.InstanceOperationKind.Request : Pb.InstanceOperationKind.Send, instance.OperationKind);
     }
 
-    private static Wire.InstanceRouteV1Case0 RelocatedRoomRoute() =>
-        new(
-            Wire.InstanceRouteKind.Ready,
-            new(RoutingId.From("target")),
-            new(13),
-            new("room"),
-            new(new(17), new("target-owner"), new(19), new(23), new("store-version")),
-            Wire.Bool8.True
-        );
+    private static Pb.InstanceRouteV1.Types.Case1 RelocatedRoomRoute() =>
+        new()
+        {
+            TargetNodeRid = ByteString.CopyFromUtf8("target"),
+            TargetNodeGeneration = 13,
+            TargetSpotId = "room",
+            Authority = new()
+            {
+                ObjectGeneration = 17,
+                OwnerId = "target-owner",
+                AuthorityOwnerGeneration = 19,
+                LeaseGeneration = 23,
+                StoreVersion = "store-version",
+            },
+            InstanceIntent = true,
+        };
 
     private static ZLinkServiceWireCodec.FrozenRecord RelocatedRoomRecord(
         bool request,

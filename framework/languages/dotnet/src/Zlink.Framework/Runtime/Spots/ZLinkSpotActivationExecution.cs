@@ -2252,7 +2252,7 @@ internal abstract partial class ZLinkSpotActivation
             frame.AuthorityOwnerGeneration,
             frame.OwnerLeaseGeneration,
             frame.MessageFollowHopCount,
-            frame.ReadyInstanceRoute?.Authority.OwnerId.Value,
+            frame.ReadyInstanceRoute?.Authority.OwnerId,
             out _,
             out _
         );
@@ -2304,7 +2304,7 @@ internal abstract partial class ZLinkSpotActivation
             received.AuthorityOwnerGeneration,
             received.OwnerLeaseGeneration,
             received.MessageFollowHopCount,
-            received.ReadyInstanceRoute?.Authority.OwnerId.Value,
+            received.ReadyInstanceRoute?.Authority.OwnerId,
             out var registered,
             out var now
         );
