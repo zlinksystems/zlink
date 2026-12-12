@@ -2338,6 +2338,24 @@ raw_mesh_node_owner_t::relay_instance_spot_send (protocol::instance_spot_activat
       == zlink::submit_result_t::ok;
 }
 
+namespace
+{
+service_mailbox_record_t local_instance_spot_record (
+  std::string owner, const service_node_descriptor_t &local, service::v1::ServiceRecord wire,
+  std::vector<zlink::message_t> parts, std::optional<std::uint64_t> correlation)
+{
+    auto record = service_mailbox_record_t::from_parts (
+      std::move (owner), service_mailbox_domain_t::infrastructure,
+      std::move (parts), local.node_routing_id, correlation, local.lifecycle_generation);
+    record.classify ({protocol::command::instanceSpot, 0});
+    record.instance_spot = std::make_unique<protocol::instance_spot_service_record_t> (
+      protocol::read_instance_spot_service_record (wire));
+    record.service_control =
+      std::make_shared<protocol::service_control_record_t> (std::move (wire));
+    return record;
+}
+} // namespace
+
 task_t<bool> raw_mesh_node_owner_t::send_instance_spot_activation (
   const std::vector<std::uint8_t> &target_routing_id,
   protocol::instance_spot_activation_header_t request,
@@ -2357,15 +2375,14 @@ task_t<bool> raw_mesh_node_owner_t::send_instance_spot_activation (
         co_return co_await relay_instance_spot_send (std::move (request), std::move (metadata),
                                                      std::move (application_payload));
     auto payload = protocol::encode_service_payload_frame (application_payload);
-    auto head = protocol::encode_instance_spot_service_record (
-      request, metadata, application_payload.packet_name (), application_payload.content_type (),
-      payload.size ());
+    auto wire = protocol::make_instance_spot_service_record (
+      request, metadata, application_payload.packet_name (), application_payload.content_type ());
     std::vector<zlink::message_t> parts;
-    parts.push_back (detail::backend::materialize_binding_part (std::move (head)));
+    parts.push_back (protocol::encode_service_record_frame (wire, payload.size ()));
     parts.push_back (std::move (payload));
-    const auto accepted = _mailbox.try_enqueue (service_mailbox_record_t::from_parts (
-      owner_key (local.node_routing_id), service_mailbox_domain_t::infrastructure,
-      std::move (parts), local.node_routing_id, std::nullopt, local.lifecycle_generation));
+    const auto accepted = _mailbox.try_enqueue (
+      local_instance_spot_record (owner_key (local.node_routing_id), local, std::move (wire),
+                                  std::move (parts), std::nullopt));
     if (accepted)
         signal_activity ();
     co_return accepted;
@@ -2403,11 +2420,10 @@ task_t<bool> raw_mesh_node_owner_t::request_instance_spot_activation (
     }
     request.reply_route_id = correlation;
     auto payload = protocol::encode_service_payload_frame (application_payload);
-    auto head = protocol::encode_instance_spot_service_record (
-      request, metadata, application_payload.packet_name (), application_payload.content_type (),
-      payload.size ());
+    auto wire = protocol::make_instance_spot_service_record (
+      request, metadata, application_payload.packet_name (), application_payload.content_type ());
     std::vector<zlink::message_t> parts;
-    parts.push_back (detail::backend::materialize_binding_part (std::move (head)));
+    parts.push_back (protocol::encode_service_record_frame (wire, payload.size ()));
     parts.push_back (std::move (payload));
     const auto id = operation_id (local.lifecycle_generation, correlation);
     auto admitted = std::make_shared<task_completion_source_t<void>> ();
@@ -2418,9 +2434,9 @@ task_t<bool> raw_mesh_node_owner_t::request_instance_spot_activation (
         co_return false;
     }
     if (target_routing_id == local.node_routing_id) {
-        const auto accepted = _mailbox.try_enqueue (service_mailbox_record_t::from_parts (
-          owner_key (local.node_routing_id), service_mailbox_domain_t::infrastructure,
-          std::move (parts), local.node_routing_id, correlation, local.lifecycle_generation));
+        const auto accepted = _mailbox.try_enqueue (
+          local_instance_spot_record (owner_key (local.node_routing_id), local, std::move (wire),
+                                    std::move (parts), correlation));
         if (!accepted)
             (void) _operations->fail (id, foundation::operation_terminal_t::transport_failed);
         if (accepted)

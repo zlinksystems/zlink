@@ -139,11 +139,10 @@ inline std::vector<std::uint8_t> serialize (const pb::ServiceRecord &record, std
 }
 } // namespace instance_spot_wire
 
-inline std::vector<std::uint8_t>
-encode_instance_spot_service_record (const instance_spot_activation_header_t &activation,
-                                     const std::optional<std::map<std::string, std::string>> &metadata,
-                                     std::string_view packet_name, std::string_view content_type,
-                                     std::size_t payload_bytes)
+inline service::v1::ServiceRecord
+make_instance_spot_service_record (const instance_spot_activation_header_t &activation,
+                                   const std::optional<std::map<std::string, std::string>> &metadata,
+                                   std::string_view packet_name, std::string_view content_type)
 {
     using namespace instance_spot_wire;
     pb::ServiceRecord record;
@@ -160,7 +159,18 @@ encode_instance_spot_service_record (const instance_spot_activation_header_t &ac
     if (activation.reply_route_id != 0)
         instance.mutable_reply_route ()->set_reply_route_id (activation.reply_route_id);
     write_application (instance, metadata, packet_name, content_type);
-    return serialize (record, payload_bytes);
+    return record;
+}
+
+inline std::vector<std::uint8_t>
+encode_instance_spot_service_record (const instance_spot_activation_header_t &activation,
+                                     const std::optional<std::map<std::string, std::string>> &metadata,
+                                     std::string_view packet_name, std::string_view content_type,
+                                     std::size_t payload_bytes)
+{
+    return instance_spot_wire::serialize (
+      make_instance_spot_service_record (activation, metadata, packet_name, content_type),
+      payload_bytes);
 }
 
 inline std::vector<std::uint8_t> encode_instance_spot_follow_service_record (
