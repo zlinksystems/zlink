@@ -2,6 +2,7 @@
 
 #include "../support/actor_authority_fixture.hpp"
 #include "../support/m6c_task.hpp"
+#include "../support/raw_relocation_replay_test_support.hpp"
 #include "../support/manual_internal_scheduler.hpp"
 #include "../support/scope_exit.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
@@ -26,7 +27,6 @@
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
-#include <iomanip>
 #include <iostream>
 #include <limits>
 #include <optional>
@@ -651,19 +651,8 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
             && (requester_result == mesh::raw_mesh_pump_result_t::infrastructure
                 || requester.mailbox ().pending_messages (
                   mesh::service_mailbox_domain_t::infrastructure))) {
-            const auto local = requester.topology ().local_descriptor ();
-            std::ostringstream owner_stream;
-            owner_stream << std::hex << std::setfill ('0');
-            for (const auto byte : local.node_routing_id)
-                owner_stream << std::setw (2) << static_cast<unsigned int> (byte);
-            auto claim =
-              requester.mailbox ().try_claim_owner (mesh::service_mailbox_domain_t::infrastructure,
-                                                    owner_stream.str (), 1, 16u * 1024u * 1024u);
-            if (claim) {
-                requester_turn.emplace (original_requester.process (*claim->records.front ()));
-                test.require (requester.mailbox ().release (*claim),
-                              "requester must release the replay mailbox claim");
-            }
+            requester_turn.emplace (
+              fw::tests::process_one_relocation_replay (requester, original_requester));
         }
         // A pending ACK send can complete on the requester's next transport poll.
         if (requester_turn && requester_turn->await_ready ()) {
