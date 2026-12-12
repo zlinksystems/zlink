@@ -180,8 +180,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
             telemetrySubmission: TelemetrySubmission
         )
         {
-            RemotePushRelay = RelayRemoteSessionPush,
-            RemotePushRelayAsync = RelayRemoteSessionPushAsync,
+            RemoteBoundSessionPush = RelayRemoteBoundSessionPush,
+            RemoteBoundSessionPushAsync = RelayRemoteBoundSessionPushAsync,
             RemoteFrameRelayAsync = RelayRemoteActorFrameAsync,
         };
         _standaloneActorRelocationRuntime = new ZLinkStandaloneActorRelocationRuntime(
@@ -1001,7 +1001,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
 
     internal void TraceUnfinishedDrain(string message)
     {
-        if (!Flow.CaptureEnabled)
+        if (!Flow.DispatchErrorsEnabled)
             return;
         Flow.TraceDispatchError(
             new ZLinkDispatchFailure(
@@ -1009,7 +1009,7 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
                 ZLinkDispatchMessageKind.Control,
                 ZLinkDispatchErrorReason.Shutdown,
                 ZLinkDispatchErrorAction.Drop,
-                "runtime-drain",
+                null,
                 Exception: new InvalidOperationException(message)
             )
         );

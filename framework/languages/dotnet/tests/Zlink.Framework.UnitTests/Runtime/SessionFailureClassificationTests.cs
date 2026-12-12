@@ -1,3 +1,4 @@
+using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.Contracts.Messaging;
@@ -7,6 +8,7 @@ using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Host;
+using Zlink.Framework.Runtime.Service;
 using Zlink.Framework.Runtime.Spots;
 using Zlink.Framework.Runtime.Streams;
 
@@ -15,12 +17,41 @@ namespace Zlink.Framework.UnitTests.Runtime;
 public sealed partial class EntrySpotActorDispatchTests
 {
     [Theory]
-    [InlineData(ZlinkSubmitException.ErrorCode.NotConnected, "stale_target")]
-    [InlineData(ZlinkSubmitException.ErrorCode.Terminated, "shutdown")]
-    [InlineData(ZlinkSubmitException.ErrorCode.Backpressured, "backpressure")]
+    [InlineData(
+        ZlinkSubmitException.ErrorCode.NotConnected,
+        "stale_target",
+        ZLinkDiagnosticsLevel.Normal
+    )]
+    [InlineData(
+        ZlinkSubmitException.ErrorCode.Terminated,
+        "shutdown",
+        ZLinkDiagnosticsLevel.Normal
+    )]
+    [InlineData(
+        ZlinkSubmitException.ErrorCode.Backpressured,
+        "backpressure",
+        ZLinkDiagnosticsLevel.Normal
+    )]
+    // Errors is the default level: message-flow tracing is off but drops are still recorded.
+    [InlineData(
+        ZlinkSubmitException.ErrorCode.NotConnected,
+        "stale_target",
+        ZLinkDiagnosticsLevel.Errors
+    )]
+    [InlineData(
+        ZlinkSubmitException.ErrorCode.Terminated,
+        "shutdown",
+        ZLinkDiagnosticsLevel.Errors
+    )]
+    [InlineData(
+        ZlinkSubmitException.ErrorCode.Backpressured,
+        "backpressure",
+        ZLinkDiagnosticsLevel.Errors
+    )]
     public async Task Session_push_preserves_typed_transport_failure(
         ZlinkSubmitException.ErrorCode result,
-        string reason
+        string reason,
+        ZLinkDiagnosticsLevel level
     )
     {
         using var flow = new CapturingMessageFlowObserver();
@@ -28,7 +59,7 @@ public sealed partial class EntrySpotActorDispatchTests
         var (runtime, actor) = await CreateStartedRuntimeAsync(
             node,
             messageFlowObserver: flow,
-            messageFlowMode: ZLinkDiagnosticsLevel.Normal
+            messageFlowMode: level
         );
         try
         {
@@ -65,87 +96,101 @@ public sealed partial class EntrySpotActorDispatchTests
                 sessionOwnerId: "session-owner",
                 sessionOwnerLeaseGeneration: 1
             );
-            var identity = new ZLinkRemoteSessionPushRelay(
+            var record = BoundSessionSendFixture.Record(
                 actor.ActorId,
                 actor.Generation,
-                "entry",
-                actor.NodeRid.ToHex(),
+                actor.NodeRid,
                 1,
                 1,
                 1,
-                7,
-                11,
-                stream.SessionId,
-                ZLinkStreamFrameCodec.Encode(
-                    ZLinkStreamProtocolDefaults.EncodeHeader(CreateHeader("push-terminal")).Span,
-                    [1]
-                )
+                7
             );
-            var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
-                await runtime.AdmitRemoteSessionPushOneWayAsync(
-                    identity,
-                    node.RoutingId,
-                    CancellationToken.None
-                )
+            // The whole ingress path: a real mesh connection delivers the record to a
+            // real node whose handler is the one the Spot node runtime registered.
+            var handler = Assert.IsType<
+                Func<RoutingId, ServiceWireCodec.BoundSessionSend36, byte[], ValueTask>
+            >(node.BoundSessionSendHandler);
+            var pushFrame = ZLinkStreamFrameCodec.Encode(
+                ZLinkStreamProtocolDefaults.EncodeHeader(CreateHeader("push-terminal")).Span,
+                [1]
             );
-            Assert.Same(transportFailure, failure.InnerException);
-            Assert.Equal(
-                reason,
-                ZLinkTraceFormat.DispatchReasonKey(ZLinkDispatchErrorReporter.ReasonFrom(failure))
+            await using var native = Systems.Zlink.Zlink.CreateContext();
+            await using var sessionOwner = new ZLinkManagedMeshNode(native, "entry");
+            await using var actorOwner = new ZLinkManagedMeshNode(native, "entry");
+            var suffix = Guid.NewGuid().ToString("N");
+            sessionOwner.SetRoutingId(RoutingId.From("push-failure-session-owner"));
+            actorOwner.SetRoutingId(RoutingId.From("push-failure-actor-owner"));
+            var endpoint = $"inproc://push-failure-session-owner-{suffix}";
+            sessionOwner.SetBind(endpoint);
+            actorOwner.SetBind($"inproc://push-failure-actor-owner-{suffix}");
+            var reported = new List<Exception>();
+            runtime.ErrorSink.UnhandledCallbackException += reported.Add;
+            sessionOwner.SetLogicalMulticastDispatchErrors(
+                new ZLinkDispatchErrorReporter(
+                    runtime.Registration.DispatchOptions,
+                    runtime: runtime
+                ),
+                "entry"
             );
+            sessionOwner.SetBoundSessionSendHandler(handler);
+            sessionOwner.Start();
+            actorOwner.Start();
+            actorOwner.ConnectPeer(endpoint, sessionOwner.RoutingId);
+            await PollAsync(() =>
+                sessionOwner.Status().AdmittedPeerCount == 1
+                && actorOwner.Status().AdmittedPeerCount == 1
+            );
+            var drops = () =>
+                flow.Events.Count(item =>
+                    item.Action == "drop"
+                    && item.ActorId == actor.ActorId
+                    && item.StreamSessionId == stream.SessionId
+                );
+
+            await actorOwner.SendBoundSessionDirectAsync(
+                sessionOwner.RoutingId,
+                record,
+                pushFrame,
+                CancellationToken.None
+            );
+            await PollAsync(() => drops() == 1);
             Assert.Equal(1, stream.Attempts);
+            // The failed push is recorded once with the flow vocabulary: a drop with the
+            // classified reason and the session; a record 36 has no packet name, so none is recorded.
+            var diagnostic = Assert.Single(
+                flow.Events,
+                item =>
+                    item.Action == "drop"
+                    && item.ActorId == actor.ActorId
+                    && item.StreamSessionId == stream.SessionId
+            );
+            Assert.Null(diagnostic.PacketName);
+            Assert.Equal(reason, diagnostic.Reason);
+            // error_type is the runtime type name of the recorded exception
+            // (06-observability/03-message-flow-tracing.en.md:190): the exception the
+            // session write raised, with the transport failure wrapped inside it.
+            Assert.Equal(nameof(ZLinkFrameworkException), diagnostic.ErrorType);
+            Assert.StartsWith("Session write failed", diagnostic.ErrorMessage);
+
+            // Ingress runs in order: once the second push is recorded the first one's
+            // operation has completed, including anything the node would report after it.
+            await actorOwner.SendBoundSessionDirectAsync(
+                sessionOwner.RoutingId,
+                record,
+                pushFrame,
+                CancellationToken.None
+            );
+            await PollAsync(() => drops() == 2);
+            Assert.Equal(2, stream.Attempts);
+            Assert.Equal(2, drops());
+            // Not reported a second time as a runtime task exception.
+            Assert.Empty(reported);
             Assert.Equal(
                 ZLinkDispatchErrorReason.HandlerException,
                 ZLinkDispatchErrorReporter.ReasonFrom(
                     new InvalidOperationException("application failure")
                 )
             );
-            var runner = new ZLinkRuntimeTaskRunner(
-                runtime.ErrorSink,
-                CancellationToken.None,
-                runtime.ExecutionOwner
-            );
-            var dispatcher = Assert.IsType<ZLinkMeshNodeRouteDispatcher>(
-                ZLinkMeshNodeRouteDispatcher.Create(
-                    runtime.Services,
-                    runtime.Registration,
-                    runtime.Registration.SpotNodes["entry"],
-                    runtime,
-                    runner
-                )
-            );
-            var envelope = ZLinkClientCallCodec.CreateEnvelope(
-                TimeProvider.System,
-                ZLinkMessageKind.Command,
-                "entry",
-                ZLinkRemoteSessionPushProtocol.PacketName
-            );
-            await dispatcher.DispatchBatchAsync(
-                [
-                    new ZLinkBackendRouteReceived(
-                        ZLinkEnvelopeCodec.EncodeParts(
-                            envelope,
-                            identity,
-                            typeof(ZLinkRemoteSessionPushRelay),
-                            runtime.Registration.Codecs
-                        ),
-                        node.RoutingId,
-                        null,
-                        null,
-                        null
-                    ),
-                ],
-                CancellationToken.None
-            );
-            await runner.StopAsync();
-            var diagnostic = Assert.Single(
-                flow.Events,
-                item =>
-                    item.PacketName == ZLinkRemoteSessionPushProtocol.PacketName
-                    && item.Action == "drop"
-            );
-            Assert.Equal(reason, diagnostic.Reason);
-            Assert.Equal(2, stream.Attempts);
         }
         finally
         {
@@ -246,15 +291,20 @@ public sealed partial class EntrySpotActorDispatchTests
         }
     }
 
-    [Fact]
-    public async Task Disconnect_cleanup_uses_common_shutdown_reason_for_transport_terminal()
+    [Theory]
+    [InlineData(ZLinkDiagnosticsLevel.Normal)]
+    // Errors is the default level: message-flow tracing is off but drops are still recorded.
+    [InlineData(ZLinkDiagnosticsLevel.Errors)]
+    public async Task Disconnect_cleanup_uses_common_shutdown_reason_for_transport_terminal(
+        ZLinkDiagnosticsLevel level
+    )
     {
         using var flow = new CapturingMessageFlowObserver();
         var node = new CapturingSpotNode();
         var (runtime, actor) = await CreateStartedRuntimeAsync(
             node,
             messageFlowObserver: flow,
-            messageFlowMode: ZLinkDiagnosticsLevel.Normal,
+            messageFlowMode: level,
             includeActorFactory: false
         );
         try
@@ -391,6 +441,16 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             await runtime.StopAsync(CancellationToken.None);
         }
+    }
+
+    // Upper bound on how long a poll may wait before the test is declared hung.
+    private static readonly TimeSpan PollHangLimit = TimeSpan.FromSeconds(10);
+
+    private static async Task PollAsync(Func<bool> condition)
+    {
+        using var deadline = new CancellationTokenSource(PollHangLimit);
+        while (!condition())
+            await Task.Delay(10, deadline.Token);
     }
 
     private sealed class FailedSessionStream(Exception failure) : IZLinkStream

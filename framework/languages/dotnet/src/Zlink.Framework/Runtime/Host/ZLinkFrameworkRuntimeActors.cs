@@ -3166,7 +3166,8 @@ internal sealed partial class ZLinkFrameworkRuntime
                 sessionOwner.OwnerId,
                 sessionOwner.LeaseGeneration,
                 ValidateAuthority,
-                () => reply(RequestResult.Ok, 0, null)
+                () => reply(RequestResult.Ok, 0, null),
+                isSpotBinding: true
             );
 
         var actorForCallbackCheck =
@@ -4652,169 +4653,161 @@ internal sealed partial class ZLinkFrameworkRuntime
             );
     }
 
-    internal async ValueTask DeliverRemoteSessionPushAsync(
-        ZLinkRemoteSessionPushRelay identity,
-        byte[] frame,
+    // 04-session/02-session-actor-binding §5: boundSessionSend(36) reaches this Session
+    // owner through its mesh node; the binding lane decides admission. This is the one
+    // place that records a record 36 the Session owner does not deliver, and it does so
+    // once: a push that matched no binding (no binding, stale generation) and one whose
+    // submission failed are both dropped with the flow vocabulary and the call returns
+    // normally, so the mesh node reports nothing more. stream_session_id is the session
+    // of the entry the push matched (03-message-flow-tracing.en.md:198) and is omitted
+    // when nothing matched. A record 36 has no packet name, so PacketName is omitted
+    // (03-message-flow-tracing.en.md:196).
+    internal async ValueTask AdmitBoundSessionSendAsync(
         RoutingId sourceNodeRid,
-        CancellationToken cancellationToken
+        ServiceWireCodec.BoundSessionSend36 record,
+        byte[] frame
     )
     {
-        var delivery = await _actorBoundSessionCoordinator
-            .AdmitRemoteSessionFrameAsync(identity, frame, cancellationToken)
+        var admission = await _actorBoundSessionCoordinator
+            .AdmitBoundSessionSendAsync(record, frame)
             .ConfigureAwait(false);
-        TraceRejectedSessionPush(identity, delivery);
+        var actorId = record.Actor.Actor.ActorId.Value;
+        if (admission.Failure is { } failure)
+            TraceDroppedSessionPush(
+                actorId,
+                sourceNodeRid,
+                admission.SessionRid,
+                ZLinkDispatchErrorReporter.ReasonFrom(failure),
+                failure
+            );
+        else if (admission.Kind != ZLinkSessionOutboundAdmissionKind.Immediate)
+            TraceDroppedSessionPush(
+                actorId,
+                sourceNodeRid,
+                null,
+                ZLinkDispatchErrorReason.StaleTarget,
+                null
+            );
         ZLinkFrameworkDebugLog.SpotDiscovery(
-            $"session_push_delivery_result actor={identity.ActorId} result={delivery} source_node={sourceNodeRid}"
+            $"session_push_admission actor={actorId} result={admission.Kind} source_node={sourceNodeRid}"
         );
     }
 
-    internal async ValueTask AdmitRemoteSessionPushOneWayAsync(
-        ZLinkRemoteSessionPushRelay identity,
+    private void TraceDroppedSessionPush(
+        string actorId,
         RoutingId sourceNodeRid,
-        CancellationToken cancellationToken
+        RoutingId? sessionRid,
+        ZLinkDispatchErrorReason reason,
+        Exception? failure
     )
     {
-        var delivery = await _actorBoundSessionCoordinator
-            .AdmitRemoteSessionFrameAsync(identity, identity.Frame, cancellationToken)
-            .ConfigureAwait(false);
-        TraceRejectedSessionPush(identity, delivery);
-        ZLinkFrameworkDebugLog.SpotDiscovery(
-            $"session_push_one_way_admission actor={identity.ActorId} result={delivery} source_node={sourceNodeRid}"
-        );
-    }
-
-    // 04-session/02-session-actor-binding §3 item 4: a push the Session owner
-    // does not admit is recorded with the closed flow vocabulary.
-    private void TraceRejectedSessionPush(
-        ZLinkRemoteSessionPushRelay identity,
-        ZLinkActorBoundSessionCoordinator.RemotePushDelivery delivery
-    )
-    {
-        if (
-            delivery
-                is not (
-                    ZLinkActorBoundSessionCoordinator.RemotePushDelivery.NoBinding
-                    or ZLinkActorBoundSessionCoordinator.RemotePushDelivery.WrongSession
-                )
-            || !Flow.CaptureEnabled
-        )
+        if (!Flow.DispatchErrorsEnabled)
             return;
         Flow.TraceDispatchError(
             new ZLinkDispatchFailure(
                 ZLinkDispatchErrorSurface.StreamSession,
                 ZLinkDispatchMessageKind.Send,
-                ZLinkDispatchErrorReason.StaleTarget,
+                reason,
                 ZLinkDispatchErrorAction.Drop,
                 null,
-                ActorId: identity.ActorId,
-                StreamSessionId: identity.SessionRid
+                ActorId: actorId,
+                SourceRid: sourceNodeRid.ToHex(),
+                Exception: failure,
+                StreamSessionId: sessionRid?.ToHex()
             )
         );
     }
 
-    /// <summary>Actor-node relay for a push whose bound session lives on
-    /// another node: wraps the frame in the internal node-addressed route
-    /// packet. One-way push semantics — the submit runs on a detached runtime
-    /// task so the actor's turn never blocks on route admission; failures are
-    /// reported through the runtime task error sink.</summary>
-    private bool RelayRemoteSessionPush(
-        string actorId,
-        ZLinkActorBoundSession session,
-        byte[] frame
-    )
-    {
-        var relay = PrepareRemoteSessionPush(actorId, session, frame);
-        try
-        {
-            var submit = relay.NodeRuntime.Node.SendToNode(
-                relay.SessionNodeRid,
-                relay.Parts,
-                SendFlags.DontWait
-            );
-            ZLinkFrameworkDebugLog.SpotDiscovery(
-                $"session_push_relay_submit actor={actorId} source_node={relay.ActorNodeRid} target_node={relay.SessionNodeRid} submit={submit} bytes={frame.Length}"
-            );
-            return submit == SubmitResult.Ok;
-        }
-        finally
-        {
-            ZLinkMessageParts.DisposeAll(relay.Parts);
-        }
-    }
-
-    private async ValueTask<ZLinkOneWaySubmitResult> RelayRemoteSessionPushAsync(
+    /// <summary>Actor-node submission of a push whose bound session lives on
+    /// another node: one boundSessionSend(36) to the Session owner, with the
+    /// unreliable flag and channel when the push is `.Unreliable(n)`. One-way
+    /// push semantics: the actor's turn never blocks on route admission.</summary>
+    private bool RelayRemoteBoundSessionPush(
         string actorId,
         ZLinkActorBoundSession session,
         byte[] frame,
+        byte? unreliableChannel
+    )
+    {
+        var push = PrepareRemoteBoundSessionPush(actorId, session, unreliableChannel);
+        var submit = push.Node.SendBoundSession(push.SessionNodeRid, push.Record, frame);
+        ZLinkFrameworkDebugLog.SpotDiscovery(
+            $"session_push_submit actor={actorId} target_node={push.SessionNodeRid} submit={submit} bytes={frame.Length}"
+        );
+        return submit == SubmitResult.Ok;
+    }
+
+    private async ValueTask<ZLinkOneWaySubmitResult> RelayRemoteBoundSessionPushAsync(
+        string actorId,
+        ZLinkActorBoundSession session,
+        byte[] frame,
+        byte? unreliableChannel,
         CancellationToken cancellationToken
     )
     {
-        var relay = PrepareRemoteSessionPush(actorId, session, frame);
+        var push = PrepareRemoteBoundSessionPush(actorId, session, unreliableChannel);
         try
         {
-            var submit = await relay
-                .NodeRuntime.SendToNodeAsync(relay.SessionNodeRid, relay.Parts, cancellationToken)
+            await push
+                .Node.SendBoundSessionAsync(
+                    push.SessionNodeRid,
+                    push.Record,
+                    frame,
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
-            ZLinkFrameworkDebugLog.SpotDiscovery(
-                $"session_push_relay_async actor={actorId} source_node={relay.ActorNodeRid} target_node={relay.SessionNodeRid} submit={submit.Status} bytes={frame.Length}"
-            );
-            return submit;
+            return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Submitted);
         }
-        finally
+        catch (ZlinkSubmitException failure)
         {
-            ZLinkMessageParts.DisposeAll(relay.Parts);
+            return ZLinkSubmitFailureMapper.ToOneWayResult(failure, "Direct MeshNode send");
+        }
+        catch (ObjectDisposedException)
+        {
+            return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown);
         }
     }
 
-    private RemoteSessionPushSubmission PrepareRemoteSessionPush(
+    private RemoteBoundSessionPushSubmission PrepareRemoteBoundSessionPush(
         string actorId,
         ZLinkActorBoundSession session,
-        byte[] frame
+        byte? unreliableChannel
     )
     {
         // 04-session/02-session-actor-binding §3 item 3: the registered binding
         // is the only send condition; the Session owner judges currency.
-        var nodeRuntime = GetMeshNodeRuntime(session.MeshName.Value);
-        var actorNodeRid = nodeRuntime.Node.RoutingId;
+        var node = GetMeshNodeRuntime(session.MeshName.Value).Node;
+        if (node is not IZLinkBackendBoundSessionSend sender)
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.Unavailable,
+                $"Actor '{actorId}' session route transport is unavailable."
+            );
         var sessionNodeRid =
             session.SessionNodeRid
             ?? throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.InvalidOperation,
                 $"Actor '{actorId}' session route has no owner node."
             );
-        var relayMessage = new ZLinkRemoteSessionPushRelay(
-            actorId,
-            session.ObjectGeneration,
-            session.MeshName.Value,
-            actorNodeRid.ToHex(),
-            session.TargetNodeGeneration,
-            session.AuthorityOwnerGeneration,
-            session.OwnerLeaseGeneration,
-            session.BindingGeneration,
-            session.SessionOwnerNodeGeneration,
-            session.SessionRid.ToHex(),
-            frame
+        var record = new ServiceWireCodec.BoundSessionSend36(
+            unreliableChannel is null ? (byte)0 : (byte)ServiceWireConstants.Flag.Unreliable,
+            new ServiceWireCodec.ActorRouteFence(
+                new(new(actorId), new(session.ObjectGeneration)),
+                new(node.RoutingId),
+                new(session.TargetNodeGeneration),
+                new(session.AuthorityOwnerGeneration),
+                new(session.OwnerLeaseGeneration)
+            ),
+            new(session.BindingGeneration),
+            unreliableChannel is { } channel ? new(channel) : null,
+            default
         );
-        var header = ZLinkClientCallCodec.CreateEnvelope(
-            Registration.TimeProvider,
-            ZLinkMessageKind.Command,
-            session.MeshName.Value,
-            ZLinkRemoteSessionPushProtocol.PacketName
-        );
-        var parts = ZLinkEnvelopeCodec.EncodeParts(
-            header,
-            relayMessage,
-            typeof(ZLinkRemoteSessionPushRelay),
-            Registration.Codecs
-        );
-        return new RemoteSessionPushSubmission(nodeRuntime, actorNodeRid, sessionNodeRid, parts);
+        return new RemoteBoundSessionPushSubmission(sender, sessionNodeRid, record);
     }
 
-    private readonly record struct RemoteSessionPushSubmission(
-        ZLinkSpotNodeRuntime NodeRuntime,
-        RoutingId ActorNodeRid,
+    private readonly record struct RemoteBoundSessionPushSubmission(
+        IZLinkBackendBoundSessionSend Node,
         RoutingId SessionNodeRid,
-        IReadOnlyList<Message> Parts
+        ServiceWireCodec.BoundSessionSend36 Record
     );
 
     internal ValueTask<ZLinkSessionContext?> GetSessionActorContextAsync(
@@ -4886,7 +4879,8 @@ internal sealed partial class ZLinkFrameworkRuntime
         ulong sessionOwnerNodeGeneration = 1,
         ulong acceptedHighWater = 0,
         string sessionOwnerId = "",
-        ulong sessionOwnerLeaseGeneration = 0
+        ulong sessionOwnerLeaseGeneration = 0,
+        bool isSpotBinding = false
     )
     {
         return _actorBoundSessionCoordinator.BindActorSession(
@@ -4903,7 +4897,8 @@ internal sealed partial class ZLinkFrameworkRuntime
             sessionOwnerNodeGeneration,
             acceptedHighWater,
             sessionOwnerId,
-            sessionOwnerLeaseGeneration
+            sessionOwnerLeaseGeneration,
+            isSpotBinding
         );
     }
 

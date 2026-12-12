@@ -245,6 +245,12 @@ internal readonly record struct ZLinkSessionOutboundTenure(
     RoutingId SessionRid
 );
 
+internal readonly record struct ZLinkSessionPushIdentity(
+    string ActorId,
+    ulong ObjectGeneration,
+    ulong ExpectedBindingGeneration
+);
+
 internal enum ZLinkSessionOutboundAdmissionKind
 {
     Immediate,
@@ -258,9 +264,15 @@ internal enum ZLinkSessionOutboundDelivery
     Backpressured,
 }
 
+// SessionRid is the session of the entry the push matched, so it is only set when the
+// binding identity matched (spec 06-observability/03-message-flow-tracing.en.md:198:
+// the session the push went to); a push that matched nothing has none. Failure is set
+// only for a push that asked for failures as data (record 36), never for a local push.
 internal readonly record struct ZLinkSessionOutboundAdmission(
     ZLinkSessionOutboundAdmissionKind Kind,
-    ZLinkSessionOutboundDelivery? Delivery = null
+    ZLinkSessionOutboundDelivery? Delivery = null,
+    RoutingId? SessionRid = null,
+    Exception? Failure = null
 );
 
 internal static class ZLinkSessionOutboundSubmission
@@ -289,7 +301,7 @@ internal readonly record struct ZLinkSessionBindingTombstone(
 internal sealed class ZLinkSessionActorBindingTable
 {
     // docs#92 fixes the wire binding generation at 1 because slots are never reused within a session.
-    private const ushort FixedWireBindingGeneration = 1;
+    internal const ushort FixedWireBindingGeneration = 1;
 
     private static readonly (EventId Id, string Message) LateSessionRouteUpdate = (
         new EventId(28002, "late_session_route_update"),
@@ -614,10 +626,44 @@ internal sealed class ZLinkSessionActorBindingTable
         await (queuedSubmission ?? unboundSubmission!()).ConfigureAwait(false);
     }
 
-    internal async ValueTask<ZLinkSessionOutboundAdmission> AdmitOutboundAsync(
+    internal ValueTask<ZLinkSessionOutboundAdmission> AdmitOutboundAsync(
         ZLinkSessionOutboundTenure tenure,
         byte[] frame,
         byte? unreliableChannel = null
+    ) =>
+        AdmitAsync(tenure, byPhysicalSession: true, frame, unreliableChannel, failureAsData: false);
+
+    // 04-session/02-session-actor-binding §5 and §8.1: a boundSessionSend(36) names the
+    // binding only by ActorId, ObjectGeneration and expected binding generation; the
+    // Session owner resolves the physical session from its own entry. A failing
+    // submission comes back as data (Failure) so the caller records it once.
+    internal ValueTask<ZLinkSessionOutboundAdmission> AdmitBoundSessionPushAsync(
+        ZLinkSessionPushIdentity push,
+        byte[] frame,
+        byte? unreliableChannel
+    ) =>
+        AdmitAsync(
+            new ZLinkSessionOutboundTenure(
+                push.ActorId,
+                push.ObjectGeneration,
+                push.ExpectedBindingGeneration,
+                0,
+                default
+            ),
+            byPhysicalSession: false,
+            frame,
+            unreliableChannel,
+            failureAsData: true
+        );
+
+    // One decision for both entries; the only difference is whether the physical
+    // session (owner generation and session rid) is part of what must match.
+    private async ValueTask<ZLinkSessionOutboundAdmission> AdmitAsync(
+        ZLinkSessionOutboundTenure tenure,
+        bool byPhysicalSession,
+        byte[] frame,
+        byte? unreliableChannel,
+        bool failureAsData
     )
     {
         ArgumentNullException.ThrowIfNull(frame);
@@ -634,7 +680,12 @@ internal sealed class ZLinkSessionActorBindingTable
                     );
                     return;
                 }
-                if (!MatchesPhysicalSession(entry, tenure))
+                if (
+                    byPhysicalSession
+                        ? !MatchesPhysicalSession(entry, tenure)
+                        : entry.ObjectGeneration != tenure.ObjectGeneration
+                            || entry.BindingGeneration != tenure.BindingGeneration
+                )
                 {
                     result = new ZLinkSessionOutboundAdmission(
                         ZLinkSessionOutboundAdmissionKind.WrongSession
@@ -654,18 +705,30 @@ internal sealed class ZLinkSessionActorBindingTable
                     entry,
                     async () =>
                     {
-                        var delivery = await ZLinkSessionOutboundSubmission
-                            .SubmitAsync(
-                                entry.Context,
-                                frameWithActorSlot,
-                                unreliableChannel,
-                                entry.WireBindingGeneration
-                            )
-                            .ConfigureAwait(false);
-                        result = new ZLinkSessionOutboundAdmission(
-                            ZLinkSessionOutboundAdmissionKind.Immediate,
-                            delivery
-                        );
+                        try
+                        {
+                            var delivery = await ZLinkSessionOutboundSubmission
+                                .SubmitAsync(
+                                    entry.Context,
+                                    frameWithActorSlot,
+                                    unreliableChannel,
+                                    entry.WireBindingGeneration
+                                )
+                                .ConfigureAwait(false);
+                            result = new ZLinkSessionOutboundAdmission(
+                                ZLinkSessionOutboundAdmissionKind.Immediate,
+                                delivery,
+                                entry.Context.RoutingId
+                            );
+                        }
+                        catch (Exception failure) when (failureAsData)
+                        {
+                            result = new ZLinkSessionOutboundAdmission(
+                                ZLinkSessionOutboundAdmissionKind.Immediate,
+                                SessionRid: entry.Context.RoutingId,
+                                Failure: failure
+                            );
+                        }
                     }
                 );
             })

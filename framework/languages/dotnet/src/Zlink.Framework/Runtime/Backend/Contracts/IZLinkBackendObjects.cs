@@ -360,3 +360,26 @@ internal interface IZLinkBackendBoundSessionBind
         CancellationToken cancellationToken
     );
 }
+
+internal interface IZLinkBackendBoundSessionSend
+{
+    void SetBoundSessionSendHandler(
+        Func<
+            RoutingId,
+            Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.BoundSessionSend36,
+            byte[],
+            ValueTask
+        > handler
+    );
+    SubmitResult SendBoundSession(
+        RoutingId sessionNodeRid,
+        Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.BoundSessionSend36 record,
+        byte[] frame
+    );
+    ValueTask SendBoundSessionAsync(
+        RoutingId sessionNodeRid,
+        Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.BoundSessionSend36 record,
+        byte[] frame,
+        CancellationToken cancellationToken
+    );
+}

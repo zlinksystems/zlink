@@ -423,13 +423,6 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
                 ZLinkFlowOrigin.Inbound
             );
 
-            if (received.ChannelName is null && ZLinkRemoteSessionPushProtocol.IsPush(header))
-            {
-                await DispatchRemoteSessionPushAsync(received, header, cancellationToken)
-                    .ConfigureAwait(false);
-                return;
-            }
-
             if (
                 received.ChannelName is not null
                 && header.Kind is ZLinkMessageKind.Command or ZLinkMessageKind.Request
@@ -535,47 +528,6 @@ internal sealed class ZLinkMeshNodeRouteDispatcher
         && header.MessageName
             is ZLinkRemoteActorFrameProtocol.PacketName
                 or ZLinkRemoteActorReplyProtocol.PacketName;
-
-    private async ValueTask DispatchRemoteSessionPushAsync(
-        ZLinkBackendRouteReceived received,
-        ZLinkEnvelopeHeader header,
-        CancellationToken cancellationToken
-    )
-    {
-        var scope = CreateScope(header, isRequest: false);
-        scope.Trace(_dispatchErrors, ZLinkMessageFlowOutcome.Received);
-        try
-        {
-            var relay = (ZLinkRemoteSessionPushRelay)
-                (
-                    received.ApplicationPayloadView is { } view
-                        ? ZLinkEnvelopeCodec.DecodeBody(
-                            view,
-                            typeof(ZLinkRemoteSessionPushRelay),
-                            header.ContentType,
-                            _codecs
-                        )
-                        : ZLinkEnvelopeCodec.DecodeBody(
-                            received.Parts,
-                            typeof(ZLinkRemoteSessionPushRelay),
-                            header.ContentType,
-                            _codecs
-                        )
-                )!;
-            await _runtime
-                .AdmitRemoteSessionPushOneWayAsync(
-                    relay,
-                    received.SourceNodeRid ?? default,
-                    cancellationToken
-                )
-                .ConfigureAwait(false);
-            scope.Trace(_dispatchErrors, ZLinkMessageFlowOutcome.Dispatched);
-        }
-        catch (Exception error)
-        {
-            scope.DispatchFailure(_dispatchErrors, ZLinkDispatchErrorAction.Drop, error);
-        }
-    }
 
     private async ValueTask DispatchNodeRouteAsync(
         ZLinkBackendRouteReceived received,
