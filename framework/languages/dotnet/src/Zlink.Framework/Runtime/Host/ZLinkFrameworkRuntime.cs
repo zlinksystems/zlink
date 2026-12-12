@@ -1891,11 +1891,10 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
     {
         var phase = (ZLinkRuntimeLifecyclePhase)Volatile.Read(ref _lifecyclePhase);
         // Spec 06 §7 and §13: a runtime that never started rejects with InvalidOperation; a
-        // runtime whose shutdown sealed admission (kept until the next start) rejects with
-        // ShuttingDown.
+        // runtime that is stopping or has sealed admission rejects with ShuttingDown.
         if (phase != ZLinkRuntimeLifecyclePhase.Running || _state is not { } state)
             throw new ZLinkFrameworkException(
-                _drainAdmission.IsSealed
+                IsBoundSessionShutdownRequested || _drainAdmission.IsSealed
                     ? ZLinkFrameworkErrorKind.ShuttingDown
                     : ZLinkFrameworkErrorKind.InvalidOperation,
                 $"ZLink framework runtime is not accepting operations (lifecycle phase is {phase})."

@@ -457,6 +457,73 @@ public sealed partial class EntrySpotActorDispatchTests
         }
     }
 
+#if DEBUG
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task New_bound_push_is_shutting_down_before_the_drain_gate_seals(bool force)
+    {
+        var node = new CapturingSpotNode();
+        var (runtime, actor) = await CreateStartedRuntimeAsync(node);
+        using var releaseStop = new ManualResetEventSlim();
+        var beforeSeal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var timeout = TimeSpan.FromSeconds(5);
+        Task? stop = null;
+        try
+        {
+            var bound = CreateNativeBoundSession(runtime, actor);
+            Assert.True(runtime.IsStarted);
+            Assert.False(runtime.DrainAdmission.IsSealed);
+            stop = Task.Run(async () =>
+            {
+                ZLinkStateLane.WorkObserver.Value = (stage, _) =>
+                {
+                    if (
+                        stage == "lane-entry"
+                        && !runtime.IsStarted
+                        && !runtime.DrainAdmission.IsSealed
+                    )
+                    {
+                        beforeSeal.TrySetResult();
+                        Assert.True(releaseStop.Wait(timeout));
+                    }
+                };
+                try
+                {
+                    if (force)
+                        await runtime.ForceStopAsync(CancellationToken.None);
+                    else
+                        await runtime.StopAsync(CancellationToken.None);
+                }
+                finally
+                {
+                    ZLinkStateLane.WorkObserver.Value = null;
+                }
+            });
+            await beforeSeal.Task.WaitAsync(timeout);
+            Assert.False(runtime.IsStarted);
+            Assert.False(runtime.DrainAdmission.IsSealed);
+            Assert.False(runtime.BoundSessionShutdownToken.IsCancellationRequested);
+
+            var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                bound.Send(new ProbeRouteMessage("new-after-stopping"))
+                    .Async()
+                    .AsTask()
+                    .WaitAsync(timeout)
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
+            Assert.Equal(0, node.BoundSessionSendAttempts);
+        }
+        finally
+        {
+            releaseStop.Set();
+            if (stop is not null)
+                await stop;
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+#endif
+
     [Fact]
     public async Task Admitted_native_push_observes_stopping_before_bound_session_token_cancels()
     {
