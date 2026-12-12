@@ -264,7 +264,16 @@ bool verify_remote_actor_create_target_owns_completion ()
             .value ()
       && terminal_count () == terminals_before;
     if (!late_accept_cleaned)
-        std::cerr << "late Actor creation Accept must leave no Actor or creation records\n";
+        std::cerr << "late Actor creation Accept must leave no Actor or creation records: "
+                  << "entered=" << entered << " pending-request=" << pending_request
+                  << " actor-was-live=" << actor_was_live << " abort-before-release=" << aborted
+                  << " actor-discarded=" << discarded << " authority-missing=" << authority_missing ()
+                  << " new-terminal-count=" << terminal_count () << " before=" << terminals_before
+                  << " failure-kind="
+                  << (late_failure.error () ? static_cast<int> (late_failure.error_kind ()) : -1)
+                  << " failure=" << (late_failure.error () ? late_failure.error ()->what () : "-")
+                  << " live-actors=" << configuration_actor_t::live_count.load ()
+                  << " before=" << live_actors << '\n';
 
     const auto source_stopped = source.shutdown (std::chrono::seconds (2)).result ().value ();
     const auto target_stopped = target.shutdown (std::chrono::seconds (2)).result ().value ();
