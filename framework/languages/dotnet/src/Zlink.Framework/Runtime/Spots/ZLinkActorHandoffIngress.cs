@@ -301,13 +301,13 @@ internal static class ZLinkActorHandoffIngress
         }
 
         var errorKind = matchesBinding ? ZLinkFrameworkErrorKind.InvalidOperation
-            : followed ? ZLinkFrameworkErrorKind.Unavailable : ZLinkFrameworkErrorKind.NotFound;
+            : ZLinkFrameworkErrorKind.Unavailable;
         if (frame.DirectReply is { } reply)
         {
             var error = new ZLinkFrameworkException(errorKind, matchesBinding
                 ? $"Actor '{frame.Actor.ActorId}' session relay sequence is stale."
                 : $"Actor '{frame.Actor.ActorId}' session relay authority identity is stale.");
-            if (matchesBinding && runtime.Flow.DispatchErrorsEnabled)
+            if (runtime.Flow.DispatchErrorsEnabled)
                 runtime.Flow.TraceDispatchError(new ZLinkDispatchFailure(
                     ZLinkDispatchErrorSurface.StreamSession,
                     ZLinkDispatchMessageKind.Request,
@@ -323,7 +323,7 @@ internal static class ZLinkActorHandoffIngress
             using var message = Message.From(ZLinkActorReply.FromError(error).ToFrame(frame.Header));
             _ = reply([message]);
         }
-        else if ((matchesBinding || followed) && runtime.Flow.Enabled(ZLinkMessageFlowOutcome.Dropped))
+        else if (runtime.Flow.Enabled(ZLinkMessageFlowOutcome.Dropped))
             runtime.Flow.Trace(new ZLinkMessageFlowEvent(
                 ZLinkMessageFlowOutcome.Dropped,
                 ZLinkDispatchErrorSurface.StreamSession,
