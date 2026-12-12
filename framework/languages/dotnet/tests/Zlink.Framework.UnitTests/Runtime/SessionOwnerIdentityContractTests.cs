@@ -118,7 +118,8 @@ public sealed class SessionOwnerIdentityContractTests
         );
         var unavailable = fixture.RootElement.GetProperty("descriptorUnavailable");
         var terminal = int.Parse(unavailable.GetProperty("terminalResult").GetString()!);
-        const int code = (int)Pb.FrameworkErrorCode.RouteNotConnected;
+        // service-wire-v1.proto FrameworkErrorCode for Protobuf v2 records.
+        const int code = 14; // ROUTE_NOT_CONNECTED
         Assert.Equal("Unavailable", unavailable.GetProperty("errorKind").GetString());
 
         var (result, failureCode) = ZLinkRequestFailureMapper.TargetFailureReply(
