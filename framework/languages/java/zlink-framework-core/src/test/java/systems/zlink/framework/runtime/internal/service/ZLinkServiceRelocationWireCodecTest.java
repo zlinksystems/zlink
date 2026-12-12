@@ -79,6 +79,23 @@ final class ZLinkServiceRelocationWireCodecTest {
     }
 
     @Test
+    void forwardingStoredReplyPreservesReceivedProtobufFieldOrder() throws Exception {
+        var codec = new ZLinkServiceRelocationWireCodec();
+        byte[] golden = golden("maintenanceReplyRelay");
+        // Move the two-byte terminal field to the beginning of the reply body.
+        byte[] received = golden.clone();
+        System.arraycopy(golden, golden.length - 2, received, 3, 2);
+        System.arraycopy(golden, 3, received, 5, golden.length - 5);
+        assertEquals(codec.decodeReplyRelayFrames(List.of(golden)).relay(),
+                codec.decodeReplyRelayFrames(List.of(received)).relay());
+        byte[] stored = ByteBuffer.allocate(8 + received.length)
+                .putInt(1).putInt(received.length).put(received).array();
+
+        assertArrayEquals(received,
+                codec.encodeReplyRelayFrames(codec.decodeStoredReply(stored)).getFirst());
+    }
+
+    @Test
     void command46MatchesSharedGoldenAndRejectsOpenStatus() throws Exception {
         var codec = new ZLinkServiceRelocationWireCodec();
         var coordinator =
