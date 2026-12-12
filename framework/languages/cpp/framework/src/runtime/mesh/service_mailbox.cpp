@@ -3,6 +3,7 @@
 #include "runtime/mesh/service_mailbox.hpp"
 #include "runtime/mesh/receive_path_probe.hpp"
 #include "runtime/protocol/service_record_codec.hpp"
+#include "service_wire_validator.generated.hpp"
 #include "runtime/protocol/instance_spot_service_record.hpp"
 
 #include "runtime/dispatch/dispatch_limits.hpp"
@@ -63,7 +64,7 @@ const protocol::service_wire_header_t &service_mailbox_record_t::service_header 
             || parsed->record.has_spot_send () || parsed->record.has_spot_request ())
             application_route = std::make_shared<const service_application_route_t> (
               service_application_route_t::read (parsed->record));
-        classify ({static_cast<protocol::command> (parsed->record.command_case ()), 0});
+        classify ({static_cast<protocol::command> (protocol::service_record_command (parsed->record).id), 0});
         service_control = std::move (parsed);
     }
     return *_service_header;

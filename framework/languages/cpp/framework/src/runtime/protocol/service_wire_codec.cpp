@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/protocol/service_record_codec.hpp"
-#include "runtime/protocol/service_runtime_rule.hpp"
 #include "runtime/protocol/instance_spot_service_record.hpp"
 #include "runtime/protocol/relocation_stream_record.hpp"
 
@@ -1346,6 +1345,38 @@ namespace pb = service::v1;
 
 } // namespace
 
+const service_wire::command_info_t &service_record_command (const pb::ServiceRecord &record)
+{
+    static const auto by_case = [] {
+        // Resolve the oneof fields by schema name; their discriminants are
+        // protobuf implementation details.
+        std::array<const service_wire::command_info_t *,
+                   std::numeric_limits<std::uint8_t>::max () + 1> table{};
+        const auto *descriptor = pb::ServiceRecord::descriptor ();
+        for (const auto &info : service_wire::COMMANDS) {
+            const auto *field = descriptor->FindFieldByName (std::string (info.field));
+            if (!field || field->number () >= static_cast<int> (table.size ()))
+                throw std::logic_error ("ServiceRecord command catalog is out of sync");
+            table[field->number ()] = &info;
+        }
+        return table;
+    } ();
+    const auto index = static_cast<std::size_t> (record.command_case ());
+    if (index >= by_case.size () || !by_case[index])
+        throw service_wire_error_t ("missing ServiceRecord command");
+    return *by_case[index];
+}
+
+service_wire::command_transfer service_record_transfer (
+  const pb::ServiceRecord &record, const service_wire::command_info_t &info)
+{
+    using transfer = service_wire::command_transfer;
+    if (info.transfer != transfer::operation_kind)
+        return info.transfer;
+    return record.instance_spot ().operation_kind () == pb::INSTANCE_OPERATION_KIND_REQUEST
+             ? transfer::request : transfer::send;
+}
+
 void read_route_mesh_ingress (std::span<const std::uint8_t> head,
                               std::size_t frames,
                               std::optional<std::size_t> payload_bytes,
@@ -1356,49 +1387,25 @@ void read_route_mesh_ingress (std::span<const std::uint8_t> head,
     ingress.reply.reset ();
     if (!parse_service_record_head (head, record))
         throw service_wire_error_t ("expected RouteMesh ServiceRecord");
-    switch (record.command_case ()) {
-        case pb::ServiceRecord::kNodeRequest:
-            ingress.reply.emplace (command::nodeRequest, record.node_request ().correlation ());
-            break;
-        case pb::ServiceRecord::kChannelRequest:
-            ingress.reply.emplace (command::channelRequest, record.channel_request ().correlation ());
-            break;
-        case pb::ServiceRecord::kSpotRequest:
-            ingress.reply.emplace (command::spotRequest, record.spot_request ().correlation ());
-            break;
-        case pb::ServiceRecord::kActorRequest:
-            ingress.reply.emplace (command::actorRequest, record.actor_request ().correlation ());
-            break;
-        case pb::ServiceRecord::kActorJoin:
-            ingress.reply.emplace (command::actorJoin, record.actor_join ().correlation ());
-            break;
-        case pb::ServiceRecord::kBoundSessionBind:
-            ingress.reply.emplace (command::boundSessionBind, record.bound_session_bind ().correlation ());
-            break;
-        case pb::ServiceRecord::kBoundSessionClose:
-            ingress.reply.emplace (command::boundSessionClose, record.bound_session_close ().correlation ());
-            break;
-        case pb::ServiceRecord::kUserSpotCreate:
-            ingress.reply.emplace (command::userSpotCreate,
-                                   record.user_spot_create ().correlation ());
-            break;
-        case pb::ServiceRecord::kUserSpotClose:
-            ingress.reply.emplace (command::userSpotClose, record.user_spot_close ().correlation ());
-            break;
-        case pb::ServiceRecord::kActorCreate:
-            ingress.reply.emplace (command::actorCreate, record.actor_create ().correlation ());
-            break;
-        case pb::ServiceRecord::kInstanceSpot:
-            if (record.instance_spot ().operation_kind () == pb::INSTANCE_OPERATION_KIND_REQUEST)
-                ingress.reply.emplace (command::instanceSpot,
-                                       record.instance_spot ().reply_route ().reply_route_id ());
-            break;
-        default:
-            break;
+    const auto &info = service_record_command (record);
+    const auto transfer = service_record_transfer (record, info);
+    if (transfer == service_wire::command_transfer::request) {
+        std::optional<std::uint64_t> correlation;
+        if (info.transfer == service_wire::command_transfer::operation_kind) {
+            correlation = record.instance_spot ().reply_route ().reply_route_id ();
+        } else {
+            const auto *reflection = record.GetReflection ();
+            const auto *oneof = record.GetDescriptor ()->FindOneofByName ("command");
+            const auto &request =
+              reflection->GetMessage (record, reflection->GetOneofFieldDescriptor (record, oneof));
+            if (const auto *field = request.GetDescriptor ()->FindFieldByName ("correlation"))
+                correlation = request.GetReflection ()->GetUInt64 (request, field);
+        }
+        if (correlation)
+            ingress.reply.emplace (static_cast<command> (info.id), *correlation);
     }
     validate_service_record (record, frames, payload_bytes);
-    if (has_reply_token
-        != (ingress.reply.has_value () || record.command_case () == pb::ServiceRecord::kRelocationPrepare))
+    if (has_reply_token != (transfer == service_wire::command_transfer::request))
         throw service_wire_error_t ("RouteMesh command does not match the binding receive category");
 }
 
@@ -1421,7 +1428,7 @@ pb::ServiceRecord read_service_control (std::span<const std::uint8_t> head, comm
 {
     pb::ServiceRecord record;
     if (!parse_service_record_head (head, record)
-        || static_cast<int> (record.command_case ()) != static_cast<int> (expected))
+        || service_record_command (record).id != static_cast<std::uint8_t> (expected))
         throw service_wire_error_t ("unexpected service control command");
     validate_service_record (record, 1);
     return record;
@@ -2925,7 +2932,7 @@ decode_route_mesh_admission (std::span<const std::uint8_t> bytes,
     validate_admission_kind (expected_kind);
     pb::ServiceRecord record;
     if (!parse_service_record_head (bytes, record)
-        || static_cast<command> (record.command_case ()) != expected_kind)
+        || service_record_command (record).id != static_cast<std::uint8_t> (expected_kind))
         throw service_wire_error_t ("unexpected RouteMesh admission command");
     validate_service_record (record, 1);
     return route_mesh_descriptor (record, std::move (source_routing_id));
@@ -3051,9 +3058,6 @@ namespace zlink::framework::runtime::mesh
 {
 std::string_view route_mesh_required_capability () noexcept
 {
-    constexpr auto capability = protocol::service_wire::runtime_rule_value<std::string_view> (
-      "transport-admission-integrity", 1);
-    static_assert (capability == protocol::service_wire::CONSTANTS.requiredCapability);
-    return capability;
+    return protocol::service_wire::CONSTANTS.requiredCapability;
 }
 } // namespace zlink::framework::runtime::mesh
