@@ -80,39 +80,14 @@ void verify_node_send_forwarding_allocations ()
                 ::operator delete (allocation);
             })
             == 1);
-    std::vector<std::uint8_t> copied_target;
-    std::optional<zlink::message_t> encoded_header;
-    const auto target_copy_allocations = count_allocations ([&] { copied_target = target; });
-    std::vector<std::uint8_t> ().swap (copied_target);
-    std::shared_ptr<const mesh::admitted_peer_t> peer;
-    const auto argument_allocations = count_allocations ([&] {
-        copied_target = target;
-        encoded_header.emplace (protocol::encode_route_mesh_send (std::nullopt, payload, 0));
-        peer = source.topology ().peer (target);
-    });
-    assert (copied_target == target && encoded_header && encoded_header->size () != 0 && !peer);
-    std::optional<fw::task_t<zlink::submit_result_t>> ready;
-    const auto result_allocations = count_allocations ([&] {
-        ready.emplace (
-          fw::result_t<zlink::submit_result_t>::success (zlink::submit_result_t::not_connected));
-    });
     std::optional<fw::task_t<zlink::submit_result_t>> submission;
-    const auto observed = count_allocations (
+    const auto rejected_allocations = count_allocations (
       [&] { submission.emplace (source.send_to_node_result (target, std::move (payload))); });
     assert (submission->await_ready ());
     assert (submission->result ().value () == zlink::submit_result_t::not_connected);
-    // The terminal owner needs at most one coroutine frame in addition to its
-    // result state; forwarding layers do not need another asynchronous result.
-    constexpr std::size_t maximum_terminal_frames = 1;
-    const auto allowed = argument_allocations + result_allocations + maximum_terminal_frames;
-    std::fprintf (stderr,
-                  "node send allocations observed=%zu allowed=%zu arguments=%zu result=%zu\n",
-                  observed, allowed, argument_allocations, result_allocations);
-    assert (observed <= allowed);
-    // Synchronous forwarding borrows the routing id until native submission;
-    // only the encoded header and the terminal task own new storage here.
-    const auto borrowed_arguments = argument_allocations - target_copy_allocations;
-    assert (observed == borrowed_arguments + result_allocations);
+    // A missing peer returns before creating either ServiceRecord frame.
+    std::fprintf (stderr, "node send allocations before admission=%zu\n", rejected_allocations);
+    assert (rejected_allocations == 0);
     auto temporary_target = source.send_to_node_result (
       bytes ("missing-forwarding-temporary"), {"Forwarding", "application/octet-stream", {}});
     assert (temporary_target.await_ready ());
@@ -120,6 +95,30 @@ void verify_node_send_forwarding_allocations ()
     const auto admitted = descriptor ("temporary-admitted-target");
     assert (source.topology ().admit (admitted, admitted.node_routing_id)
             == mesh::peer_admission_result_t::admitted);
+    // The admitted path reaches the submit boundary even before the port starts.
+    // Account for the two wire frames and the ready result without copying the RID.
+    protocol::application_payload_t admitted_payload{"Forwarding", "application/octet-stream",
+                                                      {}};
+    std::optional<zlink::message_t> head;
+    std::optional<zlink::message_t> body;
+    std::optional<fw::task_t<zlink::submit_result_t>> ready;
+    const auto wire_allocations = count_allocations ([&] {
+        body.emplace (protocol::encode_service_payload_frame (admitted_payload));
+        head.emplace (protocol::encode_route_mesh_send ({}, admitted_payload, body->size ()));
+        ready.emplace (
+          fw::result_t<zlink::submit_result_t>::success (zlink::submit_result_t::terminated));
+    });
+    assert (head->size () != 0);
+    std::optional<fw::task_t<zlink::submit_result_t>> admitted_submission;
+    const auto admitted_allocations = count_allocations ([&] {
+        admitted_submission.emplace (
+          source.send_to_node_result (admitted.node_routing_id, std::move (admitted_payload)));
+    });
+    assert (admitted_submission->await_ready ());
+    assert (admitted_submission->result ().value () == zlink::submit_result_t::terminated);
+    std::fprintf (stderr, "node send allocations after admission=%zu frames and result=%zu\n",
+                  admitted_allocations, wire_allocations);
+    assert (admitted_allocations == wire_allocations);
     auto temporary_admitted_target = source.send_to_node_result (
       bytes ("temporary-admitted-target"), {"Forwarding", "application/octet-stream", {}});
     assert (temporary_admitted_target.await_ready ());
