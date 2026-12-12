@@ -244,8 +244,12 @@ int main ()
       read_text_file (root / "framework/src/runtime/protocol/service_wire_codec.cpp");
     const auto service_wire_codec_header =
       read_text_file (root / "framework/src/runtime/protocol/service_wire_codec.hpp");
-    const auto generated_service_wire_constants =
-      read_text_file (root / "../../runtime/wire/generated/cpp/service_wire_constants.hpp");
+    const auto wire_root = root / "../../runtime/wire";
+    const auto wire_schema = read_text_file (wire_root / "schema/service-wire-v1.proto");
+    const auto generated_wire_header =
+      read_text_file (wire_root / "generated/validators/cpp/service_wire_validator.generated.hpp");
+    const auto generated_wire_validator =
+      read_text_file (wire_root / "generated/validators/cpp/service_wire_validator.generated.cpp");
     const auto stateful_runtime = root / "framework/src/runtime/stateful";
     const auto public_host_runtime =
       read_text_file (stateful_runtime / "public_host_runtime.cpp")
@@ -1304,13 +1308,20 @@ int main ()
      * emitted from the common schema instead of being redefined by the C++
      * codec. */
     gate.require (
-      generated_service_wire_constants.find ("enum class request_terminal_result")
-          != std::string::npos
-        && generated_service_wire_constants.find ("valid_terminal_failure") != std::string::npos
-        && generated_service_wire_constants.find ("blobBytes") != std::string::npos
+      wire_schema.find ("enum RequestTerminalResult") != std::string::npos
+        && generated_wire_validator.find ("terminal-failure-integrity") != std::string::npos
+        && generated_wire_validator.find ("BOUNDS.blobBytes") != std::string::npos
+        && generated_wire_validator.find ("metadata-entry-total") != std::string::npos
+        && service_wire_codec.find ("service_wire::validate (record, context)") != std::string::npos
         && service_wire_codec.find ("bool valid_terminal_failure") == std::string::npos
-        && service_wire_codec.find ("maximum_bytes = blobBytes") != std::string::npos
-        && service_wire_codec.find ("offset - start > metadataBytes") != std::string::npos,
+        && service_wire_codec.find ("maximum_bytes = blobBytes") == std::string::npos
+        && service_wire_codec.find ("offset - start > metadataBytes") == std::string::npos
+        && generated_wire_header.find ("nodeActiveCapacityDefault") != std::string::npos
+        && generated_wire_header.find ("nodePendingCapacityDefault") != std::string::npos
+        && service_topology_registry.find ("CONSTANTS.nodeActiveCapacityDefault")
+             != std::string::npos
+        && service_topology_registry.find ("CONSTANTS.nodePendingCapacityDefault")
+             != std::string::npos,
       "CPP-WIRE-006", "C++ service codec still redefines schema terminal or bound knowledge");
 
     /* CPP-CONTRACT-ROLE-001 — a missing local Client role is a local

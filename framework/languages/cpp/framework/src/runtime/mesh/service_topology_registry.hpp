@@ -9,7 +9,7 @@
 #include <zlink/framework/contracts/errors/result.hpp>
 
 #include "service-wire-v1.pb.h"
-#include <service_wire_constants.hpp>
+#include "service_wire_validator.generated.hpp"
 #include <opentelemetry/metrics/meter.h>
 #include <opentelemetry/metrics/async_instruments.h>
 #include <opentelemetry/metrics/sync_instruments.h>
@@ -110,8 +110,10 @@ struct service_node_descriptor_t
     std::optional<std::string> maintenance_wave;
     service_object_role_t object_role = service_object_role_t::none;
     int placement_weight = 100;
-    std::uint32_t active_capacity_limit = protocol::nodeActiveCapacityDefault;
-    std::uint32_t pending_capacity_limit = protocol::nodePendingCapacityDefault;
+    std::uint32_t active_capacity_limit =
+      protocol::service_wire::CONSTANTS.nodeActiveCapacityDefault;
+    std::uint32_t pending_capacity_limit =
+      protocol::service_wire::CONSTANTS.nodePendingCapacityDefault;
     std::uint32_t active_capacity_used = 0;
     std::uint32_t pending_capacity_used = 0;
 
