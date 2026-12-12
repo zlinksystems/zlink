@@ -72,7 +72,7 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
                                                        0,
                                                        staging->targets.front ().mesh_name,
                                                        staging->targets.front ().node_id};
-        auto restored_state = std::move (staging->frozen);
+        auto restored_state = staging->frozen;
         std::vector<std::tuple<stateful::object_ref_t, protocol::relocation_data_t,
                                std::uint64_t, std::optional<std::size_t>>> saved_application;
         for (std::size_t index = 0; index < restored_state.size (); ++index) {
@@ -103,14 +103,15 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
             }
             work = std::move (other);
         }
-        restored = co_await (
-          staging->targets.size () == 1
-            ? _objects.restore_relocation (
-                std::move (restored_state.front ()), staging->targets.front (), staging->restore_identity,
-                pending->cancellation->get_token (), std::move (actor_target_spot))
-            : _objects.restore_relocation_aggregate (std::move (restored_state), staging->targets,
-                                                     staging->restore_identity,
-                                                     pending->cancellation->get_token ()));
+        if (staging->targets.size () == 1) {
+            restored = co_await _objects.restore_relocation (
+              std::move (restored_state.front ()), staging->targets.front (), staging->restore_identity,
+              pending->cancellation->get_token (), std::move (actor_target_spot));
+        } else {
+            restored = co_await _objects.restore_relocation_aggregate (
+              std::move (restored_state), staging->targets, staging->restore_identity,
+              pending->cancellation->get_token ());
+        }
         // The Kernel restores object state; canonical raw intake installs each
         // saved payload together with its original terminal, before Ready.
         if (restored == stateful::stateful_error_t::none)
