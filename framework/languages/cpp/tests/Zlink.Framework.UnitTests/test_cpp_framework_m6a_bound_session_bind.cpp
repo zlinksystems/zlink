@@ -58,6 +58,8 @@
 #include <type_traits>
 #include <vector>
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 namespace zlink::framework::test::m6a
 {
 namespace mesh = zlink::framework::runtime::mesh;
@@ -113,7 +115,8 @@ void verify_bound_session_close_reply_grammar ()
         if (reply_case == reply_case_t::payload)
             assert (target.reply (request, {"forbidden", "application/json", bytes ("{}")}));
         else
-            assert (target.reply_bound_session_bind (request, 0, 0));
+            assert (target.reply_bound_session_bind (request, wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                                     wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED));
         assert (target.mailbox ().release (*claim));
         while (!close.await_ready () && std::chrono::steady_clock::now () < deadline)
             (void) await_task (
@@ -430,7 +433,7 @@ void verify_bound_session_bind_does_not_replay_after_route_change ()
     assert (&admitted.result () == first_admission && submissions == 1);
     const auto terminal = request.result ().exception ();
     (void) target.reply_bound_session_bind (
-      *first_record, 0, 0,
+      *first_record, wire_pb::REQUEST_TERMINAL_RESULT_OK, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
       protocol::stream_bind_reply_tail_t{bind.binding.generation,
                                          bind.actor.authority_owner_generation});
     for (int turn = 0; turn < 32; ++turn) {

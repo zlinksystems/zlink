@@ -363,7 +363,7 @@ struct bound_session_bind_operation_result_t
     stateful::stateful_error_t error = stateful::stateful_error_t::none;
     std::optional<protocol::bound_session_replaced_t> replacement;
     std::optional<std::uint32_t> terminal_result;
-    std::uint32_t failure_code = 0;
+    std::uint32_t failure_code = protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED;
     std::optional<protocol::stream_bind_reply_tail_t> reply_tail;
 };
 
@@ -430,8 +430,8 @@ struct actor_join_operation_result_t
 {
     // A Store/fence/type failure is a command-20 typed terminal, distinct
     // from the application-level accepted/rejected actorJoin tail.
-    std::uint32_t terminal_result = 0;
-    std::uint32_t failure_code = 0;
+    std::uint32_t terminal_result = protocol::pb::REQUEST_TERMINAL_RESULT_OK;
+    std::uint32_t failure_code = protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED;
     protocol::actor_join_result_t join_result = protocol::actor_join_result_t::rejected;
     std::optional<protocol::actor_join_reply_spot_ref_t> spot;
     std::uint64_t membership_epoch = 0;
@@ -465,8 +465,8 @@ using session_relocation_seal_completion_t = std::function<void (
 
 struct instance_spot_activation_result_t
 {
-    std::uint32_t terminal_result = 0;
-    std::uint32_t failure_code = 0;
+    std::uint32_t terminal_result = protocol::pb::REQUEST_TERMINAL_RESULT_OK;
+    std::uint32_t failure_code = protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED;
     std::optional<protocol::application_payload_t> application_reply;
     // Releases the accepted application turn only after its reply is handed
     // to the transport. Instance Spot close waits on this terminal.
@@ -1419,10 +1419,11 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     task_t<void>
     reply_relocation_assembly_failure (relocation_attempt_key_t key,
                                        std::shared_ptr<const pending_relocation_assembly_t> pending,
-                                       protocol::framework_error_code code);
-    void reply_relocation_assembly_failure (
-      const pending_relocation_assembly_t &pending,
-      protocol::framework_error_code code = protocol::framework_error_code::relocationDataLost);
+                                       protocol::pb::FrameworkErrorCode code);
+    void
+    reply_relocation_assembly_failure (const pending_relocation_assembly_t &pending,
+                                       protocol::pb::FrameworkErrorCode code =
+                                         protocol::pb::FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST);
     task_t<void> rollback_actor_join_recoveries (
       const std::vector<std::pair<std::string, stateful::object_ref_t>> &consumed,
       const protocol::relocation_prepare_t &prepare);

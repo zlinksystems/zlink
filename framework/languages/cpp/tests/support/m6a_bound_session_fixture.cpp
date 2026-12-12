@@ -6,6 +6,8 @@
 #include <cassert>
 #include <utility>
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 namespace zlink::framework::test::m6a
 {
 using namespace std::chrono_literals;
@@ -49,7 +51,8 @@ void complete_bound_session_bind (
         ? std::make_optional (protocol::stream_bind_reply_tail_t{
             decoded.binding.generation, decoded.actor.authority_owner_generation})
         : std::nullopt;
-    assert (target.reply_bound_session_bind (record, 0, 0, accepted));
+    assert (target.reply_bound_session_bind (record, wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                             wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED, accepted));
     assert (target.mailbox ().release (*claim));
 
     const auto completion_deadline = std::chrono::steady_clock::now () + 2s;
@@ -63,7 +66,8 @@ void complete_bound_session_bind (
     auto settled = completion.get ();
     assert (settled.first == foundation::operation_terminal_t::completed);
     const auto *reply = settled.second.reply_status ();
-    assert (reply && reply->terminal_result == 0 && reply->failure_code == 0);
+    assert (reply && reply->terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK
+            && reply->failure_code == wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED);
     if (accepted) {
         const auto *bind = settled.second.typed_reply<protocol::stream_bind_reply_t> ();
         assert (bind && bind->binding == accepted);

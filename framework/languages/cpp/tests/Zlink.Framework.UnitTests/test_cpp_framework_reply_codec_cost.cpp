@@ -6,6 +6,8 @@
 #include <stdexcept>
 #include <string_view>
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 namespace
 {
 void require (bool condition, const char *message)
@@ -23,7 +25,9 @@ void verify_reply_header_cost ()
     const auto budget = tests::measure_allocations ([&] { baseline.reserve (golden.size ()); });
     std::vector<std::uint8_t> encoded;
     const auto encode = [&] {
-        encoded = wire::encode_route_mesh_reply (wire::service_command_t::kBoundSessionClose, {7, 0, 0});
+        encoded = wire::encode_route_mesh_reply (
+          wire::service_command_t::kBoundSessionClose,
+          {7, wire_pb::REQUEST_TERMINAL_RESULT_OK, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED});
     };
     const auto encoding = tests::measure_allocations (encode);
     std::vector<zlink::message_t> frames;

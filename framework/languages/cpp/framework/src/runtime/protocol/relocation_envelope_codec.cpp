@@ -344,9 +344,10 @@ pb::PayloadDescriptor *write_saved_body (const frozen_record_t &record, pb::Froz
         }
         case frozen_record_kind_t::completion: {
             auto &body = *wire.mutable_case_11 ();
-            body.set_terminal_result (wire_enum::encode (static_cast<request_terminal_result> (record.terminal_result), wire_enum::terminal_results));
-            if (record.failure_code != 0)
-                body.set_failure_code (wire_enum::encode (static_cast<framework_error_code> (record.failure_code), wire_enum::failure_codes));
+            body.set_terminal_result (
+              static_cast<pb::RequestTerminalResult> (record.terminal_result));
+            if (record.failure_code != pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)
+                body.set_failure_code (static_cast<pb::FrameworkErrorCode> (record.failure_code));
             return record.application ? body.mutable_payload_descriptor () : nullptr;
         }
         case frozen_record_kind_t::spot_control:
@@ -415,11 +416,9 @@ const pb::PayloadDescriptor *read_saved_body (const pb::FrozenRecordBody &wire, 
         case pb::FrozenRecordBody::kCase11: {
             const auto &body = wire.case_11 ();
             if (record) {
-                record->terminal_result = static_cast<std::uint32_t> (
-                  wire_enum::decode (body.terminal_result (), wire_enum::terminal_results));
+                record->terminal_result = static_cast<std::uint32_t> (body.terminal_result ());
                 if (body.has_failure_code ())
-                    record->failure_code = static_cast<std::uint32_t> (
-                      wire_enum::decode (body.failure_code (), wire_enum::failure_codes));
+                    record->failure_code = static_cast<std::uint32_t> (body.failure_code ());
             }
             return body.has_payload_descriptor () ? &body.payload_descriptor () : nullptr;
         }

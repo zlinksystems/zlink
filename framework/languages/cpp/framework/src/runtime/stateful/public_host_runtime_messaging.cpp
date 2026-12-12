@@ -13,7 +13,6 @@
 #include <exception>
 #include <functional>
 #include <runtime/locations/location_repository.hpp>
-#include <service_wire_constants.hpp>
 #include <span>
 #include <stdexcept>
 #include <string_view>
@@ -1217,7 +1216,8 @@ bool public_host_runtime_t::complete_local_actor_join (
                 (void) co_await self->_objects.abort_membership_move_async (membership);
                 completion.join_completion = detail::propagate_failure<actor_join_completion_t> (
                   result, "Local Actor join failed");
-            } else if (result.value ().terminal_result != 0) {
+            } else if (result.value ().terminal_result
+                       != protocol::pb::REQUEST_TERMINAL_RESULT_OK) {
                 (void) co_await self->_objects.abort_membership_move_async (membership);
                 completion.terminal_result = result.value ().terminal_result;
                 completion.failure_errno = result.value ().failure_code;
@@ -1627,7 +1627,7 @@ public_host_runtime_t::decode_operation_completion (const pending_operation_t &o
         }
         auto record = std::move (decoded_record.value ());
         std::vector<zlink::message_t> parts;
-        if (record.terminal_result == 0) {
+        if (record.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK) {
             try {
                 if (payload.application ()) {
                     parts = protocol::decode_application_parts (*payload.application ());
@@ -1637,7 +1637,7 @@ public_host_runtime_t::decode_operation_completion (const pending_operation_t &o
                 }
             }
             catch (const protocol::service_wire_error_t &) {
-                record.terminal_result = static_cast<int> (zlink::request_result_t::protocol_error);
+                record.terminal_result = protocol::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR;
             }
         }
         return result_t<operation_completion_t>::success (
@@ -1737,12 +1737,14 @@ bool actor_join_reply (const reply_token_t &token,
     if (!host || !token.request)
         return false;
     try {
-        if (completion.terminal_result != 0)
+        if (completion.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK)
             return host->transport ().reply_failure (*token.request, completion.terminal_result,
                                                      completion.failure_code);
         if (completion.join_result == protocol::actor_join_result_t::rejected)
             return host->transport ().reply_actor_join (
-              *token.request, completion.join_result, std::nullopt, 0, 0, 0, 0,
+              *token.request, completion.join_result, std::nullopt, 0, 0,
+              ::zlink::framework::service::v1::REQUEST_TERMINAL_RESULT_OK,
+              ::zlink::framework::service::v1::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
               parts.empty ()
                 ? std::nullopt
                 : std::make_optional (protocol::application_payload_t::from_parts (parts)));

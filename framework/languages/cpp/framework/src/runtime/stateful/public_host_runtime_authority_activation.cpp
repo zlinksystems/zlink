@@ -28,7 +28,6 @@
 #include <iomanip>
 #include <limits>
 #include <runtime/locations/location_repository.hpp>
-#include <service_wire_constants.hpp>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -101,9 +100,10 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
     };
     const auto instance_owner = instance_owner_resolver ? instance_owner_resolver () : std::nullopt;
     if (!store || !instance_relocations || !instance_materializer || !instance_owner) {
-        reply_terminal ({105,
-                         static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed),
-                         std::nullopt});
+        reply_terminal (
+          {protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+           static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
+           std::nullopt});
         co_return;
     }
     const auto authority_key = spot_authority_key (request.target.spot_id);
@@ -157,7 +157,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                           std::rethrow_exception (failure);
                   };
               }
-              if (reply.terminal_result == 0) {
+              if (reply.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK) {
                   completion->complete (result_t<zlink::message_t>::success (
                     reply.application_reply
                       ? zlink::message_t::from (reply.application_reply->payload_bytes ())
@@ -239,10 +239,10 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                 co_await activation_terminal->finish (false);
                 if (preparation_error)
                     std::rethrow_exception (preparation_error);
-                reply_terminal (
-                  {105,
-                   static_cast<std::uint32_t> (protocol::framework_error_code::spotCreateFailed),
-                   std::nullopt});
+                reply_terminal ({protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+                                 static_cast<std::uint32_t> (
+                                   protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED),
+                                 std::nullopt});
                 co_return;
             }
             auto running = std::make_shared<task_t<instance_spot_activation_result_t>> (
@@ -266,9 +266,9 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                             if (!cleaned)
                                 trace_mesh_host ("instance-activation-terminal",
                                                  cleaned.error ()->what ());
-                            reply_terminal ({105,
+                            reply_terminal ({protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
                                              static_cast<std::uint32_t> (
-                                               protocol::framework_error_code::requestFailed),
+                                               protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
                                              std::nullopt});
                         });
                   }
@@ -302,7 +302,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                       messaging::request_failure_mapper_t{}.target_failure_reply (
                         framework_error_kind_t::invalid_operation,
                         static_cast<std::uint32_t> (
-                          protocol::framework_error_code::spotGenerationStale));
+                          protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE));
                     reply_terminal (
                       {failure->terminal_result, failure->failure_code, std::nullopt});
                     co_return true;
@@ -328,7 +328,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                     const auto failure =
                       messaging::request_failure_mapper_t{}.target_failure_reply (
                         framework_error_kind_t::unavailable,
-                        static_cast<std::uint32_t> (protocol::framework_error_code::spotMoving));
+                        static_cast<std::uint32_t> (
+                          protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING));
                     reply_terminal (
                       {failure->terminal_result, failure->failure_code, std::nullopt});
                     co_return true;
@@ -347,10 +348,10 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                       snapshot->allocation.object_kind != placement_object_kind_t::instance_spot
                         ? runtime::instance_spot_admission_metrics_t::conflict_reason_t::spot_kind
                         : runtime::instance_spot_admission_metrics_t::conflict_reason_t::spot_type);
-                reply_terminal (
-                  {107,
-                   static_cast<std::uint32_t> (protocol::framework_error_code::spotTypeMismatch),
-                   std::nullopt});
+                reply_terminal ({protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT,
+                                 static_cast<std::uint32_t> (
+                                   protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_TYPE_MISMATCH),
+                                 std::nullopt});
                 co_return true;
             }
             if (snapshot->allocation.state == placement_allocation_state_t::active) {
@@ -540,9 +541,10 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
     for (const auto value : recovery_bytes)
         recovery_public.push_back (static_cast<std::byte> (value));
     if (recovery_public.size () > actor_authority_detail::actor_authority_maximum_bytes) {
-        reply_terminal ({105,
-                         static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed),
-                         std::nullopt});
+        reply_terminal (
+          {protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+           static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
+           std::nullopt});
         co_return;
     }
     const auto request_sha256 = runtime::sha256 (recovery_public);
@@ -554,9 +556,10 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                                         std::chrono::milliseconds (request.target.deadline_unix_ms))
                                       - std::chrono::system_clock::now ()));
     if (recovery_root.reference.empty () || recovery_root.checksum_crc32c != recovery_checksum) {
-        reply_terminal ({105,
-                         static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed),
-                         std::nullopt});
+        reply_terminal (
+          {protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+           static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
+           std::nullopt});
         co_return;
     }
     object_reserve_request_t reserve;
@@ -594,14 +597,14 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         instance_relocations->remove (recovery_root.reference);
         if (std::holds_alternative<object_type_mismatch_t> (reserved)) {
             reject_activation (instance_spot_activation_result_t{
-              static_cast<std::uint32_t> (protocol::request_terminal_result::conflict),
-              static_cast<std::uint32_t> (protocol::framework_error_code::spotTypeMismatch),
+              static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT),
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_TYPE_MISMATCH),
               std::nullopt});
             co_return;
         }
         if (std::holds_alternative<object_placement_capacity_exhausted_t> (reserved)) {
             reject_activation (instance_spot_activation_result_t{
-              static_cast<std::uint32_t> (protocol::request_terminal_result::busy), 0,
+              static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_BUSY), 0,
               std::nullopt});
             co_return;
         }
@@ -625,7 +628,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         if (preparation_error)
             std::rethrow_exception (preparation_error);
         reply_terminal (
-          {105, static_cast<std::uint32_t> (protocol::framework_error_code::spotCreateFailed),
+          {protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+           static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED),
            std::nullopt});
         co_return;
     }
@@ -662,15 +666,17 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         const authority_read_result_t ready = already->ready;
         if (!(co_await join_existing (ready, decode_current_authority (ready))))
             reply_terminal (
-              {105, static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed),
+              {protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+               static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
                std::nullopt});
         co_return;
     }
     if (!created) {
         co_await activation_terminal->finish (false);
-        reply_terminal ({107,
-                         static_cast<std::uint32_t> (protocol::framework_error_code::spotMoving),
-                         std::nullopt});
+        reply_terminal (
+          {protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT,
+           static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING),
+           std::nullopt});
         co_return;
     }
     const auto &ready_snapshot = created->ready;
@@ -737,9 +743,9 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         const auto *terminal_snapshot = std::get_if<authority_stored_t> (&stored_terminal);
         if (!terminal_snapshot) {
             fail_preparation ();
-            result.terminal_result = 105;
+            result.terminal_result = protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR;
             result.failure_code =
-              static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed);
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED);
             result.application_reply.reset ();
         } else {
             ready_state.activation_recovery.reset ();
@@ -760,9 +766,9 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                 instance_relocations->remove (recovery_root.reference);
             } else {
                 fail_preparation ();
-                result.terminal_result = 105;
+                result.terminal_result = protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR;
                 result.failure_code =
-                  static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed);
+                  static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED);
                 result.application_reply.reset ();
             }
         }
@@ -770,17 +776,18 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
     catch (const framework_exception_t &error) {
         fail_preparation ();
         const auto failure = messaging::request_failure_mapper_t{}.target_failure_reply (error);
-        result.terminal_result = failure ? failure->terminal_result : 105;
+        result.terminal_result =
+          failure ? failure->terminal_result : protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR;
         result.failure_code =
           failure ? failure->failure_code
-                  : static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed);
+                  : static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED);
         result.application_reply.reset ();
     }
     catch (...) {
         fail_preparation ();
-        result.terminal_result = 105;
+        result.terminal_result = protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR;
         result.failure_code =
-          static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed);
+          static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED);
         result.application_reply.reset ();
     }
     if (preparation_cleanup) {
@@ -788,10 +795,12 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
         if (!cleanup) {
             const auto failure =
               messaging::request_failure_mapper_t{}.target_failure_reply (*cleanup.error ());
-            result.terminal_result = failure ? failure->terminal_result : 105;
+            result.terminal_result = failure ? failure->terminal_result
+                                             : protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR;
             result.failure_code =
-              failure ? failure->failure_code
-                      : static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed);
+              failure
+                ? failure->failure_code
+                : static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED);
         }
     }
     reply_terminal (std::move (result));

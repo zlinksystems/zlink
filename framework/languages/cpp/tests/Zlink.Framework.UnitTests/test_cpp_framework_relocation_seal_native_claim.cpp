@@ -40,6 +40,8 @@
 #include "../support/relocation_seal_execution_fixture.hpp"
 #include "../support/relocation_seal_native_records.hpp"
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 using namespace framework_relocation_seal_fixture;
 
 using zlink::framework::test::begin_reserved_object;
@@ -603,8 +605,8 @@ TEST (FrameworkRelocationSealContract,
                                   coordinator,
                                   1,
                                   1,
-                                  0,
-                                  protocol::framework_error_code::none};
+                                  wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                  protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
     const auto reply = protocol::application_payload_t::from_parts (parts);
     const auto relay_record = [&] (const protocol::reply_relay_t &value) {
         return mesh::service_mailbox_record_t::from_parts (

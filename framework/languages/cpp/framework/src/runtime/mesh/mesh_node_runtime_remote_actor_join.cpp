@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service_wire_validator.generated.hpp"
 #include "runtime/mesh/mesh_node_runtime_internal.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_aggregate_relocation.hpp"
@@ -16,12 +17,14 @@
 #include <limits>
 #include <utility>
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 namespace zlink::framework::detail
 {
 using mesh_node_runtime_internal::send_relocation_data_task;
 
 framework_error_kind_t classify_remote_actor_join_target_failure (
-  const std::optional<runtime::protocol::framework_error_code> &failure_code) noexcept
+  const std::optional<runtime::protocol::pb::FrameworkErrorCode> &failure_code) noexcept
 {
     return failure_code ? runtime::host::classify_relocation_failure_code (
                             static_cast<std::uint32_t> (*failure_code))
@@ -444,7 +447,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
         }
     }
     const auto &tail = *outcome.reply;
-    if (tail.header.terminal_result != 0) {
+    if (tail.header.terminal_result != wire_pb::REQUEST_TERMINAL_RESULT_OK) {
         const runtime::messaging::request_failure_mapper_t failure_mapper;
         const auto failure = failure_mapper.reply_header_exception (
           tail.header.terminal_result, tail.header.failure_code, "wire Actor join admission");
@@ -838,7 +841,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
               s->relocation_coordinator,
               {s->target.node_rid.to_bytes (), s->target.node_generation, s->target.owner.owner_id,
                static_cast<std::uint64_t> (s->target.owner.lease_generation)},
-              runtime::protocol::relocation_role_t::source,
+              runtime::protocol::pb::RELOCATION_ROLE_SOURCE,
               object,
               s->source_node_rid,
               s->source_node_generation,
@@ -884,8 +887,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
       runtime::stateful::maintenance_runtime_t::compute_inventory_digest ({s->source_actor});
     auto preparation = co_await maintenance->relocate_to_ready (
       s->source_actor, s->target.node_rid.to_string (),
-      {s->target.owner.owner_id, s->target.owner.lease_generation}, 256u * 1024u * 1024u,
-      inventory_digest, wire, {},
+      {s->target.owner.owner_id, s->target.owner.lease_generation},
+      runtime::protocol::service_wire::BOUNDS.relocationEnvelopeBytes, inventory_digest, wire, {},
       negotiated_receive_chunk_limit_bytes (s->actor).value_or (
         detail::spot_actor_join_advertised_receive_chunk_limit_bytes));
     const auto target_actor = ::zlink::framework::detail::actor_ref_access_t::make (
@@ -1056,7 +1059,7 @@ result_t<actor_join_reply_t> mesh_node_runtime_t::actor_join_reply_from_completi
     if (record.join_completion && !*record.join_completion)
         return detail::propagate_failure<actor_join_reply_t> (*record.join_completion,
                                                               "Local Actor join failed");
-    if (record.terminal_result != 0) {
+    if (record.terminal_result != wire_pb::REQUEST_TERMINAL_RESULT_OK) {
         //  Spec 32-framework-error-model:119-136 — a Framework failure carried
         //  on the completion (prerequisite or post-accept commit failure) is
         //  not an application rejection; classify it via the shared wire

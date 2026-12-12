@@ -26,8 +26,8 @@ void mesh_node_host_service_detail::execute_actor_create_operation_target (
     const auto failed = [request] {
         host::actor_create_operation_result_t result;
         result.reply.header = {
-          request.correlation, 105u,
-          static_cast<std::uint32_t> (protocol::framework_error_code::actorCreateFailed)};
+          request.correlation, protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+          static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED)};
         return result;
     };
     const auto status = node->status ();
@@ -76,10 +76,10 @@ void mesh_node_host_service_detail::execute_actor_create_operation_target (
                       return;
                   }
                   host::actor_create_operation_result_t result;
-                  result.reply.header = {
-                    correlation,
-                    static_cast<std::uint32_t> (zlink::request_result_t::internal_error),
-                    static_cast<std::uint32_t> (protocol::framework_error_code::routeNotConnected)};
+                  result.reply.header = {correlation,
+                                         protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+                                         static_cast<std::uint32_t> (
+                                           protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED)};
                   completion (std::move (result));
               });
             return;
@@ -197,9 +197,10 @@ void mesh_node_host_service_detail::execute_actor_create_operation_target (
                 [request, actor, finish_creation,
                  publish] (result_t<detail::actor_join_reply_t> joined) mutable {
                     host::actor_create_operation_result_t result;
-                    result.reply.header = {request.correlation, 105u,
-                                           static_cast<std::uint32_t> (
-                                             protocol::framework_error_code::actorCreateFailed)};
+                    result.reply.header = {
+                      request.correlation, protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+                      static_cast<std::uint32_t> (
+                        protocol::pb::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED)};
                     if (!joined) {
                         publish (std::nullopt, std::nullopt, std::nullopt,
                                  [finish_creation, result = std::move (result)] (bool) mutable {
@@ -214,7 +215,9 @@ void mesh_node_host_service_detail::execute_actor_create_operation_target (
                           joined.value ().reply.to_bytes ()};
                         result.application_reply = application_reply;
                     }
-                    result.reply.header = {request.correlation, 0u, 0u};
+                    result.reply.header = {request.correlation,
+                                           protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+                                           protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
                     const auto accepted = joined.value ().result_code == 0;
                     result.reply.result = accepted ? protocol::actor_create_result_t::created
                                                    : protocol::actor_create_result_t::rejected;
@@ -232,9 +235,10 @@ void mesh_node_host_service_detail::execute_actor_create_operation_target (
                               accepted] (bool published) mutable {
                                  if (!published) {
                                      result.reply.header = {
-                                       request.correlation, 105u,
+                                       request.correlation,
+                                       protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
                                        static_cast<std::uint32_t> (
-                                         protocol::framework_error_code::actorCreateFailed)};
+                                         protocol::pb::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED)};
                                      result.application_reply.reset ();
                                  }
                                  finish_creation (std::move (result), published && accepted);

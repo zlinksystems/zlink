@@ -7,7 +7,7 @@
 #include <runtime/locations/location_repository_values.hpp>
 #include <runtime/locations/actor_authority_payload.hpp>
 
-#include "../../../../../../runtime/wire/generated/cpp/service_wire_constants.hpp"
+#include "runtime/protocol/operation_reply.hpp"
 
 #include <cstdint>
 #include <chrono>
@@ -70,7 +70,7 @@ inline void invalidate_stale_spot_route (spot_address_resolver_t &resolver,
             || error->kind () == framework_error_kind_t::unavailable
             || detail::failure_code (*error)
                  == static_cast<std::uint32_t> (
-                   protocol::framework_error_code::spotGenerationStale))
+                   protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE))
         && detail::error_origin (*error) != detail::error_origin_t::application)
         resolver.invalidate_spot_address (target);
 }

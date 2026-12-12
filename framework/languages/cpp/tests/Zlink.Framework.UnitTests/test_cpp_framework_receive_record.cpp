@@ -28,6 +28,8 @@
 #include <thread>
 #include <type_traits>
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 namespace mesh = zlink::framework::runtime::mesh;
 namespace wire = zlink::framework::runtime::protocol;
 namespace backend = zlink::framework::detail::backend;
@@ -483,7 +485,10 @@ TEST_F (ReceiveRecord, EmptyLogicalSourceKeepsNativeContextButRejectsReplies)
     ASSERT_TRUE (record->reply_token ());
     record->source_routing_id.clear ();
     const auto retained = record->reply_source ();
-    const wire::user_spot_close_reply_t close_reply{{*record->correlation, 0, 0}, false};
+    const wire::user_spot_close_reply_t close_reply{
+      {*record->correlation, protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+       protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+      false};
     const auto reply_payload = payload ();
     const auto check = [&] (mesh::service_mailbox_reply_view_t request) {
         EXPECT_FALSE (target.reply (request, reply_payload));
@@ -491,10 +496,13 @@ TEST_F (ReceiveRecord, EmptyLogicalSourceKeepsNativeContextButRejectsReplies)
         EXPECT_FALSE (target.prepare_relocation_ready_reply (request, wire::relocation_ready_t{})
                         .result ()
                         .value ());
-        EXPECT_THROW (target.reply_failure (request, 106, 15), std::invalid_argument);
+        EXPECT_THROW (target.reply_failure (request, protocol::pb::REQUEST_TERMINAL_RESULT_REJECTED,
+                                            protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED),
+                      std::invalid_argument);
         EXPECT_THROW (target.reply_user_spot_close (request, close_reply), std::invalid_argument);
-        EXPECT_FALSE (target.reply_actor_join (request, wire::actor_join_result_t::rejected,
-                                               std::nullopt, 0, 0, 1, 0));
+        EXPECT_FALSE (target.reply_actor_join (
+          request, wire::actor_join_result_t::rejected, std::nullopt, 0, 0,
+          wire_pb::REQUEST_TERMINAL_RESULT_UNSPECIFIED, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED));
     };
     check (*record);
     check (*retained);
@@ -532,24 +540,32 @@ TEST_F (ReceiveRecord, LocalReplyDecisionsUseLogicalIdentityDespiteDifferentNati
             const auto source = retained ? record->reply_source () : nullptr;
             const auto request = source ? mesh::service_mailbox_reply_view_t (*source)
                                         : mesh::service_mailbox_reply_view_t (*record);
-            const wire::reply_header_t header{operation->low, 0, 0};
+            const wire::reply_header_t header{operation->low,
+                                              protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+                                              protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
             // Failed create replies encode only the header, so no object fields apply.
-            const wire::reply_header_t rejected_header{operation->low, 106, 15};
+            const wire::reply_header_t rejected_header{
+              operation->low, protocol::pb::REQUEST_TERMINAL_RESULT_REJECTED,
+              protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED};
             if (kind == 0) {
-                EXPECT_TRUE (target.reply_failure (request, 106, 15));
+                EXPECT_TRUE (
+                  target.reply_failure (request, protocol::pb::REQUEST_TERMINAL_RESULT_REJECTED,
+                                        protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED));
             } else if (kind == 1) {
                 EXPECT_TRUE (target.reply_user_spot_close (
                   request, wire::user_spot_close_reply_t{header, false}));
             } else if (kind == 2) {
                 EXPECT_TRUE (target.reply_user_spot_create (
                   request, wire::user_spot_create_reply_t{
-                             rejected_header, wire::user_spot_create_result_t::rejected, {}, 0}));
+                             rejected_header, wire::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0}));
             } else if (kind == 3) {
                 EXPECT_TRUE (target.reply_actor_create (
                   request, wire::actor_create_reply_t{
                              rejected_header, wire::actor_create_result_t::rejected, {}, {}, 0}));
             } else {
-                EXPECT_TRUE (target.reply_instance_spot_activation (request, 106, 15));
+                EXPECT_TRUE (target.reply_instance_spot_activation (
+                  request, protocol::pb::REQUEST_TERMINAL_RESULT_REJECTED,
+                  protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED));
             }
             EXPECT_FALSE (target.operation_pending (*operation));
             (void) target.unregister_local_operation (*operation);
@@ -577,7 +593,8 @@ TEST_F (ReceiveRecord, RetainedLocalReplyDoesNotRequireNativeContext)
     const auto source = record.reply_source ();
     EXPECT_FALSE (source->routing_id ());
     EXPECT_FALSE (source->reply_token ());
-    EXPECT_TRUE (target.reply_failure (*source, 106, 15));
+    EXPECT_TRUE (target.reply_failure (*source, protocol::pb::REQUEST_TERMINAL_RESULT_REJECTED,
+                                       protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED));
     EXPECT_FALSE (target.operation_pending (*operation));
     (void) target.unregister_local_operation (*operation);
 }
@@ -608,8 +625,8 @@ TEST (ReceiveRecordClassification, WholePartsReplacementReclassifiesAndBodyEdits
     EXPECT_EQ (probe.classifications, 2u);
     record.replace_parts ({zlink::message_t::from (wire::encode_route_mesh_reply (
       wire::service_command_t::kNodeRequest,
-      {17, static_cast<std::uint32_t> (wire::request_terminal_result::protocolError),
-       static_cast<std::uint32_t> (wire::framework_error_code::requestProtocolError)}))});
+      {17, static_cast<std::uint32_t> (wire::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR),
+       static_cast<std::uint32_t> (wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR)}))});
     EXPECT_EQ (record.service_header ().kind, wire::service_command_t::kReply);
     EXPECT_FALSE (record.application_kind ());
     EXPECT_EQ (probe.classifications, 3u);
@@ -747,9 +764,9 @@ TEST_F (ReceiveRecord, MalformedPrefixTruncationAndPartCountsKeepProtocolError)
                                                          reply.parts.size (), std::nullopt);
     EXPECT_EQ (terminal.correlation, 17u);
     EXPECT_EQ (terminal.terminal_result,
-               static_cast<std::uint32_t> (wire::request_terminal_result::protocolError));
+               static_cast<std::uint32_t> (wire::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR));
     EXPECT_EQ (terminal.failure_code,
-               static_cast<std::uint32_t> (wire::framework_error_code::requestProtocolError));
+               static_cast<std::uint32_t> (wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR));
     // The same complete shape remains accepted.
     ASSERT_TRUE (source.send_to_node (target.startup_descriptor ().node_routing_id, payload ())
                    .result ()

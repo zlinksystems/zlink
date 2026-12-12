@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service_wire_validator.generated.hpp"
 #include "runtime/mesh/mesh_node_runtime_internal.hpp"
 #include "runtime/mesh/service_channel_membership.hpp"
 #include <zlink/framework/contracts/configuration/detail/framework_options_state.hpp>
@@ -205,7 +206,7 @@ void mesh_node_runtime_t::set_placement_weight (int weight)
 {
     if (!_node)
         throw configuration_error ("MeshNode has not started");
-    if (weight < 0 || weight > 10000)
+    if (weight < 0 || weight > static_cast<int> (runtime::protocol::service_wire::BOUNDS.weightMax))
         throw configuration_error ("placement weight must be in range 0..10000");
     std::function<void (const std::map<std::string, int> &, int, std::uint64_t)> publisher;
     std::map<std::string, int> channel_weights;
@@ -233,7 +234,7 @@ void mesh_node_runtime_t::set_channel_weight (const std::string &channel_name, i
 {
     if (!_node)
         throw configuration_error ("MeshNode has not started");
-    if (weight < 0 || weight > 10000)
+    if (weight < 0 || weight > static_cast<int> (runtime::protocol::service_wire::BOUNDS.weightMax))
         throw configuration_error ("channel weight must be in range 0..10000");
     std::function<void (const std::map<std::string, int> &, int, std::uint64_t)> publisher;
     std::map<std::string, int> channel_weights;
@@ -451,7 +452,8 @@ mesh_channel_server_builder_t::mesh_channel_server_builder_t (
 
 mesh_channel_server_builder_t &mesh_channel_server_builder_t::set_weight (int weight)
 {
-    if (weight < 0 || weight > 10000) {
+    if (weight < 0
+        || weight > static_cast<int> (runtime::protocol::service_wire::BOUNDS.weightMax)) {
         throw detail::configuration_error ("ChannelName weight must be in range 0..10000");
     }
     _state->lane.run ([&] { _state->channels[_channel_name].weight = weight; }).get ();
@@ -630,7 +632,7 @@ mesh_node_builder_t &mesh_node_builder_t::set_object_role (object_role_t role)
 
 mesh_node_builder_t &mesh_node_builder_t::set_placement_weight (int weight)
 {
-    if (weight < 0 || weight > 10000)
+    if (weight < 0 || weight > static_cast<int> (runtime::protocol::service_wire::BOUNDS.weightMax))
         throw detail::configuration_error ("placement weight must be in range 0..10000");
     _state->lane.run ([&] { _state->placement_weight = weight; }).get ();
     return *this;

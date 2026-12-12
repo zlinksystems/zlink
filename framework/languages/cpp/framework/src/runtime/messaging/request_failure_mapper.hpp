@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include "service-wire-v1.pb.h"
 #include <zlink/framework/contracts/errors/result.hpp>
 #include <zlink/Contracts/Messaging/request_result.hpp>
 #include "runtime/foundation/operation_terminal.hpp"
@@ -38,10 +39,12 @@ enum class request_result_t
     internal_error
 };
 
+std::uint32_t wire_terminal_result (zlink::request_result_t result) noexcept;
+
 struct request_wire_failure_t
 {
-    std::uint32_t terminal_result;
-    std::uint32_t failure_code;
+    std::uint32_t terminal_result = service::v1::REQUEST_TERMINAL_RESULT_OK;
+    std::uint32_t failure_code = service::v1::FRAMEWORK_ERROR_CODE_UNSPECIFIED;
 };
 
 class request_failure_mapper_t

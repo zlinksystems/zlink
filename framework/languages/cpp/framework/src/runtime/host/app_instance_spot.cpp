@@ -20,6 +20,8 @@
 #include <typeindex>
 #include <variant>
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 namespace zlink::framework::detail
 {
 
@@ -203,11 +205,12 @@ task_t<void> request_instance_activation_t::run (
         catch (const framework_exception_t &error) {
             // Source submission must still own the public request. The target's
             // §9 refusal codes identify requests that never entered its queue.
-            using code_t = runtime::protocol::framework_error_code;
-            const auto code = static_cast<code_t> (detail::failure_code (error));
+            const auto code =
+              static_cast<runtime::protocol::pb::FrameworkErrorCode> (detail::failure_code (error));
             if (!admission.await_ready () || !detail::task_result_access_t::read (admission)
-                || (code != code_t::spotMoving && code != code_t::actorLocationStale
-                    && code != code_t::spotGenerationStale))
+                || (code != runtime::protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING
+                    && code != runtime::protocol::pb::FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE
+                    && code != runtime::protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE))
                 throw;
         }
         resolver->invalidate_spot_address (target);
@@ -481,7 +484,7 @@ void configure_app_instance_spot (
                         }
                         return;
                     }
-                    if (reply.terminal_result != 0) {
+                    if (reply.terminal_result != wire_pb::REQUEST_TERMINAL_RESULT_OK) {
                         auto failure = detail::result_access_t::failure<zlink::message_t> (
                           runtime::messaging::request_failure_mapper_t{}.reply_header_exception (
                             reply.terminal_result, reply.failure_code,

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include "service-wire-v1.pb.h"
 #include <map>
 
 #include "runtime/operations/call_id.hpp"
@@ -232,7 +233,7 @@ struct receive_record_t
     std::string channel_name;
     std::string topic;
     std::shared_ptr<const std::map<std::string, std::string>> metadata;
-    int terminal_result = 0;
+    int terminal_result = service::v1::REQUEST_TERMINAL_RESULT_OK;
     int failure_errno = 0;
     reply_token_t reply_token;
     std::optional<result_t<actor_join_completion_t>> join_completion;

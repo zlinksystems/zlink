@@ -362,11 +362,11 @@ enum class relocation_reason_t;
 struct relocation_prepare_result_t
 {
     relocation_reason_t reason;
-    std::optional<protocol::framework_error_code> failure_code;
+    std::optional<protocol::pb::FrameworkErrorCode> failure_code;
 
     relocation_prepare_result_t (
       relocation_reason_t reason,
-      std::optional<protocol::framework_error_code> failure_code = std::nullopt) noexcept;
+      std::optional<protocol::pb::FrameworkErrorCode> failure_code = std::nullopt) noexcept;
 };
 
 struct eligible_relocation_unit_t
@@ -506,7 +506,7 @@ enum class relocation_reason_t
 
 inline relocation_prepare_result_t::relocation_prepare_result_t (
   relocation_reason_t reason_value,
-  std::optional<protocol::framework_error_code> failure_code_value) noexcept :
+  std::optional<protocol::pb::FrameworkErrorCode> failure_code_value) noexcept :
     reason (reason_value), failure_code (failure_code_value)
 {
 }
@@ -533,7 +533,7 @@ struct relocation_result_t
      * source clock. Zero when the unit never reached the seal. */
     std::chrono::steady_clock::duration source_stall{};
     source_relocation_settlement_t settlement;
-    std::optional<protocol::framework_error_code> target_failure_code;
+    std::optional<protocol::pb::FrameworkErrorCode> target_failure_code;
 };
 
 // Readiness transfers Join completion; the continuation owns source settlement only.

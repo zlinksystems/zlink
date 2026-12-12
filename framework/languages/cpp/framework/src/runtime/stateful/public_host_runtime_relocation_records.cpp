@@ -94,9 +94,9 @@ bool public_host_runtime_t::register_relocation_completion (
                if (!*saved_frames) {
                    auto &rows = relocation_replies ();
                    auto failure = wire;
-                   failure.terminal_result =
-                     static_cast<std::uint32_t> (protocol::request_terminal_result::internalError);
-                   failure.failure_code = protocol::framework_error_code::requestFailed;
+                   failure.terminal_result = static_cast<std::uint32_t> (
+                     protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR);
+                   failure.failure_code = protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED;
                    auto frames = protocol::encode_reply_relay_service_record (
                      wire, payload ? &*payload : nullptr);
                    const auto encoded = protocol::encode_relocation_completion_frames (frames);
@@ -244,7 +244,7 @@ public_host_runtime_t::stage_relocation_record (const stateful::object_ref_t &ta
             if (failure) {
                 terminal.terminal_result = failure->terminal_result;
                 terminal.failure_code =
-                  static_cast<protocol::framework_error_code> (failure->failure_code);
+                  static_cast<protocol::pb::FrameworkErrorCode> (failure->failure_code);
             }
             return register_relocation_completion (identity, source, std::move (terminal),
                                                    failure ? std::nullopt : reply);

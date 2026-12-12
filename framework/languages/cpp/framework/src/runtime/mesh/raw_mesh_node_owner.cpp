@@ -93,7 +93,7 @@ namespace raw_mesh_reply_detail
 foundation::operation_terminal_t
 request_metric_terminal (const protocol::reply_header_t &reply) noexcept
 {
-    if (reply.terminal_result == 0)
+    if (reply.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK)
         return foundation::operation_terminal_t::completed;
     // Reuse the canonical reply classification, including workerTimedOut;
     // metrics must not introduce another wire failure-code table.
@@ -116,7 +116,7 @@ namespace
 protocol::reply_header_t request_failure_status (std::uint64_t correlation,
                                                  zlink::request_result_t terminal)
 {
-    const auto result = static_cast<std::uint32_t> (terminal);
+    const auto result = messaging::wire_terminal_result (terminal);
     return {correlation, result, messaging::request_failure_mapper_t{}.reply_failure_code (result)};
 }
 
@@ -852,7 +852,7 @@ void raw_mesh_node_owner_t::observe_request (
           request_command, correlation, protocol::message_bytes (parts.front ()), parts.size (),
           parts.size () == 2 ? std::optional{parts[1].size ()} : std::nullopt,
           stateful ? &descriptor : nullptr);
-        if (reply.terminal_result != 0) {
+        if (reply.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK) {
             deliver (foundation::operation_terminal_t::transport_failed, reply,
                      request_metric_terminal (reply));
         } else if (parts.size () == 1) {
@@ -1343,7 +1343,7 @@ task_t<bool> raw_mesh_node_owner_t::send_reply_relay (
   const protocol::reply_relay_t &relay,
   std::optional<protocol::application_payload_t> application_reply)
 {
-    if (relay.terminal_result != 0 && application_reply) {
+    if (relay.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK && application_reply) {
         throw std::invalid_argument ("failed reply relay cannot carry an application payload");
     }
     co_return co_await send_control (
@@ -1531,9 +1531,11 @@ bool raw_mesh_node_owner_t::reply (service_mailbox_reply_view_t request,
     if (!request.request_command)
         return false;
     auto payload = protocol::encode_service_payload_frame (application_payload);
-    auto header =
-      protocol::encode_route_mesh_reply (*request.request_command, {*request.correlation, 0, 0},
-                                         &application_payload, payload.size ());
+    auto header = protocol::encode_route_mesh_reply (
+      *request.request_command,
+      {*request.correlation, protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+       protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+      &application_payload, payload.size ());
     std::vector<zlink::message_t> parts;
     parts.reserve (2);
     parts.push_back (detail::backend::materialize_binding_part (std::move (header)));
@@ -1545,7 +1547,8 @@ bool raw_mesh_node_owner_t::reply_failure (service_mailbox_reply_view_t request,
                                            std::uint32_t terminal_result,
                                            std::uint32_t failure_code)
 {
-    if (request.source_routing_id.empty () || !request.correlation || terminal_result == 0) {
+    if (request.source_routing_id.empty () || !request.correlation
+        || terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK) {
         throw std::invalid_argument (
           "raw mesh failed reply requires a request and terminal result");
     }
@@ -1749,14 +1752,17 @@ bool raw_mesh_node_owner_t::complete_relocated_request (
     const foundation::call_id_t operation{relay.operation.high, relay.operation.low};
     const auto owner = _operation_owner_resolver (operation, relay.reply_route_id);
     if (!owner || !owner->first->request_identity (owner->second, operation)
-        || (relay.terminal_result == 0 && !reply))
+        || (relay.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK && !reply))
         return false;
     const auto &id = owner->second;
     const auto &operations = owner->first;
-    if (relay.terminal_result == 0 && reply)
+    if (relay.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK && reply)
         return operations->complete (
           id,
-          protocol::operation_reply_t{protocol::reply_header_t{relay.reply_route_id, 0, 0}, reply});
+          protocol::operation_reply_t{
+            protocol::reply_header_t{relay.reply_route_id, protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+                                     protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+            reply});
     const protocol::reply_header_t failure{relay.reply_route_id, relay.terminal_result,
                                            static_cast<std::uint32_t> (relay.failure_code)};
     return operations->fail (id, foundation::operation_terminal_t::transport_failed, failure, {},
@@ -2099,7 +2105,7 @@ raw_mesh_node_owner_t::request_bound_session_close (protocol::bound_session_clos
                       foundation::completion_payload_t payload) {
             const auto *reply = payload.reply_status ();
             if (terminal == foundation::operation_terminal_t::completed && reply
-                && reply->terminal_result == 0) {
+                && reply->terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK) {
                 completion->complete (result_t<void>::success ());
                 return;
             }
@@ -2966,11 +2972,11 @@ raw_mesh_node_owner_t::admit_control (const service_node_descriptor_t &local,
                     return raw_mesh_pump_result_t::protocol_error;
                 const auto route = protocol::read_session_relocation_route (
                   record.service_control->record.session_relocation_route ());
-                const auto &expected_rid = route.sender_role == protocol::relocation_role_t::target
+                const auto &expected_rid = route.sender_role == protocol::pb::RELOCATION_ROLE_TARGET
                                              ? route.route.target_node_routing_id
                                              : route.coordinator.node_routing_id;
                 const auto expected_generation =
-                  route.sender_role == protocol::relocation_role_t::target
+                  route.sender_role == protocol::pb::RELOCATION_ROLE_TARGET
                     ? route.route.target_node_generation
                     : route.coordinator.node_generation;
                 if (route.session_owner_node_routing_id != local.node_routing_id

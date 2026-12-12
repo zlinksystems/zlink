@@ -18,6 +18,8 @@
 #include <string_view>
 #include <utility>
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 namespace zlink::framework::detail
 {
 namespace
@@ -508,7 +510,7 @@ mesh_node_runtime_t::bind_application_actor_session (const actor_ref_t &actor,
                 terminal_reply = runtime::protocol::stream_bind_reply_t{
                   {0,
                    accepted.terminal_result.value_or (static_cast<std::uint32_t> (
-                     runtime::protocol::request_terminal_result::internalError)),
+                     runtime::protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR)),
                    accepted.failure_code},
                   accepted.reply_tail};
             }
@@ -549,29 +551,31 @@ mesh_node_runtime_t::bind_application_actor_session (const actor_ref_t &actor,
             }
         }
         const auto reply = co_await output;
-        if (reply.header.terminal_result == 0) {
+        if (reply.header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK) {
             co_return result_t<runtime::protocol::stream_bind_reply_tail_t>::success (
               *reply.binding);
         }
         if (reply.header.terminal_result
-            == static_cast<std::uint32_t> (runtime::protocol::request_terminal_result::rejected)) {
+            == static_cast<std::uint32_t> (
+              runtime::protocol::pb::REQUEST_TERMINAL_RESULT_REJECTED)) {
             co_return result_t<runtime::protocol::stream_bind_reply_tail_t>::failure (
               framework_error_kind_t::rejected, reply.binding && reply.binding->rejection_message
                                                   ? *reply.binding->rejection_message
                                                   : "Remote Actor rejected the Session binding");
         }
         if (reply.header.terminal_result
-            == static_cast<std::uint32_t> (runtime::protocol::request_terminal_result::timedOut)) {
+            == static_cast<std::uint32_t> (
+              runtime::protocol::pb::REQUEST_TERMINAL_RESULT_TIMED_OUT)) {
             co_return result_t<runtime::protocol::stream_bind_reply_tail_t>::failure (
               framework_error_kind_t::deadline_exceeded,
               "Remote Actor duplicate-bind callback timed out");
         }
         const auto stale_route =
           reply.header.terminal_result
-            == static_cast<std::uint32_t> (runtime::protocol::request_terminal_result::conflict)
+            == static_cast<std::uint32_t> (runtime::protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT)
           && reply.header.failure_code
                == static_cast<std::uint32_t> (
-                 runtime::protocol::framework_error_code::actorLocationStale);
+                 runtime::protocol::pb::FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE);
         if (stale_route) {
             if (_actor_route_invalidator)
                 _actor_route_invalidator (actor_fence);
@@ -637,7 +641,7 @@ mesh_node_runtime_t::retire_application_actor_session (runtime::stateful::stream
                                      "retired Actor session binding was not accepted");
     }
     const auto reply = co_await output;
-    if (reply.terminal_result != 0) {
+    if (reply.terminal_result != wire_pb::REQUEST_TERMINAL_RESULT_OK) {
         throw framework_exception_t (framework_error_kind_t::invalid_operation,
                                      "retired Actor session binding was rejected");
     }

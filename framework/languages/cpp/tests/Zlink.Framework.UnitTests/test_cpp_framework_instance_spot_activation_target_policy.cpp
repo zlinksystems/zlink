@@ -540,10 +540,11 @@ TEST (ZLinkFrameworkInstanceSpotActivation, StoredActivationMismatchPreservesAut
                 }
                 ASSERT_EQ (std::future_status::ready, result.wait_for (0ms));
                 const auto terminal = result.get ();
-                const auto expected =
-                  input != 7 && input != 4 ? rt::protocol::request_terminal_result::protocolError
-                  : active                 ? rt::protocol::request_terminal_result::ok
-                                           : rt::protocol::request_terminal_result::internalError;
+                const auto expected = input != 7 && input != 4
+                                        ? rt::protocol::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR
+                                      : active
+                                        ? rt::protocol::pb::REQUEST_TERMINAL_RESULT_OK
+                                        : rt::protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR;
                 EXPECT_EQ (static_cast<std::uint32_t> (expected), terminal.terminal_result);
                 const auto after = std::get<fw::authority_snapshot_t> (
                   store->read_authority (rt::spot_authority_key ("stored-room"))

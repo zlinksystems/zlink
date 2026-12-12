@@ -1,11 +1,14 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include "runtime/protocol/operation_reply.hpp"
+
+#include "runtime/protocol/operation_reply.hpp"
+
 #include <zlink/framework/contracts/dispatch/execution.hpp>
 #include <zlink/framework/contracts/errors/error.hpp>
 
 #include <zlink/Contracts/Sockets/results.hpp>
-#include <service_wire_constants.hpp>
 
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/diagnostics/dispatch_diagnostics_names.hpp"
@@ -151,10 +154,10 @@ dispatch_reason_from_error (const framework_exception_t *error) noexcept
     if (error != nullptr
         && (detail::failure_code (*error)
               == static_cast<std::uint32_t> (
-                runtime::protocol::framework_error_code::routeNotConnected)
+                runtime::protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED)
             || detail::failure_code (*error)
                  == static_cast<std::uint32_t> (
-                   runtime::protocol::framework_error_code::spotMoving))) {
+                   runtime::protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING))) {
         return dispatch_error_reason_t::stale_target;
     }
     if (error != nullptr

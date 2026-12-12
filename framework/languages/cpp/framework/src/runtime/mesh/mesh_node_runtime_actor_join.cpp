@@ -9,6 +9,8 @@
 #include <chrono>
 #include <utility>
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 namespace zlink::framework::detail
 {
 task_t<std::chrono::milliseconds> mesh_node_runtime_t::await_actor_relocation_publication (
@@ -172,7 +174,7 @@ mesh_node_runtime_t::request_actor_join_spot_route (const runtime::spot_address_
           "Actor transfer route request was not submitted");
     }
     auto completed = co_await await_completion (operation);
-    if (completed.record.terminal_result != static_cast<int> (zlink::request_result_t::ok)) {
+    if (completed.record.terminal_result != wire_pb::REQUEST_TERMINAL_RESULT_OK) {
         //  Classify the remote reply terminal + fine failure code rather than
         //  collapsing every non-OK completion to InternalFailure (spec 32 §5).
         const runtime::messaging::request_failure_mapper_t failure_mapper;

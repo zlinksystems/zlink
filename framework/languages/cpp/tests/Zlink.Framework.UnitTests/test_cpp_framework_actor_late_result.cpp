@@ -23,6 +23,8 @@
 #include <thread>
 #include <nlohmann/json.hpp>
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 namespace zlink::framework::runtime::mesh
 {
 namespace
@@ -514,8 +516,8 @@ class late_actor_fixture_t : public testing::Test
         auto payload = new payload_t{
           wire::encode_route_mesh_reply (
             wire::service_command_t::kActorRequest,
-            {17, static_cast<std::uint32_t> (wire::request_terminal_result::conflict),
-             static_cast<std::uint32_t> (wire::framework_error_code::actorLocationStale)}),
+            {17, static_cast<std::uint32_t> (wire::pb::REQUEST_TERMINAL_RESULT_CONFLICT),
+             static_cast<std::uint32_t> (wire::pb::FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE)}),
           payload_releases};
         auto header = zlink::advanced::external_message_t::from (
           std::span<std::uint8_t> (payload->bytes),
@@ -1085,7 +1087,9 @@ TEST_F (late_actor_fixture_t, LateSuccessDecodesWithOwnedCodecAfterPublicTimeout
     auto payload = wire::encode_service_payload_frame (application);
     fw::detail::backend::raw_request_completion_t completion{zlink::request_result_t::ok, {}};
     completion.parts.push_back (zlink::message_t::from (wire::encode_route_mesh_reply (
-      wire::service_command_t::kActorRequest, {17, 0, 0}, &application, payload.size ())));
+      wire::service_command_t::kActorRequest,
+      {17, wire_pb::REQUEST_TERMINAL_RESULT_OK, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+      &application, payload.size ())));
     completion.parts.push_back (std::move (payload));
     rt::mesh::raw_mesh_node_owner_test_access_t::deliver (
       registry, operation.id,

@@ -356,9 +356,9 @@ TEST_P (ReceiveClaimAuthorityFailure, UnexpectedFailureKeepsTerminalAndProcesses
     const auto *header = payload.reply_status ();
     ASSERT_NE (header, nullptr);
     EXPECT_EQ (header->terminal_result,
-               static_cast<std::uint32_t> (wire::request_terminal_result::internalError));
+               static_cast<std::uint32_t> (wire::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR));
     EXPECT_EQ (header->failure_code,
-               static_cast<std::uint32_t> (wire::framework_error_code::requestFailed));
+               static_cast<std::uint32_t> (wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED));
     EXPECT_EQ (
       rt::messaging::request_failure_mapper_t{}
         .reply_header_exception (header->terminal_result, header->failure_code, "authority")

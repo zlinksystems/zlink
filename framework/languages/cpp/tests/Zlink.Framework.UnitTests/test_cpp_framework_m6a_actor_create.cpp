@@ -58,6 +58,8 @@
 #include <type_traits>
 #include <vector>
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 namespace zlink::framework::test::m6a
 {
 namespace mesh = zlink::framework::runtime::mesh;
@@ -93,14 +95,20 @@ void verify_actor_create_command_49_roundtrip ()
             .value);
     };
     const auto created = project (
-      {{19, 0, 0}, protocol::actor_create_result_t::created, bytes ("target"), "actor-1", 23});
+      {{19, wire_pb::REQUEST_TERMINAL_RESULT_OK, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+       protocol::actor_create_result_t::created,
+       bytes ("target"),
+       "actor-1",
+       23});
     assert (created.header.correlation == 19);
     assert (created.result == protocol::actor_create_result_t::created);
     assert (created.node_routing_id == bytes ("target"));
     assert (created.actor_id == "actor-1");
     assert (created.object_generation == 23);
 
-    const auto rejected = project ({{19, 0, 0}, protocol::actor_create_result_t::rejected});
+    const auto rejected = project (
+      {{19, wire_pb::REQUEST_TERMINAL_RESULT_OK, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+       protocol::actor_create_result_t::rejected});
     assert (rejected.result == protocol::actor_create_result_t::rejected);
     assert (rejected.node_routing_id.empty ());
 }
@@ -153,11 +161,13 @@ void verify_actor_create_retries_until_route_is_admitted ()
       ::zlink::framework::test::decode_actor_create_header (protocol::message_bytes (record.parts ().front ()));
     assert (decoded.actor_id == "startup-actor");
     assert (target.reply_actor_create (
-      record, protocol::actor_create_reply_t{{*record.correlation, 0, 0},
-                                             protocol::actor_create_result_t::created,
-                                             target_descriptor.node_routing_id,
-                                             decoded.actor_id,
-                                             1}));
+      record,
+      protocol::actor_create_reply_t{{*record.correlation, wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                      wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+                                     protocol::actor_create_result_t::created,
+                                     target_descriptor.node_routing_id,
+                                     decoded.actor_id,
+                                     1}));
     assert (target.mailbox ().release (*claim));
     const auto completion_deadline = std::chrono::steady_clock::now () + 2s;
     while (completion.wait_for (0ms) != std::future_status::ready

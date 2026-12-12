@@ -59,6 +59,8 @@
 #include <type_traits>
 #include <vector>
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 namespace zlink::framework::test::m6a
 {
 namespace mesh = zlink::framework::runtime::mesh;
@@ -484,7 +486,9 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
       protocol::message_bytes (actor_create_record.parts ().front ()));
     assert (decoded_actor_create.operation == actor_create.operation);
     assert (decoded_actor_create.actor_id == "actor-remote");
-    protocol::actor_create_reply_t actor_create_reply{{*actor_create_record.correlation, 0, 0},
+    protocol::actor_create_reply_t actor_create_reply{{*actor_create_record.correlation,
+                                                       wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                                       wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
                                                       protocol::actor_create_result_t::created,
                                                       second_descriptor.node_routing_id,
                                                       "actor-remote",
@@ -542,7 +546,9 @@ void verify_raw_owner_node_send_and_liveness (zlink::framework::message_flow_log
             const auto &record = *slot;
             const auto decoded = ::zlink::framework::test::decode_actor_create_header (
               protocol::message_bytes (record.parts ().front ()));
-            protocol::actor_create_reply_t burst_reply{{*record.correlation, 0, 0},
+            protocol::actor_create_reply_t burst_reply{{*record.correlation,
+                                                        wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                                        wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
                                                        protocol::actor_create_result_t::created,
                                                        second_descriptor.node_routing_id,
                                                        decoded.actor_id,

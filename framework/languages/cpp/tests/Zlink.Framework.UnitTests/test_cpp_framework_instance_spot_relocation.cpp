@@ -364,7 +364,7 @@ void test_instance_spot_relocation (test_context_t &test)
     const auto send = wire::decode_saved_record (instance_saved_turn (false));
     const auto request = wire::decode_saved_record (instance_saved_turn (true));
     auto data =
-      wire::relocation_data_t{relocation, 1, fence, wire::relocation_role_t::source, object, send};
+      wire::relocation_data_t{relocation, 1, fence, wire::pb::RELOCATION_ROLE_SOURCE, object, send};
     const auto send_frames = fw::tests::relocation_frame_bytes (data);
     const std::vector<std::uint8_t> expected_payload (instance_payload.begin (),
                                                        instance_payload.end ());
@@ -850,7 +850,7 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
       coordinator,
       {to.node_routing_id, to.lifecycle_generation, target_lease.owner_id,
        static_cast<std::uint64_t> (target_lease.lease_generation)},
-      wire::relocation_role_t::source,
+      wire::pb::RELOCATION_ROLE_SOURCE,
       object,
       from.node_routing_id,
       from.lifecycle_generation,
@@ -933,20 +933,21 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
     const fw::test::scope_exit_t release_request (
       [&] { (void) requester.unregister_local_operation (slot); });
     wire::relocation_data_t data{relocation,  stateful::first_target_attempt_generation,
-                                       coordinator, wire::relocation_role_t::source,
-                                       object,      wire::freeze_saved_record (request)};
+                                 coordinator, wire::pb::RELOCATION_ROLE_SOURCE,
+                                 object,      wire::freeze_saved_record (request)};
     stateful::relocation_boundary_checksum_t cutover_checksum;
     wire::prepare_relocation_data (data);
     cutover_checksum.add (data.frozen_wire_bytes);
-    const wire::relocation_cutover_t cutover{
-      relocation,       stateful::first_target_attempt_generation,
-      coordinator,      wire::relocation_role_t::source,
-      object,           1,
-      cutover_checksum.value ()};
-    wire::relocation_data_t duplicate_send{
-      relocation,  stateful::first_target_attempt_generation,
-      coordinator, wire::relocation_role_t::source,
-      object,      wire::freeze_saved_record (send)};
+    const wire::relocation_cutover_t cutover{relocation,
+                                             stateful::first_target_attempt_generation,
+                                             coordinator,
+                                             wire::pb::RELOCATION_ROLE_SOURCE,
+                                             object,
+                                             1,
+                                             cutover_checksum.value ()};
+    wire::relocation_data_t duplicate_send{relocation,  stateful::first_target_attempt_generation,
+                                           coordinator, wire::pb::RELOCATION_ROLE_SOURCE,
+                                           object,      wire::freeze_saved_record (send)};
     stateful::relocation_boundary_checksum_t duplicate_checksum;
     wire::prepare_relocation_data (duplicate_send);
     duplicate_checksum.add (duplicate_send.frozen_wire_bytes);
@@ -954,7 +955,7 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
     const wire::relocation_cutover_t duplicate_cutover{relocation,
                                                        stateful::first_target_attempt_generation,
                                                        coordinator,
-                                                       wire::relocation_role_t::source,
+                                                       wire::pb::RELOCATION_ROLE_SOURCE,
                                                        object,
                                                        2,
                                                        duplicate_checksum.value ()};

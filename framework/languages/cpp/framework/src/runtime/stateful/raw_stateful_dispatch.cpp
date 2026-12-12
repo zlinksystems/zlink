@@ -670,7 +670,7 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
           0,
           sequence,
           failure.terminal_result,
-          static_cast<protocol::framework_error_code> (failure.failure_code)};
+          static_cast<protocol::pb::FrameworkErrorCode> (failure.failure_code)};
         co_return co_await complete_relocated_source_async (owner, sequence, relay, std::nullopt);
     }
 
@@ -688,14 +688,22 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
         if (terminal != foundation::operation_terminal_t::completed && !failed)
             return;
         std::optional<protocol::application_payload_t> reply;
-        protocol::reply_relay_t relay{
-          operation, *reply_route, {}, 0, {}, 0, sequence, 0, protocol::framework_error_code::none};
+        protocol::reply_relay_t relay{operation,
+                                      *reply_route,
+                                      {},
+                                      0,
+                                      {},
+                                      0,
+                                      sequence,
+                                      protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+                                      protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
         if (terminal == foundation::operation_terminal_t::completed) {
             if (completion_payload.application ())
                 reply = std::move (*completion_payload.application ());
         } else {
             relay.terminal_result = failed->terminal_result;
-            relay.failure_code = static_cast<protocol::framework_error_code> (failed->failure_code);
+            relay.failure_code =
+              static_cast<protocol::pb::FrameworkErrorCode> (failed->failure_code);
         }
         auto completion = std::make_shared<task_t<bool>> (
           complete_relocated_source_async (owner, sequence, relay, reply));
@@ -928,8 +936,9 @@ raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
                 claim_guard.dismiss ();
                 reply_failure_then_release_claim (
                   *_transport, std::move (record),
-                  static_cast<std::uint32_t> (protocol::request_terminal_result::protocolError),
-                  static_cast<std::uint32_t> (protocol::framework_error_code::requestProtocolError),
+                  static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR),
+                  static_cast<std::uint32_t> (
+                    protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR),
                   reservation);
             }
             co_return stateful_error_t::invalid;
@@ -949,19 +958,21 @@ raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
               failure ? failure->terminal_result
               : validation.value () == stateful_error_t::generation_stale
                   || validation.value () == stateful_error_t::moving
-                ? static_cast<std::uint32_t> (protocol::request_terminal_result::conflict)
+                ? static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT)
               : validation.value () == stateful_error_t::conflict
-                ? static_cast<std::uint32_t> (protocol::request_terminal_result::rejected)
-                : static_cast<std::uint32_t> (protocol::request_terminal_result::protocolError);
+                ? static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_REJECTED)
+                : static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR);
             const auto failure_code =
               failure ? failure->failure_code
               : validation.value () == stateful_error_t::generation_stale
-                ? static_cast<std::uint32_t> (protocol::framework_error_code::spotGenerationStale)
+                ? static_cast<std::uint32_t> (
+                    protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE)
               : validation.value () == stateful_error_t::moving
-                ? static_cast<std::uint32_t> (protocol::framework_error_code::spotMoving)
+                ? static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING)
               : validation.value () == stateful_error_t::conflict
-                ? static_cast<std::uint32_t> (protocol::framework_error_code::requestRejected)
-                : static_cast<std::uint32_t> (protocol::framework_error_code::requestProtocolError);
+                ? static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED)
+                : static_cast<std::uint32_t> (
+                    protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR);
             claim_guard.dismiss ();
             reply_failure_then_release_claim (*_transport, std::move (record), terminal_result,
                                               failure_code, reservation);
@@ -1018,8 +1029,8 @@ raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
     if (rejected && rejected->reply_token () && rejected->correlation)
         reply_failure_then_release_claim (
           *_transport, std::move (*rejected),
-          static_cast<std::uint32_t> (protocol::request_terminal_result::rejected),
-          static_cast<std::uint32_t> (protocol::framework_error_code::requestRejected),
+          static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_REJECTED),
+          static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED),
           reservation);
     else
         mailbox_claim_release_guard_t release (std::move (reservation));
@@ -1368,11 +1379,12 @@ stateful_error_t raw_stateful_dispatch_t::complete_with_claim (
         completed = pending.relocated_terminal (reply);
     } else if (delivery.request) {
         completed =
-          !reply ? _transport->reply_failure (
-                     pending.transport,
-                     static_cast<std::uint32_t> (protocol::request_terminal_result::internalError),
-                     static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed))
-                 : _transport->reply (pending.transport, *reply);
+          !reply
+            ? _transport->reply_failure (
+                pending.transport,
+                static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+                static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED))
+            : _transport->reply (pending.transport, *reply);
     }
     const auto claim_error = application_guard.release ();
     return claim_error != stateful_error_t::none ? claim_error
@@ -1465,14 +1477,16 @@ task_t<bool> raw_stateful_dispatch_t::complete_relocated_source_async (
     bool delivered = false;
     try {
         if (relocated_terminal)
-            delivered = relocated_terminal (relay.terminal_result == 0 ? reply : std::nullopt);
-        else if (relay.terminal_result == 0 && reply)
+            delivered = relocated_terminal (
+              relay.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK ? reply
+                                                                                : std::nullopt);
+        else if (relay.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK && reply)
             delivered = _transport->reply (*reply_source, *reply);
         else
             delivered = _transport->reply_failure (
               *reply_source,
-              relay.terminal_result == 0
-                ? static_cast<std::uint32_t> (protocol::request_terminal_result::internalError)
+              relay.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK
+                ? static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR)
                 : relay.terminal_result,
               static_cast<std::uint32_t> (relay.failure_code));
     }
@@ -1935,9 +1949,10 @@ bool raw_relocation_replay_coordinator_t::register_terminal_target (
         || relay.target_attempt_generation == 0 || relay.participant_id == 0 || relay.sequence == 0
         || relay.reply_route_id == 0 || !registration.persist_ack
         || !registration.persist_source_lease_expiry
-        || (relay.terminal_result != 0 && registration.application_reply)
-        || (relay.terminal_result != 0
-            && relay.failure_code == protocol::framework_error_code::none))
+        || (relay.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK
+            && registration.application_reply)
+        || (relay.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK
+            && relay.failure_code == protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED))
         return false;
     const auto bytes = retained_bytes (registration);
     const auto registered =
@@ -2065,9 +2080,9 @@ task_t<raw_relocation_replay_result_t> raw_relocation_replay_coordinator_t::proc
         reply = protocol::application_payload_t::from_service_frame (
           descriptor.packet_name (), descriptor.content_type (), record.parts ()[1].copy ());
     }
-    if ((relay.terminal_result == 0) != reply.has_value ()
-        || (relay.terminal_result != 0
-            && relay.failure_code == protocol::framework_error_code::none))
+    if ((relay.terminal_result == protocol::pb::REQUEST_TERMINAL_RESULT_OK) != reply.has_value ()
+        || (relay.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK
+            && relay.failure_code == protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED))
         co_return raw_relocation_replay_result_t::invalid;
 
     const auto source = _transport->local_relocation_reply_source ();

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service_wire_validator.generated.hpp"
 #include "runtime/mesh/mesh_node_runtime_internal.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
 #include "runtime/locations/authority_aggregate_relocation.hpp"
@@ -114,7 +115,7 @@ mesh_node_runtime_t::seal_bound_sessions (
         const runtime::protocol::session_relocation_seal_t seal{
           relocation,
           coordinator,
-          runtime::protocol::relocation_role_t::source,
+          runtime::protocol::pb::RELOCATION_ROLE_SOURCE,
           {source.key, source.object_generation, coordinator.node_routing_id,
            coordinator.node_generation, source.authority_owner_generation,
            static_cast<std::uint64_t> (authority.owner.lease_generation)},
@@ -164,7 +165,7 @@ mesh_node_runtime_t::seal_bound_sessions (
         }
 
         if (completed.result->sealed.seal_result
-            == runtime::protocol::session_relocation_seal_result_t::sealed)
+            == runtime::protocol::pb::SESSION_SEAL_RESULT_SEALED)
             outcome.checkpoints.push_back ({source, *session, *completed.result});
     }
     outcome.completed = true;
@@ -245,7 +246,7 @@ runtime::protocol::session_relocation_route_t mesh_node_runtime_t::make_session_
     return runtime::protocol::session_relocation_route_t{
       checkpoint.seal.sealed.relocation,
       checkpoint.seal.sealed.coordinator,
-      runtime::protocol::relocation_role_t::source,
+      runtime::protocol::pb::RELOCATION_ROLE_SOURCE,
       std::move (actor),
       std::move (binding.session_owner_node_rid),
       binding.session_owner_node_generation,
@@ -347,7 +348,7 @@ task_t<runtime::stateful::relocation_result_t> mesh_node_runtime_t::relocate_app
               coordinator,
               {target.rid.to_bytes (), target.lifecycle_generation, target.owner_id,
                static_cast<std::uint64_t> (target.lease_generation)},
-              runtime::protocol::relocation_role_t::source,
+              runtime::protocol::pb::RELOCATION_ROLE_SOURCE,
               {kind, stable_type, source.key, source.object_generation,
                source.authority_owner_generation},
               source_status.routing_id ().to_bytes (),
@@ -414,7 +415,8 @@ task_t<runtime::stateful::relocation_result_t> mesh_node_runtime_t::relocate_app
       negotiated_receive_chunk_limit_bytes (actor).value_or (0);
     auto result = co_await maintenance->relocate (
       *source, target.rid.to_string (), {target.owner_id, target.lease_generation},
-      256u * 1024u * 1024u, inventory_digest, wire, {}, receive_chunk_limit_bytes);
+      runtime::protocol::service_wire::BOUNDS.relocationEnvelopeBytes, inventory_digest, wire, {},
+      receive_chunk_limit_bytes);
     if (*session_checkpoint_attempted
         && (!session_seal->completed || session_seal->recovery_required)) {
         result.terminal = session_seal->recovery_required
@@ -574,7 +576,7 @@ mesh_node_runtime_t::relocate_application_unit (
               coordinator,
               {target.rid.to_bytes (), target.lifecycle_generation, target.owner_id,
                static_cast<std::uint64_t> (target.lease_generation)},
-              runtime::protocol::relocation_role_t::source,
+              runtime::protocol::pb::RELOCATION_ROLE_SOURCE,
               {kind, stable_types[principal_index], sources[principal_index].key,
                sources[principal_index].object_generation,
                sources[principal_index].authority_owner_generation},
@@ -639,7 +641,8 @@ mesh_node_runtime_t::relocate_application_unit (
     if (sources.size () == 1) {
         auto result = co_await maintenance->relocate (
           sources.front (), target.rid.to_string (), {target.owner_id, target.lease_generation},
-          256u * 1024u * 1024u, digest, wire, {}, receive_chunk_limit_bytes);
+          runtime::protocol::service_wire::BOUNDS.relocationEnvelopeBytes, digest, wire, {},
+          receive_chunk_limit_bytes);
         if (*session_checkpoint_attempted
             && (!session_seal->completed || session_seal->recovery_required)) {
             result.terminal = session_seal->recovery_required
@@ -660,7 +663,8 @@ mesh_node_runtime_t::relocate_application_unit (
     }
     auto result = co_await maintenance->relocate_aggregate (
       sources, target.rid.to_string (), {target.owner_id, target.lease_generation},
-      256u * 1024u * 1024u, digest, wire, {}, receive_chunk_limit_bytes);
+      runtime::protocol::service_wire::BOUNDS.relocationEnvelopeBytes, digest, wire, {},
+      receive_chunk_limit_bytes);
     if (*session_checkpoint_attempted
         && (!session_seal->completed || session_seal->recovery_required)) {
         result.terminal = session_seal->recovery_required ? relocation_terminal_t::recovery_required

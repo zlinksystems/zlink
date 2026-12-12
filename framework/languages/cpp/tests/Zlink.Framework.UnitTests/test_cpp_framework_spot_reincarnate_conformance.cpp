@@ -1725,8 +1725,9 @@ TEST (ZLinkFrameworkSpotReincarnateConformance, IntentAfterReleaseDecisionFollow
     EXPECT_EQ ("Unavailable", expect.at ("messageTerminal"));
     EXPECT_EQ (zf::framework_error_kind_t::unavailable, evidence->physical_refusal_kind);
     EXPECT_EQ ("spotMoving", expect.at ("messageFailureCode"));
-    EXPECT_EQ (static_cast<std::uint32_t> (zf::runtime::protocol::framework_error_code::spotMoving),
-               evidence->physical_refusal_code);
+    EXPECT_EQ (
+      static_cast<std::uint32_t> (zf::runtime::protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING),
+      evidence->physical_refusal_code);
     ASSERT_TRUE (exercise->intent_result);
     ASSERT_TRUE (*exercise->intent_result)
       << (exercise->intent_result->error () ? exercise->intent_result->error ()->what () : "");

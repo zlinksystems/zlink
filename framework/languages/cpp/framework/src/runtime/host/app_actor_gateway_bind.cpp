@@ -138,8 +138,9 @@ apply_bound_session_bind_async (
           actor, std::move (sink), incoming_route, stream_codec_t::message_pack,
           [submit_terminal_reply] (const actor_bound_session_route_t &accepted) {
               return submit_terminal_reply (
-                static_cast<std::uint32_t> (runtime::protocol::request_terminal_result::ok),
-                static_cast<std::uint32_t> (runtime::protocol::framework_error_code::none),
+                static_cast<std::uint32_t> (runtime::protocol::pb::REQUEST_TERMINAL_RESULT_OK),
+                static_cast<std::uint32_t> (
+                  runtime::protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED),
                 runtime::protocol::stream_bind_reply_tail_t{accepted.binding_generation,
                                                             accepted.authority_owner_generation});
           });
@@ -252,12 +253,13 @@ apply_bound_session_bind_async (
                     elapsed.error () ? elapsed.error ()->what () : "Actor callback timer failed"));
                   return;
               }
-              completion->complete (
-                ::zlink::framework::result_t<bind_result_t>::success (bind_result_t{
-                  runtime::stateful::stateful_error_t::unavailable, std::nullopt,
-                  static_cast<std::uint32_t> (runtime::protocol::request_terminal_result::timedOut),
-                  static_cast<std::uint32_t> (runtime::protocol::framework_error_code::none),
-                  std::nullopt}));
+              completion->complete (::zlink::framework::result_t<bind_result_t>::success (
+                bind_result_t{runtime::stateful::stateful_error_t::unavailable, std::nullopt,
+                              static_cast<std::uint32_t> (
+                                runtime::protocol::pb::REQUEST_TERMINAL_RESULT_TIMED_OUT),
+                              static_cast<std::uint32_t> (
+                                runtime::protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED),
+                              std::nullopt}));
           });
     };
     auto spot_runtime = spot_node_runtime_t (spot_state);
@@ -297,8 +299,9 @@ apply_bound_session_bind_async (
                       ::zlink::framework::result_t<bind_result_t>::success (bind_result_t{
                         runtime::stateful::stateful_error_t::conflict, std::nullopt,
                         static_cast<std::uint32_t> (
-                          runtime::protocol::request_terminal_result::rejected),
-                        static_cast<std::uint32_t> (runtime::protocol::framework_error_code::none),
+                          runtime::protocol::pb::REQUEST_TERMINAL_RESULT_REJECTED),
+                        static_cast<std::uint32_t> (
+                          runtime::protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED),
                         runtime::protocol::stream_bind_reply_tail_t{0, 0, *rejection}}));
                     co_return ::zlink::framework::result_t<bool>::success (false);
                 }

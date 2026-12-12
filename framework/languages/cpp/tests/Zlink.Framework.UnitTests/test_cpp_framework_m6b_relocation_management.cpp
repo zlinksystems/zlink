@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/reply_failure_fixture.hpp"
 #include "service-wire-v1.pb.h"
 
 #include "runtime/backend/raw_binding_adapter.hpp"
@@ -30,6 +31,8 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+namespace wire_pb = ::zlink::framework::service::v1;
 
 namespace mesh = zlink::framework::runtime::mesh;
 namespace protocol = zlink::framework::runtime::protocol;
@@ -251,8 +254,15 @@ void verify_pending_relocation_management_bounds_dispatch_wait ()
     const protocol::relocation_coordinator_fence_t coordinator{
       "management-owner", 7, local.node_routing_id, local.lifecycle_generation, "management-store"};
     const protocol::request_source_fence_t source{"request-owner", 9, bytes ("source"), 11};
-    const protocol::reply_relay_t relay{
-      {1, 2}, 3, {4, 5}, 6, coordinator, 7, 8, 0, protocol::framework_error_code::none};
+    const protocol::reply_relay_t relay{{1, 2},
+                                        3,
+                                        {4, 5},
+                                        6,
+                                        coordinator,
+                                        7,
+                                        8,
+                                        wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                        protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
     assert (host->relocation_wire ().register_terminal_target (
       {relay, source, std::nullopt, [] (protocol::reply_relay_ack_status_t) { return true; },
        [] { return true; }}));
@@ -286,8 +296,15 @@ void verify_failed_relay_persistence_rearms_dispatch_wait ()
           "management-owner", 7, local.node_routing_id, local.lifecycle_generation,
           "management-store"};
         const protocol::request_source_fence_t source{"request-owner", 9, bytes ("source"), 11};
-        const protocol::reply_relay_t relay{
-          {1, 2}, 3, {4, 5}, 6, coordinator, 7, 8, 0, protocol::framework_error_code::none};
+        const protocol::reply_relay_t relay{{1, 2},
+                                            3,
+                                            {4, 5},
+                                            6,
+                                            coordinator,
+                                            7,
+                                            8,
+                                            wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                            protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
         std::promise<void> persist_entered;
         auto entered = persist_entered.get_future ();
         std::promise<void> release_persist;
@@ -499,7 +516,7 @@ void verify_draining_target_relocation_prepare (bool already_accepted)
        source_status.lifecycle_generation (), "prepare-store"},
       {target_status.routing_id ().to_bytes (), target_status.lifecycle_generation (),
        "prepare-owner", 7},
-      protocol::relocation_role_t::source,
+      protocol::pb::RELOCATION_ROLE_SOURCE,
       {protocol::relocation_object_kind_t::actor, {}, "prepare-actor", 1, 1},
       source_status.routing_id ().to_bytes (),
       source_status.lifecycle_generation (),
@@ -551,13 +568,15 @@ void verify_draining_target_relocation_prepare (bool already_accepted)
         assert (response.failed);
         const auto accepted = await_task (std::move (*initial));
         assert (accepted.failed);
-        assert (accepted.failed->failure_code
-                == static_cast<std::uint32_t> (protocol::framework_error_code::relocationDataLost));
+        assert (
+          accepted.failed->failure_code
+          == static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST));
         assert (response.failed->failure_code == accepted.failed->failure_code);
     } else {
         assert (response.failed);
-        assert (response.failed->failure_code
-                == static_cast<std::uint32_t> (protocol::framework_error_code::routeNotConnected));
+        assert (
+          response.failed->failure_code
+          == static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED));
     }
     target->close ();
     source->close ();
@@ -569,23 +588,23 @@ void verify_relocation_failure_code_classification_is_distinct ()
 {
     using zlink::framework::framework_error_kind_t;
     assert (host::classify_relocation_failure_code (
-              static_cast<std::uint32_t> (protocol::framework_error_code::relocationDataLost))
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST))
             == zlink::framework::framework_error_kind_t::data_lost);
     assert (host::classify_relocation_failure_code (
-              static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed))
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED))
             == zlink::framework::framework_error_kind_t::internal_failure);
     assert (host::classify_relocation_failure_reason (
-              static_cast<std::uint32_t> (protocol::framework_error_code::relocationDataLost))
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST))
             == stateful::relocation_reason_t::checksum_mismatch);
     // A remote node's full queue is not a source permit failure (spec 32:
     // foreign capacity classifies as Unavailable).
     assert (host::classify_relocation_failure_reason (
-              static_cast<std::uint32_t> (protocol::framework_error_code::workerQueueFull))
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL))
             == stateful::relocation_reason_t::restore_failed);
     assert (host::classify_relocation_failure_code (
-              static_cast<std::uint32_t> (protocol::framework_error_code::relocationDataLost))
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST))
             != host::classify_relocation_failure_code (
-              static_cast<std::uint32_t> (protocol::framework_error_code::requestFailed)));
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED)));
     std::ifstream mapping_input (ZLINK_ERROR_MAPPING_CONFORMANCE_PATH);
     const auto fixture = nlohmann::json::parse (mapping_input);
     const std::map<std::string, framework_error_kind_t> kinds{
@@ -600,8 +619,10 @@ void verify_relocation_failure_code_classification_is_distinct ()
       {"DataLost", framework_error_kind_t::data_lost},
       {"InternalFailure", framework_error_kind_t::internal_failure}};
     for (const auto &row : fixture.at ("receive"))
-        assert (host::classify_relocation_failure_code (row.at ("failureCode"))
-                == kinds.at (row.at ("kind")));
+        assert (
+          host::classify_relocation_failure_code (zlink::framework::test::conformance_failure_code (
+            row.at ("failureCode").get<std::uint32_t> ()))
+          == kinds.at (row.at ("kind")));
     // An unrecognized wire code is internal_failure, not ignored/dropped.
     assert (host::classify_relocation_failure_code (999999u)
             == zlink::framework::framework_error_kind_t::internal_failure);

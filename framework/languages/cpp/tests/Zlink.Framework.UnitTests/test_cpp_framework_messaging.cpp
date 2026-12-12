@@ -37,6 +37,8 @@
 #include <thread>
 #include <vector>
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 namespace
 {
 
@@ -475,21 +477,39 @@ int main ()
           map_request_result_exception (zlink::request_result_t::rejected, "native request");
         const auto native_busy =
           map_request_result_exception (zlink::request_result_t::busy, "native request");
-        const auto worker_queue_full = mapper.reply_header_exception (106, 18, "RouteMesh request");
-        const auto spot_moving = mapper.reply_header_exception (107, 34, "RouteMesh request");
-        const auto actor_location_stale =
-          mapper.reply_header_exception (107, 21, "RouteMesh request");
-        const auto spot_generation_stale =
-          mapper.reply_header_exception (107, 33, "RouteMesh request");
-        const auto relocation_data_lost =
-          mapper.reply_header_exception (105, 35, "RouteMesh request");
-        const auto remote_conflict = mapper.reply_header_exception (107, 0, "RouteMesh request");
-        const auto remote_busy = mapper.reply_header_exception (108, 0, "RouteMesh request");
-        const auto already_exists = mapper.reply_header_exception (107, 3, "RouteMesh request");
-        const auto actor_type_mismatch =
-          mapper.reply_header_exception (107, 4, "RouteMesh request");
-        const auto spot_type_mismatch = mapper.reply_header_exception (107, 7, "RouteMesh request");
-        const auto session_not_bound = mapper.reply_header_exception (107, 8, "RouteMesh request");
+        const auto worker_queue_full = mapper.reply_header_exception (
+          wire_pb::REQUEST_TERMINAL_RESULT_REJECTED,
+          wire_pb::FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL, "RouteMesh request");
+        const auto spot_moving = mapper.reply_header_exception (
+          wire_pb::REQUEST_TERMINAL_RESULT_CONFLICT, wire_pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING,
+          "RouteMesh request");
+        const auto actor_location_stale = mapper.reply_header_exception (
+          wire_pb::REQUEST_TERMINAL_RESULT_CONFLICT,
+          wire_pb::FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE, "RouteMesh request");
+        const auto spot_generation_stale = mapper.reply_header_exception (
+          wire_pb::REQUEST_TERMINAL_RESULT_CONFLICT,
+          wire_pb::FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE, "RouteMesh request");
+        const auto relocation_data_lost = mapper.reply_header_exception (
+          wire_pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+          wire_pb::FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST, "RouteMesh request");
+        const auto remote_conflict = mapper.reply_header_exception (
+          wire_pb::REQUEST_TERMINAL_RESULT_CONFLICT, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
+          "RouteMesh request");
+        const auto remote_busy = mapper.reply_header_exception (
+          wire_pb::REQUEST_TERMINAL_RESULT_BUSY, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
+          "RouteMesh request");
+        const auto already_exists = mapper.reply_header_exception (
+          wire_pb::REQUEST_TERMINAL_RESULT_CONFLICT,
+          wire_pb::FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS, "RouteMesh request");
+        const auto actor_type_mismatch = mapper.reply_header_exception (
+          wire_pb::REQUEST_TERMINAL_RESULT_CONFLICT,
+          wire_pb::FRAMEWORK_ERROR_CODE_ACTOR_TYPE_MISMATCH, "RouteMesh request");
+        const auto spot_type_mismatch = mapper.reply_header_exception (
+          wire_pb::REQUEST_TERMINAL_RESULT_CONFLICT,
+          wire_pb::FRAMEWORK_ERROR_CODE_SPOT_TYPE_MISMATCH, "RouteMesh request");
+        const auto session_not_bound = mapper.reply_header_exception (
+          wire_pb::REQUEST_TERMINAL_RESULT_CONFLICT,
+          wire_pb::FRAMEWORK_ERROR_CODE_ACTOR_SESSION_NOT_BOUND, "RouteMesh request");
         if (zlink::framework::detail::boundary_state (native_timeout)
               != zlink::framework::detail::boundary_error_t::timed_out
             || zlink::framework::detail::boundary_state (native_disconnected)
@@ -511,7 +531,11 @@ int main ()
             || native_shutdown.kind () != framework_error_kind_t::shutting_down
             || native_rejected.kind () != framework_error_kind_t::rejected
             || native_busy.kind () != framework_error_kind_t::unavailable
-            || mapper.reply_header_exception (113, 0, "native request").kind ()
+            || mapper
+                   .reply_header_exception (wire_pb::REQUEST_TERMINAL_RESULT_BACKPRESSURED,
+                                            wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
+                                            "native request")
+                   .kind ()
                  != framework_error_kind_t::unavailable) {
             return 26;
         }
@@ -540,8 +564,12 @@ int main ()
               fixture.at ("send").begin (), fixture.at ("send").end (),
               [] (const auto &entry) { return entry.at ("kind") == "NotConfigured"; });
             if (row == fixture.at ("send").end () || !sent
-                || sent->terminal_result != row->at ("terminalResult")
-                || sent->failure_code != row->at ("failureCode")
+                || sent->terminal_result
+                     != zlink::framework::test::conformance_terminal_result (
+                       row->at ("terminalResult").get<std::uint32_t> ())
+                || sent->failure_code
+                     != zlink::framework::test::conformance_failure_code (
+                       row->at ("failureCode").get<std::uint32_t> ())
                 || mapper
                        .reply_header_exception (sent->terminal_result, sent->failure_code,
                                                 "not configured")
@@ -590,25 +618,52 @@ int main ()
             //  Fine codes still
             //  refine (spotMoving(34)->Unavailable, spotGenerationStale(33)->
             //  InvalidOperation); Terminated(103)->ShuttingDown.
-            if (ust::map_user_spot_wire_failure (reply_header_t{0, 108, 0}, true)
+            if (ust::map_user_spot_wire_failure (
+                  reply_header_t{0, wire_pb::REQUEST_TERMINAL_RESULT_BUSY,
+                                 wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+                  true)
                   != framework_error_kind_t::unavailable
-                || ust::map_user_spot_wire_failure (reply_header_t{0, 107, 0}, true)
+                || ust::map_user_spot_wire_failure (
+                     reply_header_t{0, wire_pb::REQUEST_TERMINAL_RESULT_CONFLICT,
+                                    wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+                     true)
                      != framework_error_kind_t::unavailable
-                || ust::map_user_spot_wire_failure (reply_header_t{0, 108, 0}, false)
+                || ust::map_user_spot_wire_failure (
+                     reply_header_t{0, wire_pb::REQUEST_TERMINAL_RESULT_BUSY,
+                                    wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+                     false)
                      != framework_error_kind_t::unavailable
-                || ust::map_user_spot_wire_failure (reply_header_t{0, 113, 0}, true)
+                || ust::map_user_spot_wire_failure (
+                     reply_header_t{0, wire_pb::REQUEST_TERMINAL_RESULT_BACKPRESSURED,
+                                    wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+                     true)
                      != framework_error_kind_t::unavailable
-                || ust::map_user_spot_wire_failure (reply_header_t{0, 107, 34}, true)
+                || ust::map_user_spot_wire_failure (
+                     reply_header_t{0, wire_pb::REQUEST_TERMINAL_RESULT_CONFLICT,
+                                    wire_pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING},
+                     true)
                      != framework_error_kind_t::unavailable
-                || ust::map_user_spot_wire_failure (reply_header_t{0, 107, 33}, true)
+                || ust::map_user_spot_wire_failure (
+                     reply_header_t{0, wire_pb::REQUEST_TERMINAL_RESULT_CONFLICT,
+                                    wire_pb::FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE},
+                     true)
                      != framework_error_kind_t::invalid_operation
-                || ust::map_user_spot_wire_failure (reply_header_t{0, 103, 0}, true)
+                || ust::map_user_spot_wire_failure (
+                     reply_header_t{0, wire_pb::REQUEST_TERMINAL_RESULT_TERMINATED,
+                                    wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+                     true)
                      != framework_error_kind_t::shutting_down
                 //  Spec 32:91-92 — a synthesized protocolError terminal from a
                 //  malformed reply decode is ProtocolError, not Unavailable.
-                || ust::map_user_spot_wire_failure (reply_header_t{0, 104, 0}, true)
+                || ust::map_user_spot_wire_failure (
+                     reply_header_t{0, wire_pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR,
+                                    wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+                     true)
                      != framework_error_kind_t::protocol_error
-                || ust::map_user_spot_wire_failure (reply_header_t{0, 104, 0}, false)
+                || ust::map_user_spot_wire_failure (
+                     reply_header_t{0, wire_pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR,
+                                    wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+                     false)
                      != framework_error_kind_t::protocol_error) {
                 return 27;
             }

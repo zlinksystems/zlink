@@ -29,6 +29,8 @@
 #include <thread>
 #include <utility>
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 namespace foundation = zlink::framework::runtime::foundation;
 namespace mesh = zlink::framework::runtime::mesh;
 namespace protocol = zlink::framework::runtime::protocol;
@@ -115,8 +117,8 @@ void verify_remote_bound_session_bind_returns_terminal_fences ()
 
     const auto initial_route_resolutions = route_resolutions;
 
-    const auto request_and_reply = [&] (protocol::request_terminal_result terminal,
-                                        protocol::framework_error_code failure,
+    const auto request_and_reply = [&] (protocol::pb::RequestTerminalResult terminal,
+                                        protocol::pb::FrameworkErrorCode failure,
                                         std::optional<protocol::stream_bind_reply_tail_t> accepted =
                                           std::nullopt) {
         auto result = std::async (std::launch::async, [&] {
@@ -156,8 +158,8 @@ void verify_remote_bound_session_bind_returns_terminal_fences ()
         return result.get ();
     };
 
-    const auto accepted = request_and_reply (protocol::request_terminal_result::ok,
-                                             protocol::framework_error_code::none,
+    const auto accepted = request_and_reply (protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+                                             protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
                                              protocol::stream_bind_reply_tail_t{19, 11});
     assert (accepted);
     assert (accepted.value ().binding_generation == 19);
@@ -172,7 +174,8 @@ void verify_remote_bound_session_bind_returns_terminal_fences ()
             .value);
     };
     const auto success_bytes = protocol::encode_service_binding_reply (
-      {9, 0, 0}, protocol::stream_bind_reply_tail_t{19, 11}, true);
+      {9, wire_pb::REQUEST_TERMINAL_RESULT_OK, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+      protocol::stream_bind_reply_tail_t{19, 11}, true);
     assert (decode (success_bytes).binding == (protocol::stream_bind_reply_tail_t{19, 11}));
     const auto expect_invalid_reply = [&decode] (const auto &bytes) {
         bool rejected = false;
@@ -184,13 +187,15 @@ void verify_remote_bound_session_bind_returns_terminal_fences ()
         }
         assert (rejected);
     };
-    expect_invalid_reply (protocol::encode_service_binding_reply ({9, 0, 0}, std::nullopt, false));
+    expect_invalid_reply (protocol::encode_service_binding_reply (
+      {9, wire_pb::REQUEST_TERMINAL_RESULT_OK, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+      std::nullopt, false));
     auto extra = success_bytes;
     extra.push_back (0);
     expect_invalid_reply (extra);
     const auto failure_bytes = protocol::encode_service_binding_reply (
-      {9, static_cast<std::uint32_t> (protocol::request_terminal_result::internalError),
-       static_cast<std::uint32_t> (protocol::framework_error_code::routeNotConnected)},
+      {9, static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+       static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED)},
       std::nullopt, true);
     assert (!decode (failure_bytes).binding);
     service::v1::ServiceRecord failure;
@@ -207,8 +212,8 @@ void verify_remote_bound_session_bind_returns_terminal_fences ()
         assert (error.rule == "request-specific-tail");
     }
 
-    const auto stale = request_and_reply (protocol::request_terminal_result::conflict,
-                                          protocol::framework_error_code::actorLocationStale);
+    const auto stale = request_and_reply (protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT,
+                                          protocol::pb::FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE);
     assert (!stale);
     assert (stale.error_kind () == framework_error_kind_t::unavailable);
     assert (invalidations == 1);
@@ -221,16 +226,16 @@ void verify_remote_bound_session_bind_returns_terminal_fences ()
     assert (invalidated->owner_lease_generation == 13);
     assert (route_resolutions - initial_route_resolutions == 0);
 
-    const auto actor_not_ready = request_and_reply (protocol::request_terminal_result::busy,
-                                                    protocol::framework_error_code::none);
+    const auto actor_not_ready = request_and_reply (protocol::pb::REQUEST_TERMINAL_RESULT_BUSY,
+                                                    protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED);
     assert (!actor_not_ready);
     assert (actor_not_ready.error_kind () == framework_error_kind_t::unavailable);
     assert (invalidations == 1);
     assert (route_resolutions - initial_route_resolutions == 0);
 
     const auto ordinary_conflict =
-      request_and_reply (protocol::request_terminal_result::conflict,
-                         protocol::framework_error_code::actorAlreadyExists);
+      request_and_reply (protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT,
+                         protocol::pb::FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS);
     assert (!ordinary_conflict);
     assert (ordinary_conflict.error_kind () == framework_error_kind_t::unavailable);
     assert (invalidations == 1);
@@ -239,8 +244,8 @@ void verify_remote_bound_session_bind_returns_terminal_fences ()
     // Session-Actor binding §4: the Actor owner rejects a bind whose Session owner has no
     // admitted, lease-verified descriptor with the Unavailable representative.
     const auto session_owner_unavailable =
-      request_and_reply (protocol::request_terminal_result::internalError,
-                         protocol::framework_error_code::routeNotConnected);
+      request_and_reply (protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+                         protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED);
     assert (!session_owner_unavailable);
     assert (session_owner_unavailable.error_kind () == framework_error_kind_t::unavailable);
     assert (invalidations == 1);
@@ -490,11 +495,12 @@ void verify_bind_handler_rejects_missing_session_owner_descriptor (bool test_sea
         await_task (target->dispatch_ready (discard));
         await_task (source->dispatch_ready (discard));
     }
-    assert (reply
-            && reply->terminal_result
-                 == static_cast<std::uint32_t> (protocol::request_terminal_result::internalError)
-            && reply->failure_code
-                 == static_cast<std::uint32_t> (protocol::framework_error_code::routeNotConnected));
+    assert (
+      reply
+      && reply->terminal_result
+           == static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR)
+      && reply->failure_code
+           == static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED));
     assert (binds == 0);
     if (test_seal_drop) {
         const protocol::session_relocation_seal_t seal{

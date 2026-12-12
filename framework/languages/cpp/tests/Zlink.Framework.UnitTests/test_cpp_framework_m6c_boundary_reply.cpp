@@ -180,7 +180,7 @@ void test_boundary_application_preserves_original_reply (test_context_t &test,
                         && terminal == foundation::operation_terminal_t::transport_failed && reply
                         && reply->failure_code
                              == static_cast<std::uint32_t> (
-                               protocol::framework_error_code::requestFailed);
+                               protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED);
                   } else {
                       reply_matches = reply_matches
                                       && terminal == foundation::operation_terminal_t::completed

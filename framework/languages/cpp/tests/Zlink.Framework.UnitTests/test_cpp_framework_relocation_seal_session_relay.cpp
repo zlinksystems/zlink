@@ -87,8 +87,8 @@ TEST (FrameworkRelocationSealContract, public_actor_push_submits_while_session_r
                                               std::optional<protocol::stream_bind_reply_tail_t>)>
                             submit_terminal_reply) {
         (void) submit_terminal_reply (
-          static_cast<std::uint32_t> (protocol::request_terminal_result::ok),
-          static_cast<std::uint32_t> (protocol::framework_error_code::none),
+          static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_OK),
+          static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED),
           protocol::stream_bind_reply_tail_t{bind.binding.generation,
                                              bind.actor.authority_owner_generation});
         using bind_result_t = host::bound_session_bind_operation_result_t;

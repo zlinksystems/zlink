@@ -616,7 +616,7 @@ TEST (RequestCallAllocations, NodeReplyConstructsOnlyFinalPublicAndPhysicalResul
     std::printf ("node request stage objects=%zu injected=%zu allocations=%zu\n",
                  created.shared_states, with_conversion.shared_states, sample.total);
     fw::runtime::host::operation_completion_t reply;
-    reply.record.terminal_result = static_cast<int> (zlink::request_result_t::ok);
+    reply.record.terminal_result = protocol::pb::REQUEST_TERMINAL_RESULT_OK;
     reply.parts = std::move (reply_parts (41)).take_items ();
 #if defined(ZLINK_TEST_COUNT_REPLY_NOTIFICATIONS)
     std::size_t notifications = 0;

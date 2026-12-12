@@ -537,7 +537,7 @@ task_t<bool> spot_context_t::close_erased ()
         return task_t<bool> (detail::result_access_t::failure<bool> (detail::with_failure_code (
           detail::make_framework_origin_exception (framework_error_kind_t::unavailable,
                                                    "Instance Spot owner is moving"),
-          static_cast<std::uint32_t> (runtime::protocol::framework_error_code::spotMoving))));
+          static_cast<std::uint32_t> (runtime::protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING))));
     }
     state->ensure_relocation_turn_open ();
     if (state->serial_queue && state->serial_queue->is_current_lifecycle_turn ())

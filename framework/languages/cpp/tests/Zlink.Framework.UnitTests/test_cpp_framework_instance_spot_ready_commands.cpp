@@ -279,7 +279,8 @@ void InstanceSpotHostRelocation::check_ready_command_during_restore (bool commit
           wire::service_command_t::kInstanceSpot, ready_request_peer_t::reply_route,
           wire::message_bytes (replay.front ()), replay.size (), replay[1].size ());
         EXPECT_EQ (terminal.correlation, ready_request_peer_t::reply_route);
-        EXPECT_EQ (terminal.terminal_result, 0u);
+        EXPECT_EQ (terminal.terminal_result,
+                   ::zlink::framework::service::v1::REQUEST_TERMINAL_RESULT_OK);
         EXPECT_EQ (target_spot->requests.load (), 3u);
     }
     if (!commit) {

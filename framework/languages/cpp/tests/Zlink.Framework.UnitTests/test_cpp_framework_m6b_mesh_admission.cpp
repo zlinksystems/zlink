@@ -30,6 +30,8 @@
 #include <utility>
 #include <vector>
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 namespace foundation = zlink::framework::runtime::foundation;
 namespace mesh = zlink::framework::runtime::mesh;
 namespace protocol = zlink::framework::runtime::protocol;
@@ -168,8 +170,7 @@ void verify_mesh_stop_drains_admitted_request_completion ()
     assert (completion.wait_for (0ms) == std::future_status::ready);
     const auto settled = completion.get ();
     assert (settled);
-    assert (settled.value ().record.terminal_result
-            == static_cast<int> (zlink::request_result_t::ok));
+    assert (settled.value ().record.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK);
     assert (settled.value ().parts.size () == 1);
     assert (settled.value ().parts.front ().to_string () == "settled");
     stopped.get ();
@@ -466,7 +467,7 @@ void verify_local_control_admission ()
     protocol::session_relocation_route_t route{
       {11, 12},
       coordinator,
-      protocol::relocation_role_t::source,
+      protocol::pb::RELOCATION_ROLE_SOURCE,
       {"actor", 1},
       local.node_routing_id,
       local.lifecycle_generation,

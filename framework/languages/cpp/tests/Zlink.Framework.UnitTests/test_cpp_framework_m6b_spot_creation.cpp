@@ -27,6 +27,8 @@
 #include <variant>
 #include <vector>
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 namespace foundation = zlink::framework::runtime::foundation;
 namespace mesh = zlink::framework::runtime::mesh;
 namespace protocol = zlink::framework::runtime::protocol;
@@ -243,11 +245,13 @@ void verify_actor_create_does_not_replay_after_reciprocal_handover ()
     assert (ended.first == foundation::operation_terminal_t::transport_failed);
     assert (ended.second.empty ());
     assert (source.pending_operation_count () == 0);
-    (void) target.reply_actor_create (*first_record, {{first.correlation, 0, 0},
-                                                      protocol::actor_create_result_t::created,
-                                                      target_descriptor.node_routing_id,
-                                                      first.actor_id,
-                                                      1});
+    (void) target.reply_actor_create (*first_record,
+                                      {{first.correlation, wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                        wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+                                       protocol::actor_create_result_t::created,
+                                       target_descriptor.node_routing_id,
+                                       first.actor_id,
+                                       1});
     for (int turn = 0; turn < 32; ++turn) {
         pump ();
         no_replay ();

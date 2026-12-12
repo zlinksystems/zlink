@@ -16,7 +16,7 @@ relocation_prepare_request (const mesh::service_node_descriptor_t &source_descri
       protocol::relocation_target_fence_t{target_descriptor.node_routing_id,
                                           target_descriptor.lifecycle_generation, "target-owner",
                                           9},
-      protocol::relocation_role_t::source,
+      protocol::pb::RELOCATION_ROLE_SOURCE,
       protocol::relocation_object_t{protocol::relocation_object_kind_t::actor, "player", "actor-1",
                                     4, 6},
       source_descriptor.node_routing_id,

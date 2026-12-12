@@ -40,6 +40,8 @@
 #include <vector>
 #include "../support/instance_spot_activation_messages.hpp"
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 using namespace framework_instance_spot_activation_fixture;
 
 namespace
@@ -57,7 +59,8 @@ TEST (ZLinkFrameworkInstanceSpotActivation, RecoveredRequestWithoutNativeTokenDo
     target.start ();
     auto recovered = rt::mesh::service_mailbox_record_t::from_parts (
       "source", rt::mesh::service_mailbox_domain_t::infrastructure, {}, {2}, 17);
-    EXPECT_NO_THROW (EXPECT_FALSE (target.reply_instance_spot_activation (recovered, 0, 0)));
+    EXPECT_NO_THROW (EXPECT_FALSE (target.reply_instance_spot_activation (
+      recovered, wire_pb::REQUEST_TERMINAL_RESULT_OK, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)));
     target.close ();
 }
 } // namespace
@@ -401,11 +404,13 @@ static void verify_ready_recovery_root_deletion (bool local_available)
     ASSERT_EQ (std::future_status::ready, second.wait_for (0ms));
     const auto [first_header, first_payload] = first.get ();
     const auto [second_header, second_payload] = second.get ();
-    EXPECT_EQ (0u, first_header.terminal_result);
+    EXPECT_EQ (::zlink::framework::service::v1::REQUEST_TERMINAL_RESULT_OK,
+               first_header.terminal_result);
     ASSERT_TRUE (first_payload);
     EXPECT_EQ (std::vector<std::uint8_t>{'1'}, first_payload->payload_bytes ());
     if (local_available) {
-        EXPECT_EQ (0u, second_header.terminal_result);
+        EXPECT_EQ (::zlink::framework::service::v1::REQUEST_TERMINAL_RESULT_OK,
+                   second_header.terminal_result);
         ASSERT_TRUE (second_payload);
         EXPECT_EQ (std::vector<std::uint8_t>{'2'}, second_payload->payload_bytes ());
     } else {

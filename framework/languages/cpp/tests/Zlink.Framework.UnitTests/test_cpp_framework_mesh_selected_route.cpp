@@ -23,6 +23,8 @@
 #include <tuple>
 #include <vector>
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 namespace
 {
 
@@ -208,7 +210,9 @@ TEST_P (CppFrameworkRequestAdmission, FirstRequestWaitsForAdmissionAndSendsOnce)
     auto request =
       std::optional<mesh::service_mailbox_record_t> (std::move (claim.originals.front ()));
     ASSERT_TRUE (request);
-    EXPECT_TRUE (instance ? target.reply_instance_spot_activation (*request, 0, 0, payload)
+    EXPECT_TRUE (instance ? target.reply_instance_spot_activation (
+                              *request, wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                              wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED, payload)
                           : target.reply (*request, payload));
     (void) target.mailbox ().release (*claim);
     ASSERT_TRUE (pump_until ({&source, &target}, [&] { return terminal.await_ready (); }));
@@ -437,8 +441,8 @@ TEST (CppFrameworkDecodeFailure, RepliesOnlyWithCompleteCorrelationAndRequestTok
         const auto reply_head = protocol::message_bytes (completion.parts.front ());
         const auto reply = protocol::decode_route_mesh_reply (command, UINT64_MAX, reply_head, 1, {});
         EXPECT_EQ (UINT64_MAX, reply.correlation);
-        EXPECT_EQ (104u, reply.terminal_result);
-        EXPECT_EQ (16u, reply.failure_code);
+        EXPECT_EQ (wire_pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR, reply.terminal_result);
+        EXPECT_EQ (wire_pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR, reply.failure_code);
         EXPECT_EQ (
           0u, target.mailbox ().pending_messages (mesh::service_mailbox_domain_t::application));
 

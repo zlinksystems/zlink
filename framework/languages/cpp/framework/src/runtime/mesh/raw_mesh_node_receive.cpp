@@ -96,8 +96,9 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
         if (reply_source && reply_token && reply_correlation && *reply_correlation != 0) {
             const protocol::reply_header_t terminal{
               *reply_correlation,
-              static_cast<std::uint32_t> (protocol::request_terminal_result::protocolError),
-              static_cast<std::uint32_t> (protocol::framework_error_code::requestProtocolError)};
+              static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR),
+              static_cast<std::uint32_t> (
+                protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR)};
             auto frames = detail::backend::raw_message_t{
               protocol::encode_route_mesh_reply (service_ingress.reply->first, terminal)};
             (void) port->reply (*reply_source, *reply_token, std::move (frames));
@@ -195,10 +196,10 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                 -> std::optional<std::pair<std::vector<std::uint8_t>, std::uint64_t>> {
                   using record_t = std::decay_t<decltype (value)>;
                   if constexpr (std::is_same_v<record_t, protocol::relocation_prepare_t>) {
-                      if (value.initiator_role == protocol::relocation_role_t::source)
+                      if (value.initiator_role == protocol::pb::RELOCATION_ROLE_SOURCE)
                           return std::pair{value.source_node_routing_id,
                                            value.source_node_generation};
-                      if (value.initiator_role == protocol::relocation_role_t::target)
+                      if (value.initiator_role == protocol::pb::RELOCATION_ROLE_TARGET)
                           return std::pair{value.target.target_node_routing_id,
                                            value.target.target_node_generation};
                       return std::pair{value.coordinator.node_routing_id,
@@ -209,7 +210,7 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                       // validates the exact relocation source peer.
                       return std::nullopt;
                   } else {
-                      if (value.sender_role == protocol::relocation_role_t::coordinator)
+                      if (value.sender_role == protocol::pb::RELOCATION_ROLE_COORDINATOR)
                           return std::pair{value.coordinator.node_routing_id,
                                            value.coordinator.node_generation};
                       return std::nullopt;
@@ -365,11 +366,11 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                 const auto seal = protocol::read_session_relocation_seal (
                   control.session_relocation_seal ());
                 const auto expected_source_rid =
-                  seal.sender_role == protocol::relocation_role_t::source
+                  seal.sender_role == protocol::pb::RELOCATION_ROLE_SOURCE
                     ? seal.actor.target_node_routing_id
                     : seal.coordinator.node_routing_id;
                 const auto expected_source_generation =
-                  seal.sender_role == protocol::relocation_role_t::source
+                  seal.sender_role == protocol::pb::RELOCATION_ROLE_SOURCE
                     ? seal.actor.target_node_generation
                     : seal.coordinator.node_generation;
                 if (seal.session_owner_node_routing_id != local.node_routing_id

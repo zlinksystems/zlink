@@ -380,9 +380,9 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                           detail::message_flow_tracer_t (_dispatch_options).flow_tracing ());
                         if (!decoded_application) {
                             done ({static_cast<std::uint32_t> (
-                                     protocol::request_terminal_result::protocolError),
+                                     protocol::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR),
                                    static_cast<std::uint32_t> (
-                                     protocol::framework_error_code::requestProtocolError),
+                                     protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR),
                                    std::nullopt});
                             return output;
                         }
@@ -424,8 +424,9 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                                       reply.exception ());
                                   const auto wire =
                                     failure.value_or (messaging::request_wire_failure_t{
-                                      105, static_cast<std::uint32_t> (
-                                             protocol::framework_error_code::requestFailed)});
+                                      protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+                                      static_cast<std::uint32_t> (
+                                        protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED)});
                                   const auto *error = reply.error ();
                                   auto handler_error =
                                     error
@@ -448,7 +449,9 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                                   response = messaging::encode_instance_spot_application (
                                     reply_header, reply.value ().copy ());
                               }
-                              done ({0, 0, std::move (response), std::move (*terminal)});
+                              done ({protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+                                     protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
+                                     std::move (response), std::move (*terminal)});
                           });
                         return output;
                     },
