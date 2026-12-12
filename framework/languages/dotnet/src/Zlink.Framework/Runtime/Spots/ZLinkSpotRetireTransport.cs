@@ -269,7 +269,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                     reservation.TargetOwner.OwnerId,
                     checked((ulong)reservation.TargetOwner.LeaseGeneration)
                 ),
-                1,
+                ZLinkRelocationRole.Source,
                 CreateCanonicalRelocationObject(
                     spot.ObjectKind,
                     reservation.Inventory.StableType,
@@ -1080,7 +1080,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
         ZLinkServiceWireCodec.RelocationWireId relocationId,
         ulong targetAttemptGeneration,
         ZLinkServiceWireCodec.RelocationCoordinatorFence coordinator,
-        byte senderRole,
+        ZLinkRelocationRole senderRole,
         ZLinkServiceWireCodec.RelocationObjectRecord relocationObject,
         RoutingId sourceNodeRid,
         WireCommand command
@@ -1104,7 +1104,7 @@ internal sealed class ZLinkSpotRetireTargetRuntime(
                 ? 0UL
                 : spot.AuthorityOwnerGeneration;
         if (
-            senderRole != 1
+            senderRole != ZLinkRelocationRole.Source
             || stage.SourceNodeRid != sourceNodeRid
             || coordinator.NodeRid != sourceNodeRid
             || coordinator.NodeGeneration != stage.SourceNodeLifecycleGeneration

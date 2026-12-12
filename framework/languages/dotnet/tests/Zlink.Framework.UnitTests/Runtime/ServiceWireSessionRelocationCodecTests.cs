@@ -288,7 +288,7 @@ public sealed class ServiceWireSessionRelocationCodecTests
         AssertGoldenRoundTrip(
             "sessionRelocationRouteCommit",
             Route(
-                2,
+                ZLinkRelocationRole.Target,
                 ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord.Commit(
                     11,
                     12,
@@ -303,7 +303,7 @@ public sealed class ServiceWireSessionRelocationCodecTests
 
         AssertGoldenRoundTrip(
             "sessionRelocationRouteAbort",
-            Route(1, ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord.Abort(11)),
+            Route(ZLinkRelocationRole.Source, ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord.Abort(11)),
             ZLinkServiceWireCodec.EncodeSessionRelocationRoute,
             ServiceWireIngressTestDecoders.TryDecodeSessionRelocationRoute
         );
@@ -336,14 +336,14 @@ public sealed class ServiceWireSessionRelocationCodecTests
     {
         var seal = Seal();
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            ZLinkServiceWireCodec.EncodeSessionRelocationSeal(seal with { SenderRole = 3 })
+            ZLinkServiceWireCodec.EncodeSessionRelocationSeal(seal with { SenderRole = ZLinkRelocationRole.Coordinator })
         );
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            ZLinkServiceWireCodec.EncodeSessionRelocationSeal(seal with { SenderRole = 2 })
+            ZLinkServiceWireCodec.EncodeSessionRelocationSeal(seal with { SenderRole = ZLinkRelocationRole.Target })
         );
 
         var commit = Route(
-            2,
+            ZLinkRelocationRole.Target,
             ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord.Commit(
                 11,
                 12,
@@ -353,18 +353,18 @@ public sealed class ServiceWireSessionRelocationCodecTests
             )
         );
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            ZLinkServiceWireCodec.EncodeSessionRelocationRoute(commit with { SenderRole = 3 })
+            ZLinkServiceWireCodec.EncodeSessionRelocationRoute(commit with { SenderRole = ZLinkRelocationRole.Coordinator })
         );
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            ZLinkServiceWireCodec.EncodeSessionRelocationRoute(commit with { SenderRole = 1 })
+            ZLinkServiceWireCodec.EncodeSessionRelocationRoute(commit with { SenderRole = ZLinkRelocationRole.Source })
         );
 
-        var abort = Route(1, ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord.Abort(11));
+        var abort = Route(ZLinkRelocationRole.Source, ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord.Abort(11));
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            ZLinkServiceWireCodec.EncodeSessionRelocationRoute(abort with { SenderRole = 3 })
+            ZLinkServiceWireCodec.EncodeSessionRelocationRoute(abort with { SenderRole = ZLinkRelocationRole.Coordinator })
         );
         Assert.Throws<ArgumentOutOfRangeException>(() =>
-            ZLinkServiceWireCodec.EncodeSessionRelocationRoute(abort with { SenderRole = 2 })
+            ZLinkServiceWireCodec.EncodeSessionRelocationRoute(abort with { SenderRole = ZLinkRelocationRole.Target })
         );
     }
 
@@ -438,7 +438,7 @@ public sealed class ServiceWireSessionRelocationCodecTests
                 2,
                 "store-v17"
             ),
-            1,
+            ZLinkRelocationRole.Source,
             new ZLinkServiceWireCodec.SessionActorRouteFenceRecord(
                 actor,
                 RoutingId.From("source"),
@@ -460,7 +460,7 @@ public sealed class ServiceWireSessionRelocationCodecTests
     }
 
     private static ZLinkServiceWireCodec.SessionRelocationRouteRecord Route(
-        byte senderRole,
+        ZLinkRelocationRole senderRole,
         ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord route
     )
     {

@@ -82,7 +82,7 @@ public sealed class MonitoringTests : RegistrationValidationSupport
                     2,
                     "store-v17"
                 ),
-                1,
+                ZLinkRelocationRole.Source,
                 new ZLinkServiceWireCodec.SessionActorRouteFenceRecord(
                     new ZLinkServiceWireCodec.SessionActorIdentityRecord("snapshot-seal", 5),
                     RoutingId.From("source"),

@@ -97,7 +97,7 @@ public sealed partial class EntrySpotActorDispatchTests
                         new(1, 2),
                         1,
                         new("target-owner", 23, RoutingId.From("target"), 13, "store-version"),
-                        1,
+                        ZLinkRelocationRole.Source,
                         new(
                             (byte)ZLinkPlacementObjectKind.InstanceSpot,
                             RelocatedRoomType,
@@ -129,7 +129,7 @@ public sealed partial class EntrySpotActorDispatchTests
                             data.RelocationId,
                             1,
                             data.Coordinator,
-                            1,
+                            ZLinkRelocationRole.Source,
                             data.Object,
                             2,
                             checksum

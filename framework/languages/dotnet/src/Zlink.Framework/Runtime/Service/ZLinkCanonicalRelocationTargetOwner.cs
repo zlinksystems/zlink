@@ -120,7 +120,7 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
             prepare.Coordinator,
             prepare.Target,
             prepare.Object,
-            2
+            ZLinkRelocationRole.Target
         );
     }
 
@@ -271,7 +271,7 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
     )
     {
         if (
-            prepare.InitiatorRole != 1
+            prepare.InitiatorRole != ZLinkRelocationRole.Source
             || prepare.SourceNodeRid != authenticatedSourceNodeRid
             || prepare.Coordinator.NodeRid != authenticatedSourceNodeRid
             || prepare.Coordinator.NodeGeneration != prepare.SourceNodeGeneration
@@ -288,7 +288,7 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
         RoutingId authenticatedSourceNodeRid
     )
     {
-        if (data.SenderRole != 1 || data.Coordinator.NodeRid != authenticatedSourceNodeRid)
+        if (data.SenderRole != ZLinkRelocationRole.Source || data.Coordinator.NodeRid != authenticatedSourceNodeRid)
             throw new InvalidDataException(
                 $"Command {(byte)WireCommand.RelocationData} does not match its authenticated source."
             );
@@ -299,7 +299,7 @@ internal sealed class ZLinkCanonicalRelocationTargetOwner(
         RoutingId authenticatedSourceNodeRid
     )
     {
-        if (cutover.SenderRole != 1 || cutover.Coordinator.NodeRid != authenticatedSourceNodeRid)
+        if (cutover.SenderRole != ZLinkRelocationRole.Source || cutover.Coordinator.NodeRid != authenticatedSourceNodeRid)
             throw new InvalidDataException(
                 $"Command {(byte)WireCommand.RelocationCutover} does not match its authenticated source."
             );

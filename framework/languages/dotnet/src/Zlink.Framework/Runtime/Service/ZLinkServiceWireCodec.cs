@@ -79,7 +79,7 @@ internal static partial class ZLinkServiceWireCodec
         ulong LifecycleGeneration,
         ulong DescriptorRevision,
         IReadOnlyDictionary<string, uint> Channels,
-        byte RuntimeState,
+        ZLinkFrameworkRuntimeState RuntimeState,
         long ApplicationVersion,
         byte ObjectRole,
         uint PlacementWeight,
@@ -505,7 +505,7 @@ internal static partial class ZLinkServiceWireCodec
         ulong descriptorRevision,
         IReadOnlyDictionary<string, uint> channels,
         byte objectRole = 0,
-        byte runtimeState = 1,
+        ZLinkFrameworkRuntimeState runtimeState = ZLinkFrameworkRuntimeState.Serving,
         string securityIdentity = ZLinkServiceSecurityIdentity.Plaintext
     )
     {

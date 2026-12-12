@@ -33,7 +33,7 @@ public sealed class MeshChannelSelectionHotPathTests
             1,
             1,
             new Dictionary<string, uint> { ["worker"] = 1 },
-            1,
+            ZLinkFrameworkRuntimeState.Serving,
             1,
             (byte)ZLinkMeshNodeObjectRole.Server,
             100,
@@ -63,7 +63,7 @@ public sealed class MeshChannelSelectionHotPathTests
             node.ClassifyLiveRouterTarget(rid)
         );
         AssertDirectPeerPublished(node, rid);
-        var draining = admission with { DescriptorRevision = 2, RuntimeState = 2 };
+        var draining = admission with { DescriptorRevision = 2, RuntimeState = ZLinkFrameworkRuntimeState.Draining };
         process(rid, 1UL, WireCommand.Update, draining, null);
         Assert.Equal(
             ZLinkRouteMeshTargetClassification.ReadyEligible,
@@ -531,7 +531,7 @@ public sealed class MeshChannelSelectionHotPathTests
             1,
             new("source-owner", 1, sourceRid, 1, "v-source"),
             new(targetRid, 1, "target-owner", 1),
-            1,
+            ZLinkRelocationRole.Source,
             new(1, "actor", "actor", 1, 1),
             sourceRid,
             1,

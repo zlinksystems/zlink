@@ -1030,7 +1030,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             1,
             new("source-owner", 1, source, 1, "v-source"),
             new(target, 1, "target-owner", 1),
-            1,
+            ZLinkRelocationRole.Source,
             new(1, string.Empty, "actor", 1, 1),
             source,
             1,
@@ -1132,7 +1132,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             fixture.Prepare.Coordinator,
             fixture.Prepare.Target,
             fixture.Prepare.Object,
-            2
+            ZLinkRelocationRole.Target
         );
         Assert.True(
             ServiceWireIngressTestDecoders.TryDecodeRelocationReady(
@@ -1364,7 +1364,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             prepare.Coordinator,
             prepare.Target,
             prepare.Object,
-            2
+            ZLinkRelocationRole.Target
         );
         var failure = new ZLinkServiceWireCodec.RelocationFailedRecord(
             prepare.RelocationId,
@@ -1372,7 +1372,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             prepare.Coordinator,
             prepare.Target,
             prepare.Object,
-            2,
+            ZLinkRelocationRole.Target,
             Pb.FrameworkErrorCode.RelocationDataLost
         );
         var protocolErrors = monitor.Status().ProtocolErrors;
@@ -1429,7 +1429,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
                 fixture.Prepare.Coordinator,
                 fixture.Prepare.Target,
                 fixture.Prepare.Object,
-                2
+                ZLinkRelocationRole.Target
             );
             ReplyPayload = Message.From(ZLinkServiceWireCodec.EncodeRelocationReady(Ready));
             _ready = new(!withholdReady);
@@ -1601,7 +1601,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
                 1,
                 new("source-owner", 1, source, 1, "v-source"),
                 new(target, 1, "target-owner", 1),
-                1,
+                ZLinkRelocationRole.Source,
                 new(1, string.Empty, "actor", 1, 1),
                 source,
                 1,
@@ -2363,7 +2363,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             7,
             1,
             new Dictionary<string, uint>(),
-            1,
+            ZLinkFrameworkRuntimeState.Serving,
             1,
             (byte)ZLinkMeshNodeObjectRole.Server,
             100,
@@ -2915,7 +2915,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
         using var peer = context.CreateDealerSocket();
         peer.SetRoutingId(RoutingId.From($"update-peer-{suffix}"));
         peer.Connect(endpoint);
-        byte[] Descriptor(WireCommand command, ulong revision, byte state) =>
+        byte[] Descriptor(WireCommand command, ulong revision, ZLinkFrameworkRuntimeState state) =>
             ZLinkServiceWireCodec.EncodeRouteAdmission(
                 command,
                 MeshName,
@@ -2927,7 +2927,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
                 runtimeState: state
             );
 
-        await SendAsync(peer, Descriptor(WireCommand.Hello, 3, 1));
+        await SendAsync(peer, Descriptor(WireCommand.Hello, 3, ZLinkFrameworkRuntimeState.Serving));
         using var initialAdmission = await RawMeshPeerAdmission.CompleteAsync(
             peer,
             MeshName,
@@ -2942,8 +2942,8 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
 
         // If the sealed Hello mutates the descriptor to revision 99, the
         // following revision-4 Update cannot be accepted as the next revision.
-        await SendAsync(peer, Descriptor(WireCommand.Hello, 99, 1));
-        await SendAsync(peer, Descriptor(WireCommand.Update, 4, 2));
+        await SendAsync(peer, Descriptor(WireCommand.Hello, 99, ZLinkFrameworkRuntimeState.Serving));
+        await SendAsync(peer, Descriptor(WireCommand.Update, 4, ZLinkFrameworkRuntimeState.Draining));
         await WaitUntilAsync(() =>
             node.Peers()
                 .Any(remote =>

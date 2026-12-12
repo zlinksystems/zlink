@@ -5350,7 +5350,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     sourceNodeGeneration,
                     $"store-{relocationId.High}-{relocationId.Low}"
                 ),
-                1,
+                ZLinkRelocationRole.Source,
                 new ZLinkServiceWireCodec.SessionActorRouteFenceRecord(
                     new ZLinkServiceWireCodec.SessionActorIdentityRecord(
                         binding.ActorRef.ActorId,
@@ -5383,7 +5383,7 @@ public sealed partial class EntrySpotActorDispatchTests
             new(
                 seal.RelocationId,
                 seal.Coordinator,
-                2,
+                ZLinkRelocationRole.Target,
                 seal.Actor.Actor,
                 seal.Session,
                 ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord.Commit(
@@ -5470,7 +5470,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     2,
                     "store-9-1"
                 ),
-                1,
+                ZLinkRelocationRole.Source,
                 new ZLinkServiceWireCodec.SessionActorRouteFenceRecord(
                     new ZLinkServiceWireCodec.SessionActorIdentityRecord(
                         sourceBinding.ActorRef.ActorId,
@@ -5512,7 +5512,7 @@ public sealed partial class EntrySpotActorDispatchTests
             var commit = new ZLinkServiceWireCodec.SessionRelocationRouteRecord(
                 seal.RelocationId,
                 seal.Coordinator,
-                2,
+                ZLinkRelocationRole.Target,
                 seal.Actor.Actor,
                 seal.Session,
                 ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord.Commit(

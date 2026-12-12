@@ -2063,7 +2063,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     prepare.RelocationId,
                     prepare.TargetAttemptGeneration,
                     prepare.Coordinator,
-                    1,
+                    ZLinkRelocationRole.Source,
                     prepare.Object,
                     checked((uint)ordinal),
                     payload.Chunk(ordinal)
@@ -8228,7 +8228,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                             prepare.Coordinator,
                             prepare.Target,
                             prepare.Object,
-                            2,
+                            ZLinkRelocationRole.Target,
                             ResolveRelocationFailedWireCode(exception)
                         )
                     ),
@@ -8341,7 +8341,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     )
     {
         if (
-            state.SenderRole != 1
+            state.SenderRole != ZLinkRelocationRole.Source
             || state.Coordinator.NodeRid != sourceNodeRid
             || state.Coordinator.NodeGeneration != sourceGeneration
         )
@@ -8466,7 +8466,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         if (
             target is null
             || peer is null
-            || seal.SenderRole != 1
+            || seal.SenderRole != ZLinkRelocationRole.Source
             || seal.Coordinator.NodeRid != sourceNodeRid
             || seal.Coordinator.NodeGeneration != sourceGeneration
             || !current.SessionOwner.IdentifiesSessionOwner(
@@ -8563,10 +8563,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             && route.Session.SessionOwnerNodeGeneration == _lifecycleGeneration
             && (
                 route.Route.Action == ZLinkServiceWireCodec.SessionRelocationRouteAction.Commit
-                    ? route.SenderRole == 2
+                    ? route.SenderRole == ZLinkRelocationRole.Target
                         && route.Route.TargetNodeRid == sourceNodeRid
                         && route.Route.TargetNodeGeneration == sourceGeneration
-                    : route.SenderRole == 1
+                    : route.SenderRole == ZLinkRelocationRole.Source
                         && route.Coordinator.NodeRid == sourceNodeRid
                         && route.Coordinator.NodeGeneration == sourceGeneration
             );
@@ -10409,7 +10409,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     {
         // A draining descriptor remains admitted but is excluded from route
         // selection.
-        peer.State = peer.Admission is { RuntimeState: 2 }
+        peer.State = peer.Admission is { RuntimeState: ZLinkFrameworkRuntimeState.Draining }
             ? MeshPeerState.Draining
             : MeshPeerState.Admitted;
         _endedAdmissions.Remove(peer.RoutingId);
@@ -13594,10 +13594,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             ),
             (byte)_objectRole,
             //  Spec 28 §567: draining node는 그 사실을 descriptor로 알려 새
-            //  selection과 placement에서 빠진다. runtime-state.draining = 2.
+            //  selection과 placement에서 빠진다.
             _state == MeshNodeState.Draining
-                ? (byte)2
-                : (byte)1,
+                ? ZLinkFrameworkRuntimeState.Draining
+                : ZLinkFrameworkRuntimeState.Serving,
             ZLinkServiceSecurityIdentity.Plaintext
         );
 

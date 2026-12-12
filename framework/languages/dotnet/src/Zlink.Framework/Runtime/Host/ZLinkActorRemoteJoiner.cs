@@ -1106,7 +1106,7 @@ internal sealed class ZLinkActorRemoteJoiner(
                         prepare.RelocationId,
                         prepare.TargetAttemptGeneration,
                         prepare.Coordinator,
-                        1,
+                        ZLinkRelocationRole.Source,
                         prepare.Object,
                         ZLinkCanonicalActorAcceptedJournal.Encode(accepted, actorRef)
                     ))
@@ -1115,7 +1115,7 @@ internal sealed class ZLinkActorRemoteJoiner(
                     prepare.RelocationId,
                     prepare.TargetAttemptGeneration,
                     prepare.Coordinator,
-                    1,
+                    ZLinkRelocationRole.Source,
                     prepare.Object,
                     checked((ulong)boundaryData.Length),
                     ZLinkRelocationBoundaryBatch.EncodeAndComputeChecksum(boundaryData)
