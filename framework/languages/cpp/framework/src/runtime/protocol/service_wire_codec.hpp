@@ -29,6 +29,7 @@
 namespace zlink::framework::service::v1
 {
 enum ReplyRelayAckStatus : int;
+enum MeshOperationKind : int;
 }
 
 namespace zlink::framework::runtime::protocol
@@ -595,7 +596,7 @@ struct frozen_record_t
     bool has_metadata = false;
     std::uint8_t message_follow_hop_count = 0;
     wire_operation_id_t operation;
-    std::uint32_t operation_kind = 0;
+    service::v1::MeshOperationKind operation_kind{};
     std::optional<std::uint64_t> reply_route_id;
     std::optional<frozen_target_identity_t> target;
     std::optional<frozen_instance_spot_route_t> instance_route;
@@ -656,7 +657,7 @@ struct frozen_application_record_t
     std::uint8_t message_follow_hop_count = 0;
     std::vector<frozen_metadata_entry_t> metadata;
     wire_operation_id_t operation;
-    std::uint32_t operation_kind = 0;
+    service::v1::MeshOperationKind operation_kind{};
     std::optional<std::uint64_t> reply_route_id;
     std::variant<frozen_spot_application_body_t,
                  frozen_actor_application_body_t,
@@ -675,7 +676,8 @@ struct relocation_data_t
     relocation_role_t sender_role = relocation_role_t::source;
     relocation_object_t object;
     frozen_record_t record;
-    std::vector<std::uint8_t> received_frozen_bytes;
+    std::vector<std::uint8_t> frozen_wire_bytes;
+    std::shared_ptr<const std::vector<std::vector<std::uint8_t>>> outbound_frames;
     friend bool operator== (const relocation_data_t &, const relocation_data_t &) = default;
 };
 
@@ -1077,6 +1079,7 @@ std::vector<std::uint8_t> encode_reply_relay_ack (const reply_relay_ack_t &recor
 reply_relay_ack_t decode_reply_relay_ack (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_relocation_service_record (const relocation_control_t &control);
 std::vector<std::vector<std::uint8_t>> encode_relocation_service_frames (const relocation_control_t &control);
+void prepare_relocation_data (relocation_data_t &record);
 relocation_control_t decode_relocation_service_reply (std::span<const std::uint8_t> head,
                                                        std::size_t frame_count = 1);
 /* CRC-32C (Castagnoli): poly 0x1EDC6F41, init 0xFFFFFFFF, reflected

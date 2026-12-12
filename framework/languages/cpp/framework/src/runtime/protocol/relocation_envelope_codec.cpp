@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/protocol/service_enum_mapping.hpp"
 #include "runtime/protocol/relocation_envelope_codec.hpp"
 
 #include "runtime/protocol/actor_join_recovery_record.hpp"
@@ -62,7 +63,7 @@ relocation_object_t read_relocation_object (const pb::RelocationObjectIdentity &
         case pb::RelocationObjectIdentity::kCase3: {
             const auto &value = wire.case_3 ();
             return {relocation_object_kind_t::instance_spot, value.instance_type (), value.spot_id (),
-                    value.object_generation (), 1};
+                    value.object_generation (), {}};
         }
         default:
             throw service_wire_error_t ("missing relocation object");
@@ -219,7 +220,7 @@ void read_metadata (const pb::MetadataFrame &wire, frozen_record_t &record)
 void write_reply_route (const frozen_record_t &record, pb::FrozenReplyRoute &wire)
 {
     const auto id = *record.reply_route_id;
-    switch (static_cast<pb::MeshOperationKind> (record.operation_kind + 1)) {
+    switch (record.operation_kind) {
         case pb::MESH_OPERATION_KIND_NODE_REQUEST:
             wire.mutable_case_1 ()->set_reply_route_id (id);
             break;
@@ -299,9 +300,9 @@ pb::PayloadDescriptor *write_saved_body (const frozen_record_t &record, pb::Froz
         }
         case frozen_record_kind_t::completion: {
             auto &body = *wire.mutable_case_11 ();
-            body.set_terminal_result (static_cast<pb::RequestTerminalResult> (record.terminal_result + 1));
+            body.set_terminal_result (wire_enum::encode (static_cast<request_terminal_result> (record.terminal_result), wire_enum::terminal_results));
             if (record.failure_code != 0)
-                body.set_failure_code (static_cast<pb::FrameworkErrorCode> (record.failure_code + 1));
+                body.set_failure_code (wire_enum::encode (static_cast<framework_error_code> (record.failure_code), wire_enum::failure_codes));
             return record.application ? body.mutable_payload_descriptor () : nullptr;
         }
         case frozen_record_kind_t::spot_control:
@@ -324,7 +325,7 @@ pb::PayloadDescriptor *write_saved_body (const frozen_record_t &record, pb::Froz
             const auto &route = record.instance_route.value ();
             instance_spot_wire::write_instance_route (route.target, *body.mutable_route ());
             body.set_source_node_generation (route.source_node_generation);
-            body.set_operation_kind (record.operation_kind == 0 ? pb::INSTANCE_OPERATION_KIND_SEND
+            body.set_operation_kind (record.operation_kind == pb::MESH_OPERATION_KIND_UNSPECIFIED ? pb::INSTANCE_OPERATION_KIND_SEND
                                                                  : pb::INSTANCE_OPERATION_KIND_REQUEST);
             return body.mutable_payload_descriptor ();
         }
@@ -364,9 +365,9 @@ const pb::PayloadDescriptor *read_saved_body (const pb::FrozenRecordBody &wire, 
             return &wire.case_7 ().payload_descriptor ();
         case pb::FrozenRecordBody::kCase11: {
             const auto &body = wire.case_11 ();
-            record.terminal_result = static_cast<std::uint32_t> (body.terminal_result ()) - 1;
+            record.terminal_result = static_cast<std::uint32_t> (wire_enum::decode (body.terminal_result (), wire_enum::terminal_results));
             if (body.has_failure_code ())
-                record.failure_code = static_cast<std::uint32_t> (body.failure_code ()) - 1;
+                record.failure_code = static_cast<std::uint32_t> (wire_enum::decode (body.failure_code (), wire_enum::failure_codes));
             return body.has_payload_descriptor () ? &body.payload_descriptor () : nullptr;
         }
         case pb::FrozenRecordBody::kCase8:
@@ -407,8 +408,8 @@ bool write_frozen_header (const frozen_record_t &record, pb::FrozenRecord &wire,
 
     write_source (record, *wire.mutable_source ());
     write_metadata (record, wire);
-    if (record.operation_kind != 0)
-        wire.set_operation_kind (static_cast<pb::MeshOperationKind> (record.operation_kind + 1));
+    if (record.operation_kind != pb::MESH_OPERATION_KIND_UNSPECIFIED)
+        wire.set_operation_kind (record.operation_kind);
     if (record.operation.high != 0 || record.operation.low != 0) {
         auto &operation = *wire.mutable_operation_id ();
         operation.set_high (record.operation.high);
@@ -532,7 +533,7 @@ frozen_record_t read_frozen_service_record (const pb::FrozenRecord &wire,
     read_source (wire.source (), record);
     read_metadata (wire.metadata (), record);
     if (wire.has_operation_kind ())
-        record.operation_kind = static_cast<std::uint32_t> (wire.operation_kind ()) - 1;
+        record.operation_kind = wire.operation_kind ();
     record.operation = {wire.operation_id ().high (), wire.operation_id ().low ()};
     record.reply_route_id = read_reply_route (wire.reply_route ());
     if (const auto *descriptor = read_saved_body (wire.body (), record)) {
@@ -752,13 +753,6 @@ relocation_envelope_t relocation_stream_reader_t::finish ()
     require_valid (_state->validator.finish ());
     validate_references (_state->envelope);
     return std::move (_state->envelope);
-}
-
-relocation_envelope_t decode_relocation_envelope (std::span<const std::uint8_t> bytes)
-{
-    relocation_stream_reader_t reader (bytes.size (), service_wire::crc32c (std::as_bytes (bytes)));
-    reader.push (bytes);
-    return reader.finish ();
 }
 
 } // namespace zlink::framework::runtime::protocol

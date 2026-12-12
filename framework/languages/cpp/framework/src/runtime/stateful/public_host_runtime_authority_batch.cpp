@@ -632,7 +632,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                                     records,
                                     [] (const auto &entry) {
                                         return std::span<const std::uint8_t> (
-                                          std::get<1> (entry).received_frozen_bytes);
+                                          std::get<1> (entry).frozen_wire_bytes);
                                     })
                                   == cutover->boundary_checksum_crc32c;
                     }

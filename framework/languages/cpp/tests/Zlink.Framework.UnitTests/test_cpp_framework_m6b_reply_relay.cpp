@@ -677,7 +677,7 @@ void verify_aggregate_saved_request_terminal_identity ()
         // Exercise both halves of the existing terminal sequence mapping.
         request.operation = index == 0 ? protocol::wire_operation_id_t{0x1786, 0}
                                        : protocol::wire_operation_id_t{0x1786, 0x1771};
-        request.operation_kind = 4;
+        request.operation_kind = ::zlink::framework::service::v1::MESH_OPERATION_KIND_ACTOR_REQUEST;
         request.reply_route_id = index + 77;
         request.body = protocol::frozen_actor_application_body_t{
           {owner.key, 1, {'s'}, 1, 1, 1}, {"Request", "application/json", {0x41}}};

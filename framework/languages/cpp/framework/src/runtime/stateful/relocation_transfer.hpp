@@ -65,7 +65,7 @@ std::uint32_t compute_relocation_boundary_checksum (const Records &records, Proj
 {
     relocation_boundary_checksum_t checksum;
     for (const auto &record : records) {
-        checksum.add (project (record));
+        checksum.add (std::invoke (project, record));
     }
     return checksum.value ();
 }

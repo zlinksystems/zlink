@@ -94,7 +94,7 @@ void public_host_runtime_t::complete_relocation_assembly (
         principal_identity.owner.key = envelope->object.object_id;
         principal_identity.owner.object_generation = envelope->object.object_generation;
         principal_identity.owner.authority_owner_generation =
-          pending.prepare.object.expected_authority_owner_generation;
+          envelope->object.expected_authority_owner_generation;
         principal_identity.owner.mesh_name = _options.mesh.descriptor.mesh_name;
         principal_identity.owner.node_id =
           std::string (pending.prepare.source_node_routing_id.begin (),

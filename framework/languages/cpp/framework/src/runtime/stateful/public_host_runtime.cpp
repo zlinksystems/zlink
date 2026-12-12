@@ -1530,8 +1530,7 @@ protocol::frozen_application_record_t public_host_runtime_t::freeze_ready_instan
     frozen.operation = activation.operation;
     frozen.message_follow_hop_count = activation.message_follow_hop_count;
     if (activation.request) {
-        frozen.operation_kind = static_cast<std::uint32_t> (
-          protocol::generated::detail::mesh_operation_kind_t::instanceSpotRequest);
+        frozen.operation_kind = service::v1::MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST;
         frozen.reply_route_id = activation.reply_route_id;
     }
     for (auto &[name, value] : metadata)

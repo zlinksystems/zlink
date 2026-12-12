@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service-wire-v1.pb.h"
+
 #include "../support/m6c_runtime_cases.hpp"
 #include "runtime/protocol/actor_join_recovery_codec.hpp"
 #include "runtime/stateful/maintenance_runtime.hpp"
@@ -17,6 +19,24 @@ namespace m6c_test
 
 using namespace zlink::framework::runtime::stateful;
 
+namespace
+{
+namespace protocol = zlink::framework::runtime::protocol;
+
+std::optional<protocol::relocation_envelope_t> read_stream (
+  std::span<const std::uint8_t> bytes, std::size_t expected_size, std::uint32_t expected_crc)
+{
+    try {
+        protocol::relocation_stream_reader_t reader (expected_size, expected_crc);
+        reader.push (bytes);
+        return reader.finish ();
+    }
+    catch (const protocol::service_wire_error_t &) {
+        return std::nullopt;
+    }
+}
+}
+
 void test_envelope_round_trip (test_context_t &test)
 {
     namespace protocol = zlink::framework::runtime::protocol;
@@ -27,7 +47,7 @@ void test_envelope_round_trip (test_context_t &test)
     admitted.source_kind = protocol::frozen_source_kind_t::node;
     admitted.source = {"request-source", 6, {'n'}, 1};
     admitted.operation = {0, 42};
-    admitted.operation_kind = 3;
+    admitted.operation_kind = ::zlink::framework::service::v1::MESH_OPERATION_KIND_SPOT_REQUEST;
     admitted.reply_route_id = 99;
     admitted.body = protocol::frozen_spot_application_body_t{
       {"spot-a", 3, {'m'}, 2, 9, 0},
@@ -61,9 +81,11 @@ void test_envelope_round_trip (test_context_t &test)
     }
     test.require (unmatched_binding_rejected,
                   "an unmatched Session binding must report a protocol error");
-    const auto encoded = maintenance_runtime_t::encode_envelope ({frozen}, relocation);
+    std::uint32_t encoded_crc = 0;
+    const auto encoded = maintenance_runtime_t::encode_envelope (
+      {frozen}, relocation, 1, {}, &encoded_crc);
     test.require (!encoded.empty (), "the schema relocation envelope must encode");
-    const auto envelope = maintenance_runtime_t::decode_envelope (encoded);
+    const auto envelope = read_stream (encoded, encoded.size (), encoded_crc);
     test.require (envelope.has_value (), "the schema relocation envelope must decode");
     test.require (
       envelope && envelope->relocation == relocation
@@ -101,10 +123,11 @@ void test_envelope_round_trip (test_context_t &test)
                                 .application_state = {1},
                                 .pending_application = {},
                                 .timers = {}};
-    const auto aggregate_encoded =
-      maintenance_runtime_t::encode_envelope ({frozen, actor}, relocation);
+    std::uint32_t aggregate_crc = 0;
+    const auto aggregate_encoded = maintenance_runtime_t::encode_envelope (
+      {frozen, actor}, relocation, 1, {}, &aggregate_crc);
     test.require (!aggregate_encoded.empty (), "the aggregate schema envelope must encode");
-    const auto aggregate_envelope = maintenance_runtime_t::decode_envelope (aggregate_encoded);
+    const auto aggregate_envelope = read_stream (aggregate_encoded, aggregate_encoded.size (), aggregate_crc);
     test.require (aggregate_envelope && aggregate_envelope->application_states.size () == 2
                     && aggregate_envelope->object.object_id == "spot-a"
                     && aggregate_envelope->saved_work.size () == 1
@@ -112,8 +135,10 @@ void test_envelope_round_trip (test_context_t &test)
                   "participant ids must follow the sorted authority-key inventory");
     const relocation_session_binding_t binding{{actor.owner.key, actor.owner.object_generation},
                                                {0, {'s'}, 7, "session-owner", 9, {'r'}, 11}};
-    const auto bound_envelope = maintenance_runtime_t::decode_envelope (
-      maintenance_runtime_t::encode_envelope ({frozen, actor}, relocation, 1, {binding}));
+    std::uint32_t bound_crc = 0;
+    const auto bound_bytes = maintenance_runtime_t::encode_envelope (
+      {frozen, actor}, relocation, 1, {binding}, &bound_crc);
+    const auto bound_envelope = read_stream (bound_bytes, bound_bytes.size (), bound_crc);
     auto expected_binding = binding.second;
     expected_binding.participant_id = 1;
     test.require (
@@ -132,9 +157,9 @@ void test_envelope_round_trip (test_context_t &test)
     // Tampering with the stream must be rejected by the decoder.
     auto truncated = encoded;
     truncated.pop_back ();
-    test.require (!maintenance_runtime_t::decode_envelope (truncated),
+    test.require (!read_stream (truncated, encoded.size (), encoded_crc),
                   "decoder must reject a truncated stream");
-    test.require (!maintenance_runtime_t::decode_envelope ({}),
+    test.require (!read_stream ({}, 0, 0),
                   "decoder must reject an empty stream");
     test.require (maintenance_runtime_t::crc32c (encoded) != 0,
                   "CRC32C must be computed for the retained payload");
@@ -226,8 +251,10 @@ void test_actor_join_recovery_round_trip (test_context_t &test)
                                 .pending_application = {turn_record_t{
                                   1, {}, std::nullopt, std::nullopt, frozen}},
                                 .timers = {}};
-    const auto envelope_bytes = maintenance_runtime_t::encode_envelope ({actor}, relocation, 42);
-    const auto envelope = maintenance_runtime_t::decode_envelope (envelope_bytes);
+    std::uint32_t envelope_crc = 0;
+    const auto envelope_bytes = maintenance_runtime_t::encode_envelope (
+      {actor}, relocation, 42, {}, &envelope_crc);
+    const auto envelope = read_stream (envelope_bytes, envelope_bytes.size (), envelope_crc);
     test.require (
       envelope && envelope->application_version == 42 && envelope->saved_work.size () == 1
         && protocol::decode_actor_join_recovery_saved_work (envelope->saved_work.front ().record),
