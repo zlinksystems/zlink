@@ -46,70 +46,107 @@ result_t<void> drain_bound_session_sends (
     using pending_t = detail::actor_gateway_state_t::pending_bound_session_send_t;
     using work_t = pending_t::dispatch_t;
     using selection_t = std::pair<std::shared_ptr<pending_t>, std::shared_ptr<work_t>>;
-    auto [pending, work] = state->sync ([&] () -> selection_t {
-        const auto found = state->pending_bound_session_sends.find (queue_key);
-        if (found == state->pending_bound_session_sends.end () || found->second.suspended_by != 0)
-            return {};
-        for (const auto &entry : found->second.entries) {
-            if (!entry->dispatch) {
-                // A sink invocation must return before the next invocation starts.
-                if (entry->barrier || !entry->running)
+    // Own the drain through inline completions, including callbacks that submit
+    // to this FIFO. A retiring binding can remove the queue while work runs.
+    const char turn{};
+    bool owns_queue = false;
+    auto admission = result_t<void>::success ();
+    const auto release = [&] (auto found) {
+        found->second.drainer = nullptr;
+        if (found->second.entries.empty ())
+            state->pending_bound_session_sends.erase (found);
+    };
+    try {
+        for (;;) {
+            const bool first = !owns_queue;
+            auto [pending, work] = state->sync ([&] () -> selection_t {
+                const auto found = state->pending_bound_session_sends.find (queue_key);
+                if (found == state->pending_bound_session_sends.end ())
                     return {};
-                continue;
-            }
-            if (entry->barrier && entry != found->second.entries.front ())
+                auto &queue = found->second;
+                if (queue.drainer != (first ? nullptr : &turn))
+                    return {};
+                if (queue.suspended_by == 0) {
+                    for (const auto &entry : queue.entries) {
+                        if (!entry->dispatch) {
+                            // A sink invocation must return before the next invocation starts.
+                            if (entry->barrier || !entry->running)
+                                break;
+                            continue;
+                        }
+                        if (entry->barrier && entry != queue.entries.front ())
+                            break;
+                        auto work = std::make_shared<work_t> ();
+                        work->swap (entry->dispatch);
+                        queue.drainer = &turn;
+                        owns_queue = true;
+                        return {entry, std::move (work)};
+                    }
+                }
+                release (found);
                 return {};
-            auto work = std::make_shared<work_t> ();
-            work->swap (entry->dispatch);
-            return {entry, std::move (work)};
+            });
+            if (!pending)
+                return admission;
+
+            auto complete = [state, queue_key, pending] (result_t<void> terminal) {
+                const bool resume = state->sync ([&] {
+                    const auto found = state->pending_bound_session_sends.find (queue_key);
+                    if (found == state->pending_bound_session_sends.end ())
+                        return false;
+                    auto &queue = found->second;
+                    const bool removed = std::erase (queue.entries, pending) != 0;
+                    if (queue.drainer)
+                        return false;
+                    if (queue.entries.empty ()) {
+                        state->pending_bound_session_sends.erase (found);
+                        return false;
+                    }
+                    return removed;
+                });
+                if (pending->completion)
+                    pending->completion (std::move (terminal));
+                if (resume)
+                    (void) drain_bound_session_sends (state, queue_key);
+            };
+            auto invoke = [state, pending, work, complete] () mutable {
+                try {
+                    // The observer retains the work until its coroutine settles.
+                    auto running = std::make_shared<task_t<result_t<void>>> ((*work) (state));
+                    state->sync ([&] { pending->running = running; });
+                    detail::observe_task_terminal (
+                      *running, [running, work, complete] (const result_t<result_t<void>> &terminal) {
+                          complete (terminal ? terminal.value ()
+                                             : detail::result_access_t::failure<void> (
+                                               terminal.exception ()));
+                      });
+                }
+                catch (...) {
+                    complete (detail::current_exception_result<void> ());
+                }
+            };
+            if (!pending->barrier) {
+                invoke ();
+            } else if (!detail::submit_blocking_call (std::move (invoke))) {
+                auto terminal = result_t<void>::failure (framework_error_kind_t::shutting_down,
+                                                         "bound Session egress executor is stopping");
+                if (first)
+                    admission = terminal;
+                complete (std::move (terminal));
+            }
         }
-        return {};
-    });
-    if (!pending)
-        return result_t<void>::success ();
-    auto complete = [state, queue_key, pending] (result_t<void> terminal) {
-        const bool removed = state->sync ([&] {
-            const auto found = state->pending_bound_session_sends.find (queue_key);
-            if (found == state->pending_bound_session_sends.end ())
-                return false;
-            auto &entries = found->second.entries;
-            const bool removed = std::erase (entries, pending) != 0;
-            if (entries.empty ())
-                state->pending_bound_session_sends.erase (found);
-            return removed;
-        });
-        if (pending->completion)
-            pending->completion (std::move (terminal));
-        if (removed)
-            (void) drain_bound_session_sends (state, queue_key);
-    };
-    auto invoke = [state, queue_key, pending, work, complete] () mutable {
-        try {
-            // The observer retains the work until its coroutine settles.
-            auto running = std::make_shared<task_t<result_t<void>>> ((*work) (state));
-            state->sync ([&] { pending->running = running; });
-            detail::observe_task_terminal (
-              *running, [running, work, complete] (const result_t<result_t<void>> &terminal) {
-                  complete (terminal
-                              ? terminal.value ()
-                              : detail::result_access_t::failure<void> (terminal.exception ()));
-              });
-            (void) drain_bound_session_sends (state, queue_key);
-        }
-        catch (...) {
-            complete (detail::current_exception_result<void> ());
-        }
-    };
-    if (!pending->barrier) {
-        invoke ();
-        return result_t<void>::success ();
     }
-    if (detail::submit_blocking_call (std::move (invoke)))
-        return result_t<void>::success ();
-    auto terminal = result_t<void>::failure (framework_error_kind_t::shutting_down,
-                                             "bound Session egress executor is stopping");
-    complete (terminal);
-    return terminal;
+    catch (...) {
+        if (owns_queue) {
+            state->sync ([&] {
+                const auto found = state->pending_bound_session_sends.find (queue_key);
+                if (found != state->pending_bound_session_sends.end ()
+                    && found->second.drainer == &turn)
+                    release (found);
+            });
+        }
+        throw;
+    }
 }
 
 result_t<void> enqueue_bound_session_send (

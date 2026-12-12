@@ -386,6 +386,7 @@ class actor_gateway_state_t
     {
         std::deque<std::shared_ptr<pending_bound_session_send_t>> entries;
         std::uint64_t suspended_by = 0;
+        const void *drainer = nullptr;
     };
 
     using bound_session_send_queues_t =

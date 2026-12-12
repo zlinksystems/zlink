@@ -2868,6 +2868,61 @@ TEST (RoutePayloadOwnership, RemoteBoundSessionSnapshotCannotEnqueueAfterReplace
     EXPECT_EQ (sends, 0u);
 }
 
+TEST (RoutePayloadOwnership, InlineBoundSessionCompletionDoesNotReenterFifo)
+{
+    serializer_registry_t serializers;
+    auto state = std::make_shared<detail::actor_gateway_state_t> ();
+    detail::actor_gateway_runtime_t gateway (state);
+    gateway.bind_serializers (serializers);
+    auto builder = test::runtime_failure_builder ();
+    builder.stream ("inline-fifo").bind ("tcp://127.0.0.1:0");
+    auto streams = detail::stream_runtime_t::from (builder);
+    auto stream = streams.open_session ("inline-fifo");
+    const auto actor = detail::actor_ref_access_t::make (
+      node_rid_t::from_string ("actor-node"), "player", "inline-fifo-actor", 1);
+    std::promise<void> entered;
+    std::promise<void> release;
+    auto release_writer = release.get_future ();
+    unsigned writes = 0;
+    streams.attach_transport_writer (
+      stream, [&] (const detail::stream_header_t &, const zlink::message_t &) {
+          if (++writes == 1) {
+              entered.set_value ();
+              release_writer.wait ();
+          }
+          return task_t<void> (result_t<void>::success ());
+      });
+    gateway.bind_session_stream ("inline-fifo-actor", stream, stream_codec_t::raw,
+                                 stream.session_id (), 1, actor, 1);
+    auto session = gateway.actor_context (actor).bound_session ();
+    auto held = std::async (std::launch::async, [&] { return session.send (1).async ().result (); });
+    bool released = false;
+    test::scope_exit_t unblock ([&] {
+        if (!released)
+            release.set_value ();
+    });
+    ASSERT_EQ (entered.get_future ().wait_for (std::chrono::seconds (5)), std::future_status::ready);
+    auto queued = session.send (2).unreliable (3).async ();
+    ASSERT_FALSE (queued.await_ready ());
+    std::optional<task_t<void>> reentrant;
+    state->sync ([&] {
+        auto &entry = state->pending_bound_session_sends.begin ()->second.entries.back ();
+        auto complete = std::move (entry->completion);
+        entry->completion = [&, complete = std::move (complete)] (result_t<void> terminal) {
+            reentrant.emplace (session.send (3).unreliable (3).async ());
+            EXPECT_EQ (writes, 2u) << "writer reentered from the inline FIFO terminal";
+            complete (std::move (terminal));
+        };
+    });
+    released = true;
+    release.set_value ();
+    ASSERT_TRUE (held.get ());
+    ASSERT_TRUE (queued.result ());
+    ASSERT_TRUE (reentrant);
+    EXPECT_TRUE (reentrant->result ());
+    EXPECT_EQ (writes, 3u);
+}
+
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
 TEST (RoutePayloadOwnership, ReliableBoundSessionPushRejectsStoppedExecutorAsShuttingDown)
 {
