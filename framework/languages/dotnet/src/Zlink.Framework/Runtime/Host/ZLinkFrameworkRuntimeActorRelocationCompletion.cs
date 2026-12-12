@@ -238,7 +238,18 @@ internal sealed partial class ZLinkFrameworkRuntime
                 {
                     var store = new ZLinkRelocationCompletionStore(repository);
                     foreach (var row in acceptedRows)
-                        await store.RenewAsync(row, token).ConfigureAwait(false);
+                    {
+                        try
+                        {
+                            await store.RenewAsync(row, token).ConfigureAwait(false);
+                        }
+                        catch (ZLinkRelocationDataLostException error)
+                        {
+                            ZLinkLocationStoreFailure.ObserveDataLost(
+                                new(row.Entry.ObjectKey), error, row.Key.Value
+                            );
+                        }
+                    }
                 }
             );
     }
