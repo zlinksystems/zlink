@@ -479,15 +479,11 @@ void reliable_send (std::string_view scheme,
         .timeout (2s)
         .submit<std::string> ();
     if (backpressure) {
-        require (static_cast<bool> (reply), "Core backpressure probe returned the Session ID");
+        require (reply && !reply.value ().empty (),
+                 "Core backpressure probe returned the Session ID");
         test::acknowledge_delivery (std::chrono::steady_clock::now () + 2s);
-        const auto events = observed->snapshot ();
-        require (
-          events.size () == 1 && events.front ().reason == message_flow_reason_t::backpressure
-            && events.front ().outcome == message_flow_outcome_t::dropped
-            && events.front ().error_action == dispatch_error_action_t::drop
-            && events.front ().stream_session_id == reply.value () && !events.front ().packet_name,
-          "Core backpressure reported once with the matched Session ID");
+        require (observed->snapshot ().empty (),
+                 "caller-visible Core backpressure does not trace a dropped push");
         client.close ();
         host.stop ();
         return;

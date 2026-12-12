@@ -125,14 +125,10 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
         const auto [error, updated] =
           target->sessions ().bind_remote (replacement, actor, 2, 4, {}, 6);
         assert (error == stateful::stateful_error_t::none && updated.binding_generation == 6);
-        assert (!stale.unreliable (255).async ().result ());
+        const auto terminal = stale.unreliable (255).async ().result ();
+        assert (terminal.error_kind () == framework_error_kind_t::invalid_operation);
         acknowledge_delivery (clock::now () + 5s);
-        const auto events = observed->snapshot ();
-        assert (events.size () == 1);
-        assert (events.front ().outcome == message_flow_outcome_t::dropped);
-        assert (events.front ().error_action == dispatch_error_action_t::drop);
-        assert (events.front ().reason == message_flow_reason_t::stale_target);
-        assert (!events.front ().stream_session_id && !events.front ().packet_name);
+        assert (observed->snapshot ().empty ());
         assert (writes.empty ());
         return;
     }

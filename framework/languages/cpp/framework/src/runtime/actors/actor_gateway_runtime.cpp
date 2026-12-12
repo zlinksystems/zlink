@@ -988,7 +988,7 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                              : tracer.capture_enabled ()) {
               complete = [state, actor_id, session_rid = queue_key.session_rid, native_session,
                           channel, after = std::move (complete)] (result_t<void> terminal) {
-                  if ((terminal || !native_session)
+                  if ((terminal || !native_session || channel)
                       && detail::message_flow_tracer_t (state->dispatch)
                            .enabled (message_flow_log_mode_t::detailed)) {
                       detail::trace_detached_bound_session_send_stage (
@@ -996,9 +996,7 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                         [&] { return terminal ? "ok" : "failed"; }, nullptr,
                         session_rid ? &*session_rid : nullptr);
                   }
-                  if (!terminal && !native_session
-                      && !(channel && terminal.error ()
-                           && terminal.error ()->kind () == framework_error_kind_t::unavailable))
+                  if (!terminal && !native_session && !channel)
                       trace_detached_bound_session_send_failure (
                         state, actor_id, "delivery_failed", message_flow_reason_t::target_closed,
                         nullptr, session_rid ? &*session_rid : nullptr);
@@ -1051,7 +1049,8 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                                return detail::actor_gateway_runtime_t (gateway_state)
                                  .submit_session_owner_push (binding, std::move (name), codec,
                                                              payload, channel, reason);
-                           });
+                           },
+                           !channel);
                      }
                      if (sink) {
                          co_await (*sink) (name, codec, payload, channel, nullptr);

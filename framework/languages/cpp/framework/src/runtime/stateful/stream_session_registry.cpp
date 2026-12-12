@@ -760,10 +760,11 @@ stream_session_registry_t::submit_outbound (const std::string &actor_id,
                                             std::uint64_t binding_generation,
                                             const dispatch_options_t &dispatch,
                                             const void *context,
-                                            outbound_submit_t submit)
+                                            outbound_submit_t submit,
+                                            bool report_drop)
 {
     detail::message_flow_tracer_t tracer (dispatch);
-    const bool trace_drop = tracer.enabled_for (message_flow_outcome_t::dropped);
+    const bool trace_drop = report_drop && tracer.enabled_for (message_flow_outcome_t::dropped);
     std::shared_ptr<const std::string> matched_session;
     std::optional<message_flow_reason_t> reason = message_flow_reason_t::stale_target;
     std::optional<dispatch_error_reason_t> error_reason;

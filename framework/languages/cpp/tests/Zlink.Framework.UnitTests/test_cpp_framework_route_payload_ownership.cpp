@@ -2144,6 +2144,31 @@ TEST (RoutePayloadOwnership, BoundSessionReliableSinkReturnsInvalidOperationForC
     EXPECT_EQ (result.error_kind (), framework_error_kind_t::invalid_operation);
 }
 
+TEST (RoutePayloadOwnership, BoundSessionUnreliableTerminalFailureDoesNotTraceADrop)
+{
+    serializer_registry_t serializers;
+    detail::actor_gateway_runtime_t gateway;
+    gateway.bind_serializers (serializers);
+    const auto observations = observe_bound_session_push (gateway);
+    const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("actor-node"),
+                                                         "player", "failing-route-actor", 1);
+    gateway.on_bound_session_send ([] (const actor_ref_t &, std::uint64_t,
+                                       const detail::stream_header_t &, const zlink::message_t &,
+                                       std::optional<std::uint8_t>) -> task_t<result_t<void>> {
+        co_return result_t<void>::failure (framework_error_kind_t::shutting_down,
+                                           "source transport is stopping");
+    });
+    ASSERT_TRUE (
+      gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("owner-node"),
+                                          zlink::routing_id_t::from ("session"), 1, 1, 1, 1));
+
+    const auto result =
+      gateway.actor_context (actor).bound_session ().send (42).unreliable (3).async ().result ();
+    EXPECT_EQ (result.error_kind (), framework_error_kind_t::shutting_down);
+    test::acknowledge_delivery (std::chrono::steady_clock::now () + std::chrono::seconds (2));
+    EXPECT_EQ (count_dropped_pushes (observations->snapshot ()), 0u);
+}
+
 TEST (RoutePayloadOwnership, BoundSessionUnreliablePushLosingRouteAfterAdmissionIsUnavailable)
 {
     // 01-submit-and-completion.ko.md section 7: a route lost after submit admission and before

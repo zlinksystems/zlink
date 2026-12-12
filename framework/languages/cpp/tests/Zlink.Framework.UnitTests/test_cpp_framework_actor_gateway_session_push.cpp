@@ -376,13 +376,13 @@ int admitted_bound_session_delivery_keeps_original_session_after_rebind ()
         writer->complete (
           fails ? result_t<void>::failure (framework_error_kind_t::unavailable, "sink failure")
                 : result_t<void>::success ());
-        if (static_cast<bool> (pending.result ()) == fails)
+        const auto terminal = pending.result ();
+        if (fails ? terminal.error_kind () != framework_error_kind_t::unavailable : !terminal)
             return 5;
         const auto expected_id = current.to_hex ();
         const auto completion = [&] (const auto &event) {
-            return event.detail_stage
-                     == (fails ? "session_owner_push" : "detached_delivery_complete")
-                   && event.detail_result == (fails ? "sink failure" : "ok")
+            return event.detail_stage == "detached_delivery_complete"
+                   && event.detail_result == (fails ? "failed" : "ok")
                    && event.stream_session_id == expected_id;
         };
         {
@@ -395,18 +395,8 @@ int admitted_bound_session_delivery_keeps_original_session_after_rebind ()
             const auto drops = std::count_if (
               observations->events.begin (), observations->events.end (),
               [] (const auto &event) { return event.outcome == message_flow_outcome_t::dropped; });
-            if (drops != (fails ? 1 : 0))
+            if (drops != 0)
                 return 7;
-            if (fails) {
-                const auto drop =
-                  std::find_if (observations->events.begin (), observations->events.end (),
-                                [] (const auto &event) {
-                                    return event.outcome == message_flow_outcome_t::dropped;
-                                });
-                if (drop->reason != message_flow_reason_t::target_closed
-                    || drop->stream_session_id != expected_id)
-                    return 7;
-            }
             observations->events.clear ();
         }
         current = std::move (next);
