@@ -814,12 +814,12 @@ std::vector<std::uint8_t> encode_relocation_envelope (const relocation_envelope_
             const auto payload =
               parse_saved_record_header (std::get<std::vector<std::uint8_t>> (work.record), header);
             require_valid_record_payload (header, payload);
-            // The referenced ApplicationState already validated the destination participant ID.
-            if (work.order == 0 || work.order > service_wire::BOUNDS.signed64Max)
-                throw service_wire_error_t ("Relocation saved work order is out of range");
             auto &value = *header.mutable_saved_work ();
-            value.set_participant_id (work.participant_id);
-            value.set_order (work.order);
+            if (value.participant_id () != work.participant_id || value.order () != work.order) {
+                value.set_participant_id (work.participant_id);
+                value.set_order (work.order);
+                require_valid (service_wire::validate (value));
+            }
             accumulate (write_record (stream, header, payload, nullptr));
         }
     }
