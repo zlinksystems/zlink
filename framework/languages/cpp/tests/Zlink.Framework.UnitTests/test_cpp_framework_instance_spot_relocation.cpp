@@ -347,6 +347,8 @@ void test_instance_spot_relocation (test_context_t &test)
         auto control = wire::relocation_service_record (
           header, wire::message_bytes (mailbox.parts ().front ()), &mailbox.parts ().at (1));
         const auto &data_record = std::get<wire::relocation_data_t> (control);
+        test.require (data_record.object.expected_authority_owner_generation == 0,
+                      "wire Instance identity leaves authority generation to the Store");
         test.require (data_record.record.application->payload_view ().data ()
                         == wire::message_bytes (mailbox.parts ().at (1)).data (),
                       "Command 31 must retain the received payload frame");
@@ -911,10 +913,10 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
         runtime::foundation::completion_sink_t::with_reply ([&] (runtime::foundation::operation_terminal_t terminal,
              runtime::foundation::completion_payload_t reply) {
             ++replies;
-            test.require (terminal == runtime::foundation::operation_terminal_t::completed && reply.frame && reply.application,
+            test.require (terminal == runtime::foundation::operation_terminal_t::completed && reply.frame () && reply.application (),
                           "host must deliver a successful terminal with an application reply");
-            if (reply.application) {
-                const auto response = wire::decode_application_parts (*reply.application);
+            if (reply.application ()) {
+                const auto response = wire::decode_application_parts (*reply.application ());
                 test.require (response.size () == 2 && response.back ().to_string () == "one reply",
                               "host must deliver the original request's application reply");
             }

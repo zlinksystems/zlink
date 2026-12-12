@@ -400,6 +400,21 @@ int bound_session_actor_dispatch_uses_current_binding_without_location_reread ()
     relay.source_session_sequence = 4;
     relay.message_follow_hop_count = 1;
     relay.actor_route = exact_target;
+    for (const auto &fence : {stale_authority, stale_lease}) {
+        auto stale_follow = relay;
+        stale_follow.kind = host::record_kind_t::actor_request;
+        stale_follow.actor_route = fence;
+        auto rejections = std::make_shared<std::atomic_int> (0);
+        stale_follow.reply_token.host = native;
+        stale_follow.reply_token.local_reply = [rejections] (const auto &parts) {
+            const auto reply = decode_actor_reply (messaging::message_parts_t::borrow (parts));
+            if (!reply && reply.error_kind () == framework_error_kind_t::invalid_operation)
+                ++*rejections;
+            return true;
+        };
+        if (!dispatch_record (stale_follow) || rejections->load () != 1)
+            return 15;
+    }
     const auto accepts_followed_relay_from_another_node = [&] {
         return dispatch_record (relay) && wait_for_calls (4);
     };
