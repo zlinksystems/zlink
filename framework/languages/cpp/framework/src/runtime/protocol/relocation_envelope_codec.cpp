@@ -628,14 +628,6 @@ frozen_record_t decode_frozen_record (std::span<const std::uint8_t> bytes)
     return record;
 }
 
-std::string frozen_service_record_checksum_bytes (const frozen_record_t &record)
-{
-    pb::FrozenRecord wire;
-    pb::JoinRelocationSavedWorkPayload attachment;
-    write_frozen_header (record, wire, attachment);
-    return wire.SerializeAsString ();
-}
-
 std::vector<std::uint8_t> encode_relocation_envelope (const relocation_envelope_t &envelope,
                                                       std::uint32_t *checksum)
 {
