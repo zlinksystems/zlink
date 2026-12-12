@@ -283,8 +283,8 @@ export class ZLinkStreamSessionRuntime {
       undefined,
       options.nativeSessionRouteForMesh,
       () => {
-        // No queued callback can run without a route. The terminal job still needs the lane.
-        if (this.stream.route === undefined) this.serial.discardQueued(createAbortError());
+        // Seal packet admission when teardown interrupts the first turn.
+        if (this.stream.route === undefined) this.serial.discardPending(createAbortError());
         this.context.tokenLifecycle.finish(false);
         this.completeAuthenticationRequests();
       },
@@ -856,7 +856,7 @@ export class ZLinkStreamSessionRuntime {
     let enteredDispatch = false;
     try {
       const session = await this.session;
-      if (session === undefined || this.stream.isShutdownForced()) return;
+      if (!this.connected || session === undefined || this.stream.isShutdownForced()) return;
       if (
         unreliable?.fromUnreliableKind === true &&
         this.stream.route === ZLinkStreamRoute.Datagram

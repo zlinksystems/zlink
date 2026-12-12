@@ -237,7 +237,7 @@ test('a session whose ConnectionReady is late waits alone; other sessions keep r
   assert.deepEqual(socket.disconnects, []);
 });
 
-for (const terminal of ['disconnect', 'dispose', 'drain', 'timeout']) {
+for (const terminal of ['disconnect', 'dispose', 'drain', 'timeout', 'unknown transport']) {
   test(`a pending ConnectionReady releases queued packets on ${terminal}`, { timeout: 3000 }, async (t) => {
     const socket = new FakeSocket();
     const events = [];
@@ -260,6 +260,11 @@ for (const terminal of ['disconnect', 'dispose', 'drain', 'timeout']) {
         }
       })
     };
+    let finishClose;
+    if (terminal === 'timeout' || terminal === 'unknown transport') {
+      socket.submit = () => new Promise((resolve) => { finishClose = resolve; });
+      t.after(() => finishClose?.());
+    }
     const runtime = createRuntime(socket, events, undefined, (error) => errors.push(error), undefined, liveness);
     t.after(() => runtime.dispose());
     runtime.start();
@@ -269,8 +274,23 @@ for (const terminal of ['disconnect', 'dispose', 'drain', 'timeout']) {
     if (terminal === 'disconnect') runtime.markDisconnected('pending');
     if (terminal === 'dispose') await runtime.dispose();
     if (terminal === 'drain') await runtime.drainCloseSessions();
-    if (terminal === 'timeout') {
-      expire();
+    if (terminal === 'timeout' || terminal === 'unknown transport') {
+      if (terminal === 'timeout') expire();
+      else runtime.markConnected('pending', 'unknown://local', 'unknown://remote');
+      await until(() => finishClose !== undefined, 'blocked closing frame');
+      // Ingress can already own a packet when applying pending monitor metadata closes the Session.
+      const session = runtime.findSession('pending');
+      const released = new Promise((resolve) => {
+        session.enqueuePacket(
+          message(Buffer.from(JSON.stringify('arrived during close'))),
+          streamProtocol.decodeStreamHeader(sendHeader()),
+          { close: resolve }
+        );
+      });
+      await released;
+      assert.deepEqual(events, []);
+      assert.equal(session.shutdownSnapshot().serialClosed, true);
+      finishClose();
     }
     await until(() => events.some(([kind]) => kind === 'disconnected'), 'pending session closed');
     assert.deepEqual(events, [['disconnected', 'pending']]);
