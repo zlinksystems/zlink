@@ -16,6 +16,7 @@ import systems.zlink.framework.handlers.ZLinkSpotActorRequest;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.InMemoryRelocationStore;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryTestFence;
 import systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTestAccess;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
@@ -215,6 +216,7 @@ class ZLinkActorRequestDeadlineDiagnosticsTest {
                 }
             }
         }
+        ZLinkTelemetryTestFence.awaitIdle();
         if (join)
             assertTrue(JOINS.isEmpty(), () -> "unexpected additional Join callbacks: " + JOINS);
     }
