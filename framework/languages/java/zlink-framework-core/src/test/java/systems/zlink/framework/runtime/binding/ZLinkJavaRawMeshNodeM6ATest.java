@@ -98,7 +98,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                         source.spotNode()
                                 .requestToNode(
                                         targetRid,
-                                        null,
+                                        MetadataFrame.getDefaultInstance(),
                                         List.of(packet, payload),
                                         Duration.ofSeconds(2),
                                         null,
@@ -2267,7 +2267,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                         right.spotNode()
                                 .requestToNode(
                                         leftRid,
-                                        null,
+                                        MetadataFrame.getDefaultInstance(),
                                         List.of(packet, payload),
                                         Duration.ofSeconds(2),
                                         null,
@@ -2398,7 +2398,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                                 .spotNode()
                                 .requestToNode(
                                         replierRid,
-                                        null,
+                                        MetadataFrame.getDefaultInstance(),
                                         List.of(packet, payload),
                                         Duration.ofSeconds(2),
                                         null,

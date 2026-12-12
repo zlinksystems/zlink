@@ -271,7 +271,7 @@ public final class ZLinkJavaIngressAllocationTest {
                                         () ->
                                                 source.requestNode(
                                                         target,
-                                                        null,
+                                                        MetadataFrame.getDefaultInstance(),
                                                         List.of(packet, body),
                                                         REQUEST_TIMEOUT,
                                                         null,

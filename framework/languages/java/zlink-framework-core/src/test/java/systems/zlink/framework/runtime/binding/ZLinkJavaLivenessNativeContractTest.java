@@ -16,6 +16,8 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkPeerIntentClosePend
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceLivenessRegistry;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.util.HashSet;
@@ -126,7 +128,7 @@ final class ZLinkJavaLivenessNativeContractTest {
                     // next clock read before enqueuing the public connection-close request.
                     try (var packet = Message.from("BeforeCleanup");
                             var payload = Message.from("{}")) {
-                        expired.sendNode(sourceRid, null, List.of(packet, payload))
+                        expired.sendNode(sourceRid, MetadataFrame.getDefaultInstance(), List.of(packet, payload))
                                 .toCompletableFuture()
                                 .get(5, TimeUnit.SECONDS);
                     }
@@ -172,10 +174,10 @@ final class ZLinkJavaLivenessNativeContractTest {
                 awaitAdmission(healthy, sourceRid, () -> {});
                 try (var packet = Message.from("LivenessAfterCleanup");
                         var payload = Message.from("{}")) {
-                    source.sendNode(healthyRid, null, List.of(packet, payload))
+                    source.sendNode(healthyRid, MetadataFrame.getDefaultInstance(), List.of(packet, payload))
                             .toCompletableFuture()
                             .get(5, TimeUnit.SECONDS);
-                    healthy.sendNode(sourceRid, null, List.of(packet, payload))
+                    healthy.sendNode(sourceRid, MetadataFrame.getDefaultInstance(), List.of(packet, payload))
                             .toCompletableFuture()
                             .get(5, TimeUnit.SECONDS);
                 }

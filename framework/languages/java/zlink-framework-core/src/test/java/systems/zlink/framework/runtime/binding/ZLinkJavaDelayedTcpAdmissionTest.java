@@ -65,7 +65,7 @@ final class ZLinkJavaDelayedTcpAdmissionTest {
                 var request =
                         source.requestNode(
                                         target.routingId(),
-                                        null,
+                                        MetadataFrame.getDefaultInstance(),
                                         List.of(packet, payload),
                                         Duration.ofSeconds(5),
                                         null,
