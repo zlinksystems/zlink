@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -306,7 +308,7 @@ final class ZLinkSpotWideAuthorityFenceTest {
                 String type,
                 ZLinkPlacementCapacityBundle capacity,
                 byte[] payload) {
-            return new ZLinkAuthoritySnapshot(
+            return authoritySnapshot(
                     version,
                     payload,
                     OBJECT_GENERATION,
@@ -421,7 +423,7 @@ final class ZLinkSpotWideAuthorityFenceTest {
             var version = "version-" + writes.size();
             writes.add(key + ":" + (relocation == null ? "steady" : relocation.phase()));
             var after =
-                    new ZLinkAuthoritySnapshot(
+                    authoritySnapshot(
                             version,
                             put.payload(),
                             before.objectGeneration(),

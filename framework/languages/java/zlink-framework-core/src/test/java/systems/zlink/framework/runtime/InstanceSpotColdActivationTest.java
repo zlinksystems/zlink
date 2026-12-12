@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
@@ -238,7 +240,7 @@ final class InstanceSpotColdActivationTest {
                             1,
                             ZLinkPlacementCapacityBundle.spot(
                                     ZLinkPlacementObjectKind.INSTANCE_SPOT, "cold", 1));
-            return new ZLinkAuthoritySnapshot(
+            return authoritySnapshot(
                     "creating", payload, 1, 1, "owner", 1, allocation, Instant.now());
         }
     }

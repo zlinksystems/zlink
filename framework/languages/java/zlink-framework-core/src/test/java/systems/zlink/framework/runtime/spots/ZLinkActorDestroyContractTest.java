@@ -218,9 +218,7 @@ final class ZLinkActorDestroyContractTest {
                                                                     ZLinkAuthoritySnapshot snapshot
                                                             && snapshot.objectGeneration()
                                                                     == actor.objectGeneration()
-                                                            && ZLinkAuthoritySnapshot.actorClosing(
-                                                                    snapshot.payload(),
-                                                                    snapshot.allocation())) {
+                                                            && snapshot.actorClosing()) {
                                                         observed.complete(snapshot);
                                                     }
                                                     return read;

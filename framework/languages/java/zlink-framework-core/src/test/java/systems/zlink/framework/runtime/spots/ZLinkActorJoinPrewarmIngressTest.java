@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
@@ -735,7 +737,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
                                     nodeGeneration);
             rows.put(
                     authorityKey,
-                    new ZLinkAuthoritySnapshot(
+                    authoritySnapshot(
                             "seed-1",
                             payload,
                             objectGeneration,
@@ -811,7 +813,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
                 ZLinkAuthoritySnapshot current = rows.get(participant.authorityKey());
                 rows.put(
                         participant.authorityKey(),
-                        new ZLinkAuthoritySnapshot(
+                        authoritySnapshot(
                                 "version-2",
                                 participant.authorityPayload(),
                                 current == null ? 1 : current.objectGeneration(),

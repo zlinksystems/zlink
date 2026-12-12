@@ -1023,7 +1023,8 @@ public final class ZLinkAggregateRelocationCoordinator {
                                     snapshot.pendingCreation(),
                                     stored.storeNow(),
                                     relocation,
-                                    snapshot.aggregateGeneration());
+                                    snapshot.aggregateGeneration(),
+                                    snapshot.decodedAuthority());
                         });
     }
 

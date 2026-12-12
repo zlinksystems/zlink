@@ -434,10 +434,7 @@ final class ZLinkInMemoryAuthorityStore {
             ZLinkLocationOwnerToken discardedOwner) {
         boolean discarded = discardedOwner != null;
         boolean active = current.allocation.state() == ZLinkPlacementAllocationState.ACTIVE;
-        var actor = authority.decodedAuthority().actor();
-        boolean actorClosing =
-                active && actor != null
-                        && actor.state() == ZLinkActorAuthorityPayloadCodec.State.CLOSING;
+        boolean actorClosing = authority.actorClosing();
         if ((active && request == null && !discarded && !actorClosing)
                 || (!active && discarded)
                 || (!active

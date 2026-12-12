@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -169,7 +171,7 @@ final class ZLinkUserSpotRetireTargetFixture {
                                 : spot.orElseThrow().stableType();
                 rows.put(
                         participant.authorityKey(),
-                        new ZLinkAuthoritySnapshot(
+                        authoritySnapshot(
                                 participant.expectedStoreVersion(),
                                 payload,
                                 participant.objectGeneration(),
@@ -287,7 +289,7 @@ final class ZLinkUserSpotRetireTargetFixture {
                 boolean actor = participant.authorityKey().contains(":a:");
                 rows.put(
                         participant.authorityKey(),
-                        new ZLinkAuthoritySnapshot(
+                        authoritySnapshot(
                                 "version-2",
                                 participant.authorityPayload(),
                                 actor ? 4 : 3,
@@ -379,7 +381,7 @@ final class ZLinkUserSpotRetireTargetFixture {
                                         : current));
             }
             ZLinkAuthoritySnapshot stored =
-                    new ZLinkAuthoritySnapshot(
+                    authoritySnapshot(
                             "cas-" + key + "-" + current.storeVersion(),
                             put.payload(),
                             current.objectGeneration(),

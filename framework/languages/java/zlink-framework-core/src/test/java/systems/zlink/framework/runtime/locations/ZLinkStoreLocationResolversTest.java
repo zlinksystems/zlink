@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.locations;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
@@ -482,7 +484,7 @@ final class ZLinkStoreLocationResolversTest {
                                 row.get("kind").asText().toUpperCase(java.util.Locale.ROOT));
                 var original = readySpotSnapshot();
                 var snapshot =
-                        new ZLinkAuthoritySnapshot(
+                        authoritySnapshot(
                                 "v1",
                                 original.payload(),
                                 1,
@@ -780,7 +782,7 @@ final class ZLinkStoreLocationResolversTest {
                         "\u0001".repeat(160), RoutingId.from("\u0001".repeat(255)));
         var allocation = original.allocation();
         var snapshot =
-                new ZLinkAuthoritySnapshot(
+                authoritySnapshot(
                         original.storeVersion(),
                         original.payload(),
                         original.objectGeneration(),
@@ -1002,7 +1004,7 @@ final class ZLinkStoreLocationResolversTest {
                                 id ->
                                         new ZLinkAuthorityEntry(
                                                 ZLinkAuthorityKeyCodec.spot(id),
-                                                new ZLinkAuthoritySnapshot(
+                                                authoritySnapshot(
                                                         "v1",
                                                         new byte[0],
                                                         1,
@@ -1380,7 +1382,7 @@ final class ZLinkStoreLocationResolversTest {
     @Test
     void findActorReportsDataLostForUnreadableAuthorityPayload() {
         var ready = readyActorSnapshot("version", NODE, 11, 13, "owner-a", 7);
-        var corrupt = new ZLinkAuthoritySnapshot(
+        var corrupt = authoritySnapshot(
                 ready.storeVersion(), new byte[] {0x5a, 0x4c, 0x41, 0x55, 1},
                 ready.objectGeneration(), ready.authorityOwnerGeneration(), ready.ownerId(),
                 ready.ownerLeaseGeneration(), ready.allocation(), NOW);
@@ -1514,7 +1516,7 @@ final class ZLinkStoreLocationResolversTest {
     private static ZLinkStoreLocationResolvers foreignActorResolver(byte[] payload) {
         RoutingId foreignNode = RoutingId.from("dotnet-owner");
         ZLinkAuthoritySnapshot snapshot =
-                new ZLinkAuthoritySnapshot(
+                authoritySnapshot(
                         "foreign-v1",
                         payload,
                         29,
@@ -1779,7 +1781,7 @@ final class ZLinkStoreLocationResolversTest {
                                 "game",
                                 NODE,
                                 nodeGeneration);
-        return new ZLinkAuthoritySnapshot(
+        return authoritySnapshot(
                 storeVersion,
                 payload,
                 objectGeneration,
@@ -1819,7 +1821,7 @@ final class ZLinkStoreLocationResolversTest {
                                 "game",
                                 nodeRid,
                                 nodeGeneration);
-        return new ZLinkAuthoritySnapshot(
+        return authoritySnapshot(
                 storeVersion,
                 payload,
                 5,

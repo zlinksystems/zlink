@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import com.google.protobuf.ByteString;
 import zlink.framework.service.v1.ServiceWireV1;
 
@@ -117,7 +119,7 @@ final class ZLinkInstanceTakeoverMetricTest {
                                         }
                                     });
             var snapshot =
-                    new ZLinkAuthoritySnapshot(
+                    authoritySnapshot(
                             "version",
                             new ZLinkServiceAuthorityPayloadCodec()
                                     .encodeInstance(

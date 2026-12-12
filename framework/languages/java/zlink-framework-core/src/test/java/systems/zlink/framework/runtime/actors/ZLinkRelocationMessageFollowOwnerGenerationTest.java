@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.actors;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
@@ -284,7 +286,7 @@ final class ZLinkRelocationMessageFollowOwnerGenerationTest {
                                         });
         var now = Instant.now();
         var snapshot =
-                new ZLinkAuthoritySnapshot(
+                authoritySnapshot(
                         "issued-version",
                         new ZLinkActorAuthorityPayloadCodec().encode(
                                 ZLinkActorAuthorityPayloadCodec.State.READY,

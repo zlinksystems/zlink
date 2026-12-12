@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.internal.locations;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -102,7 +104,7 @@ final class ZLinkAggregateRelocationCoordinatorTest {
                         request.targetAttemptGeneration());
         authority.rows.put(
                 key,
-                new ZLinkAuthoritySnapshot(
+                authoritySnapshot(
                         source.storeVersion(),
                         source.payload(),
                         source.objectGeneration(),
@@ -183,7 +185,7 @@ final class ZLinkAggregateRelocationCoordinatorTest {
             var participant = request.participants().getFirst();
             rows.put(
                     participant.authorityKey(),
-                    new ZLinkAuthoritySnapshot(
+                    authoritySnapshot(
                             participant.expectedStoreVersion(),
                             participant.applicationAuthorityPayload(),
                             participant.objectGeneration(),
@@ -224,7 +226,7 @@ final class ZLinkAggregateRelocationCoordinatorTest {
             for (var participant : prepared.participants()) {
                 rows.put(
                         participant.authorityKey(),
-                        new ZLinkAuthoritySnapshot(
+                        authoritySnapshot(
                                 "committed-" + participant.authorityKey(),
                                 ZLinkAggregateRelocationCoordinator.committedAuthorityPayload(
                                         participant.authorityPayload(),
@@ -300,7 +302,7 @@ final class ZLinkAggregateRelocationCoordinatorTest {
                                         : current));
             }
             var stored =
-                    new ZLinkAuthoritySnapshot(
+                    authoritySnapshot(
                             "normalized-" + key + "-" + current.storeVersion(),
                             put.payload(),
                             current.objectGeneration(),

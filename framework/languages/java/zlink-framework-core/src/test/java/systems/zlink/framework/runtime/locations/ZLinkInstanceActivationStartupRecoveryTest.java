@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.locations;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import com.google.protobuf.ByteString;
 import zlink.framework.service.v1.ServiceWireV1;
 
@@ -18,7 +20,6 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityEntry;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityExpectFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityPage;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityPut;
-import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityStored;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
@@ -228,7 +229,7 @@ final class ZLinkInstanceActivationStartupRecoveryTest {
             String storeVersion, ZLinkPlacementAllocationState state, byte[] payload) {
         return new ZLinkAuthorityEntry(
                 AUTHORITY_KEY,
-                new ZLinkAuthoritySnapshot(
+                authoritySnapshot(
                         storeVersion,
                         payload,
                         OBJECT_GENERATION,
@@ -322,7 +323,7 @@ final class ZLinkInstanceActivationStartupRecoveryTest {
                                         List.of(
                                                 new ZLinkAuthorityEntry(
                                                         current.key(),
-                                                        new ZLinkAuthoritySnapshot(
+                                                        authoritySnapshot(
                                                                 stored.storeVersion(),
                                                                 stored.payload(),
                                                                 stored.objectGeneration(),

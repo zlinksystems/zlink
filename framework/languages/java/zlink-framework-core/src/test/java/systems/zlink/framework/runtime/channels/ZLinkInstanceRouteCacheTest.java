@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.channels;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.params.ParameterizedTest;
@@ -45,7 +47,7 @@ final class ZLinkInstanceRouteCacheTest {
         var node = RoutingId.from("node");
         var now = Instant.now();
         var snapshot =
-                new ZLinkAuthoritySnapshot(
+                authoritySnapshot(
                         "v1",
                         new ZLinkServiceAuthorityPayloadCodec()
                                 .encodeInstance(

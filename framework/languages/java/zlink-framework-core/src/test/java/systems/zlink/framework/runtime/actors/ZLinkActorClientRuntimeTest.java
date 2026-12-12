@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.actors;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -1420,7 +1422,7 @@ final class ZLinkActorClientRuntimeTest {
 
     private static ZLinkAuthoritySnapshot actorSnapshot(String actorId, long generation) {
         var codec = new systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec();
-        return new ZLinkAuthoritySnapshot(
+        return authoritySnapshot(
                 "v1",
                 codec.encode(
                         systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec
