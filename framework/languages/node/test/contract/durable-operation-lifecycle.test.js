@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const zlink = require('@zlink-systems/zlink');
 const framework = require('../../packages/framework/dist/internal');
+const { ZLinkRuntimeAdmissionGate } = require('../../packages/framework/dist/runtime/admission');
+const { ZLinkRuntimeTaskErrorSink, ZLinkRuntimeTaskRunner } = require('../../packages/framework/dist/runtime/execution');
 const { RawServiceMeshRuntime } = require('../../packages/framework/dist/runtime/foundation/raw-service-mesh-runtime');
 const { ServiceStatefulRuntime } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
 const { RequestResult, SubmitResult, ZLinkBackendResultError } = require('../../packages/framework/dist/runtime/backend/runtime-values');
@@ -125,6 +127,62 @@ function fixture(request, disconnectOnFailure = true) {
     close() { runtime.close(); raw.close(); }
   };
 }
+
+test('remote Actor create reports ShuttingDown while Location admission is temporarily closed', async t => {
+  let ownerOpen = true;
+  const admission = new ZLinkRuntimeAdmissionGate(() => ownerOpen);
+  admission.register('durable-lifecycle');
+  const factory = t.mock.fn(() => assert.fail('Actor factory ran while admission was closed'));
+  const actors = new framework.DefaultZLinkActorManager({
+    actorFactories: new Map([['Player', { create: factory }]]),
+    actorMeshNameProvider: () => 'durable-lifecycle',
+    admission
+  }, new ZLinkRuntimeTaskRunner(new ZLinkRuntimeTaskErrorSink(), new AbortController().signal));
+
+  let receive;
+  let reply;
+  const target = new ServiceStatefulRuntime({
+    setServiceIngress(handler) { receive = handler; },
+    replyService(_ingress, parts) { reply(parts); }
+  }, 'target-node', 7n);
+  target.registerUserSpotOperationHandler({
+    async createActor(record, signal) {
+      await actors.createReservedActorResult(record.actorId, record.stableType, undefined, signal);
+      assert.fail('Actor creation passed closed admission');
+    }
+  });
+
+  const source = fixture(async ({ parts, record }) => {
+    ownerOpen = false;
+    const response = new Promise(resolve => { reply = resolve; });
+    const { command, flags } = meshWire.decodeHeader(parts[0]);
+    assert.equal(await receive({
+      command, flags, parts, requestSequence: 1n,
+      sourceRoutingId: record.sourceNodeRid,
+      sourceNodeGeneration: record.sourceNodeGeneration
+    }), 'infrastructure');
+    return response;
+  });
+  try {
+    await source.admit();
+    assert.equal(admission.accepts('durable-lifecycle'), true);
+    const result = await source.start('actorCreate', 1000);
+    assert.equal(admission.isSealed('durable-lifecycle'), false);
+    assert.equal(admission.accepts('durable-lifecycle'), false);
+    assert.equal(factory.mock.callCount(), 0);
+    const error = framework.wireReplyFailureException(
+      result.terminalResult, result.failureCode, 'Remote Actor creation failed'
+    );
+    assert.deepEqual({ kind: error.kind, ...result }, {
+      kind: framework.ZLinkFrameworkErrorKind.ShuttingDown,
+      terminalResult: RequestResult.Terminated,
+      failureCode: 0
+    });
+  } finally {
+    source.close();
+    target.close();
+  }
+});
 
 for (const kind of operationKinds) {
   for (const mode of ['inFlight', 'beforeStart']) {
