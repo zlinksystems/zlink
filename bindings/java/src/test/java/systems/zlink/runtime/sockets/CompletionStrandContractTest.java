@@ -208,6 +208,7 @@ class CompletionStrandContractTest {
             Thread.ofPlatform().daemon().start(poll);
             try {
                 await(entered);
+                poll.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
                 fixture.echo("queued");
                 fixture.waitFor(1);
                 assertTrue(fixture.poller.remove(fixture.a));
@@ -233,7 +234,6 @@ class CompletionStrandContractTest {
                 release.complete(null);
             }
             await(first);
-            poll.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
         }
     }
 
@@ -307,6 +307,7 @@ class CompletionStrandContractTest {
                 CompletableFuture<Long> completedAt;
                 try {
                     await(entered);
+                    poll.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
                     for (String id : List.of("one", "two", "three")) {
                         queued.add(request(fixture.a, id).thenAccept(parts -> {
                             Message.closeAll(parts);
@@ -347,7 +348,6 @@ class CompletionStrandContractTest {
                 long finished = completedAt.get(Math.max(0, deadline - System.nanoTime()),
                     TimeUnit.NANOSECONDS);
                 assertTrue(finished <= deadline, "settlements exceeded the budget after close");
-                poll.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
                 awaitIdle(strand(fixture.a));
                 assertEquals(1 + queued.size(), count.get());
                 assertEquals(queued.size(), calls.size());
