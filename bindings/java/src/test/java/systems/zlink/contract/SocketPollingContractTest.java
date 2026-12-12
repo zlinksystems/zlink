@@ -26,6 +26,7 @@ import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
@@ -214,7 +215,7 @@ public class SocketPollingContractTest {
                                         clientPoller.size();
                                         return false;
                                     } catch (ZlinkConfigException busy) {
-                                        assertEquals(ConfigResult.BUSY, busy.result());
+                                        assertEquals(ConfigResult.BUSY, busy.getResult());
                                         return true;
                                     }
                                 });
@@ -251,7 +252,7 @@ public class SocketPollingContractTest {
             var wakeReply = wake.request().message(Message.from("wake"))
                 .timeout(Duration.ofMillis(TestSupport.DEFAULT_TIMEOUT_MS))
                 .submit().reply().toCompletableFuture();
-            var wakeWait = new java.util.concurrent.FutureTask<>(() ->
+            var wakeWait = new FutureTask<>(() ->
                 clientPoller.wait(new PollEvents(1),
                     Duration.ofNanos(Math.max(0, deadline - System.nanoTime()))));
             Thread.ofPlatform().daemon().start(wakeWait);
