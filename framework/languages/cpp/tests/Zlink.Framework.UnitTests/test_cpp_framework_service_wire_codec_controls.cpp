@@ -175,13 +175,13 @@ void verify_service_control_goldens (std::optional<protocol::command> only)
           frozen, header.saved_work ().record (),
           std::get<wire::pb::JoinRelocationSavedWorkPayload> (attachment));
         const auto recovery = protocol::decode_actor_join_recovery_saved_work (frozen);
-        assert (recovery && recovery->operation.high == 31 && recovery->operation.low == 37);
-        assert (recovery->completion_requested
-                == header.saved_work ().record ().body ().join_relocation_saved_work ()
-                     .has_completion ());
-        assert (recovery->request == (std::vector<std::uint8_t>{'{', '}'}));
-        assert (recovery->reply == (std::vector<std::uint8_t>{'[', ']'}));
-        const auto reencode = [&] (const protocol::actor_join_recovery_t &value) {
+        assert (recovery);
+        const auto &body = recovery->header.body ().join_relocation_saved_work ();
+        assert (body.operation ().high () == 31 && body.operation ().low () == 37);
+        assert (body.has_completion () == (fixture.at ("name") == "nodeFrozenActorJoinRecovery"));
+        assert (recovery->payload.request () == "{}");
+        assert (recovery->payload.reply () == "[]");
+        const auto reencode = [&] (const protocol::actor_join_recovery_record_t &value) {
             auto rebuilt = header;
             auto &record = *rebuilt.mutable_saved_work ()->mutable_record ();
             record.Clear ();
@@ -198,9 +198,12 @@ void verify_service_control_goldens (std::optional<protocol::command> only)
         assert (std::ranges::equal (std::as_bytes (std::span (rebuilt_payload)), payload_bytes));
 
         auto large = *recovery;
-        large.request.assign (1024u * 1024u + 1u, 0x5a);
-        large.reply.assign (1024u * 1024u + 1u, 0xa5);
-        large.operation = {std::uint64_t{1} << 63, 0};
+        large.payload.mutable_request ()->assign (1024u * 1024u + 1u, 0x5a);
+        large.payload.mutable_reply ()->assign (1024u * 1024u + 1u, static_cast<char> (0xa5));
+        auto &operation = *large.header.mutable_body ()->mutable_join_relocation_saved_work ()
+                            ->mutable_operation ();
+        operation.set_high (std::uint64_t{1} << 63);
+        operation.set_low (0);
         const auto [large_header, large_payload] = reencode (large);
         wire::RelocationAttachment large_attachment;
         assert (!wire::validate_relocation_record_payload (
