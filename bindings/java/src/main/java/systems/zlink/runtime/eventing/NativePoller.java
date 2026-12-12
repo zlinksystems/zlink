@@ -41,11 +41,11 @@ public final class NativePoller implements Poller {
     // Guards the wait buffer handoff and native close.
     private final Object closeLock = new Object();
     private Arena waitArena;
-    // An active wait owns the buffer. NULL marks it borrowed; Java null
-    // marks a close requested while it was borrowed.
     private MemorySegment waitEvents = MemorySegment.NULL;
     private MemorySegment waitErrorOut = MemorySegment.NULL;
-    private int waitEventsCapacity;
+    // Guarded by closeLock. The magnitude counts waits through Java event
+    // mapping. A negative count means close was requested during a wait.
+    private int activeWaits;
     private boolean containsOnlySockets = true;
 
     public static Poller create() {
@@ -59,7 +59,6 @@ public final class NativePoller implements Poller {
         waitArena = Arena.ofAuto();
         waitEvents = NativePollEvents.create(waitArena, 1);
         waitErrorOut = waitArena.allocate(ValueLayout.JAVA_INT);
-        waitEventsCapacity = 1;
     }
 
     public void add(Socket socket, long slot, PollEventFlags... events) {
@@ -232,27 +231,36 @@ public final class NativePoller implements Poller {
     public int wait(PollEvents events, Duration timeout) {
         Objects.requireNonNull(events, "events");
         MemorySegment waitHandle;
-        MemorySegment nativeEvents;
+        boolean shared;
         synchronized (closeLock) {
             ensureOpen();
-            if (waitEvents == null || waitEvents.address() == 0)
+            if (activeWaits < 0)
                 throw new ZlinkConfigException(ConfigResult.BUSY, NativeErrno.EBUSY);
             waitHandle = handle;
-            nativeEvents = waitEvents;
-            waitEvents = MemorySegment.NULL;
+            shared = activeWaits++ == 0;
         }
-        MemorySegment errorOut = waitErrorOut;
+        Arena localArena = null;
         try {
-            if (waitEventsCapacity < events.capacity()) {
-                Arena grownArena = Arena.ofAuto();
-                MemorySegment grownEvents = NativePollEvents.create(grownArena,
-                    Math.max(1, events.capacity()));
-                MemorySegment grownErrorOut = grownArena.allocate(ValueLayout.JAVA_INT);
-                waitArena = grownArena;
-                waitErrorOut = grownErrorOut;
-                waitEventsCapacity = events.capacity();
-                nativeEvents = grownEvents;
-                errorOut = grownErrorOut;
+            MemorySegment nativeEvents;
+            MemorySegment errorOut;
+            if (shared) {
+                if (!NativePollEvents.hasCapacity(waitEvents, events.capacity())) {
+                    Arena grownArena = Arena.ofAuto();
+                    MemorySegment grownEvents = NativePollEvents.create(grownArena,
+                        Math.max(1, events.capacity()));
+                    MemorySegment grownErrorOut = grownArena.allocate(ValueLayout.JAVA_INT);
+                    waitArena = grownArena;
+                    waitEvents = grownEvents;
+                    waitErrorOut = grownErrorOut;
+                }
+                nativeEvents = waitEvents;
+                errorOut = waitErrorOut;
+            } else {
+                // Core owns the concurrent wait result. Give the overlap its
+                // own buffers even when Core is expected to return BUSY.
+                localArena = Arena.ofConfined();
+                nativeEvents = NativePollEvents.create(localArena, Math.max(1, events.capacity()));
+                errorOut = localArena.allocate(ValueLayout.JAVA_INT);
             }
             int readyCount = Native.pollerWait(waitHandle, nativeEvents, events.capacity(),
                 DurationConversions.toIntMillis(timeout, "timeout"), errorOut);
@@ -298,11 +306,14 @@ public final class NativePoller implements Poller {
             POLL_EVENTS_ACCESS.markReadyCount(events, readyCount);
             return readyCount;
         } finally {
+            if (localArena != null)
+                localArena.close();
             synchronized (closeLock) {
-                boolean closeRequested = waitEvents == null;
-                waitEvents = nativeEvents;
-                if (closeRequested)
-                    destroyLocked(waitHandle);
+                if (activeWaits > 0) {
+                    activeWaits--;
+                } else if (++activeWaits == 0) {
+                    destroyLocked(handle);
+                }
             }
         }
     }
@@ -311,12 +322,12 @@ public final class NativePoller implements Poller {
     public void close() {
         synchronized (closeLock) {
             MemorySegment current = handle;
-            if (current == null || current.address() == 0 || waitEvents == null)
+            if (current == null || current.address() == 0 || activeWaits < 0)
                 return;
-            if (waitEvents.address() == 0) {
+            if (activeWaits > 0) {
                 // Core would return BUSY during its wait. Keep the registrations
                 // alive through Java event mapping and completion draining too.
-                waitEvents = null;
+                activeWaits = -activeWaits;
                 return;
             }
             destroyLocked(current);
@@ -343,7 +354,6 @@ public final class NativePoller implements Poller {
         waitArena = null;
         waitEvents = MemorySegment.NULL;
         waitErrorOut = MemorySegment.NULL;
-        waitEventsCapacity = 0;
     }
 
     private void addSocket(Socket socket, int events, long slot) {
