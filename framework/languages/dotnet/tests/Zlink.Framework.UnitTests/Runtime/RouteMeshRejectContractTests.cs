@@ -149,4 +149,52 @@ public sealed partial class StatefulServiceRuntimeTests
         Assert.False(request.Reply.IsCompletedSuccessfully);
     }
 
+    [Fact]
+    public async Task ActorSendIngressCarriesTheAuthenticatedSourceGeneration()
+    {
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var owner = NewNode(context, "actor-generation-owner");
+        owner.SetLocalOwnerLeaseGeneration(17);
+        owner.SetBind("tcp://127.0.0.1:0");
+        owner.Start();
+        var actor = owner.CreateActor("actor-generation");
+        DrainAndDispose(owner);
+        Assert.True(owner.TryGetActorAuthority(actor, out var authority, out var lease));
+
+        using var peer = context.CreateDealerSocket();
+        using var completions = new TestCompletionPollerDriver(peer);
+        var sourceRid = RoutingId.From("actor-generation-peer");
+        peer.SetRoutingId(sourceRid);
+        peer.Connect(Assert.IsType<string>(owner.Status().LocalEndpoint));
+        const string endpoint = "inproc://actor-generation-peer";
+        using var hello = Message.From(ZLinkServiceWireCodec.EncodeRouteAdmission(
+            WireCommand.Hello, "mesh", endpoint, 1, 1, new Dictionary<string, uint>(),
+            objectRole: (byte)ZLinkMeshNodeObjectRole.Server
+        ));
+        await peer.Send().Message(hello).Async().EnsureAcceptedAsync();
+        using var admission = await RawMeshPeerAdmission.CompleteAsync(peer, "mesh", endpoint, 1);
+        await WaitUntilAsync(() => owner.Status().AdmittedPeerCount == 1);
+
+        using var payload = Message.From(Convert.FromHexString("000000010000000173"));
+        using var head = Message.From(ZLinkServiceWireCodec.EncodeActorRecord(
+            false, 0, new MeshOperationId(1, 2), actor, owner.Status().LifecycleGeneration,
+            authority, lease, payload.Size
+        ));
+        await peer.Send().Message(head).Message(payload).Async().EnsureAcceptedAsync();
+        using var ready = new MeshReadyBatch();
+        await WaitUntilAsync(() =>
+        {
+            owner.DrainReady(MeshReadyDomains.Application, ready, RecvFlags.DontWait);
+            return ready.Count == 1;
+        });
+        using var claim = ready.TakeClaim(0);
+        using var received = new MeshReceiveBatch();
+        Assert.True(claim.Receive(received, RecvFlags.DontWait));
+        var packet = received[0];
+        Assert.Equal(MeshRecordKind.ActorSend, packet.Kind);
+        Assert.NotNull(packet.ActorPacket);
+        Assert.Equal(sourceRid, packet.SourceNodeRid);
+        Assert.Equal(1UL, packet.SourceBindingGeneration);
+    }
+
 }
