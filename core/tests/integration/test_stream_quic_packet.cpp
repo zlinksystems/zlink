@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 
 #include "stream_quic_fixture.hpp"
+#include "transports/udp/quic_listener_test_hook.hpp"
 #include "transports/udp/quic_send_buffers.hpp"
 
 namespace
@@ -131,8 +132,17 @@ void test_bidi_packet_echo ()
     expect_no_packet ();
 }
 
+std::atomic<size_t> blocked_chunk_bytes{SIZE_MAX};
+
+void record_receive_blocked (size_t pending_chunk_bytes_)
+{
+    blocked_chunk_bytes.store (pending_chunk_bytes_, std::memory_order_relaxed);
+}
+
 void test_receive_pause_and_resume ()
 {
+    blocked_chunk_bytes = SIZE_MAX;
+    zlink::set_quic_receive_blocked_test_hook (record_receive_blocked);
     constexpr size_t receive_hwm = frame_size + sizeof (zlink_msg_t);
     constexpr size_t receive_window = 128 * 1024;
     constexpr size_t ack_limit = receive_hwm + receive_window + frame_size;
@@ -168,6 +178,11 @@ void test_receive_pause_and_resume ()
         previous_blocked_us = blocked_us;
         return stalled;
     }, "Expected sustained RCVHWM backpressure before the server app reads");
+    wait_until ([] { return blocked_chunk_bytes.load () != SIZE_MAX; },
+                "Expected the QUIC listener to hit pipe admission backpressure");
+    TEST_ASSERT_EQUAL_UINT64_MESSAGE (
+      0, blocked_chunk_bytes.load (),
+      "Blocked QUIC receive must retain no raw payload copy outside the pipe");
     for (unsigned i = 0; i < receive_frame_count; ++i)
         receive_packet (rid, packet (1, frame_size - 7, static_cast<uint8_t> (i)), 1);
     wait_until ([] { return sent == receive_frame_count; },
@@ -296,6 +311,7 @@ void test_peer_stream_limits ()
 
 void tearDown ()
 {
+    zlink::set_quic_receive_blocked_test_hook (nullptr);
     close_quic_fixture ();
 }
 

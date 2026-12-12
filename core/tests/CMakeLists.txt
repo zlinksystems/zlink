@@ -1388,8 +1388,12 @@ if(ZLINK_WITH_QUIC_SERVER)
       "${ZLINK_CORE_SOURCE_DIR}/third_party/msquic/src/inc")
     set_source_files_properties("${ZLINK_MSQUIC_OBJECT}" PROPERTIES GENERATED TRUE EXTERNAL_OBJECT TRUE)
     add_dependencies(${quic_test} zlink-msquic-embedded)
-    if(quic_test STREQUAL "test_stream_quic_datagram")
-      # The peer-limit test reads the Core outbox's discard counter.
+    if(quic_test STREQUAL "test_stream_quic_packet")
+      target_compile_definitions(${quic_test} PRIVATE ZLINK_BUILD_TESTS=1)
+    endif()
+    if(quic_test STREQUAL "test_stream_quic_packet" OR quic_test STREQUAL "test_stream_quic_datagram")
+      # The packet test observes receive admission. The peer-limit test reads
+      # the Core outbox's discard counter.
       target_include_directories(${quic_test} PRIVATE "${ZLINK_CORE_SOURCE_DIR}/src")
       target_link_libraries(${quic_test} PRIVATE testutil-common test-core)
     else()
