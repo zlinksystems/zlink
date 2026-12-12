@@ -4108,26 +4108,4 @@ internal sealed partial class ZLinkFrameworkRuntime
         replyFrame.CopyTo(payload.AsSpan(DurableActorReplyRouteSize));
         return payload;
     }
-
-    internal static (ulong ReplyRouteId, byte[] ReplyFrame) DecodeDurableActorReply(
-        ZLinkCanonicalTerminalCompletion completion
-    )
-    {
-        var payload = completion.Payload;
-        if (
-            payload is null
-            || payload.ContentType != DurableActorReplyContentType
-            || payload.Payload.Length <= DurableActorReplyRouteSize
-        )
-            throw new ZLinkRelocationDataLostException(
-                "Standalone Actor pending reply payload is missing or malformed."
-            );
-        var bytes = payload.Payload.Span;
-        var replyRouteId = System.Buffers.Binary.BinaryPrimitives.ReadUInt64BigEndian(bytes);
-        if (replyRouteId == 0)
-            throw new ZLinkRelocationDataLostException(
-                "Standalone Actor pending reply route is invalid."
-            );
-        return (replyRouteId, bytes[DurableActorReplyRouteSize..].ToArray());
-    }
 }

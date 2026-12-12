@@ -1171,31 +1171,9 @@ public sealed class StandaloneActorRelocationRuntimeTests
     [Fact]
     public void Live_reply_payload_preserves_reply_route()
     {
-        var replyFrame = new byte[] { 3, 5, 8 };
-        var completion = new ZLinkCanonicalTerminalCompletion(
-            1,
-            2,
-            "source-owner",
-            3,
-            RoutingId.From("source").ToHex(),
-            4,
-            1,
-            1,
-            0,
-            0
-        )
-        {
-            Payload = new ZLinkCanonicalApplicationPayload(
-                "reply",
-                "application/x-zlink-actor-relocation-reply-v1",
-                ZLinkFrameworkRuntime.EncodeDurableActorReply(91, replyFrame)
-            ),
-        };
-
-        var decoded = ZLinkFrameworkRuntime.DecodeDurableActorReply(completion);
-
-        Assert.Equal<ulong>(91, decoded.ReplyRouteId);
-        Assert.Equal(replyFrame, decoded.ReplyFrame);
+        // The persisted reply is a big-endian u64 route followed by the raw reply frame.
+        byte[] expected = [0, 0, 0, 0, 0, 0, 0, 91, 3, 5, 8];
+        Assert.Equal(expected, ZLinkFrameworkRuntime.EncodeDurableActorReply(91, [3, 5, 8]));
     }
 
     [Fact]
