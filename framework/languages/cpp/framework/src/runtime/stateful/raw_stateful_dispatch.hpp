@@ -351,8 +351,9 @@ struct raw_relocation_terminal_target_registration_t
     std::optional<protocol::application_payload_t> application_reply;
     std::function<bool (protocol::reply_relay_ack_status_t)> persist_ack;
     std::function<bool ()> persist_source_lease_expiry;
-    std::function<raw_relocation_delivery_t (protocol::reply_relay_t &,
-                                             std::optional<protocol::application_payload_t> &)>
+    std::function<raw_relocation_delivery_t (
+      const protocol::reply_relay_t &, const std::optional<protocol::application_payload_t> &,
+      std::shared_ptr<const std::vector<std::vector<std::uint8_t>>> &)>
       prepare_delivery;
 };
 

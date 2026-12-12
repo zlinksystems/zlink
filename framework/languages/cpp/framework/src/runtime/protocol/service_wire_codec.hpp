@@ -33,6 +33,7 @@ namespace zlink::framework::service::v1
 enum ReplyRelayAckStatus : int;
 enum MeshOperationKind : int;
 class SessionRelocationSealed;
+class FrozenRecordBody;
 }
 
 namespace zlink::framework::runtime::protocol
@@ -466,21 +467,21 @@ struct relocation_cutover_t
 
 enum class frozen_record_kind_t : std::uint8_t
 {
-    node_send = 1,
-    node_request = 2,
-    channel_send = 3,
-    channel_request = 4,
-    spot_send = 5,
-    spot_request = 6,
-    spot_multicast = 7,
-    spot_control = 8,
-    actor_send = 9,
-    actor_request = 10,
-    completion = 11,
-    send_ready = 12,
-    relocation_control = 13,
-    instance_spot_activation = 14,
-    join_relocation_saved_work = 15
+    node_send,
+    node_request,
+    channel_send,
+    channel_request,
+    spot_send,
+    spot_request,
+    spot_multicast,
+    spot_control,
+    actor_send,
+    actor_request,
+    completion,
+    send_ready,
+    relocation_control,
+    instance_spot_activation,
+    join_relocation_saved_work
 };
 
 enum class frozen_source_kind_t : std::uint8_t
@@ -586,6 +587,13 @@ struct join_relocation_saved_work_t
     }
 };
 
+struct frozen_control_body_t
+{
+    std::shared_ptr<const service::v1::FrozenRecordBody> record;
+
+    friend bool operator== (const frozen_control_body_t &, const frozen_control_body_t &);
+};
+
 struct frozen_record_t
 {
     frozen_record_kind_t kind = frozen_record_kind_t::node_send;
@@ -609,7 +617,7 @@ struct frozen_record_t
     std::uint32_t terminal_result = 0;
     std::uint32_t failure_code = 0;
     // Infrastructure bodies replay as the same validated protobuf oneof.
-    std::string control_body;
+    frozen_control_body_t control_body;
     std::optional<application_payload_t> application;
     std::vector<std::uint8_t> canonical_bytes;
     join_relocation_saved_work_t join_relocation;
@@ -1050,16 +1058,6 @@ reply_header_t decode_route_mesh_reply (command request, std::uint64_t correlati
 reply_header_t decode_instance_spot_service_reply (
   std::uint64_t correlation, std::span<const std::uint8_t> head, std::size_t frames,
   std::optional<std::size_t> payload_size, std::pair<std::string, std::string> &descriptor);
-std::vector<std::uint8_t> encode_node_send_header ();
-zlink::message_t encode_node_send_header_message ();
-std::vector<std::uint8_t> encode_node_request_header (std::uint64_t correlation);
-zlink::message_t encode_node_request_header_message (std::uint64_t correlation);
-std::vector<std::uint8_t> encode_channel_request_header (std::uint64_t correlation,
-                                                         const std::string &channel_name);
-zlink::message_t encode_channel_request_header_message (std::uint64_t correlation,
-                                                        const std::string &channel_name);
-std::vector<std::uint8_t> encode_channel_send_header (const std::string &channel_name);
-zlink::message_t encode_channel_send_header_message (const std::string &channel_name);
 std::vector<std::uint8_t> encode_bound_session_bind (const bound_session_bind_t &record);
 bound_session_bind_t decode_bound_session_bind (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_bound_session_replaced (const bound_session_replaced_t &record);
@@ -1075,6 +1073,10 @@ session_relocation_sealed_t decode_session_relocation_sealed (std::span<const st
 std::vector<std::byte>
 encode_relocation_completion_reply (const reply_relay_t &relay,
                                     const std::optional<application_payload_t> &reply);
+std::vector<std::byte> encode_relocation_completion_frames (
+  const std::vector<std::vector<std::uint8_t>> &frames);
+std::vector<std::vector<std::uint8_t>> read_relocation_completion_frames (
+  std::span<const std::byte> bytes);
 std::pair<reply_relay_t, std::optional<application_payload_t>>
 decode_relocation_completion_reply (std::span<const std::byte> bytes);
 std::vector<std::uint8_t> encode_reply_relay_ack (const reply_relay_ack_t &record);

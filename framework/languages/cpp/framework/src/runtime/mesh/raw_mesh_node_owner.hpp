@@ -464,6 +464,9 @@ class raw_mesh_node_owner_t
     task_t<bool>
     send_session_relocation_sealed (const std::vector<std::uint8_t> &target_routing_id,
                                     const protocol::session_relocation_sealed_t &sealed);
+    task_t<bool> send_reply_relay_frames (
+      const std::vector<std::uint8_t> &target_routing_id,
+      const std::vector<std::vector<std::uint8_t>> &frames);
     task_t<bool> send_reply_relay (
       const std::vector<std::uint8_t> &target_routing_id,
       const protocol::reply_relay_t &relay,

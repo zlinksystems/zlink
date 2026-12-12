@@ -66,8 +66,9 @@ struct local_completion_sink_t
     void operator() (foundation::operation_terminal_t terminal,
                      foundation::completion_payload_t completion_payload)
     {
-        auto payload =
-          completion_payload.frame () ? std::move (completion_payload).take_frame ().value () : zlink::message_t{};
+        auto payload = completion_payload.frame ()
+                         ? std::move (std::move (completion_payload).take_frame ().value ())
+                         : zlink::message_t{};
         std::string terminal_message;
         if (terminal == foundation::operation_terminal_t::completed
             && (completion_payload.application () || !payload.is_empty ())) {
@@ -1631,7 +1632,8 @@ public_host_runtime_t::decode_operation_completion (const pending_operation_t &o
                 if (payload.application ()) {
                     parts = protocol::decode_application_parts (*payload.application ());
                 } else if (!payload.frame ().value ().is_empty () || !payload.reply_status ()) {
-                    parts = protocol::decode_service_multipart (std::move (payload).take_frame ().value ());
+                    auto frame = std::move (payload).take_frame ();
+                    parts = protocol::decode_service_multipart (std::move (frame.value ()));
                 }
             }
             catch (const protocol::service_wire_error_t &) {
