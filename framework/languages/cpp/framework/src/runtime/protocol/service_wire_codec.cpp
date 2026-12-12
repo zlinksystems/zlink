@@ -280,93 +280,6 @@ session_disconnected_identity_t decode_session_disconnected (std::span<const std
     return identity;
 }
 
-template <typename Buffer> Buffer encode_node_send_header_into ()
-{
-    auto result = allocate_wire_buffer<Buffer> (prefix_size);
-    result.insert (result.end (), {magic[0], magic[1], wire_major,
-                                   static_cast<std::uint8_t> (command::nodeSend), 0});
-    return result;
-}
-
-std::vector<std::uint8_t> encode_node_send_header ()
-{
-    return encode_node_send_header_into<std::vector<std::uint8_t>> ();
-}
-
-zlink::message_t encode_node_send_header_message ()
-{
-    return encode_node_send_header_into<native_wire_writer_t> ().take ();
-}
-
-template <typename Buffer> Buffer encode_node_request_header_into (std::uint64_t correlation)
-{
-    if (correlation == 0) {
-        throw service_wire_error_t ("request correlation must be nonzero");
-    }
-    auto result = allocate_wire_buffer<Buffer> (prefix_size + 8);
-    result.insert (result.end (), {magic[0], magic[1], wire_major,
-                                   static_cast<std::uint8_t> (command::nodeRequest), 0});
-    append_u64 (result, correlation);
-    return result;
-}
-
-std::vector<std::uint8_t> encode_node_request_header (std::uint64_t correlation)
-{
-    return encode_node_request_header_into<std::vector<std::uint8_t>> (correlation);
-}
-
-zlink::message_t encode_node_request_header_message (std::uint64_t correlation)
-{
-    return encode_node_request_header_into<native_wire_writer_t> (correlation).take ();
-}
-
-template <typename Buffer>
-Buffer encode_channel_request_header_into (std::uint64_t correlation,
-                                           const std::string &channel_name)
-{
-    if (correlation == 0) {
-        throw service_wire_error_t ("request correlation must be nonzero");
-    }
-    auto result = allocate_wire_buffer<Buffer> (prefix_size + 8 + 1 + channel_name.size ());
-    result.insert (result.end (), {magic[0], magic[1], wire_major,
-                                   static_cast<std::uint8_t> (command::channelRequest), 0});
-    append_u64 (result, correlation);
-    append_text8 (result, channel_name, "channel name");
-    return result;
-}
-
-std::vector<std::uint8_t> encode_channel_request_header (std::uint64_t correlation,
-                                                         const std::string &channel_name)
-{
-    return encode_channel_request_header_into<std::vector<std::uint8_t>> (correlation,
-                                                                          channel_name);
-}
-
-zlink::message_t encode_channel_request_header_message (std::uint64_t correlation,
-                                                        const std::string &channel_name)
-{
-    return encode_channel_request_header_into<native_wire_writer_t> (correlation, channel_name)
-      .take ();
-}
-
-template <typename Buffer> Buffer encode_channel_send_header_into (const std::string &channel_name)
-{
-    auto result = allocate_wire_buffer<Buffer> (prefix_size + 1 + channel_name.size ());
-    result.insert (result.end (), {magic[0], magic[1], wire_major,
-                                   static_cast<std::uint8_t> (command::channelSend), 0});
-    append_text8 (result, channel_name, "channel name");
-    return result;
-}
-
-std::vector<std::uint8_t> encode_channel_send_header (const std::string &channel_name)
-{
-    return encode_channel_send_header_into<std::vector<std::uint8_t>> (channel_name);
-}
-
-zlink::message_t encode_channel_send_header_message (const std::string &channel_name)
-{
-    return encode_channel_send_header_into<native_wire_writer_t> (channel_name).take ();
-}
 
 namespace
 {
@@ -407,8 +320,14 @@ std::vector<std::byte>
 encode_relocation_completion_reply (const reply_relay_t &relay,
                                     const std::optional<application_payload_t> &reply)
 {
+    return encode_relocation_completion_frames (
+      encode_reply_relay_service_record (relay, reply ? &*reply : nullptr));
+}
+
+std::vector<std::byte> encode_relocation_completion_frames (
+  const std::vector<std::vector<std::uint8_t>> &frames)
+{
     std::vector<std::uint8_t> result;
-    const auto frames = encode_reply_relay_service_record (relay, reply ? &*reply : nullptr);
     append_u32 (result, static_cast<std::uint32_t> (frames.size ()));
     const auto append_part = [&] (const std::vector<std::uint8_t> &part) {
         if (part.size () > std::numeric_limits<std::uint32_t>::max ())
@@ -422,8 +341,10 @@ encode_relocation_completion_reply (const reply_relay_t &relay,
     return {bytes.begin (), bytes.end ()};
 }
 
-std::pair<reply_relay_t, std::optional<application_payload_t>>
-decode_relocation_completion_reply (std::span<const std::byte> bytes)
+namespace
+{
+std::vector<std::span<const std::uint8_t>> read_completion_parts (
+  std::span<const std::byte> bytes, service::v1::ServiceRecord &record)
 {
     const std::span<const std::uint8_t> input{
       reinterpret_cast<const std::uint8_t *> (bytes.data ()), bytes.size ()};
@@ -439,20 +360,45 @@ decode_relocation_completion_reply (std::span<const std::byte> bytes)
         offset += length;
         return part;
     };
-    service_wire::pb::ServiceRecord record;
-    if (!parse_service_record_head (read_part (), record) || !record.has_reply_relay ())
-        throw service_wire_error_t ("Expected a relocation completion ReplyRelay record");
-    const auto body = parts == 2 ? std::optional{read_part ()} : std::nullopt;
+    std::vector<std::span<const std::uint8_t>> frames;
+    frames.reserve (parts);
+    for (std::uint32_t i = 0; i < parts; ++i)
+        frames.push_back (read_part ());
     if (offset != input.size ())
         throw service_wire_error_t ("Relocation completion reply has trailing bytes");
-    validate_service_record (record, parts, body ? std::optional{body->size ()} : std::nullopt);
+    if (!parse_service_record_head (frames.front (), record)
+        || !record.has_reply_relay () || !record.reply_relay ().context ().has_case_2 ())
+        throw service_wire_error_t ("Expected a relocation completion ReplyRelay record");
+    validate_service_record (record, parts,
+                              parts == 2 ? std::optional{frames.back ().size ()} : std::nullopt);
+    return frames;
+}
+}
+
+std::vector<std::vector<std::uint8_t>> read_relocation_completion_frames (
+  std::span<const std::byte> bytes)
+{
+    service::v1::ServiceRecord record;
+    const auto parts = read_completion_parts (bytes, record);
+    std::vector<std::vector<std::uint8_t>> frames;
+    frames.reserve (parts.size ());
+    for (const auto part : parts)
+        frames.emplace_back (part.begin (), part.end ());
+    return frames;
+}
+
+std::pair<reply_relay_t, std::optional<application_payload_t>>
+decode_relocation_completion_reply (std::span<const std::byte> bytes)
+{
+    service::v1::ServiceRecord record;
+    const auto frames = read_completion_parts (bytes, record);
     const auto &wire = record.reply_relay ();
     auto relay = read_reply_relay (wire);
     std::optional<application_payload_t> reply;
-    if (body) {
+    if (frames.size () == 2) {
         const auto &descriptor = wire.payload_descriptor ();
         reply.emplace (descriptor.packet_name (), descriptor.content_type (),
-                       std::vector<std::uint8_t> (body->begin (), body->end ()));
+                       std::vector<std::uint8_t> (frames.back ().begin (), frames.back ().end ()));
     }
     return {std::move (relay), std::move (reply)};
 }
