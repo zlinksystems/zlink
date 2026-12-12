@@ -728,21 +728,21 @@ void verify_relocation_data_duplicates_are_distinct_arrivals ()
       {"ActorPacket", "application/json", bytes ("duplicate")}};
     const auto frozen = protocol::summarize_frozen_application_record (accepted);
     const protocol::relocation_data_t data{
-      relocation, 31, coordinator, protocol::relocation_role_t::source, wire_object, frozen};
+      relocation, 31, coordinator, protocol::relocation_role_t::source, wire_object, protocol::freeze_saved_record (frozen)};
     const auto encoded_data = protocol::encode_relocation_service_frames (data);
     auto wire_record = mesh::service_mailbox_record_t::from_parts (
       "duplicate-data-target", mesh::service_mailbox_domain_t::infrastructure,
       zlink::framework::detail::backend::materialize_binding_parts (encoded_data),
       source_routing_id, std::nullopt, source_generation);
     wire_record.relocation_control =
-      std::make_unique<const protocol::relocation_control_t> (data);
+      std::make_unique<protocol::relocation_control_t> (data);
 
     std::vector<protocol::wire_operation_id_t> target_queue;
     stateful::raw_relocation_replay_coordinator_t replay (target);
     assert (replay.register_target ({relocation, 31, coordinator, source_routing_id,
                                      source_generation, registered_object,
                                      [&] (const protocol::relocation_data_t &arrival) {
-                                         target_queue.push_back (arrival.record.operation);
+                                         target_queue.push_back (protocol::project_saved_record_header (arrival.record.record).operation);
                                          return true;
                                      },
                                      [&] (const protocol::relocation_data_t &) {

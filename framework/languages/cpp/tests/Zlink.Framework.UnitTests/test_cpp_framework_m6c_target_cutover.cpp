@@ -194,7 +194,7 @@ void test_relocation_target_cutover_and_authority_settlement (test_context_t &te
         return protocol::relocation_data_t{
           relocation,  target_descriptor.lifecycle_generation,
           coordinator, protocol::relocation_role_t::source,
-          object,      protocol::summarize_frozen_application_record (accepted)};
+          object,      protocol::freeze_saved_record (protocol::summarize_frozen_application_record (accepted))};
     };
     const auto cutover = [&] (const protocol::relocation_object_t &object,
                               protocol::relocation_id_t relocation,

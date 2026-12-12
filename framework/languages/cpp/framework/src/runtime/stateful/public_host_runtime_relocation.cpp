@@ -1391,7 +1391,7 @@ bool public_host_runtime_t::register_relocation_target_queue (
         return _relocation_wire->register_target (
           {prepare.relocation, prepare.target_attempt_generation, prepare.coordinator,
            prepare.source_node_routing_id, prepare.source_node_generation, wire_object,
-           [this, target, attempt_key, participant_id] (const protocol::relocation_data_t &data) {
+           [this, target, attempt_key, participant_id] (protocol::relocation_data_t &data) {
                /* 28 §4.4: a pre-boundary relay record waits in the attempt's
                 * boundary batch as its own accepted record; the verified
                 * cutover alone stages the batch. A record after that
@@ -1403,7 +1403,7 @@ bool public_host_runtime_t::register_relocation_target_queue (
                        || !relocation_target_wire_ready (found->second))
                        return false;
                    if (found->second.phase == relocation_target_phase_t::waiting_cutover)
-                       found->second.boundary_batch.emplace_back (target, data, participant_id);
+                       found->second.boundary_batch.emplace_back (target, std::move (data), participant_id);
                    return true;
                });
            },
