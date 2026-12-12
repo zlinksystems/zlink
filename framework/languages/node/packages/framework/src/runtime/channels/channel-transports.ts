@@ -1401,13 +1401,13 @@ function mapMeshSubmissionError(error: unknown, operation: string): unknown {
 export function meshRequestFailure(
   meshName: string,
   result: number,
-  nativeErrno: number
+  failureCode: number
 ): ZLinkFrameworkException {
-  const canonical = isCanonicalWireReplyTerminal(result, nativeErrno);
+  const canonical = isCanonicalWireReplyTerminal(result, failureCode);
   const wireKind = canonical
-    ? internalFrameworkErrorKindFromWireReply(result, nativeErrno)
+    ? internalFrameworkErrorKindFromWireReply(result, failureCode)
     : undefined;
-  const localNoMember = result === RequestResult.NotFound && nativeErrno === 0;
+  const localNoMember = result === RequestResult.NotFound && failureCode === 0;
   const kind: ZLinkFrameworkInternalErrorKindType = localNoMember
     ? ZLinkFrameworkInternalErrorKind.RequestTargetNotFound
     : !canonical
@@ -1425,7 +1425,7 @@ export function meshRequestFailure(
                 : (wireKind ?? ZLinkFrameworkInternalErrorKind.RequestFailed);
   const error = createInternalFrameworkException(
     kind,
-    `MeshNode '${meshName}' request failed with result ${result} and errno ${nativeErrno}.`,
+    `MeshNode '${meshName}' request failed with result ${result} and service-wire failure code ${failureCode}.`,
     result === RequestResult.NotConnected || result === RequestResult.Backpressured
   );
   // An operation id was returned before this completion was observed. The

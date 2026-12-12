@@ -902,8 +902,8 @@ test('relocation failure codes use the shared error model fixture', () => {
       row.codeOnlyFailureCode ?? row.failureCode,
       row.kind
     );
-  assert.equal(relocationFailedFailureCode(new ServiceRelocationDataLostError('checksum')), 35);
-  assert.equal(relocationFailedFailureCode(new Error('untyped restore failure')), 17);
+  assert.equal(relocationFailedFailureCode(new ServiceRelocationDataLostError('checksum')), code.relocationDataLost);
+  assert.equal(relocationFailedFailureCode(new Error('untyped restore failure')), code.requestFailed);
 });
 
 test('cutover boundary reconciliation replaces a stale pre-reconnect span with the retransmitted whole batch', async () => {
