@@ -62,6 +62,7 @@
         <Compile Include="../Common/LocationContentionFixture.cs" Link="Common/LocationContentionFixture.cs"/>
         <Compile Include="../Common/FrameworkTestEnvironment.cs" Link="Common/FrameworkTestEnvironment.cs"/>
         <Compile Include="Coverage/SourceLayoutContracts.cs"/>
+        <Compile Include="Coverage/TerminatorInventoryTests.cs"/>
         <Compile Include="Locations/AuthorityStoreContracts.cs"/>
         <Compile Include="Locations/LocationContracts.cs"/>
         <Compile Include="Locations/ProviderStoreContracts.cs"/>

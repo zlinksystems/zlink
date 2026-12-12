@@ -1,0 +1,891 @@
+{
+  "schemaVersion": 1,
+  "description": "§16 표의 기계 판본",
+  "source": "framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion.ko.md:638-656",
+  "scope": "framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion.ko.md:19-36",
+  "languages": {
+    ".NET": {
+      "terminators": {
+        "async": "Async",
+        "blocking": "Submit",
+        "yield": "Yield"
+      },
+      "callTypeFilter": {
+        "namePrefix": "IZLink",
+        "nameSuffix": "Call",
+        "description": "Zlink.Framework 공개 interface의 이름에 적용한다. generic arity를 제외한 이름으로 필터링하고, 행 식별에는 arity를 포함한 reflection FullName을 사용한다. Messaging·생성·Worker call과 함께 Defer 전용 call 및 metadata 기반 interface도 열거한다.",
+        "source": "framework/languages/dotnet/src/Zlink.Framework/Contracts/Channels/Calls.cs:10-74"
+      },
+      "callTypes": [
+        {
+          "type": "Zlink.Framework.Contracts.Actors.IZLinkActorCreateCall",
+          "source": "framework/languages/dotnet/src/Zlink.Framework/Contracts/Actors/IZLinkActorManager.cs:15",
+          "terminators": ["Async", "Submit", "Yield"]
+        },
+        {
+          "type": "Zlink.Framework.Contracts.Actors.IZLinkActorDeferredJoinCall",
+          "source": "framework/languages/dotnet/src/Zlink.Framework/Contracts/Actors/IZLinkActorContext.cs:59",
+          "terminators": [],
+          "otherMethods": ["Defer"]
+        },
+        {
+          "type": "Zlink.Framework.Contracts.Actors.IZLinkActorGetOrCreateCall",
+          "source": "framework/languages/dotnet/src/Zlink.Framework/Contracts/Actors/IZLinkActorManager.cs:30",
+          "terminators": ["Async", "Submit", "Yield"]
+        },
+        {
+          "type": "Zlink.Framework.Contracts.Actors.IZLinkActorJoinEntrySpotCall",
+          "source": "framework/languages/dotnet/src/Zlink.Framework/Contracts/Actors/IZLinkActorContext.cs:69",
+          "terminators": [],
+          "otherMethods": ["Defer"]
+        },
+        {
+          "type": "Zlink.Framework.Contracts.Actors.IZLinkActorJoinSpotCall",
+          "source": "framework/languages/dotnet/src/Zlink.Framework/Contracts/Actors/IZLinkActorContext.cs:64",
+          "terminators": [],
+          "otherMethods": ["Defer"]
+        },
+        {
+          "type": "Zlink.Framework.Contracts.Actors.IZLinkActorRequestCall",
+          "source": "framework/languages/dotnet/src/Zlink.Framework/Contracts/Actors/IZLinkActorClient.cs:20",
+          "terminators": ["Async", "Submit", "Yield"]
+        },
+        {
+          "type": "Zlink.Framework.Contracts.Actors.IZLinkActorSendCall",
+          "source": "framework/languages/dotnet/src/Zlink.Framework/Contracts/Actors/IZLinkActorClient.cs:10",
+          "terminators": ["Async", "Submit"]
+        },
+        {
+          "type": "Zlink.Framework.Contracts.Channels.IZLinkFanoutPublishCall",
+          "source": "framework/languages/dotnet/src/Zlink.Framework/Contracts/Channels/Calls.cs:66",
+          "terminators": ["Async", "Submit"]
+        },
+        {
+          "type": "Zlink.Framework.Contracts.Channels.IZLinkMetadataCall`1",
+          "source": "framework/languages/dotnet/src/Zlink.Framework/Contracts/Channels/Calls.cs:10",
+          "terminators": []
+        },
+        {
+          "type": "Zlink.Framework.Contracts.Channels.IZLinkPublishCall",
+          "source": "framework/languages/dotnet/src/Zlink.Framework/Contracts/Channels/Calls.cs:51",
+          "terminators": ["Async", "Submit"]
+        },
+        {
+          "type": "Zlink.Framework.Contracts.Channels.IZLinkRequestCall",
+          "source": "framework/languages/dotnet/src/Zlink.Framework/Contracts/Channels/Calls.cs:32",
+          "terminators": ["Async", "Submit", "Yield"]
+        },
+        {
+          "type": "Zlink.Framework.Contracts.Channels.IZLinkSendCall",
+          "source": "framework/languages/dotnet/src/Zlink.Framework/Contracts/Channels/Calls.cs:17",
+          "terminators": ["Async", "Submit"]
+        },
+        {
+          "type": "Zlink.Framework.Contracts.Spots.IZLinkSpotCreateCall",
+          "source": "framework/languages/dotnet/src/Zlink.Framework/Contracts/Spots/Contracts.cs:278",
+          "terminators": ["Async", "Submit", "Yield"]
+        },
+        {
+          "type": "Zlink.Framework.Contracts.Spots.IZLinkSpotGetOrCreateCall",
+          "source": "framework/languages/dotnet/src/Zlink.Framework/Contracts/Spots/Contracts.cs:293",
+          "terminators": ["Async", "Submit", "Yield"]
+        },
+        {
+          "type": "Zlink.Framework.Contracts.Spots.IZLinkSpotRelocationReadyCall",
+          "source": "framework/languages/dotnet/src/Zlink.Framework/Contracts/Spots/ZLinkSpot.cs:116",
+          "terminators": [],
+          "otherMethods": ["Defer"]
+        },
+        {
+          "type": "Zlink.Framework.Contracts.Spots.IZLinkSpotRequestCall",
+          "source": "framework/languages/dotnet/src/Zlink.Framework/Contracts/Spots/ZLinkSpot.cs:215",
+          "terminators": ["Async", "Submit", "Yield"]
+        },
+        {
+          "type": "Zlink.Framework.Contracts.Spots.IZLinkSpotSendCall",
+          "source": "framework/languages/dotnet/src/Zlink.Framework/Contracts/Spots/ZLinkSpot.cs:199",
+          "terminators": ["Async", "Submit"]
+        },
+        {
+          "type": "Zlink.Framework.Contracts.Streams.IZLinkBoundSessionSendCall",
+          "source": "framework/languages/dotnet/src/Zlink.Framework/Contracts/Streams/BoundSessionContracts.cs:10",
+          "terminators": ["Async", "Submit"]
+        },
+        {
+          "type": "Zlink.Framework.Contracts.Streams.IZLinkSessionReplyCall",
+          "source": "framework/languages/dotnet/src/Zlink.Framework/Contracts/Streams/IZLinkSession.cs:141",
+          "terminators": ["Async", "Submit"]
+        },
+        {
+          "type": "Zlink.Framework.Contracts.Streams.IZLinkSessionSendCall",
+          "source": "framework/languages/dotnet/src/Zlink.Framework/Contracts/Streams/IZLinkSession.cs:121",
+          "terminators": ["Async", "Submit"]
+        },
+        {
+          "type": "Zlink.Framework.Contracts.Workers.IZLinkWorkerCall`1",
+          "source": "framework/languages/dotnet/src/Zlink.Framework/Contracts/Workers/ZLinkWorkers.cs:3",
+          "terminators": ["Async", "Submit", "Yield"]
+        }
+      ]
+    },
+    "Java": {
+      "terminators": {
+        "async": "submit",
+        "blocking": "submit_sync",
+        "yield": "yield"
+      },
+      "callTypes": [
+        {
+          "type": "systems.zlink.framework.actors.ZLinkActorCreateCall",
+          "source": "framework/languages/java/zlink-framework-core/src/main/java/systems/zlink/framework/actors/ZLinkActorCreateCall.java:9",
+          "terminators": ["submit", "submit_sync", "yield"]
+        },
+        {
+          "type": "systems.zlink.framework.actors.ZLinkActorGetOrCreateCall",
+          "source": "framework/languages/java/zlink-framework-core/src/main/java/systems/zlink/framework/actors/ZLinkActorGetOrCreateCall.java:9",
+          "terminators": ["submit", "submit_sync", "yield"]
+        },
+        {
+          "type": "systems.zlink.framework.actors.ZLinkActorJoinCall",
+          "source": "framework/languages/java/zlink-framework-core/src/main/java/systems/zlink/framework/actors/ZLinkActorJoinCall.java:5",
+          "terminators": [],
+          "otherMethods": ["defer"]
+        },
+        {
+          "type": "systems.zlink.framework.actors.ZLinkActorRequestCall",
+          "source": "framework/languages/java/zlink-framework-core/src/main/java/systems/zlink/framework/actors/ZLinkActorRequestCall.java:9",
+          "terminators": ["submit", "submit_sync", "yield"]
+        },
+        {
+          "type": "systems.zlink.framework.actors.ZLinkActorSendCall",
+          "source": "framework/languages/java/zlink-framework-core/src/main/java/systems/zlink/framework/actors/ZLinkActorSendCall.java:7",
+          "terminators": ["submit", "submit_sync"]
+        },
+        {
+          "type": "systems.zlink.framework.actors.ZLinkBoundSessionSendCall",
+          "source": "framework/languages/java/zlink-framework-core/src/main/java/systems/zlink/framework/actors/ZLinkBoundSessionSendCall.java:7",
+          "terminators": ["submit", "submit_sync"]
+        },
+        {
+          "type": "systems.zlink.framework.channels.ZLinkFanoutPublishCall",
+          "source": "framework/languages/java/zlink-framework-core/src/main/java/systems/zlink/framework/channels/ZLinkFanoutPublishCall.java:7",
+          "terminators": ["submit", "submit_sync"]
+        },
+        {
+          "type": "systems.zlink.framework.channels.ZLinkPublishCall",
+          "source": "framework/languages/java/zlink-framework-core/src/main/java/systems/zlink/framework/channels/ZLinkPublishCall.java:8",
+          "terminators": ["submit", "submit_sync"]
+        },
+        {
+          "type": "systems.zlink.framework.channels.ZLinkRequestCall",
+          "source": "framework/languages/java/zlink-framework-core/src/main/java/systems/zlink/framework/channels/ZLinkRequestCall.java:9",
+          "terminators": ["submit", "submit_sync", "yield"]
+        },
+        {
+          "type": "systems.zlink.framework.channels.ZLinkSendCall",
+          "source": "framework/languages/java/zlink-framework-core/src/main/java/systems/zlink/framework/channels/ZLinkSendCall.java:8",
+          "terminators": ["submit", "submit_sync"]
+        },
+        {
+          "type": "systems.zlink.framework.spots.ZLinkSpotCreateCall",
+          "source": "framework/languages/java/zlink-framework-core/src/main/java/systems/zlink/framework/spots/ZLinkSpotCreateCall.java:9",
+          "terminators": ["submit", "submit_sync", "yield"]
+        },
+        {
+          "type": "systems.zlink.framework.spots.ZLinkSpotGetOrCreateCall",
+          "source": "framework/languages/java/zlink-framework-core/src/main/java/systems/zlink/framework/spots/ZLinkSpotGetOrCreateCall.java:9",
+          "terminators": ["submit", "submit_sync", "yield"]
+        },
+        {
+          "type": "systems.zlink.framework.spots.ZLinkSpotRelocationReadyCall",
+          "source": "framework/languages/java/zlink-framework-core/src/main/java/systems/zlink/framework/spots/ZLinkSpotRelocationReadyCall.java:3",
+          "terminators": [],
+          "otherMethods": ["defer"]
+        },
+        {
+          "type": "systems.zlink.framework.spots.ZLinkSpotRequestCall",
+          "source": "framework/languages/java/zlink-framework-core/src/main/java/systems/zlink/framework/spots/ZLinkSpotRequestCall.java:8",
+          "terminators": ["submit", "submit_sync", "yield"]
+        },
+        {
+          "type": "systems.zlink.framework.spots.ZLinkSpotSendCall",
+          "source": "framework/languages/java/zlink-framework-core/src/main/java/systems/zlink/framework/spots/ZLinkSpotSendCall.java:7",
+          "terminators": ["submit", "submit_sync"]
+        },
+        {
+          "type": "systems.zlink.framework.spots.ZLinkWorkerCall",
+          "source": "framework/languages/java/zlink-framework-core/src/main/java/systems/zlink/framework/spots/ZLinkWorkerCall.java:18",
+          "terminators": ["submit", "submit_sync", "yield"]
+        },
+        {
+          "type": "systems.zlink.framework.streams.ZLinkSessionReplyCall",
+          "source": "framework/languages/java/zlink-framework-core/src/main/java/systems/zlink/framework/streams/ZLinkSessionReplyCall.java:7",
+          "terminators": ["submit", "submit_sync"]
+        },
+        {
+          "type": "systems.zlink.framework.streams.ZLinkSessionSendCall",
+          "source": "framework/languages/java/zlink-framework-core/src/main/java/systems/zlink/framework/streams/ZLinkSessionSendCall.java:7",
+          "terminators": ["submit", "submit_sync"]
+        }
+      ]
+    },
+    "Kotlin": {
+      "terminators": {
+        "async": "await",
+        "blocking": "submit_sync",
+        "yield": "yield"
+      },
+      "blockingSurface": "submit_sync는 Java 경로를 사용한다. javaBlockingType이 있는 행에서는 해당 Java call type의 종결자를 확인한다.",
+      "callTypes": [
+        {
+          "type": "systems.zlink.framework.kotlin.ZLinkKotlinActorCreateCall",
+          "source": "framework/languages/java/zlink-framework-kotlin/src/main/kotlin/systems/zlink/framework/kotlin/contracts/ZLinkOneWayContracts.kt:109",
+          "terminators": ["await", "submit_sync", "yield"]
+        },
+        {
+          "type": "systems.zlink.framework.kotlin.ZLinkKotlinMessageSendCall",
+          "source": "framework/languages/java/zlink-framework-kotlin/src/main/kotlin/systems/zlink/framework/kotlin/contracts/ZLinkOneWayContracts.kt:16",
+          "terminators": ["await", "submit_sync"]
+        },
+        {
+          "type": "systems.zlink.framework.kotlin.ZLinkKotlinRequestCall",
+          "source": "framework/languages/java/zlink-framework-kotlin/src/main/kotlin/systems/zlink/framework/kotlin/contracts/ZLinkOneWayContracts.kt:30",
+          "terminators": ["await", "submit_sync", "yield"],
+          "otherMethods": ["submit"]
+        },
+        {
+          "type": "systems.zlink.framework.kotlin.ZLinkKotlinSessionReplyCall",
+          "source": "framework/languages/java/zlink-framework-kotlin/src/main/kotlin/systems/zlink/framework/kotlin/contracts/ZLinkOneWayContracts.kt:191",
+          "terminators": ["await", "submit_sync"]
+        },
+        {
+          "type": "systems.zlink.framework.kotlin.ZLinkKotlinSessionSendCall",
+          "source": "framework/languages/java/zlink-framework-kotlin/src/main/kotlin/systems/zlink/framework/kotlin/contracts/ZLinkOneWayContracts.kt:181",
+          "terminators": ["await", "submit_sync"]
+        },
+        {
+          "type": "systems.zlink.framework.kotlin.ZLinkKotlinSpotCreateCall",
+          "source": "framework/languages/java/zlink-framework-kotlin/src/main/kotlin/systems/zlink/framework/kotlin/contracts/ZLinkOneWayContracts.kt:161",
+          "terminators": ["await", "submit_sync", "yield"]
+        },
+        {
+          "type": "systems.zlink.framework.kotlin.ZLinkKotlinSpotRequestCall",
+          "source": "framework/languages/java/zlink-framework-kotlin/src/main/kotlin/systems/zlink/framework/kotlin/contracts/ZLinkOneWayContracts.kt:143",
+          "terminators": ["await", "submit_sync", "yield"],
+          "javaBlockingType": "systems.zlink.framework.spots.ZLinkSpotRequestCall",
+          "otherMethods": ["submit"]
+        },
+        {
+          "type": "systems.zlink.framework.kotlin.ZLinkKotlinSpotSendCall",
+          "source": "framework/languages/java/zlink-framework-kotlin/src/main/kotlin/systems/zlink/framework/kotlin/contracts/ZLinkOneWayContracts.kt:131",
+          "terminators": ["await", "submit_sync"],
+          "javaBlockingType": "systems.zlink.framework.spots.ZLinkSpotSendCall"
+        },
+        {
+          "type": "systems.zlink.framework.kotlin.ZLinkKotlinSubmissionCall",
+          "source": "framework/languages/java/zlink-framework-kotlin/src/main/kotlin/systems/zlink/framework/kotlin/contracts/ZLinkOneWayContracts.kt:24",
+          "terminators": ["await", "submit_sync"]
+        },
+        {
+          "type": "systems.zlink.framework.kotlin.ZLinkKotlinWorkerCall",
+          "source": "framework/languages/java/zlink-framework-kotlin/src/main/kotlin/systems/zlink/framework/kotlin/contracts/ZLinkOneWayContracts.kt:218",
+          "terminators": ["await", "submit_sync", "yield"]
+        }
+      ]
+    },
+    "Node.js": {
+      "terminators": {
+        "async": "submit",
+        "blocking": null,
+        "yield": "yield"
+      },
+      "intentionalAbsences": [
+        {
+          "kind": "blocking",
+          "source": "framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion.ko.md:132-144"
+        }
+      ],
+      "callTypes": [
+        {
+          "type": "ZLinkActorCreateCall",
+          "source": "framework/languages/node/packages/framework/src/contracts/Actors/ZLinkActorManager.ts:12",
+          "terminators": ["submit", "yield"]
+        },
+        {
+          "type": "ZLinkActorGetOrCreateCall",
+          "source": "framework/languages/node/packages/framework/src/contracts/Actors/ZLinkActorManager.ts:20",
+          "terminators": ["submit", "yield"]
+        },
+        {
+          "type": "ZLinkActorJoinCall",
+          "source": "framework/languages/node/packages/framework/src/contracts/Actors/ZLinkActorFactory.ts:30",
+          "terminators": [],
+          "otherMethods": ["defer"]
+        },
+        {
+          "type": "ZLinkActorJoinEntrySpotCall",
+          "source": "framework/languages/node/packages/framework/src/contracts/Actors/ZLinkActorFactory.ts:37",
+          "terminators": [],
+          "otherMethods": ["defer"]
+        },
+        {
+          "type": "ZLinkActorJoinSpotCall",
+          "source": "framework/languages/node/packages/framework/src/contracts/Actors/ZLinkActorFactory.ts:35",
+          "terminators": [],
+          "otherMethods": ["defer"]
+        },
+        {
+          "type": "ZLinkActorRequestCall",
+          "source": "framework/languages/node/packages/framework/src/contracts/Actors/ZLinkActorClient.ts:14",
+          "terminators": ["submit", "yield"]
+        },
+        {
+          "type": "ZLinkActorSendCall",
+          "source": "framework/languages/node/packages/framework/src/contracts/Actors/ZLinkActorClient.ts:9",
+          "terminators": ["submit"]
+        },
+        {
+          "type": "ZLinkBoundSessionSendCall",
+          "source": "framework/languages/node/packages/framework/src/contracts/Streams/BoundSessionContracts.ts:6",
+          "terminators": ["submit"]
+        },
+        {
+          "type": "ZLinkChannelRequestCall",
+          "source": "framework/languages/node/packages/framework/src/contracts/Channels/Calls.ts:18",
+          "terminators": ["submit", "yield"]
+        },
+        {
+          "type": "ZLinkFanoutPublishCall",
+          "source": "framework/languages/node/packages/framework/src/contracts/Channels/Calls.ts:34",
+          "terminators": ["submit"]
+        },
+        {
+          "type": "ZLinkPublishCall",
+          "source": "framework/languages/node/packages/framework/src/contracts/Channels/Calls.ts:23",
+          "terminators": ["submit"]
+        },
+        {
+          "type": "ZLinkRequestCall",
+          "source": "framework/languages/node/packages/framework/src/contracts/Channels/Calls.ts:10",
+          "terminators": ["submit"]
+        },
+        {
+          "type": "ZLinkSendCall",
+          "source": "framework/languages/node/packages/framework/src/contracts/Channels/Calls.ts:4",
+          "terminators": ["submit"]
+        },
+        {
+          "type": "ZLinkSessionReplyCall",
+          "source": "framework/languages/node/packages/framework/src/contracts/Streams/IZLinkSession.ts:61",
+          "terminators": ["submit"]
+        },
+        {
+          "type": "ZLinkSessionSendCall",
+          "source": "framework/languages/node/packages/framework/src/contracts/Streams/IZLinkSession.ts:54",
+          "terminators": ["submit"]
+        },
+        {
+          "type": "ZLinkSpotCreateCall",
+          "source": "framework/languages/node/packages/framework/src/contracts/Spots/Contracts.ts:147",
+          "terminators": ["submit", "yield"]
+        },
+        {
+          "type": "ZLinkSpotGetOrCreateCall",
+          "source": "framework/languages/node/packages/framework/src/contracts/Spots/Contracts.ts:155",
+          "terminators": ["submit", "yield"]
+        },
+        {
+          "type": "ZLinkSpotRelocationReadyCall",
+          "source": "framework/languages/node/packages/framework/src/contracts/Spots/ZLinkSpot.ts:40",
+          "terminators": [],
+          "otherMethods": ["defer"]
+        },
+        {
+          "type": "ZLinkSpotRequestCall",
+          "source": "framework/languages/node/packages/framework/src/contracts/Spots/Contracts.ts:111",
+          "terminators": ["submit", "yield"]
+        },
+        {
+          "type": "ZLinkSpotSendCall",
+          "source": "framework/languages/node/packages/framework/src/contracts/Spots/Contracts.ts:102",
+          "terminators": ["submit"]
+        },
+        {
+          "type": "ZLinkWorkerCall",
+          "source": "framework/languages/node/packages/framework/src/contracts/Spots/Contracts.ts:35",
+          "terminators": ["submit", "yield"]
+        }
+      ]
+    },
+    "C++": {
+      "terminators": {
+        "async": "async",
+        "blocking": "submit",
+        "yield": "yield"
+      },
+      "callTypes": [
+        {
+          "type": "zlink::framework::actor_create_call_t",
+          "source": "framework/languages/cpp/framework/include/zlink/framework/contracts/actors/actor.hpp:450",
+          "terminators": ["async", "submit", "yield"]
+        },
+        {
+          "type": "zlink::framework::actor_join_call_t",
+          "source": "framework/languages/cpp/framework/include/zlink/framework/contracts/actors/actor.hpp:515",
+          "terminators": [],
+          "otherMethods": ["defer"]
+        },
+        {
+          "type": "zlink::framework::actor_request_call_t",
+          "source": "framework/languages/cpp/framework/include/zlink/framework/contracts/actors/actor.hpp:322",
+          "terminators": ["async", "submit", "yield"]
+        },
+        {
+          "type": "zlink::framework::actor_send_call_t",
+          "source": "framework/languages/cpp/framework/include/zlink/framework/contracts/actors/actor.hpp:299",
+          "terminators": ["async", "submit"]
+        },
+        {
+          "type": "zlink::framework::bound_session_send_call_t",
+          "source": "framework/languages/cpp/framework/include/zlink/framework/contracts/channels/call.hpp:521",
+          "terminators": ["async", "submit"]
+        },
+        {
+          "type": "zlink::framework::channel_request_call_t",
+          "source": "framework/languages/cpp/framework/include/zlink/framework/contracts/channels/call.hpp:152",
+          "terminators": ["async", "submit", "yield"]
+        },
+        {
+          "type": "zlink::framework::fanout_publish_call_t",
+          "source": "framework/languages/cpp/framework/include/zlink/framework/contracts/channels/call.hpp:551",
+          "terminators": ["async", "submit"]
+        },
+        {
+          "type": "zlink::framework::publish_call_t",
+          "source": "framework/languages/cpp/framework/include/zlink/framework/contracts/channels/call.hpp:421",
+          "terminators": ["async", "submit"]
+        },
+        {
+          "type": "zlink::framework::relay_request_call_t",
+          "source": "framework/languages/cpp/framework/include/zlink/framework/contracts/actors/actor.hpp:617",
+          "terminators": ["async", "submit", "yield"]
+        },
+        {
+          "type": "zlink::framework::request_call_t",
+          "source": "framework/languages/cpp/framework/include/zlink/framework/contracts/channels/call.hpp:54",
+          "terminators": ["async", "submit", "yield"]
+        },
+        {
+          "type": "zlink::framework::route_send_call_t",
+          "source": "framework/languages/cpp/framework/include/zlink/framework/contracts/channels/channel.hpp:649",
+          "terminators": ["async", "submit"]
+        },
+        {
+          "type": "zlink::framework::send_call_t",
+          "source": "framework/languages/cpp/framework/include/zlink/framework/contracts/channels/call.hpp:318",
+          "terminators": ["async", "submit"]
+        },
+        {
+          "type": "zlink::framework::spot_create_call_t",
+          "source": "framework/languages/cpp/framework/include/zlink/framework/contracts/spots/spot.hpp:1769",
+          "terminators": ["async", "submit", "yield"]
+        },
+        {
+          "type": "zlink::framework::spot_relocation_ready_call_t",
+          "source": "framework/languages/cpp/framework/include/zlink/framework/contracts/spots/spot.hpp:129",
+          "terminators": [],
+          "otherMethods": ["defer"]
+        },
+        {
+          "type": "zlink::framework::spot_request_call_t",
+          "source": "framework/languages/cpp/framework/include/zlink/framework/contracts/channels/channel.hpp:759",
+          "terminators": ["async", "submit", "yield"]
+        },
+        {
+          "type": "zlink::framework::spot_send_call_t",
+          "source": "framework/languages/cpp/framework/include/zlink/framework/contracts/channels/channel.hpp:711",
+          "terminators": ["async", "submit"]
+        },
+        {
+          "type": "zlink::framework::stream_send_call_t",
+          "source": "framework/languages/cpp/framework/include/zlink/framework/contracts/channels/call.hpp:598",
+          "terminators": ["async", "submit"]
+        },
+        {
+          "type": "zlink::framework::stream_write_call_t",
+          "source": "framework/languages/cpp/framework/include/zlink/framework/contracts/channels/call.hpp:563",
+          "terminators": ["async", "submit"]
+        },
+        {
+          "type": "zlink::framework::worker_call_t",
+          "source": "framework/languages/cpp/framework/include/zlink/framework/contracts/workers/worker.hpp:286",
+          "terminators": ["async", "submit", "yield"]
+        }
+      ]
+    }
+  },
+  "packages": {
+    "streamConnector": {
+      "source": "framework/doc/framework/common/spec/stream-connector/32-stream-connector.ko.md:699-704",
+      "languages": {
+        ".NET": {
+          "callTypes": [
+            {
+              "type": "Systems.Zlink.Stream.Connector.Contracts.Calls.IZlinkStreamExpectNoneCall",
+              "source": "framework/languages/dotnet/src/Systems.Zlink.Stream.Connector/Contracts/Calls/ZlinkStreamCalls.cs:57",
+              "scope": "observation",
+              "terminators": ["Async"]
+            },
+            {
+              "type": "Systems.Zlink.Stream.Connector.Contracts.Calls.IZlinkStreamLifecycleCall",
+              "source": "framework/languages/dotnet/src/Systems.Zlink.Stream.Connector/Contracts/Calls/ZlinkStreamCalls.cs:3",
+              "scope": "lifecycle",
+              "terminators": [],
+              "otherMethods": ["Async"]
+            },
+            {
+              "type": "Systems.Zlink.Stream.Connector.Contracts.Calls.IZlinkStreamRequestCall",
+              "source": "framework/languages/dotnet/src/Systems.Zlink.Stream.Connector/Contracts/Calls/ZlinkStreamCalls.cs:24",
+              "terminators": ["Async"],
+              "callbackTerminators": ["Submit"]
+            },
+            {
+              "type": "Systems.Zlink.Stream.Connector.Contracts.Calls.IZlinkStreamSendCall",
+              "source": "framework/languages/dotnet/src/Systems.Zlink.Stream.Connector/Contracts/Calls/ZlinkStreamCalls.cs:8",
+              "terminators": ["Async"]
+            },
+            {
+              "type": "Systems.Zlink.Stream.Connector.Contracts.Calls.IZlinkStreamSequenceCall",
+              "source": "framework/languages/dotnet/src/Systems.Zlink.Stream.Connector/Contracts/Calls/ZlinkStreamCalls.cs:73",
+              "scope": "observation",
+              "terminators": ["Async"]
+            },
+            {
+              "type": "Systems.Zlink.Stream.Connector.Contracts.Calls.IZlinkStreamWaitCall",
+              "source": "framework/languages/dotnet/src/Systems.Zlink.Stream.Connector/Contracts/Calls/ZlinkStreamCalls.cs:43",
+              "terminators": ["Async"]
+            },
+            {
+              "type": "Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamTypedExpectNoneBuilder`1",
+              "source": "framework/languages/dotnet/src/Systems.Zlink.Stream.Connector/Contracts/ZlinkStreamTypedConnectorExtensions.cs:276",
+              "scope": "observation",
+              "terminators": ["Async"]
+            },
+            {
+              "type": "Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamTypedRequestBuilder",
+              "source": "framework/languages/dotnet/src/Systems.Zlink.Stream.Connector/Contracts/ZlinkStreamTypedConnectorExtensions.cs:462",
+              "terminators": ["Async"],
+              "callbackTerminators": ["Submit"]
+            },
+            {
+              "type": "Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamTypedSendBuilder",
+              "source": "framework/languages/dotnet/src/Systems.Zlink.Stream.Connector/Contracts/ZlinkStreamTypedConnectorExtensions.cs:417",
+              "terminators": ["Async"]
+            },
+            {
+              "type": "Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamTypedSequenceBuilder`1",
+              "source": "framework/languages/dotnet/src/Systems.Zlink.Stream.Connector/Contracts/ZlinkStreamTypedConnectorExtensions.cs:306",
+              "scope": "observation",
+              "terminators": ["Async"]
+            },
+            {
+              "type": "Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamTypedWaitBuilder`1",
+              "source": "framework/languages/dotnet/src/Systems.Zlink.Stream.Connector/Contracts/ZlinkStreamTypedConnectorExtensions.cs:366",
+              "terminators": ["Async"]
+            }
+          ]
+        },
+        "Java": {
+          "callTypes": [
+            {
+              "type": "systems.zlink.stream.connector.ZLinkStreamExpectNoneCall",
+              "source": "framework/languages/java/zlink-stream-connector/src/main/java/systems/zlink/stream/connector/ZLinkStreamExpectNoneCall.java:6",
+              "scope": "observation",
+              "terminators": ["submit"]
+            },
+            {
+              "type": "systems.zlink.stream.connector.ZLinkStreamLifecycleCall",
+              "source": "framework/languages/java/zlink-stream-connector/src/main/java/systems/zlink/stream/connector/ZLinkStreamLifecycleCall.java:5",
+              "scope": "lifecycle",
+              "terminators": [],
+              "otherMethods": ["submit"]
+            },
+            {
+              "type": "systems.zlink.stream.connector.ZLinkStreamRequestCall",
+              "source": "framework/languages/java/zlink-stream-connector/src/main/java/systems/zlink/stream/connector/ZLinkStreamRequestCall.java:7",
+              "terminators": ["submit"]
+            },
+            {
+              "type": "systems.zlink.stream.connector.ZLinkStreamSendCall",
+              "source": "framework/languages/java/zlink-stream-connector/src/main/java/systems/zlink/stream/connector/ZLinkStreamSendCall.java:6",
+              "terminators": ["submit"]
+            },
+            {
+              "type": "systems.zlink.stream.connector.ZLinkStreamSequenceCall",
+              "source": "framework/languages/java/zlink-stream-connector/src/main/java/systems/zlink/stream/connector/ZLinkStreamSequenceCall.java:8",
+              "scope": "observation",
+              "terminators": ["submit"]
+            },
+            {
+              "type": "systems.zlink.stream.connector.ZLinkStreamWaitCall",
+              "source": "framework/languages/java/zlink-stream-connector/src/main/java/systems/zlink/stream/connector/ZLinkStreamWaitCall.java:7",
+              "terminators": ["submit"]
+            },
+            {
+              "type": "systems.zlink.stream.connector.ZLinkTypedStreamRequestCall",
+              "source": "framework/languages/java/zlink-stream-connector/src/main/java/systems/zlink/stream/connector/ZLinkTypedStreamRequestCall.java:8",
+              "terminators": ["submit"]
+            },
+            {
+              "type": "systems.zlink.stream.connector.ZLinkTypedStreamSendCall",
+              "source": "framework/languages/java/zlink-stream-connector/src/main/java/systems/zlink/stream/connector/ZLinkTypedStreamSendCall.java:6",
+              "terminators": ["submit"]
+            }
+          ]
+        },
+        "Kotlin": {
+          "callTypes": [
+            {
+              "type": "systems.zlink.framework.kotlin.ZLinkKotlinLifecycleCall",
+              "source": "framework/languages/java/zlink-framework-kotlin/src/main/kotlin/systems/zlink/framework/kotlin/ZLinkConnectorExtensions.kt:372",
+              "scope": "lifecycle",
+              "terminators": [],
+              "otherMethods": ["await"]
+            },
+            {
+              "type": "systems.zlink.framework.kotlin.ZLinkKotlinRawRequestCall",
+              "source": "framework/languages/java/zlink-framework-kotlin/src/main/kotlin/systems/zlink/framework/kotlin/ZLinkConnectorExtensions.kt:357",
+              "terminators": ["await"]
+            },
+            {
+              "type": "systems.zlink.framework.kotlin.ZLinkKotlinSendCall",
+              "source": "framework/languages/java/zlink-framework-kotlin/src/main/kotlin/systems/zlink/framework/kotlin/ZLinkConnectorExtensions.kt:383",
+              "terminators": ["await"],
+              "otherMethods": ["submit"]
+            },
+            {
+              "type": "systems.zlink.framework.kotlin.ZLinkStreamTypedExpectNoneCall",
+              "source": "framework/languages/java/zlink-framework-kotlin/src/main/kotlin/systems/zlink/framework/kotlin/ZLinkConnectorExtensions.kt:433",
+              "scope": "observation",
+              "terminators": ["await"]
+            },
+            {
+              "type": "systems.zlink.framework.kotlin.ZLinkStreamTypedSequenceCall",
+              "source": "framework/languages/java/zlink-framework-kotlin/src/main/kotlin/systems/zlink/framework/kotlin/ZLinkConnectorExtensions.kt:442",
+              "scope": "observation",
+              "terminators": ["await"]
+            },
+            {
+              "type": "systems.zlink.framework.kotlin.ZLinkStreamTypedWaitCall",
+              "source": "framework/languages/java/zlink-framework-kotlin/src/main/kotlin/systems/zlink/framework/kotlin/ZLinkConnectorExtensions.kt:418",
+              "terminators": ["await"]
+            },
+            {
+              "type": "systems.zlink.framework.kotlin.stream.ZLinkKotlinRequestCall",
+              "source": "framework/languages/java/zlink-framework-kotlin/src/main/kotlin/systems/zlink/framework/kotlin/stream/ZLinkKotlinRequestCall.kt:9",
+              "terminators": ["await"]
+            },
+            {
+              "type": "systems.zlink.stream.connector.ZLinkStreamRequestCall",
+              "source": "framework/languages/java/zlink-framework-kotlin/src/main/kotlin/systems/zlink/framework/kotlin/ZLinkConnectorExtensions.kt:410",
+              "terminators": ["await"],
+              "otherMethods": ["submit"]
+            },
+            {
+              "type": "systems.zlink.stream.connector.ZLinkStreamWaitCall",
+              "source": "framework/languages/java/zlink-framework-kotlin/src/main/kotlin/systems/zlink/framework/kotlin/ZLinkConnectorExtensions.kt:412",
+              "terminators": ["await"],
+              "otherMethods": ["submit"]
+            }
+          ]
+        },
+        "Node.js": {
+          "callTypes": [
+            {
+              "type": "ZlinkStreamExpectNoneCall",
+              "source": "framework/languages/node/packages/stream-connector/src/Contracts/Calls/ZlinkStreamCalls.ts:47",
+              "scope": "observation",
+              "terminators": [],
+              "otherMethods": ["run"]
+            },
+            {
+              "type": "ZlinkStreamRequestCall",
+              "source": "framework/languages/node/packages/stream-connector/src/Contracts/Calls/ZlinkStreamCalls.ts:16",
+              "terminators": ["submit"],
+              "otherMethods": ["submitEncoded"],
+              "callbackTerminators": ["submitCallback"]
+            },
+            {
+              "type": "ZlinkStreamSendCall",
+              "source": "framework/languages/node/packages/stream-connector/src/Contracts/Calls/ZlinkStreamCalls.ts:8",
+              "terminators": ["submit"]
+            },
+            {
+              "type": "ZlinkStreamSequenceCall",
+              "source": "framework/languages/node/packages/stream-connector/src/Contracts/Calls/ZlinkStreamCalls.ts:58",
+              "scope": "observation",
+              "terminators": [],
+              "otherMethods": ["run"]
+            },
+            {
+              "type": "ZlinkStreamWaitCall",
+              "source": "framework/languages/node/packages/stream-connector/src/Contracts/Calls/ZlinkStreamCalls.ts:39",
+              "terminators": ["submit"]
+            }
+          ]
+        },
+        "C++": {
+          "callTypes": [
+            {
+              "type": "zlink::stream_connector::expect_none_call_t",
+              "source": "framework/languages/cpp/connector/core/include/zlink/stream_connector/contracts/calls/zlink_stream_calls.hpp:564",
+              "scope": "observation",
+              "terminators": ["submit"],
+              "callbackTerminators": ["submit"]
+            },
+            {
+              "type": "zlink::stream_connector::request_call_t",
+              "source": "framework/languages/cpp/connector/core/include/zlink/stream_connector/contracts/calls/zlink_stream_calls.hpp:209",
+              "terminators": ["submit"],
+              "callbackTerminators": ["submit"]
+            },
+            {
+              "type": "zlink::stream_connector::send_call_t",
+              "source": "framework/languages/cpp/connector/core/include/zlink/stream_connector/contracts/calls/zlink_stream_calls.hpp:167",
+              "terminators": ["submit"]
+            },
+            {
+              "type": "zlink::stream_connector::wait_call_t",
+              "source": "framework/languages/cpp/connector/core/include/zlink/stream_connector/contracts/calls/zlink_stream_calls.hpp:402",
+              "terminators": ["submit"],
+              "callbackTerminators": ["submit"]
+            },
+            {
+              "type": "zlink::stream_connector::wait_for_sequence_call_t",
+              "source": "framework/languages/cpp/connector/core/include/zlink/stream_connector/contracts/calls/zlink_stream_calls.hpp:647",
+              "scope": "observation",
+              "terminators": ["submit"],
+              "callbackTerminators": ["submit"]
+            },
+            {
+              "type": "zlink::stream_e2e_client::coroutine_connector_t::lifecycle_call_t",
+              "source": "framework/languages/cpp/connector/e2e-client/include/zlink/stream_e2e_client/coroutine.hpp:289",
+              "scope": "lifecycle",
+              "terminators": [],
+              "otherMethods": ["async", "submit"]
+            },
+            {
+              "type": "zlink::stream_e2e_client::coroutine_expect_none_call_t",
+              "source": "framework/languages/cpp/connector/e2e-client/include/zlink/stream_e2e_client/coroutine.hpp:206",
+              "scope": "observation",
+              "terminators": ["async", "submit"],
+              "callbackTerminators": ["submit"]
+            },
+            {
+              "type": "zlink::stream_e2e_client::coroutine_request_call_t",
+              "source": "framework/languages/cpp/connector/e2e-client/include/zlink/stream_e2e_client/coroutine.hpp:67",
+              "terminators": ["async", "submit"],
+              "callbackTerminators": ["submit"]
+            },
+            {
+              "type": "zlink::stream_e2e_client::coroutine_send_call_t",
+              "source": "framework/languages/cpp/connector/e2e-client/include/zlink/stream_e2e_client/coroutine.hpp:32",
+              "terminators": ["submit"]
+            },
+            {
+              "type": "zlink::stream_e2e_client::coroutine_wait_call_t",
+              "source": "framework/languages/cpp/connector/e2e-client/include/zlink/stream_e2e_client/coroutine.hpp:134",
+              "terminators": ["async", "submit"],
+              "callbackTerminators": ["submit"]
+            },
+            {
+              "type": "zlink::stream_e2e_client::coroutine_wait_for_sequence_call_t",
+              "source": "framework/languages/cpp/connector/e2e-client/include/zlink/stream_e2e_client/coroutine.hpp:241",
+              "scope": "observation",
+              "terminators": ["async", "submit"],
+              "callbackTerminators": ["submit"]
+            }
+          ]
+        }
+      }
+    },
+    "httpClient": {
+      "source": "framework/doc/framework/common/spec/http-client/language-interfaces.ko.md:67-79",
+      "languages": {
+        ".NET": {
+          "callTypes": [
+            {
+              "type": "Zlink.HttpClient.ZLinkHttpRequestBuilder",
+              "source": "framework/languages/dotnet/src/Zlink.HttpClient/ZLinkHttpRequestBuilder.cs:15",
+              "terminators": ["Async"],
+              "otherMethods": ["AsyncRaw", "Fetch", "DownloadAsync"]
+            },
+            {
+              "type": "Zlink.HttpClient.ZLinkHttpServerRequestBuilder",
+              "source": "framework/languages/dotnet/src/Zlink.HttpClient/ZLinkHttpRequestBuilder.cs:509",
+              "terminators": ["Async", "Yield"],
+              "otherMethods": ["AsyncRaw", "Fetch", "DownloadAsync"]
+            }
+          ]
+        },
+        "Java": {
+          "callTypes": [
+            {
+              "type": "systems.zlink.httpclient.ZLinkHttpRequestBuilder",
+              "source": "framework/languages/java/zlink-http-client/src/main/java/systems/zlink/httpclient/ZLinkHttpRequestBuilder.java:28",
+              "terminators": ["submit"],
+              "otherMethods": ["submitRaw", "fetch", "download"]
+            },
+            {
+              "type": "systems.zlink.httpclient.ZLinkHttpServerRequestBuilder",
+              "source": "framework/languages/java/zlink-http-client/src/main/java/systems/zlink/httpclient/ZLinkHttpServerRequestBuilder.java:8",
+              "terminators": ["submit", "yield"],
+              "otherMethods": ["submitRaw"]
+            }
+          ]
+        },
+        "Kotlin": {
+          "callTypes": [
+            {
+              "type": "systems.zlink.httpclient.ZLinkHttpRequestBuilder",
+              "source": "framework/languages/java/zlink-http-client-kotlin/src/main/kotlin/systems/zlink/httpclient/kotlin/HttpClientCoroutines.kt:35-54",
+              "terminators": ["await"],
+              "otherMethods": ["awaitRaw", "fetch", "awaitDownload"]
+            },
+            {
+              "type": "systems.zlink.httpclient.ZLinkHttpServerRequestBuilder",
+              "source": "framework/languages/java/zlink-http-client-kotlin/src/main/kotlin/systems/zlink/httpclient/kotlin/HttpClientCoroutines.kt:57-66",
+              "terminators": ["await", "yield"]
+            }
+          ]
+        },
+        "Node.js": {
+          "callTypes": [
+            {
+              "type": "ZLinkHttpRequestBuilder",
+              "source": "framework/languages/node/packages/http-client/src/request-builder.ts:36",
+              "terminators": ["submit"],
+              "otherMethods": ["submitRaw", "fetch", "download"]
+            }
+          ]
+        },
+        "C++": {
+          "callTypes": [
+            {
+              "type": "zlink::http_client::request_builder_t",
+              "source": "framework/languages/cpp/http-client/include/zlink/http_client/contracts/client.hpp:146",
+              "terminators": ["async", "submit"],
+              "otherMethods": ["async_raw", "submit_raw", "fetch", "download"]
+            },
+            {
+              "type": "zlink::http_client::server_request_builder_t",
+              "source": "framework/languages/cpp/http-client/include/zlink/http_client/contracts/client.hpp:297",
+              "terminators": ["async", "submit", "yield"],
+              "otherMethods": ["async_raw", "submit_raw", "yield_raw", "fetch", "download"]
+            }
+          ]
+        }
+      }
+    }
+  }
+}
