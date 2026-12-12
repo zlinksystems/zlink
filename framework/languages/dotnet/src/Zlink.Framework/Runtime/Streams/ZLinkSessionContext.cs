@@ -235,9 +235,18 @@ internal sealed class ZLinkSessionContext : IZLinkSessionContext
         ushort bindingGeneration
     )
     {
-        // External streams expose boolean admission; native streams can retain a pending submission.
         if (_stream is not ZLinkManagedStream)
+        {
+            if (unreliableChannel is not null)
+            {
+                payload.Dispose();
+                throw new ZLinkFrameworkException(
+                    ZLinkFrameworkErrorKind.InvalidOperation,
+                    "The current Session binding has no unreliable route."
+                );
+            }
             return Write(payload);
+        }
         await SubmitAsync(payload, header: null, unreliableChannel, bindingGeneration)
             .ConfigureAwait(false);
         return true;

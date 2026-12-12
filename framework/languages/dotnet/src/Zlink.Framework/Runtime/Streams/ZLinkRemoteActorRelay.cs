@@ -5,17 +5,6 @@ using Zlink.Framework.Runtime.Messaging;
 
 namespace Zlink.Framework.Runtime.Streams;
 
-// Cross-node bound-session push relay. Core's bound-session send only reaches
-// sessions whose STREAM service is on the same MeshNode, so the Actor node
-// relays the encoded stream frame to the Session node.
-internal static class ZLinkRemoteSessionPushProtocol
-{
-    public const string PacketName = "$zlink.session.push-relay.v1";
-
-    internal static bool IsPush(ZLinkEnvelopeHeader header) =>
-        header.Kind == ZLinkMessageKind.Command && header.MessageName == PacketName;
-}
-
 internal static class ZLinkRemoteActorFrameProtocol
 {
     public const string PacketName = "$zlink.actor.frame-relay.v1";
@@ -26,9 +15,6 @@ internal static class ZLinkRemoteActorFrameProtocol
 
 internal static class ZLinkOrderedNodeRelayProtocol
 {
-    private static readonly byte[] PushPacketName = Encoding.UTF8.GetBytes(
-        ZLinkRemoteSessionPushProtocol.PacketName
-    );
     private static readonly byte[] ActorFramePacketName = Encoding.UTF8.GetBytes(
         ZLinkRemoteActorFrameProtocol.PacketName
     );
@@ -41,17 +27,13 @@ internal static class ZLinkOrderedNodeRelayProtocol
         if (parts.Count == 0)
             return null;
         var bytes = parts.GetSpan(0);
-        if (bytes.IndexOf(PushPacketName) < 0 && bytes.IndexOf(ActorFramePacketName) < 0)
+        if (bytes.IndexOf(ActorFramePacketName) < 0)
             return null;
 
         try
         {
             var header = ZLinkEnvelopeCodec.DecodeHeader(bytes, validateFlow);
-            return
-                ZLinkRemoteSessionPushProtocol.IsPush(header)
-                || ZLinkRemoteActorFrameProtocol.IsFrameRelay(header)
-                ? header
-                : null;
+            return ZLinkRemoteActorFrameProtocol.IsFrameRelay(header) ? header : null;
         }
         catch (ZLinkEnvelopeProtocolException)
         {
@@ -177,20 +159,6 @@ internal sealed class ZLinkRemoteActorFrameRelayHandler(ZLinkFrameworkRuntime ru
         );
     }
 }
-
-internal sealed record ZLinkRemoteSessionPushRelay(
-    string ActorId,
-    ulong ObjectGeneration,
-    string MeshName,
-    string TargetNodeRid,
-    ulong TargetNodeGeneration,
-    ulong AuthorityOwnerGeneration,
-    ulong OwnerLeaseGeneration,
-    ulong BindingGeneration,
-    ulong SessionOwnerNodeGeneration,
-    string SessionRid,
-    byte[] Frame
-);
 
 internal sealed class ZLinkRemoteActorReplyRelayHandler(ZLinkFrameworkRuntime runtime)
     : IZLinkRouteSendHandler<ZLinkRemoteActorReplyRelay>
