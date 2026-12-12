@@ -2169,6 +2169,66 @@ TEST (RoutePayloadOwnership, BoundSessionUnreliableTerminalFailureDoesNotTraceAD
     EXPECT_EQ (count_dropped_pushes (observations->snapshot ()), 0u);
 }
 
+TEST (RoutePayloadOwnership, BoundSessionUnreliablePushQueuedAtShutdownCompletes)
+{
+    auto app = app_t::create ();
+    app.add_zlink_framework ([] (zlink_framework_options_t &options) {
+        options.add_location_store (std::make_shared<runtime::in_memory_location_store_t> ());
+        options.add_route_mesh ("shutdown-mesh").set_object_role (object_role_t::none).listen (0);
+    });
+    auto service = std::make_unique<route_host_fixture_service_t> (app, nullptr);
+    auto *view = service.get ();
+    app.add_hosted_service (std::move (service));
+    char program[] = "bound-push-shutdown";
+    char *arguments[] = {program, nullptr};
+    std::thread run ([&] { app.run (1, arguments); });
+    test::scope_exit_t stop_app ([&] {
+        app.request_stop ();
+        if (run.joinable ())
+            run.join ();
+    });
+    const auto startup_deadline = std::chrono::steady_clock::now () + std::chrono::seconds (5);
+    while (!app.is_ready () && std::chrono::steady_clock::now () < startup_deadline)
+        std::this_thread::yield ();
+    ASSERT_TRUE (app.is_ready ());
+    auto &gateway = view->services->get_required<detail::actor_gateway_runtime_t> ();
+    const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("actor-node"),
+                                                         "player", "shutdown-route-actor", 1);
+    auto entered = std::make_shared<std::promise<void>> ();
+    auto entered_future = entered->get_future ();
+    auto gate = std::make_shared<task_completion_source_t<result_t<void>>> ();
+    test::scope_exit_t release_gate (
+      [&] { gate->complete (result_t<result_t<void>>::success (result_t<void>::success ())); });
+    auto sender_calls = std::make_shared<std::atomic_size_t> (0);
+    gateway.on_bound_session_send (
+      [entered, gate, sender_calls] (const actor_ref_t &, std::uint64_t,
+                                     const detail::stream_header_t &, const zlink::message_t &,
+                                     std::optional<std::uint8_t>) -> task_t<result_t<void>> {
+          if (sender_calls->fetch_add (1) == 0) {
+              entered->set_value ();
+              co_return co_await gate->task ();
+          }
+          co_return result_t<void>::success ();
+      });
+    ASSERT_TRUE (
+      gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("owner-node"),
+                                          zlink::routing_id_t::from ("session"), 1, 1, 1, 1));
+    auto session = gateway.actor_context (actor).bound_session ();
+    ASSERT_TRUE (session.send (std::string ("held")).async ().result ());
+    ASSERT_EQ (entered_future.wait_for (std::chrono::seconds (5)), std::future_status::ready);
+    auto queued = session.send (42).unreliable (3).async ();
+    ASSERT_FALSE (queued.await_ready ());
+
+    app.request_stop ();
+    run.join ();
+    const auto deadline = std::chrono::steady_clock::now () + std::chrono::milliseconds (250);
+    while (!queued.await_ready () && std::chrono::steady_clock::now () < deadline)
+        std::this_thread::yield ();
+    ASSERT_TRUE (queued.await_ready ()) << "queued push remains pending after runtime shutdown";
+    EXPECT_EQ (queued.result ().error_kind (), framework_error_kind_t::shutting_down);
+    EXPECT_EQ (sender_calls->load (), 1u);
+}
+
 TEST (RoutePayloadOwnership, BoundSessionUnreliablePushLosingRouteAfterAdmissionIsUnavailable)
 {
     // 01-submit-and-completion.ko.md section 7: a route lost after submit admission and before

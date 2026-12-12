@@ -59,7 +59,9 @@ bool drain_bound_session_sends (
             }
             if (entry->barrier && entry != found->second.front ())
                 return {};
-            return {entry, std::make_shared<work_t> (std::move (entry->dispatch))};
+            auto work = std::make_shared<work_t> ();
+            work->swap (entry->dispatch);
+            return {entry, std::move (work)};
         }
         return {};
     });
@@ -115,6 +117,9 @@ result_t<void> enqueue_bound_session_send (
   const std::shared_ptr<detail::bound_session_sink_t> &expected_sink = {})
 {
     const auto admission = state->sync ([&] () -> result_t<void> {
+        if (state->bound_session_sends_stopped)
+            return result_t<void>::failure (framework_error_kind_t::shutting_down,
+                                            "bound Session egress is stopping");
         if (stream_binding_token || expected_sink) {
             const auto current = state->actors_by_id.find (actor_id);
             const auto current_sink = state->bound_session_sinks.find (actor_id);
@@ -986,9 +991,11 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
           const detail::message_flow_tracer_t tracer (state->dispatch);
           if (native_session ? tracer.enabled (message_flow_log_mode_t::detailed)
                              : tracer.capture_enabled ()) {
-              complete = [state, actor_id, session_rid = queue_key.session_rid, native_session,
-                          channel, after = std::move (complete)] (result_t<void> terminal) {
-                  if ((terminal || !native_session || channel)
+              complete = [weak_state = std::weak_ptr (state), actor_id,
+                          session_rid = queue_key.session_rid, native_session, channel,
+                          after = std::move (complete)] (result_t<void> terminal) {
+                  const auto state = weak_state.lock ();
+                  if (state && (terminal || !native_session || channel)
                       && detail::message_flow_tracer_t (state->dispatch)
                            .enabled (message_flow_log_mode_t::detailed)) {
                       detail::trace_detached_bound_session_send_stage (
@@ -996,7 +1003,7 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                         [&] { return terminal ? "ok" : "failed"; }, nullptr,
                         session_rid ? &*session_rid : nullptr);
                   }
-                  if (!terminal && !native_session && !channel)
+                  if (state && !terminal && !native_session && !channel)
                       trace_detached_bound_session_send_failure (
                         state, actor_id, "delivery_failed", message_flow_reason_t::target_closed,
                         nullptr, session_rid ? &*session_rid : nullptr);
@@ -1004,10 +1011,12 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                       after (std::move (terminal));
               };
           }
-          std::function<void ()> before_dispatch;
+          std::function<void (const std::shared_ptr<detail::actor_gateway_state_t> &)>
+            before_dispatch;
           if (detail::message_flow_tracer_t (state->dispatch)
                 .enabled (message_flow_log_mode_t::detailed)) {
-              before_dispatch = [state, actor_id, session_rid = queue_key.session_rid] {
+              before_dispatch = [actor_id,
+                                 session_rid = queue_key.session_rid] (const auto &state) {
                   if (detail::message_flow_tracer_t (state->dispatch)
                         .enabled (message_flow_log_mode_t::detailed)) {
                       detail::trace_detached_bound_session_send_stage (
@@ -1039,7 +1048,7 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
               payload = std::move (payload), codec, name,
               channel] (auto gateway_state) mutable -> task_t<result_t<void>> {
                  if (before_dispatch)
-                     before_dispatch ();
+                     before_dispatch (gateway_state);
                  try {
                      if (session_registry) {
                          co_return co_await session_registry->submit_outbound (
@@ -1069,17 +1078,16 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
              },
              std::move (complete), !local_submission},
             native_session ? std::nullopt : stream_binding_token, legacy_sink);
-          if (!submitted)
-              return task_t<void> (submitted);
-          if (detail::message_flow_tracer_t (state->dispatch)
-                .enabled (message_flow_log_mode_t::detailed)) {
+          if (submitted
+              && detail::message_flow_tracer_t (state->dispatch)
+                   .enabled (message_flow_log_mode_t::detailed)) {
               detail::trace_detached_bound_session_send_stage (
                 state, queue_key.actor_id, "fifo_accepted", [] { return "accepted"; }, nullptr,
                 queue_key.session_rid ? &*queue_key.session_rid : nullptr);
           }
           if (unreliable_completion)
               return std::move (*unreliable_completion);
-          return task_t<void> (result_t<void>::success ());
+          return task_t<void> (submitted);
       }));
 }
 

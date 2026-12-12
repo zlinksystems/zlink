@@ -526,16 +526,23 @@ result_t<void> actor_gateway_runtime_t::update_actor_ref (const actor_ref_t &act
 
 result_t<void> actor_gateway_runtime_t::destroy_actor (const actor_ref_t &actor_ref)
 {
-    return _state->sync ([&] { return destroy_actor_on_lane (actor_ref); });
+    actor_gateway_state_t::bound_session_send_queues_t cancelled;
+    const auto result = _state->sync ([&] { return destroy_actor_on_lane (actor_ref, cancelled); });
+    actor_gateway_state_t::finish_bound_session_sends (cancelled);
+    return result;
 }
 
 task_t<result_t<void>> actor_gateway_runtime_t::destroy_actor_async (actor_ref_t actor_ref)
 {
-    co_return co_await _state->lane.run_task (
-      [this, actor_ref] { return destroy_actor_on_lane (actor_ref); });
+    actor_gateway_state_t::bound_session_send_queues_t cancelled;
+    const auto result = co_await _state->lane.run_task (
+      [this, actor_ref, &cancelled] { return destroy_actor_on_lane (actor_ref, cancelled); });
+    actor_gateway_state_t::finish_bound_session_sends (cancelled);
+    co_return result;
 }
 
-result_t<void> actor_gateway_runtime_t::destroy_actor_on_lane (const actor_ref_t &actor_ref)
+result_t<void> actor_gateway_runtime_t::destroy_actor_on_lane (
+  const actor_ref_t &actor_ref, actor_gateway_state_t::bound_session_send_queues_t &cancelled)
 {
     if (::zlink::framework::detail::actor_ref_access_t::empty (actor_ref)) {
         return result_t<void>::failure (framework_error_kind_t::not_found, "actor ref is empty");
@@ -551,7 +558,8 @@ result_t<void> actor_gateway_runtime_t::destroy_actor_on_lane (const actor_ref_t
     if (found->second.ref.object_generation () != actor_ref.object_generation ()) {
         return result_t<void>::success ();
     }
-    _state->bound_session_sinks.erase (std::string (actor_ref.actor_id ().value ()));
+    cancelled = _state->take_bound_session_sends_on_lane (found->first);
+    _state->bound_session_sinks.erase (found->first);
     _state->actors_by_id.erase (found);
     return result_t<void>::success ();
 }
@@ -1165,6 +1173,43 @@ bool actor_gateway_runtime_t::prepare_session_relocation_target_route (
     });
 }
 
+actor_gateway_state_t::~actor_gateway_state_t ()
+{
+    finish_bound_session_sends (pending_bound_session_sends);
+}
+
+actor_gateway_state_t::bound_session_send_queues_t
+actor_gateway_state_t::take_bound_session_sends_on_lane (const std::string &actor_id)
+{
+    bound_session_send_queues_t cancelled;
+    auto it = pending_bound_session_sends.lower_bound ({actor_id, {}, {}});
+    while (it != pending_bound_session_sends.end () && it->first.actor_id == actor_id)
+        cancelled.insert (pending_bound_session_sends.extract (it++));
+    return cancelled;
+}
+
+void actor_gateway_state_t::finish_bound_session_sends (const bound_session_send_queues_t &queues)
+{
+    for (const auto &[key, queue] : queues) {
+        for (const auto &entry : queue) {
+            // The dispatch claim moves work out under the lane. Once claimed,
+            // its observer still owns the terminal even if cleanup takes the queue.
+            if (entry->dispatch && entry->completion)
+                entry->completion (result_t<void>::failure (framework_error_kind_t::shutting_down,
+                                                            "bound Session egress was stopped"));
+        }
+    }
+}
+
+void actor_gateway_runtime_t::stop_bound_session_sends ()
+{
+    const auto cancelled = _state->sync ([&] {
+        _state->bound_session_sends_stopped = true;
+        return std::exchange (_state->pending_bound_session_sends, {});
+    });
+    actor_gateway_state_t::finish_bound_session_sends (cancelled);
+}
+
 void actor_gateway_runtime_t::unbind_session_stream (std::string actor_id,
                                                      std::string session_id,
                                                      std::uint64_t binding_token)
@@ -1172,6 +1217,7 @@ void actor_gateway_runtime_t::unbind_session_stream (std::string actor_id,
     std::optional<stream_t> stream;
     std::uint16_t actor_slot = 0;
     std::optional<task_t<void>> submitted;
+    actor_gateway_state_t::bound_session_send_queues_t cancelled;
     _state->sync ([&] {
         auto found = _state->actors_by_id.find (actor_id);
         if (found != _state->actors_by_id.end ()) {
@@ -1192,6 +1238,7 @@ void actor_gateway_runtime_t::unbind_session_stream (std::string actor_id,
             found->second.disconnected = actor_disconnect_terminal (found->second.disconnected);
         }
         _state->bound_session_sinks.erase (actor_id);
+        cancelled = _state->take_bound_session_sends_on_lane (actor_id);
         if (stream && actor_slot != 0 && !stream->_state->closed.stop_requested ()) {
             const auto payload = stream_runtime_t::encode_actor_unbound_payload (actor_slot);
             stream_header_t header (stream_message_kind_t::control, stream_codec_t::raw,
@@ -1204,6 +1251,7 @@ void actor_gateway_runtime_t::unbind_session_stream (std::string actor_id,
                                  .async ());
         }
     });
+    actor_gateway_state_t::finish_bound_session_sends (cancelled);
     if (submitted)
         observe_bound_session_write (_state, actor_id, std::move (*submitted));
 }

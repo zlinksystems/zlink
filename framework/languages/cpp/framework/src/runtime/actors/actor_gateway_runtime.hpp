@@ -352,6 +352,14 @@ class actor_gateway_state_t
         }
     };
 
+    using bound_session_send_queues_t =
+      std::map<bound_session_send_queue_key_t,
+               std::deque<std::shared_ptr<pending_bound_session_send_t>>>;
+
+    ~actor_gateway_state_t ();
+    bound_session_send_queues_t take_bound_session_sends_on_lane (const std::string &actor_id);
+    static void finish_bound_session_sends (const bound_session_send_queues_t &queues);
+
     mutable runtime::state_lane_t lane;
     std::map<std::string, actor_record_t> actors_by_id;
     std::map<std::string, std::shared_ptr<bound_session_sink_t>> bound_session_sinks;
@@ -360,9 +368,8 @@ class actor_gateway_state_t
     std::vector<relayed_frame_t> relayed_frames;
     std::map<std::string, std::deque<pending_session_relay_t>> pending_session_relays;
     std::set<std::string> active_session_relays;
-    std::map<bound_session_send_queue_key_t,
-             std::deque<std::shared_ptr<pending_bound_session_send_t>>>
-      pending_bound_session_sends;
+    bound_session_send_queues_t pending_bound_session_sends;
+    bool bound_session_sends_stopped = false;
     std::map<std::string, std::weak_ptr<bound_session_delivery_fence_t>>
       join_completion_delivery_fences;
     create_dispatcher_t create_dispatcher;
@@ -545,6 +552,7 @@ class actor_gateway_runtime_t
     bool prepare_session_relocation_target_route (
       const runtime::protocol::session_relocation_route_t &route,
       std::uint64_t target_owner_lease_generation);
+    void stop_bound_session_sends ();
     void unbind_session_stream (std::string actor_id,
                                 std::string session_id = {},
                                 std::uint64_t binding_token = 0);
@@ -603,7 +611,9 @@ class actor_gateway_runtime_t
     void set_dispatch (dispatch_options_t options);
 
   private:
-    result_t<void> destroy_actor_on_lane (const actor_ref_t &actor_ref);
+    result_t<void>
+    destroy_actor_on_lane (const actor_ref_t &actor_ref,
+                           actor_gateway_state_t::bound_session_send_queues_t &cancelled);
     std::shared_ptr<actor_gateway_state_t> _state;
 };
 

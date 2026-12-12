@@ -270,6 +270,7 @@ result_t<session_actor_t> session_actor_manager_t::get_or_create_erased (
   std::string actor_type, std::string actor_id, std::optional<zlink::message_t> request)
 {
     std::string current_session_id;
+    detail::actor_gateway_state_t::bound_session_send_queues_t cancelled;
     const auto existing = _state->sync ([&] () -> std::optional<result_t<session_actor_t>> {
         if (_binding_context)
             current_session_id = _binding_context->session_id;
@@ -300,6 +301,7 @@ result_t<session_actor_t> session_actor_manager_t::get_or_create_erased (
              * must not supply the new session with an old route snapshot.
              * Re-resolve the Actor through the create dispatcher so the
              * Location Store remains the authority for the current ref. */
+            cancelled = _state->take_bound_session_sends_on_lane (actor_id);
             _state->bound_session_sinks.erase (actor_id);
             found->second.bound_session_stream_sink = false;
             found->second.bound_session_route.reset ();
@@ -309,6 +311,7 @@ result_t<session_actor_t> session_actor_manager_t::get_or_create_erased (
         }
         return std::nullopt;
     });
+    detail::actor_gateway_state_t::finish_bound_session_sends (cancelled);
     if (existing)
         return std::move (*existing);
     return create_erased (std::move (actor_type), std::move (actor_id), std::move (request));
