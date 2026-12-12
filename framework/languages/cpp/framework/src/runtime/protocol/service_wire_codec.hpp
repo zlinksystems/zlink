@@ -517,7 +517,7 @@ struct frozen_record_t
 struct stored_frozen_record_t
 {
     service::v1::FrozenRecord record;
-    std::vector<std::uint8_t> payload;
+    zlink::message_t payload;
     std::optional<service::v1::JoinRelocationSavedWorkPayload> join_attachment;
 
     friend bool operator== (const stored_frozen_record_t &, const stored_frozen_record_t &);
@@ -526,6 +526,7 @@ struct stored_frozen_record_t
 stored_frozen_record_t freeze_saved_record (const frozen_record_t &record);
 stored_frozen_record_t decode_saved_record (std::span<const std::uint8_t> bytes);
 std::span<const std::uint8_t> frozen_source_node_rid (const service::v1::FrozenRecord &record);
+frozen_record_t project_saved_record_header (const service::v1::FrozenRecord &record);
 frozen_record_t project_saved_record (const stored_frozen_record_t &record);
 
 struct frozen_spot_application_body_t
@@ -590,7 +591,7 @@ struct relocation_data_t
     relocation_coordinator_fence_t coordinator;
     relocation_role_t sender_role = relocation_role_t::source;
     relocation_object_t object;
-    frozen_record_t record;
+    stored_frozen_record_t record;
     std::vector<std::uint8_t> frozen_wire_bytes;
     std::shared_ptr<const std::vector<std::vector<std::uint8_t>>> outbound_frames;
     friend bool operator== (const relocation_data_t &, const relocation_data_t &) = default;

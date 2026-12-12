@@ -214,7 +214,7 @@ struct service_mailbox_record_t
     // Admission moves with the original until its handler or terminal takes it.
     std::optional<application_job_queue_t::permit_t> application_permit;
     service_mailbox_application_t application;
-    std::unique_ptr<const protocol::relocation_control_t> relocation_control;
+    std::unique_ptr<protocol::relocation_control_t> relocation_control;
     mutable std::unique_ptr<protocol::instance_spot_service_record_t> instance_spot;
     std::unique_ptr<protocol::actor_join_service_record_t> actor_join;
     mutable std::shared_ptr<const protocol::service_control_record_t> service_control;

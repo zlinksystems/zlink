@@ -206,7 +206,6 @@ task_t<bool> public_host_runtime_t::accept_relocated_instance_spot_send (
 task_t<bool>
 public_host_runtime_t::stage_relocation_record (const stateful::object_ref_t &target,
                                                 protocol::relocation_data_t &data,
-                                                protocol::stored_frozen_record_t saved,
                                                 std::uint64_t participant_id,
                                                 const location_owner_token_t &writer,
                                                 std::vector<store_put_t> &accepted)
@@ -215,7 +214,8 @@ public_host_runtime_t::stage_relocation_record (const stateful::object_ref_t &ta
         co_return false;
     std::optional<store_put_t> row;
     std::function<bool (const std::optional<protocol::application_payload_t> &)> complete;
-    if (data.record.reply_route_id) {
+    const auto frozen = protocol::project_saved_record_header (data.record.record);
+    if (frozen.reply_route_id) {
         (void) relocation_replies ();
         const auto local = _transport->topology ().local_descriptor ();
         const protocol::relocation_coordinator_fence_t relay_peer{
@@ -223,11 +223,11 @@ public_host_runtime_t::stage_relocation_record (const stateful::object_ref_t &ta
           local.node_routing_id, local.lifecycle_generation,
           data.coordinator.expected_authority_store_version};
         auto relay = stateful::maintenance_runtime_t::terminal_identity (
-          data.relocation, data.target_attempt_generation, relay_peer, participant_id, data.record);
-        auto identity = completion_identity (target, data.record.source, relay, writer);
+          data.relocation, data.target_attempt_generation, relay_peer, participant_id, frozen);
+        auto identity = completion_identity (target, frozen.source, relay, writer);
         row = relocation_completion::accepted (identity);
-        complete = [this, source = data.record.source, identity = std::move (identity), relay,
-                    kind = data.record.kind] (
+        complete = [this, source = frozen.source, identity = std::move (identity), relay,
+                    kind = frozen.kind] (
                      const std::optional<protocol::application_payload_t> &reply) {
             auto terminal = relay;
             const auto failure = !reply
@@ -247,7 +247,7 @@ public_host_runtime_t::stage_relocation_record (const stateful::object_ref_t &ta
     } else
         complete = [] (const auto &) { return true; };
     const auto staged = co_await _stateful_dispatch->stage_relocated (
-      target, {.frozen_record = std::move (saved)}, std::move (complete));
+      target, {.frozen_record = std::move (data.record)}, std::move (complete));
     if (staged != stateful::stateful_error_t::none)
         co_return false;
     if (row)

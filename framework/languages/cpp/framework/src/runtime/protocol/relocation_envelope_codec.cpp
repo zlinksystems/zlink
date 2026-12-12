@@ -502,23 +502,12 @@ append_record (std::vector<std::uint8_t> &stream, pb::RelocationRecordHeader &he
 
 } // namespace
 
-std::vector<std::uint8_t>
-write_frozen_service_record (const frozen_record_t &record, pb::FrozenRecord &wire)
+namespace
 {
-    pb::JoinRelocationSavedWorkPayload attachment;
-    if (!write_frozen_header (record, wire, attachment))
-        return record.application ? encode_raw_application_payload (*record.application)
-                                  : std::vector<std::uint8_t>{};
-    std::vector<std::uint8_t> payload (attachment.ByteSizeLong ());
-    if (!attachment.SerializeToArray (payload.data (), static_cast<int> (payload.size ())))
-        throw service_wire_error_t ("cannot serialize saved Join relocation attachment");
-    return payload;
-}
-
 frozen_record_t read_frozen_service_record (const pb::FrozenRecord &wire,
                                             std::span<const std::uint8_t> payload,
-                                            const pb::JoinRelocationSavedWorkPayload *attachment,
-                                            const zlink::message_t *payload_frame)
+                                            const pb::JoinRelocationSavedWorkPayload *attachment = nullptr,
+                                            const zlink::message_t *payload_frame = nullptr)
 {
     frozen_record_t record;
     if (wire.body ().has_join_relocation_saved_work ()) {
@@ -545,9 +534,11 @@ frozen_record_t read_frozen_service_record (const pb::FrozenRecord &wire,
     return record;
 }
 
+} // namespace
+
 bool operator== (const stored_frozen_record_t &left, const stored_frozen_record_t &right)
 {
-    return left.payload == right.payload
+    return std::ranges::equal (message_bytes (left.payload), message_bytes (right.payload))
            && google::protobuf::util::MessageDifferencer::Equals (left.record, right.record);
 }
 
@@ -556,11 +547,13 @@ stored_frozen_record_t freeze_saved_record (const frozen_record_t &record)
     stored_frozen_record_t saved;
     pb::JoinRelocationSavedWorkPayload attachment;
     if (write_frozen_header (record, saved.record, attachment)) {
-        const auto bytes = attachment.SerializeAsString ();
-        saved.payload.assign (bytes.begin (), bytes.end ());
+        saved.payload = zlink::message_t (attachment.ByteSizeLong ());
+        if (!attachment.SerializeToArray (saved.payload.data (),
+                                          static_cast<int> (saved.payload.size ())))
+            throw service_wire_error_t ("cannot serialize saved Join relocation attachment");
         saved.join_attachment.emplace (std::move (attachment));
     } else if (record.application) {
-        saved.payload = encode_raw_application_payload (*record.application);
+        saved.payload = encode_service_payload_frame (*record.application);
     }
     return saved;
 }
@@ -585,10 +578,16 @@ std::span<const std::uint8_t> frozen_source_node_rid (const pb::FrozenRecord &re
     }
 }
 
+frozen_record_t project_saved_record_header (const pb::FrozenRecord &record)
+{
+    return read_frozen_service_record (record, {});
+}
+
 frozen_record_t project_saved_record (const stored_frozen_record_t &saved)
 {
-    return read_frozen_service_record (saved.record, saved.payload,
-                                      saved.join_attachment ? &*saved.join_attachment : nullptr);
+    return read_frozen_service_record (saved.record, {},
+                                      saved.join_attachment ? &*saved.join_attachment : nullptr,
+                                      &saved.payload);
 }
 
 namespace
@@ -623,7 +622,7 @@ auto read_saved_record (std::span<const std::uint8_t> bytes, Consumer &&consume)
 stored_frozen_record_t decode_saved_record (std::span<const std::uint8_t> bytes)
 {
     return read_saved_record (bytes, [] (pb::FrozenRecord &record, auto payload, auto *join) {
-        stored_frozen_record_t saved{std::move (record), {payload.begin (), payload.end ()},
+        stored_frozen_record_t saved{std::move (record), zlink::message_t::from (payload),
                                     std::nullopt};
         if (join)
             saved.join_attachment.emplace (std::move (*join));
@@ -671,7 +670,7 @@ std::vector<std::uint8_t> encode_relocation_envelope (const relocation_envelope_
         value.set_participant_id (work.participant_id);
         value.set_order (work.order);
         value.mutable_record ()->CopyFrom (work.record.record);
-        accumulate (append_record (stream, header, work.record.payload));
+        accumulate (append_record (stream, header, message_bytes (work.record.payload)));
     }
     for (const auto &timer : envelope.timer_registrations) {
         header.Clear ();
@@ -748,7 +747,7 @@ struct relocation_stream_reader_t::state_t
             }
             case pb::RelocationRecordHeader::kSavedWork: {
                 const auto &value = header.saved_work ();
-                stored_frozen_record_t saved{value.record (), {bytes.begin (), bytes.end ()},
+                stored_frozen_record_t saved{value.record (), zlink::message_t::from (bytes),
                                             std::nullopt};
                 if (const auto *join = std::get_if<pb::JoinRelocationSavedWorkPayload> (&attachment))
                     saved.join_attachment.emplace (*join);

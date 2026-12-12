@@ -117,7 +117,7 @@ void test_relocation_request_source_registration (test_context_t &test,
       .send_relocation_data = [&] (const std::vector<protocol::relocation_data_t> &records,
                                    const auto &) -> framework::task_t<bool> {
           for (const auto &data : records)
-              accepted.push_back (data.record.operation);
+              accepted.push_back (protocol::project_saved_record_header (data.record.record).operation);
           co_return true;
       },
       .send_cutover = [&] (const protocol::relocation_cutover_t &) -> framework::task_t<bool> {

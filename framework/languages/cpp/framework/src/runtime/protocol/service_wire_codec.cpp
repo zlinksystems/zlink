@@ -2600,8 +2600,9 @@ encode_relocation_service_frames (const relocation_control_t &control)
     pb::ServiceRecord record;
     auto &target = *record.mutable_relocation_data ();
     write_relocation_identity (*source, target);
-    auto payload = write_frozen_service_record (source->record, *target.mutable_record ());
-    const bool has_payload = source->record.application.has_value ();
+    *target.mutable_record () = source->record.record;
+    const auto payload = message_bytes (source->record.payload);
+    const bool has_payload = project_saved_record_header (source->record.record).application.has_value ();
     validate_service_record (record, has_payload ? 2 : 1,
                               has_payload ? std::optional{payload.size ()} : std::nullopt);
     std::vector<std::vector<std::uint8_t>> frames;
@@ -2610,7 +2611,7 @@ encode_relocation_service_frames (const relocation_control_t &control)
     if (!record.SerializeToArray (frames.front ().data (), static_cast<int> (frames.front ().size ())))
         throw service_wire_error_t ("cannot serialize relocation data");
     if (has_payload)
-        frames.push_back (std::move (payload));
+        frames.emplace_back (payload.begin (), payload.end ());
     return frames;
 }
 
@@ -2702,7 +2703,9 @@ relocation_control_t relocation_service_record (const pb::ServiceRecord &record,
         case pb::ServiceRecord::kRelocationData: {
             const auto &source = record.relocation_data ();
             auto value = read_relocation_identity<relocation_data_t> (source);
-            value.record = read_frozen_service_record (source.record (), {}, nullptr, payload);
+            value.record.record = source.record ();
+            if (payload)
+                value.record.payload = payload->copy ();
             value.frozen_wire_bytes = relocation_data_frozen_bytes (received_head);
             return value;
         }

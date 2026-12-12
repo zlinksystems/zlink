@@ -1800,7 +1800,7 @@ raw_relocation_replay_coordinator_t::process (const mesh::service_mailbox_record
     try {
         const auto header = record.service_header ();
         if (header.kind == protocol::service_command_t::kRelocationData) {
-            const auto *data = std::get_if<protocol::relocation_data_t> (
+            auto *data = std::get_if<protocol::relocation_data_t> (
               record.relocation_control.get ());
             co_return data ? process_data (record, *data) : raw_relocation_replay_result_t::invalid;
         }
@@ -1821,14 +1821,14 @@ raw_relocation_replay_coordinator_t::process (const mesh::service_mailbox_record
 
 raw_relocation_replay_result_t
 raw_relocation_replay_coordinator_t::process_data (const mesh::service_mailbox_record_t &record,
-                                                   const protocol::relocation_data_t &data)
+                                                   protocol::relocation_data_t &data)
 {
     const auto state_key = key (data.relocation, data.target_attempt_generation, data.object);
     target_activity_guard_t activity_guard (this, state_key);
     struct stage_work_t
     {
         raw_relocation_replay_result_t result = raw_relocation_replay_result_t::restore_failed;
-        std::function<bool (const protocol::relocation_data_t &)> stage;
+        std::function<bool (protocol::relocation_data_t &)> stage;
         std::function<void (const protocol::relocation_data_t &)> rollback;
     };
     auto work =
@@ -1845,7 +1845,8 @@ raw_relocation_replay_coordinator_t::process_data (const mesh::service_mailbox_r
             if (registration.coordinator != data.coordinator
                 || record.source_routing_id != registration.relocation_source_node_routing_id
                 || record.source_node_generation != registration.relocation_source_node_generation
-                || !frozen_matches_relocation_participant (data.record, registration.object)) {
+                || !frozen_matches_relocation_participant (
+                     protocol::project_saved_record_header (data.record.record), registration.object)) {
                 work.result = raw_relocation_replay_result_t::stale_fence;
                 return work;
             }

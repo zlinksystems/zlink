@@ -662,8 +662,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     try {
                         for (auto &[target, data, participant_id] : *verified) {
                             if (!co_await stage_relocation_record (
-                                  target, data, protocol::freeze_saved_record (data.record),
-                                  participant_id, writer, *replies)) {
+                                  target, data, participant_id, writer, *replies)) {
                                 staged = false;
                                 break;
                             }

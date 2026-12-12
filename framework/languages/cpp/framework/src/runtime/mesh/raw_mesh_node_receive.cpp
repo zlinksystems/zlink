@@ -224,7 +224,7 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
             }
             received->classify (header);
             received->relocation_control =
-              std::make_unique<const protocol::relocation_control_t> (std::move (relocation));
+              std::make_unique<protocol::relocation_control_t> (std::move (relocation));
             const auto local = _topology.local_descriptor ();
             return enqueue_received (route_received (owner_key (local.node_routing_id),
                                                      service_mailbox_domain_t::infrastructure,

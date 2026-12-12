@@ -332,7 +332,7 @@ struct raw_relocation_target_registration_t
     std::vector<std::uint8_t> relocation_source_node_routing_id;
     std::uint64_t relocation_source_node_generation = 0;
     protocol::relocation_object_t object;
-    std::function<bool (const protocol::relocation_data_t &)> stage;
+    std::function<bool (protocol::relocation_data_t &)> stage;
     std::function<void (const protocol::relocation_data_t &)> rollback;
 };
 
@@ -446,7 +446,7 @@ class raw_relocation_replay_coordinator_t
     void release_target_activity (const key_t &target) noexcept;
     static std::string mailbox_owner (const std::vector<std::uint8_t> &rid);
     raw_relocation_replay_result_t process_data (const mesh::service_mailbox_record_t &record,
-                                                 const protocol::relocation_data_t &data);
+                                                 protocol::relocation_data_t &data);
     task_t<raw_relocation_replay_result_t>
     process_reply_relay (const mesh::service_mailbox_record_t &record,
                          const protocol::reply_relay_t &relay);
