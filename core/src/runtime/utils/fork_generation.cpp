@@ -6,7 +6,6 @@
 #ifdef HAVE_FORK
 #include "utils/err.hpp"
 
-#include <mutex>
 #include <pthread.h>
 
 std::atomic<uint64_t> zlink::fork_generation::generation {0};
@@ -24,11 +23,17 @@ void advance_generation_in_child ()
 
 uint64_t zlink::fork_generation::capture ()
 {
-    static std::once_flag registration;
-    std::call_once (registration, [] {
+    // A function-local static runs the registration once through the
+    // __cxa_guard path. std::call_once is not used because libstdc++
+    // implements it with initial-exec thread_local state (__once_call), which
+    // breaks the no-static-TLS rule for a dlopen-able libzlink
+    // (core_external_ie_tls).
+    static const int registration = [] {
         const int rc = pthread_atfork (nullptr, nullptr, advance_generation_in_child);
         posix_assert (rc);
-    });
+        return rc;
+    }();
+    (void) registration;
     return current ();
 }
 #endif
