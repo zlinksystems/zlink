@@ -1953,12 +1953,12 @@ raw_relocation_replay_coordinator_t::retry_due_terminal_relays (clock_t::time_po
                 continue;
         }
         try {
-            const bool delivered =
-              outbound ? co_await _transport->send_reply_relay_frames (
-                           item.key.source.node_routing_id, *outbound)
-                       : co_await _transport->send_reply_relay (item.key.source.node_routing_id,
-                                                               item.relay, std::move (item.reply));
-            if (delivered)
+            auto delivery =
+              outbound ? _transport->send_reply_relay_frames (item.key.source.node_routing_id,
+                                                               *outbound)
+                       : _transport->send_reply_relay (item.key.source.node_routing_id, item.relay,
+                                                      std::move (item.reply));
+            if (co_await delivery)
                 ++sent;
         }
         catch (...) {

@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/protocol/actor_join_recovery_codec.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/stateful/public_host_runtime_internal.hpp"
 
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
