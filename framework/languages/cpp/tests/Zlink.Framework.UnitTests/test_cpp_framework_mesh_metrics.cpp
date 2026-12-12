@@ -427,15 +427,18 @@ void complete_remote_request (mesh::raw_mesh_node_owner_t &source,
                               metric_test::provider_t &provider,
                               std::string surface,
                               mesh::service_mailbox_domain_t domain,
+                              const protocol::application_payload_t &expected,
                               Submit submit,
                               Reply reply)
 {
-    std::promise<foundation::operation_terminal_t> promise;
+    std::promise<std::pair<foundation::operation_terminal_t, foundation::completion_payload_t>>
+      promise;
     auto completion = promise.get_future ();
     require (
       await_task (submit (foundation::completion_sink_t::with_reply (
-        [&promise] (foundation::operation_terminal_t terminal, foundation::completion_payload_t) {
-            promise.set_value (terminal);
+        [&promise] (foundation::operation_terminal_t terminal,
+                    foundation::completion_payload_t payload) {
+            promise.set_value ({terminal, std::move (payload)});
         }))),
       surface + " request was not submitted");
     auto claim = claim_request (target, domain);
@@ -458,8 +461,14 @@ void complete_remote_request (mesh::raw_mesh_node_owner_t &source,
     }
     require (completion.wait_for (0ms) == std::future_status::ready,
              surface + " request completion timed out");
-    require (completion.get () == foundation::operation_terminal_t::completed,
+    const auto [terminal, payload] = completion.get ();
+    require (terminal == foundation::operation_terminal_t::completed,
              surface + " request did not complete successfully");
+    const auto *application = payload.application ();
+    require (application && application->packet_name () == expected.packet_name ()
+               && application->content_type () == expected.content_type ()
+               && std::ranges::equal (application->payload_view (), expected.payload_view ()),
+             surface + " request did not receive the expected application reply");
     require_metric (provider, "zlink.mesh_node.requests.inflight", "updown", "{request}",
                     inflight_labels, 0);
     require_metric (
@@ -503,6 +512,7 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
 
     complete_remote_request (
       source, target, provider, "node", mesh::service_mailbox_domain_t::application,
+      reply_payload,
       [&] (auto callback) {
           return source.request_to_node (remote.node_routing_id, request_payload, 2s,
                                          std::move (callback));
@@ -510,6 +520,7 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
       [&] (const auto &record) { return target.reply (record, reply_payload); });
     complete_remote_request (
       source, target, provider, "channel", mesh::service_mailbox_domain_t::application,
+      reply_payload,
       [&] (auto callback) {
           return source.request_to_channel ("work", request_payload, 2s, std::move (callback));
       },
@@ -519,6 +530,7 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
       "spot-1", 1, remote.node_routing_id, remote.lifecycle_generation, 1, 1};
     complete_remote_request (
       source, target, provider, "spot", mesh::service_mailbox_domain_t::application,
+      reply_payload,
       [&] (auto callback) {
           return source.request_to_spot (remote.node_routing_id, "source-spot", spot,
                                          request_payload, 2s, std::move (callback));
@@ -529,6 +541,7 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
       "actor-1", 1, remote.node_routing_id, remote.lifecycle_generation, 1, 1};
     complete_remote_request (
       source, target, provider, "actor", mesh::service_mailbox_domain_t::application,
+      reply_payload,
       [&] (auto callback) {
           return source.request_to_actor (remote.node_routing_id, std::nullopt, actor,
                                           request_payload, 2s, std::move (callback));
