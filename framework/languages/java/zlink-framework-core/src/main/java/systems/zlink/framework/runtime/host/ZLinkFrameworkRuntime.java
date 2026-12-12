@@ -277,6 +277,7 @@ public final class ZLinkFrameworkRuntime implements AutoCloseable, ZLinkMessageF
         this.telemetryHost =
                 systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner.openHost();
         this.applicationJobQueue = this.registration.applicationJobQueue();
+        this.applicationJobQueue.bindTelemetryHost(telemetryHost);
         this.meshDrains =
                 construction.meshDrains() == null
                         ? new systems.zlink.framework.runtime.internal.drain

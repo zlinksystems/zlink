@@ -8,6 +8,7 @@ import org.slf4j.helpers.SubstituteLogger;
 import systems.zlink.framework.runtime.internal.diagnostics.ZLinkMessageFlowEvent;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 
+import java.io.PrintStream;
 import java.time.Instant;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -70,7 +71,7 @@ public final class ZLinkTelemetryOwner {
         }
     }
 
-    private sealed interface Diagnostic permits FlowRecord, JulRecord {
+    private sealed interface Diagnostic permits FlowRecord, JulRecord, StderrRecord {
         void publish();
     }
 
@@ -111,6 +112,17 @@ public final class ZLinkTelemetryOwner {
             record.setParameters(parameters);
             logger.log(record);
         }
+    }
+
+    private record StderrRecord(PrintStream sink, String message) implements Diagnostic {
+        @Override
+        public void publish() {
+            sink.println(message);
+        }
+    }
+
+    public static void logStderr(String message) {
+        PROCESS.admit(null, new StderrRecord(System.err, message));
     }
 
     static void submit(

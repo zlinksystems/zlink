@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.internal.dispatch;
 import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.monitoring.ZLinkApplicationJobQueuePressureState;
+import systems.zlink.framework.runtime.diagnostics.ZLinkTelemetryOwner;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkApplicationJobQueuePressureMetrics;
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 
@@ -24,6 +25,8 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.LongSupplier;
+import java.util.logging.Level;
+import java.util.logging.Logger;
 
 /**
  * The single host-owned aggregate that admits ordinary inbound application jobs.
@@ -39,6 +42,7 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
     private static final int PERCENT_SCALE = 100;
     private static final String CPU_AFFINITY_FIELD = "Cpus_allowed_list:";
     private static final String UNLIMITED_CPU_QUOTA = "max";
+    private static final Logger LOGGER = Logger.getLogger(ZLinkApplicationJobQueue.class.getName());
 
     private static final Path PROC_STATUS = Path.of("/proc/self/status");
     private static final List<Path> CPUSET_PATHS =
@@ -67,8 +71,7 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
     private long peakPermitsInUse;
     private long localWaiters;
     private boolean localBacklogLogged;
-    private static final java.util.logging.Logger LOGGER =
-            java.util.logging.Logger.getLogger(ZLinkApplicationJobQueue.class.getName());
+    private volatile ZLinkTelemetryOwner.Host telemetryHost;
     private long capacityWaitCount;
     private long capacityWaitDurationNanos;
     private long metricsEpoch;
@@ -146,6 +149,10 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
                 floorPercent(this.effectiveLimit, this.configuredResumeThresholdPercent);
         this.nanoTime = Objects.requireNonNull(nanoTime, "nanoTime");
         this.receiveFlow = new ZLinkApplicationJobReceiveFlowController(this);
+    }
+
+    public void bindTelemetryHost(ZLinkTelemetryOwner.Host host) {
+        telemetryHost = Objects.requireNonNull(host, "host");
     }
 
     public enum Origin {
@@ -852,19 +859,14 @@ public final class ZLinkApplicationJobQueue implements AutoCloseable {
     }
 
     private void logLocalBacklog(long count) {
-        try {
-            LOGGER.log(
-                    java.util.logging.Level.WARNING,
-                    "zlink.runtime.host.local_job_backlog_exceeded source_kind=host"
-                            + " source_name=zlink.runtime.host local_waiters={0} effective_maximum={1}",
-                    new Object[] {count, effectiveLimit});
-        } catch (RuntimeException failure) {
-            new java.util.logging.ErrorManager()
-                    .error(
-                            "Host local backlog logger failed",
-                            failure,
-                            java.util.logging.ErrorManager.WRITE_FAILURE);
-        }
+        ZLinkTelemetryOwner.logParameters(
+                telemetryHost,
+                LOGGER,
+                Level.WARNING,
+                "zlink.runtime.host.local_job_backlog_exceeded source_kind=host"
+                        + " source_name=zlink.runtime.host local_waiters={0} effective_maximum={1}",
+                count,
+                effectiveLimit);
     }
 
     private void recordWaitDurationUnderLock(Waiter waiter) {
