@@ -31,7 +31,12 @@ import {
 } from '../../contracts/Dispatch/ZLinkDispatchOptions';
 import { admitServiceRequest, requestDurableService } from './durable-service-request';
 import { shouldCompactBackingArray } from '../admission';
-import { RequestResult, SubmitResult, isZLinkBackendResultError } from '../backend/runtime-values';
+import {
+  RequestResult,
+  SubmitResult,
+  ZLinkBackendResultError,
+  isZLinkBackendResultError
+} from '../backend/runtime-values';
 import type { ZLinkDispatchErrorReporter } from '../channels/dispatch-error-reporter';
 import { flowIfEnabled, traceSessionBindingControlDrop } from '../diagnostics/message-flow';
 import { captureZLinkExecutionTurn } from '../execution';
@@ -40,7 +45,6 @@ import {
   createInternalFrameworkException,
   internalFrameworkErrorKind,
   internalFrameworkWireReply,
-  noUnreliableBoundSessionRoute,
   translateWireReplyDecodeError
 } from '../framework-errors-internal';
 import {
@@ -353,6 +357,7 @@ export function sessionOwnerFenceMatches(
 
 export interface ServiceSessionDelivery {
   readonly egress: ZLinkStateLane;
+  readonly streamOwner?: AbortSignal;
   readonly binding: ServiceSessionBinding;
   /**
    * Delivers the decoded application payload after the binding fence has
@@ -2183,7 +2188,8 @@ export class ServiceStatefulRuntime {
     deliver: ServiceSessionDelivery['deliver'],
     onBindingReplaced?: ServiceSessionDelivery['onBindingReplaced'],
     actorAuthority?: StreamSessionActorAuthorityFence,
-    close?: () => Promise<void>
+    close?: () => Promise<void>,
+    streamOwner?: AbortSignal
   ): ServiceStatefulPendingOperation {
     const deadlineMs = performance.now() + timeoutMs;
     const pending = this.operations.register(timeoutMs, 'registry', undefined, deadlineMs);
@@ -2220,12 +2226,9 @@ export class ServiceStatefulRuntime {
       bindingGeneration: generation,
       membershipEpoch: this.registry.actor(actor.actorId)?.membershipEpoch ?? 1n
     };
-    const delivery: ServiceSessionDelivery = {
-      egress:
-        previousDelivery !== undefined && sameSessionBinding(previousDelivery.binding, localBinding)
-          ? previousDelivery.egress
-          : new ZLinkStateLane(),
+    const delivery: Omit<ServiceSessionDelivery, 'egress'> = {
       binding: localBinding,
+      streamOwner,
       deliver,
       ...(close === undefined ? {} : { close }),
       ...(onBindingReplaced === undefined ? {} : { onBindingReplaced })
@@ -2249,11 +2252,7 @@ export class ServiceStatefulRuntime {
             route,
             (terminalResult, failureCode, binding, tail) => {
               if (terminalResult === RequestResult.Ok && binding !== undefined) {
-                const current = this.sessionDeliveries.get(deliveryKey);
-                if (current !== undefined && !sameSessionBinding(current.binding, binding)) {
-                  this.retiredSessionDeliveries.set(sessionDeliveryKey(current.binding), current);
-                }
-                this.sessionDeliveries.set(deliveryKey, { ...delivery, binding });
+                this.publishSessionDelivery({ ...delivery, binding });
               }
               pending.reply({
                 terminalResult,
@@ -2316,7 +2315,7 @@ export class ServiceStatefulRuntime {
     return Object.assign(Object.create(pending) as ServiceStatefulPendingOperation, {
       promise: pending.promise.then((result) => {
         if (result.terminalResult === RequestResult.Ok && result.streamBinding !== undefined) {
-          const committed: ServiceSessionDelivery = {
+          const committed = {
             ...delivery,
             binding: {
               ...delivery.binding,
@@ -2330,21 +2329,51 @@ export class ServiceStatefulRuntime {
             (sameSessionOwnerIdentity(current.binding, committed.binding) &&
               current.binding.bindingGeneration < committed.binding.bindingGeneration)
           ) {
-            if (current !== undefined && !sameSessionBinding(current.binding, committed.binding)) {
-              this.retiredSessionDeliveries.set(sessionDeliveryKey(current.binding), current);
-            }
             // Publish the exact Location authority used by command 38 in the
             // same Session-owner completion turn as the binding route.
             this.rememberActorRoute({
               ...bindingActorFence,
               authorityOwnerGeneration: result.streamBinding.authorityOwnerGeneration
             });
-            this.sessionDeliveries.set(deliveryKey, committed);
+            this.publishSessionDelivery(committed);
           }
         }
         return result;
       })
     });
+  }
+
+  private publishSessionDelivery(delivery: Omit<ServiceSessionDelivery, 'egress'>): void {
+    if (this.closed || delivery.streamOwner?.aborted === true) return;
+    const key = actorKey(delivery.binding.actor);
+    const current = this.sessionDeliveries.get(key);
+    if (
+      current !== undefined &&
+      current.streamOwner === delivery.streamOwner &&
+      sameSessionBinding(current.binding, delivery.binding)
+    ) {
+      this.sessionDeliveries.set(key, { ...delivery, egress: current.egress });
+      return;
+    }
+    if (current !== undefined) {
+      this.retireSessionDelivery(current);
+      this.retiredSessionDeliveries.set(sessionDeliveryKey(current.binding), current);
+    }
+    this.sessionDeliveries.set(key, { ...delivery, egress: new ZLinkStateLane() });
+  }
+
+  closeSessionEgress(streamOwner?: AbortSignal): void {
+    for (const bindings of [this.sessionDeliveries, this.retiredSessionDeliveries]) {
+      for (const delivery of bindings.values()) {
+        if (streamOwner === undefined || delivery.streamOwner === streamOwner) {
+          this.retireSessionDelivery(delivery);
+        }
+      }
+    }
+  }
+
+  private retireSessionDelivery(delivery: ServiceSessionDelivery): void {
+    delivery.egress.discardPending(new ZLinkBackendResultError('submit', SubmitResult.Terminated));
   }
 
   private enqueueSessionDelivery<T>(
@@ -2437,6 +2466,7 @@ export class ServiceStatefulRuntime {
       pending.reply(internalFrameworkWireReply(ZLinkFrameworkInternalErrorKind.ActorLocationStale));
       return pending;
     }
+    this.retireSessionDelivery(delivery);
     this.sessionDeliveries.delete(actorKey(actor));
     if (actor.nodeRid === this.nodeRid) {
       try {
@@ -2503,16 +2533,17 @@ export class ServiceStatefulRuntime {
     payload: ServiceApplicationPayload,
     unreliableChannel?: number
   ): Promise<number> {
+    if (this.closed) return Promise.resolve(SubmitResult.Terminated);
     let binding: ServiceSessionBinding;
     try {
       binding = this.registry.validateBoundSession(actor, expectedBindingGeneration);
     } catch (error) {
       if (error instanceof ServiceStaleGenerationError) {
-        if (unreliableChannel !== undefined) throw noUnreliableBoundSessionRoute(actor.actorId);
-        return Promise.resolve(SubmitResult.NotFound);
+        return Promise.resolve(SubmitResult.NotConnected);
       }
       throw error;
     }
+    if (binding.sessionRid === '') return Promise.resolve(SubmitResult.NotConnected);
     if (routingIdsEqual(binding.sessionOwnerNodeRid, this.nodeRid)) {
       return this.submitCurrentBoundSession(
         actor,
@@ -2552,6 +2583,7 @@ export class ServiceStatefulRuntime {
     if (this.closed) return;
     this.closed = true;
     this.operations.close();
+    this.closeSessionEgress();
     this.sessionDeliveries.clear();
     this.retiredSessionDeliveries.clear();
     this.appliedReplacementNotices.clear();
@@ -4509,6 +4541,7 @@ export class ServiceStatefulRuntime {
           : undefined;
     if (delivery === undefined) return 'infrastructure';
     this.appliedReplacementNotices.add(key);
+    this.retireSessionDelivery(delivery);
     if (delivery === current) {
       this.sessionDeliveries.delete(deliveryKey);
     }
@@ -4591,6 +4624,7 @@ export class ServiceStatefulRuntime {
             currentDelivery !== undefined &&
             this.sessionDeliveries.get(actorKey(actor)) === currentDelivery
           ) {
+            this.retireSessionDelivery(currentDelivery);
             this.sessionDeliveries.delete(actorKey(actor));
           }
         }
@@ -4682,30 +4716,23 @@ export class ServiceStatefulRuntime {
   ): Promise<number> {
     // The binding key is ActorId and ObjectGeneration. Only the Session owner
     // compares the expected binding generation before admitting to its FIFO.
-    const localUnreliable = sourceRid === undefined && channel !== undefined;
     const delivery = this.sessionDeliveries.get(actorKey(actor));
     if (
       delivery === undefined ||
       delivery.binding.bindingGeneration !== expectedBindingGeneration
     ) {
-      if (localUnreliable) throw noUnreliableBoundSessionRoute(actor.actorId);
       this.traceRejectedBoundSessionSend(
         actor.actorId,
         sourceRid,
         undefined,
         ZLinkDispatchErrorReason.StaleTarget
       );
-      return Promise.resolve(SubmitResult.NotFound);
+      return Promise.resolve(
+        sourceRid === undefined ? SubmitResult.NotConnected : SubmitResult.NotFound
+      );
     }
 
-    return this.deliverCurrentBoundSession(
-      delivery,
-      payload,
-      channel,
-      sourceRid,
-      localUnreliable,
-      ingressOwner
-    );
+    return this.deliverCurrentBoundSession(delivery, payload, channel, sourceRid, ingressOwner);
   }
 
   private async deliverCurrentBoundSession(
@@ -4713,7 +4740,6 @@ export class ServiceStatefulRuntime {
     payload: Uint8Array,
     channel: number | undefined,
     sourceRid: string | undefined,
-    localUnreliable: boolean,
     ingressOwner?: ApplicationIngressRecordOwner
   ): Promise<number> {
     const { actor, sessionRid } = delivery.binding;
@@ -4745,7 +4771,9 @@ export class ServiceStatefulRuntime {
     } finally {
       job?.close();
     }
-    return localUnreliable && result === SubmitResult.NotFound ? SubmitResult.NotConnected : result;
+    return sourceRid === undefined && result === SubmitResult.NotFound
+      ? SubmitResult.NotConnected
+      : result;
   }
 
   private traceRejectedBoundSessionSend(

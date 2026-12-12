@@ -663,28 +663,22 @@ test('bound session losing its slot inside the egress FIFO completes with Unavai
 });
 
 for (const localActor of [true, false]) {
-  test(`unreliable bound Session with no route rejects at submission (local Actor: ${localActor})`, async () => {
+  test(`native binding without a ready Session route reports Unavailable (local Actor: ${localActor})`, async () => {
     const runtime = new framework.ZLinkStreamBindingRuntime();
     const actorRef = { actorId: 'actor', nodeRid: 'node', objectGeneration: 1n, bindingGeneration: 1n };
-    const native = [];
     const session = new ZLinkNativeFallbackBoundSession({
       runtime,
       targetProvider: () => ({ actorRef }),
       nativeActorNodeProvider: () => ({
-        async sendActorBoundSession(...args) {
-          native.push(args);
-          return { status: ZLinkSubmitStatus.Submitted };
-        }
+        sendActorBoundSession() { assert.fail('pending binding reached native send'); }
       }),
       localActorProvider: () => localActor,
       actorId: actorRef.actorId,
       flowCreationEnabled: () => false
     });
     const send = () => session.send({ position: 1 }).packetName('Snapshot');
-    await send().submit();
-    assert.equal(native.length, 1);
-    await assertRejectedAtSubmission(send().unreliable(0).submit(), ZLinkFrameworkErrorKind.InvalidOperation);
-    assert.equal(native.length, 1);
+    await assert.rejects(send().submit(), { kind: ZLinkFrameworkErrorKind.Unavailable });
+    await assert.rejects(send().unreliable(0).submit(), { kind: ZLinkFrameworkErrorKind.Unavailable });
   });
 }
 

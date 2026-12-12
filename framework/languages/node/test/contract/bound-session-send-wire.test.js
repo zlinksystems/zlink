@@ -283,15 +283,69 @@ test('record 36 rejects compressed unreliable STREAM before binding FIFO admissi
   assert.equal(streamSubmissions, 1);
 });
 
+for (const exit of ['runtime close', 'STREAM close', 'unbind']) {
+  test(`a queued unreliable bound push settles on ${exit} while the active write is pending`, async t => {
+    const session = receiver(t);
+    const write = t.mock.fn(() => true);
+    const { context, bindingRuntime, service } = await boundReceiver(t, {
+      async submit() {},
+      sendUnreliable: write
+    }, session);
+    context.stream.updateAddresses('udp://127.0.0.1:1', 'peer');
+    const binding = context.stream.actorBinding(actor.actorId);
+    const capture = session.stateful.captureSessionSubmission(binding);
+    let release;
+    const blocked = new Promise(resolve => { release = resolve; });
+    const active = capture(() => blocked);
+    let enqueued;
+    const queued = new Promise(resolve => { enqueued = resolve; });
+    const enqueue = session.stateful.enqueueSessionDelivery.bind(session.stateful);
+    t.mock.method(session.stateful, 'enqueueSessionDelivery', (delivery, submit) => {
+      const result = enqueue(delivery, submit);
+      enqueued();
+      return result;
+    });
+    const { DefaultZLinkBoundSessionSendCall } = require('../../packages/framework/dist/runtime/streams/session-calls');
+    const call = new DefaultZLinkBoundSessionSendCall(bindingRuntime, actor.actorId, {});
+    let settlements = 0;
+    const terminal = call.packetName('Push').unreliable(0).submit().then(
+      () => { settlements++; return 'submitted'; },
+      error => { settlements++; return error.kind; }
+    );
+    let timer;
+    try {
+      await queued;
+      if (exit === 'runtime close') session.stateful.close();
+      else if (exit === 'STREAM close') service.close();
+      else await session.stateful.unbindSession('session', actor, binding.bindingGeneration, 1000).promise;
+      const outcome = await Promise.race([terminal, new Promise(resolve => {
+        timer = setTimeout(() => resolve('timed out waiting for queued completion'), 250);
+      })]);
+      const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
+      assert.equal(outcome, ZLinkFrameworkErrorKind.ShuttingDown);
+      assert.equal(settlements, 1);
+      assert.equal(write.mock.callCount(), 0);
+    } finally {
+      clearTimeout(timer);
+      release();
+      await active;
+      await terminal;
+    }
+    assert.equal(settlements, 1);
+    assert.equal(write.mock.callCount(), 0);
+  });
+}
+
 async function boundReceiver(t, socket, session = receiver(t), sessionRid = 'session') {
-  t.mock.method(session.runtime, 'requestService', async (_target, [request]) => [
-    statefulWire.encodeStatefulReply(statefulWire.decodeStatefulHeader(request).correlation,
-      RequestResult.Ok, 0, {
-        kind: 'streamBind',
-        bindingGeneration: expectedBindingGeneration,
-        authorityOwnerGeneration: 3n
-      })
-  ]);
+  t.mock.method(session.runtime, 'requestService', async (_target, [request]) => {
+    const bind = statefulWire.decodeStatefulHeader(request);
+    const tail = bind.binding.state === 'tombstone' ? undefined : {
+      kind: 'streamBind',
+      bindingGeneration: expectedBindingGeneration,
+      authorityOwnerGeneration: 3n
+    };
+    return [statefulWire.encodeStatefulReply(bind.correlation, RequestResult.Ok, 0, tail)];
+  });
   session.stateful.rememberActorRoute({
     actor, targetNodeGeneration: 2n, authorityOwnerGeneration: 3n, ownerLeaseGeneration: 4n
   });
@@ -315,7 +369,7 @@ async function boundReceiver(t, socket, session = receiver(t), sessionRid = 'ses
     ownerLeaseGeneration: 4n
   }, 'token');
   await bindingRuntime.routes.bind(context, sessionActor, 'token', undefined, sessionRid);
-  return { context, bindingRuntime };
+  return { context, bindingRuntime, service };
 }
 
 for (const vector of golden.canonical.slice(0, 2)) {

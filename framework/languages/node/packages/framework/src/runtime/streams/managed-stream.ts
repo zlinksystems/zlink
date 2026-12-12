@@ -235,7 +235,13 @@ export class ZLinkManagedStream implements ZLinkStream {
     if (enqueue === undefined) return submit;
     return enqueue === null
       ? () => Promise.resolve({ status: ZLinkSubmitStatus.TargetNotFound })
-      : (payload) => enqueue(() => submit(payload));
+      : async (payload) => {
+          try {
+            return await enqueue(() => submit(payload));
+          } catch (error) {
+            return classifyStreamSubmitError(error);
+          }
+        };
   }
 
   /** Submits from the caller's Session egress turn without entering the FIFO again. */

@@ -2478,7 +2478,7 @@ function requireDirectSpotRouteFence(
 
 class RawStreamSessionService implements StreamSessionService {
   private state: StreamSessionRuntimeState = StreamSessionRuntimeState.Created;
-  private closed = false;
+  private readonly egressLifetime = new AbortController();
   private readonly sessionTargets = new Map<string, RoutingId>();
 
   constructor(
@@ -2491,7 +2491,7 @@ class RawStreamSessionService implements StreamSessionService {
   ) {}
 
   start(): void {
-    if (this.closed) throw new Error('STREAM session service is closed.');
+    if (this.egressLifetime.signal.aborted) throw new Error('STREAM session service is closed.');
     this.state = StreamSessionRuntimeState.Started;
   }
 
@@ -2501,9 +2501,10 @@ class RawStreamSessionService implements StreamSessionService {
   }
 
   close(): void {
-    if (this.closed) return;
-    this.closed = true;
+    if (this.egressLifetime.signal.aborted) return;
+    this.egressLifetime.abort();
     this.state = StreamSessionRuntimeState.Closed;
+    this.stateful.closeSessionEgress(this.egressLifetime.signal);
     this.sessionTargets.clear();
   }
 
@@ -2547,7 +2548,8 @@ class RawStreamSessionService implements StreamSessionService {
           this.deliver(sessionKey, actor.actorId, payload, channel),
         onBindingReplaced,
         actorAuthority,
-        close
+        close,
+        this.egressLifetime.signal
       )
     );
   }
@@ -2655,7 +2657,7 @@ class RawStreamSessionService implements StreamSessionService {
   }
 
   private requireStarted(): void {
-    if (this.state !== StreamSessionRuntimeState.Started || this.closed) {
+    if (this.state !== StreamSessionRuntimeState.Started) {
       throw new Error('STREAM session service is not started.');
     }
   }

@@ -2,6 +2,7 @@ import { FrameworkContextField } from '../framework-context';
 const UNKNOWN_DIAGNOSTIC_CALLER = '<unknown caller>';
 
 type ZLinkStateLaneWork<T> = () => Promise<T> | T;
+type ZLinkStateLaneEntry = (() => Promise<void>) & { reject?: (reason: unknown) => void };
 
 interface ZLinkStateLaneTurn {
   readonly lane: ZLinkStateLane;
@@ -38,10 +39,10 @@ const diagnosticTurnStorage =
  * Actor serial executors, which also own lifecycle and relocation concerns.
  */
 export class ZLinkStateLane {
-  private readonly mailbox: Array<() => Promise<void>> = [];
+  private readonly mailbox: ZLinkStateLaneEntry[] = [];
   private draining = false;
   private drainPromise: Promise<void> | undefined;
-  private closed = false;
+  private closed?: { readonly reason: unknown };
 
   static get current(): ZLinkStateLane | undefined {
     return currentLaneStorage.getStore();
@@ -54,8 +55,8 @@ export class ZLinkStateLane {
   /** Runs work on the lane and resolves with its result. */
   run<T>(work: ZLinkStateLaneWork<T>): Promise<T> {
     this.throwIfReentrant();
-    if (this.closed) {
-      throw new Error('ZLink state lane is closed.');
+    if (this.closed !== undefined) {
+      throw this.closed.reason;
     }
 
     let resolve!: (value: T) => void;
@@ -64,20 +65,22 @@ export class ZLinkStateLane {
       resolve = complete;
       reject = fail;
     });
-    this.mailbox.push(async () => {
+    const entry: ZLinkStateLaneEntry = async () => {
       try {
         resolve(await work());
       } catch (error) {
         reject(error);
       }
-    });
+    };
+    entry.reject = reject;
+    this.mailbox.push(entry);
     this.scheduleDrain();
     return completion;
   }
 
   /** Queues work without waiting for its result. */
   tryPost(work: ZLinkStateLaneWork<void>): boolean {
-    if (this.closed) {
+    if (this.closed !== undefined) {
       return false;
     }
 
@@ -100,13 +103,20 @@ export class ZLinkStateLane {
 
   /** Closes admission and waits for work already in the mailbox. */
   async dispose(): Promise<void> {
-    if (this.closed) {
+    if (this.closed !== undefined) {
       return;
     }
 
-    this.closed = true;
+    this.closed = { reason: new Error('ZLink state lane is closed.') };
     this.scheduleDrain();
     await this.drainPromise;
+  }
+
+  /** Closes admission and rejects queued work. The owner of the active turn settles it. */
+  discardPending(reason: unknown): void {
+    if (this.closed !== undefined) return;
+    this.closed = { reason };
+    for (const entry of this.mailbox.splice(0)) entry.reject?.(reason);
   }
 
   private scheduleDrain(): void {
