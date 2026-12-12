@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.streams;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -37,6 +38,7 @@ import systems.zlink.framework.channels.ZLinkRouteClient;
 import systems.zlink.framework.channels.ZLinkSendCall;
 import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.locationprovider.ZLinkStorePut;
@@ -116,6 +118,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
@@ -690,6 +693,70 @@ final class ZLinkStreamRuntimeIngressTest {
             assertTrue(session.packetNames.isEmpty());
             awaitCondition(
                     () -> runtime.sessionContextCount() == 0, "late Session remained registered");
+        }
+    }
+
+    @Test
+    void serverDrainRejectsALatePushToASealedBindingLane() throws Exception {
+        var rid = RoutingId.from(1L);
+        var active = new CompletableFuture<Void>();
+        var activeStarted = new CountDownLatch(1);
+        var submissions = new AtomicInteger();
+        var disconnectAttempts = new AtomicInteger();
+        try (var fixture =
+                        new ZLinkStreamRouteMonitorFixture(
+                                (socket, route, parts, timeout) -> {
+                                    submissions.incrementAndGet();
+                                    activeStarted.countDown();
+                                    return active;
+                                });
+                var frame = Message.from(frame("push", "{}"))) {
+            var socket = fixture.socket();
+            var stream =
+                    new FakeStream() {
+                        @Override
+                        public void shutdownBoundSessionEgress() {
+                            socket.shutdownBoundSessionEgress();
+                        }
+                    };
+            var runtime = startDeterministic(stream, new AtomicLong());
+            stream.errorHandler.handle(rid, MonitorEventType.CONNECTION_READY, 0, "ready");
+            TestSession.connected.get(5, TimeUnit.SECONDS);
+            assertEquals(1, runtime.sessionContextCount());
+
+            var first = socket.sendBoundSessionPushAsync(rid, 7, List.of(frame));
+            try {
+                assertTrue(activeStarted.await(5, TimeUnit.SECONDS));
+                var queued = socket.sendBoundSessionPushAsync(rid, 7, List.of(frame));
+                var orderedDisconnect =
+                        socket.disconnectBoundSessionPeerAsync(
+                                rid,
+                                7,
+                                () -> {
+                                    disconnectAttempts.incrementAndGet();
+                                    return true;
+                                });
+                assertFalse(orderedDisconnect.toCompletableFuture().isDone());
+                runtime.notifyServerDrain().toCompletableFuture().get(5, TimeUnit.SECONDS);
+
+                var late = socket.sendBoundSessionPushAsync(rid, 7, List.of(frame));
+                for (var discarded : List.of(late, queued, orderedDisconnect)) {
+                    var failure =
+                            assertThrows(
+                                    ExecutionException.class,
+                                    () -> discarded.toCompletableFuture().get(5, TimeUnit.SECONDS));
+                    assertEquals(
+                            ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                            assertInstanceOf(ZLinkFrameworkException.class, failure.getCause())
+                                    .kind());
+                }
+                assertFalse(first.toCompletableFuture().isDone());
+                assertEquals(1, submissions.get());
+                assertEquals(0, disconnectAttempts.get());
+            } finally {
+                active.complete(null);
+                first.toCompletableFuture().get(5, TimeUnit.SECONDS);
+            }
         }
     }
 

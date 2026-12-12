@@ -335,13 +335,8 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                                 })));
     }
 
-    private BindingEgressLane bindingEgressLane(BindingEgressKey key) {
-        synchronized (bindingEgressLanes) {
-            // A caller racing socket close can still obtain a terminal completion.
-            return closed.get()
-                    ? new BindingEgressLane(key)
-                    : bindingEgressLanes.computeIfAbsent(key, BindingEgressLane::new);
-        }
+    BindingEgressLane bindingEgressLane(BindingEgressKey key) {
+        return bindingEgressLanes.computeIfAbsent(key, BindingEgressLane::new);
     }
 
     @Override
@@ -916,7 +911,8 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             frame.close();
             throw failure;
         }
-        return bindingEgressLane(key).submitFrame(frame, retire);
+        return bindingEgressLane(key)
+                .submitFrame(frame, retire, new BindingEgressTurn(frame::close));
     }
 
     private CompletionStage<Void> submitOnSocket(RoutingId routingId, Message frame) {
@@ -947,12 +943,9 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
 
     private void retireBindingEgressLanes(
             Predicate<BindingEgressKey> matches, BindingEgressEnd end) {
-        List<BindingEgressLane> retiring;
-        synchronized (bindingEgressLanes) {
-            retiring = bindingEgressLanes.values().stream()
-                    .filter(lane -> matches.test(lane.key))
-                    .toList();
-        }
+        var retiring = bindingEgressLanes.values().stream()
+                .filter(lane -> matches.test(lane.key))
+                .toList();
         retiring.forEach(lane -> lane.retire(end));
     }
 
@@ -963,7 +956,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
         SHUTDOWN
     }
 
-    private record BindingEgressTurn(CompletableFuture<Void> result, Runnable release) {
+    record BindingEgressTurn(CompletableFuture<Void> result, Runnable release) {
         BindingEgressTurn(Runnable release) {
             this(new CompletableFuture<>(), release);
         }
@@ -991,10 +984,20 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
         }
     }
 
-    private record BindingEgressClosure(
-            CompletionStage<Void> drained, BindingEgressTurn terminal) {}
+    private static final class BindingEgressClosure {
+        private final CompletionStage<Void> drained;
+        private final BindingEgressTurn terminal;
+        private BindingEgressEnd end;
 
-    private final class BindingEgressLane {
+        BindingEgressClosure(
+                CompletionStage<Void> drained, BindingEgressTurn terminal, BindingEgressEnd end) {
+            this.drained = drained;
+            this.terminal = terminal;
+            this.end = end;
+        }
+    }
+
+    final class BindingEgressLane {
         private final BindingEgressKey key;
         private final ZLinkStateLane turns = stateLane.newSiblingLane();
         private final Set<BindingEgressTurn> waiting = new HashSet<>();
@@ -1004,13 +1007,14 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             this.key = key;
         }
 
-        CompletionStage<Void> submitFrame(Message frame, boolean retire) {
+        CompletionStage<Void> submitFrame(
+                Message frame, boolean retire, BindingEgressTurn turn) {
             Consumer<BindingEgressTurn> operation =
                     turn -> stateLane.runAsync(
                             () -> start(turn, () -> submitOnSocket(key.sessionRid(), frame)));
             return retire
-                    ? finishWith(operation, frame::close, BindingEgressEnd.RETIRED)
-                    : submit(operation, frame::close);
+                    ? finishWith(operation, turn, BindingEgressEnd.RETIRED)
+                    : submit(operation, turn);
         }
 
         private boolean admissionOpen() {
@@ -1018,8 +1022,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
         }
 
         private CompletionStage<Void> submit(
-                Consumer<BindingEgressTurn> operation, Runnable release) {
-            var turn = new BindingEgressTurn(release);
+                Consumer<BindingEgressTurn> operation, BindingEgressTurn turn) {
             synchronized (this) {
                 if (admissionOpen()) {
                     post(turn, operation);
@@ -1031,7 +1034,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
         }
 
         void awaitControls(CompletionStage<Void> controls) {
-            submit(turn -> start(turn, () -> controls), () -> {});
+            submit(turn -> start(turn, () -> controls), new BindingEgressTurn(() -> {}));
         }
 
         void start(BindingEgressTurn turn, Supplier<CompletionStage<Void>> operation) {
@@ -1055,23 +1058,35 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
 
         CompletionStage<Void> replace() {
             seal(null, null, BindingEgressEnd.REPLACED);
-            return closure.drained();
+            return closure.drained;
         }
 
         CompletionStage<Void> closeAfterPending(Consumer<BindingEgressTurn> operation) {
             // A Session-initiated close is ordered after the sends it already queued.
-            return finishWith(operation, () -> {}, BindingEgressEnd.ORDERED_DISCONNECT);
+            return finishWith(
+                    operation, new BindingEgressTurn(() -> {}), BindingEgressEnd.ORDERED_DISCONNECT);
         }
 
         private CompletionStage<Void> finishWith(
-                Consumer<BindingEgressTurn> operation, Runnable release, BindingEgressEnd end) {
-            var terminal = new BindingEgressTurn(release);
+                Consumer<BindingEgressTurn> operation,
+                BindingEgressTurn terminal,
+                BindingEgressEnd end) {
             if (!seal(terminal, operation, end)) discardRefused(terminal);
             return terminal.result();
         }
 
         private void discardRefused(BindingEgressTurn turn) {
-            turn.discard(closed.get() ? BindingEgressEnd.SHUTDOWN : BindingEgressEnd.RETIRED);
+            BindingEgressEnd end;
+            synchronized (this) {
+                // A lane created after the socket close snapshot has no drain callback.
+                if (closure == null) {
+                    bindingEgressLanes.remove(key, this);
+                    end = BindingEgressEnd.SHUTDOWN;
+                } else {
+                    end = closed.get() ? BindingEgressEnd.SHUTDOWN : closure.end;
+                }
+            }
+            turn.discard(end);
         }
 
         private boolean seal(
@@ -1085,16 +1100,18 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                     // Replacement BOUND follows any terminal control already posted by this lane.
                     var preserved =
                             end == BindingEgressEnd.REPLACED && closure != null
-                                    ? closure.terminal()
+                                    ? closure.terminal
                                     : null;
                     rejected = waiting.stream().filter(turn -> turn != preserved).toList();
                     waiting.removeAll(rejected);
                 }
                 if (closure == null) {
                     if (terminal != null) post(terminal, operation);
-                    closure = new BindingEgressClosure(turns.closeAsync(), terminal);
-                    closure.drained().whenComplete(
+                    closure = new BindingEgressClosure(turns.closeAsync(), terminal, end);
+                    closure.drained.whenComplete(
                             (ignored, failure) -> bindingEgressLanes.remove(key, this));
+                } else if (end == BindingEgressEnd.SHUTDOWN) {
+                    closure.end = end;
                 }
             }
             rejected.forEach(turn -> turn.discard(end));
@@ -1369,11 +1386,8 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
         }
         // Native close completes the submissions that have already entered Core.
         socket.close();
-        List<BindingEgressLane> retiring;
-        synchronized (bindingEgressLanes) {
-            closed.set(true);
-            retiring = List.copyOf(bindingEgressLanes.values());
-        }
+        closed.set(true);
+        var retiring = List.copyOf(bindingEgressLanes.values());
         retiring.forEach(lane -> lane.retire(BindingEgressEnd.SHUTDOWN));
         Map<RoutingId, CompletableFuture<Boolean>> waiting;
         synchronized (routeWaiters) {
@@ -1557,7 +1571,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
 
     private record BindingKey(RoutingId sessionRid, String actorId) {}
 
-    private record BindingEgressKey(RoutingId sessionRid, int actorSlot, String actorId) {
+    record BindingEgressKey(RoutingId sessionRid, int actorSlot, String actorId) {
         BindingEgressKey(RoutingId sessionRid, int actorSlot) {
             this(sessionRid, actorSlot, null);
         }

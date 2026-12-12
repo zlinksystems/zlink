@@ -49,7 +49,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -785,7 +784,6 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
     }
 
     private enum BindingRetirement {
-        RUNTIME_SHUTDOWN,
         STREAM_CLOSE,
         UNBIND,
         PEER_RETIRE,
@@ -799,12 +797,15 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
         var activeStarted = new CountDownLatch(1);
         var startedPushes = new AtomicInteger();
         var unbindControls = new AtomicInteger();
-        var completions = new AtomicInteger();
+        var releases = new AtomicInteger();
+        var completionAttempts = new AtomicInteger();
+        var disconnectAttempts = new AtomicInteger();
         var rid = RoutingId.from(1L);
         var header = streamHeader(ZLinkStreamMessageKind.SEND, "push");
         try (var context = Zlink.createContext();
                 var payload = Message.from("payload");
                 var frame = ZLinkJavaStreamFraming.frame(header, List.of(payload));
+                var queuedFrame = ZLinkJavaStreamFraming.withActorSlot(List.of(frame), 7);
                 var unbound = Message.from(ZLinkStreamActorControl.unbound(7));
                 var stream =
                         new ZLinkJavaStreamSocket(
@@ -830,13 +831,42 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
             var first = stream.sendBoundSessionPushAsync(rid, 7, List.of(frame));
             assertTrue(activeStarted.await(5, TimeUnit.SECONDS));
             try {
-                var queued =
-                        retirement == BindingRetirement.CLOSED_LANE
-                                ? null
-                                : stream.sendBoundSessionPushAsync(rid, 7, List.of(frame));
+                var lane =
+                        stream.bindingEgressLane(new ZLinkJavaStreamSocket.BindingEgressKey(rid, 7));
+                var completion = new CompletableFuture<Void>() {
+                    @Override
+                    public boolean complete(Void value) {
+                        completionAttempts.incrementAndGet();
+                        return super.complete(value);
+                    }
+
+                    @Override
+                    public boolean completeExceptionally(Throwable failure) {
+                        completionAttempts.incrementAndGet();
+                        return super.completeExceptionally(failure);
+                    }
+                };
+                var turn = new ZLinkJavaStreamSocket.BindingEgressTurn(
+                        completion,
+                        () -> {
+                            releases.incrementAndGet();
+                            queuedFrame.close();
+                        });
+                if (retirement != BindingRetirement.CLOSED_LANE) {
+                    lane.submitFrame(queuedFrame, false, turn);
+                }
+                CompletionStage<Void> orderedDisconnect =
+                        retirement == BindingRetirement.PEER_RETIRE
+                                ? stream.disconnectBoundSessionPeerAsync(
+                                        rid,
+                                        7,
+                                        () -> {
+                                            disconnectAttempts.incrementAndGet();
+                                            return true;
+                                        })
+                                : CompletableFuture.completedFuture(null);
                 CompletionStage<Void> control = CompletableFuture.completedFuture(null);
                 switch (retirement) {
-                    case RUNTIME_SHUTDOWN -> stream.shutdownBoundSessionEgress();
                     case STREAM_CLOSE -> stream.close();
                     case UNBIND ->
                             control = stream.sendAsync(
@@ -857,39 +887,96 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                                     .toCompletableFuture()
                                     .get(5, TimeUnit.SECONDS);
                 }
-                if (queued == null) {
-                    queued = stream.sendBoundSessionPushAsync(rid, 7, List.of(frame));
+                if (retirement == BindingRetirement.CLOSED_LANE) {
+                    lane.submitFrame(queuedFrame, false, turn);
                 }
-                var observed =
-                        queued.handle(
-                                (ignored, failure) -> {
-                                    completions.incrementAndGet();
-                                    return failure instanceof CompletionException wrapped
-                                            ? wrapped.getCause()
-                                            : failure;
-                                });
                 active.complete(null);
                 first.toCompletableFuture().get(5, TimeUnit.SECONDS);
                 control.toCompletableFuture().get(5, TimeUnit.SECONDS);
-                var failure = observed.toCompletableFuture().get(5, TimeUnit.SECONDS);
+                var failure =
+                        assertThrows(
+                                ExecutionException.class, () -> completion.get(5, TimeUnit.SECONDS));
                 assertEquals(
-                        switch (retirement) {
-                            case RUNTIME_SHUTDOWN, STREAM_CLOSE ->
-                                    ZLinkFrameworkErrorKind.SHUTTING_DOWN;
-                            case UNBIND, PEER_RETIRE, CLOSED_LANE ->
-                                    ZLinkFrameworkErrorKind.UNAVAILABLE;
-                        },
-                        assertInstanceOf(
-                                        ZLinkFrameworkException.class,
-                                        failure,
-                                        () -> String.valueOf(failure))
-                                .kind());
-                assertEquals(1, completions.get());
+                        retirement == BindingRetirement.STREAM_CLOSE
+                                ? ZLinkFrameworkErrorKind.SHUTTING_DOWN
+                                : ZLinkFrameworkErrorKind.UNAVAILABLE,
+                        assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+                if (retirement == BindingRetirement.PEER_RETIRE) {
+                    var disconnected =
+                            assertThrows(
+                                    ExecutionException.class,
+                                    () -> orderedDisconnect.toCompletableFuture()
+                                            .get(5, TimeUnit.SECONDS));
+                    assertEquals(
+                            ZLinkFrameworkErrorKind.UNAVAILABLE,
+                            assertInstanceOf(ZLinkFrameworkException.class, disconnected.getCause())
+                                    .kind());
+                    assertEquals(0, disconnectAttempts.get());
+                }
+                lane.replace().toCompletableFuture().get(5, TimeUnit.SECONDS);
+                assertEquals(1, releases.get(), "frame release attempts");
+                assertEquals(1, completionAttempts.get(), "future completion attempts");
                 assertEquals(1, startedPushes.get());
                 assertEquals(
                         retirement == BindingRetirement.UNBIND ? 1 : 0, unbindControls.get());
             } finally {
                 active.complete(null);
+            }
+        }
+    }
+
+    @Test
+    void aLaneCreatedAfterTheCloseSnapshotRejectsAndRemovesItself() throws Exception {
+        var rid = RoutingId.from(1L);
+        var snapshotTaken = new CountDownLatch(1);
+        var releaseClose = new CompletableFuture<Void>();
+        var submissions = new AtomicInteger();
+        try (var context = Zlink.createContext();
+                var payload = Message.from("payload");
+                var frame = ZLinkJavaStreamFraming.frame(
+                        streamHeader(ZLinkStreamMessageKind.SEND, "push"), List.of(payload));
+                var stream =
+                        new ZLinkJavaStreamSocket(
+                                context.createStreamSocket(),
+                                new ZLinkStateLane(),
+                                (socket, route, parts, timeout) -> {
+                                    submissions.incrementAndGet();
+                                    return CompletableFuture.completedFuture(null);
+                                })) {
+            var lanesField = ZLinkJavaStreamSocket.class.getDeclaredField("bindingEgressLanes");
+            lanesField.setAccessible(true);
+            var lanes = (Map<?, ?>) lanesField.get(stream);
+            stream.routeReady(rid, new CompletableFuture<>())
+                    .whenComplete(
+                            (ignored, failure) -> {
+                                // Socket close settles route waiters after retiring its snapshot.
+                                snapshotTaken.countDown();
+                                releaseClose.join();
+                            });
+            var closing = CompletableFuture.runAsync(stream::close);
+            try {
+                assertTrue(snapshotTaken.await(5, TimeUnit.SECONDS));
+                assertTrue(lanes.isEmpty());
+                CompletionStage<Void> late;
+                synchronized (lanes) {
+                    late =
+                            CompletableFuture.supplyAsync(
+                                            () -> stream.sendBoundSessionPushAsync(
+                                                    rid, 7, List.of(frame)))
+                                    .get(5, TimeUnit.SECONDS);
+                }
+                var failure =
+                        assertThrows(
+                                ExecutionException.class,
+                                () -> late.toCompletableFuture().get(5, TimeUnit.SECONDS));
+                assertEquals(
+                        ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                        assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+                assertEquals(0, submissions.get());
+                assertTrue(lanes.isEmpty(), "the late lane must be removed");
+            } finally {
+                releaseClose.complete(null);
+                closing.get(5, TimeUnit.SECONDS);
             }
         }
     }
