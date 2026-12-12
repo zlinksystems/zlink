@@ -2478,19 +2478,20 @@ TEST (RoutePayloadOwnership, BoundSessionStateDestructionCompletesUnclaimedPushE
     auto state = std::make_shared<state_t> ();
     unsigned completions = 0;
     auto &queue = state->pending_bound_session_sends[{"actor", {}, {}}].entries;
-    auto terminal = [&] (result_t<void> result) {
-        EXPECT_EQ (result.error_kind (), framework_error_kind_t::shutting_down);
-        ++completions;
-    };
     auto claimed = std::make_shared<state_t::pending_bound_session_send_t> ();
-    claimed->completion = terminal;
+    claimed->completion = [] (result_t<void>) {
+        ADD_FAILURE () << "the dispatch observer owns the claimed terminal";
+    };
     queue.push_back (claimed);
     auto queued = std::make_shared<state_t::pending_bound_session_send_t> ();
     queued->dispatch = [] (auto) -> task_t<result_t<void>> {
         ADD_FAILURE () << "destruction must not dispatch queued work";
         co_return result_t<void>::success ();
     };
-    queued->completion = terminal;
+    queued->completion = [&] (result_t<void> result) {
+        EXPECT_EQ (result.error_kind (), framework_error_kind_t::shutting_down);
+        ++completions;
+    };
     queue.push_back (queued);
     state.reset ();
     EXPECT_EQ (completions, 1u);
