@@ -413,6 +413,7 @@ final class ZLinkChannelBlockingSubmissionTest {
 
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
+    @Timeout(60)
     void spotTurnRejectsBothTerminalsWithOnlyTheExistingSpotMarker(boolean sharedGate) {
         long requestTime = System.nanoTime();
         try (Fixture f = new Fixture(() -> requestTime)) {

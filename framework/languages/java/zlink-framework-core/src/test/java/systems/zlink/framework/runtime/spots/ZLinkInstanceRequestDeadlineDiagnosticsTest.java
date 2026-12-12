@@ -247,6 +247,7 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
         boolean holdOwner = mode.equals("owner-delay");
         boolean holdPool = mode.equals("completion-delay");
         var blocker = new Blocker(holdPool ? pool.getParallelism() : 1);
+        var blockerTurnStartedNanos = new AtomicLong(-1);
         try {
             CompletableFuture.anyOf(ENTERED, pending).get();
             ENTERED.get();
@@ -255,6 +256,8 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
                 assertTrue(
                         lane.tryPost(
                                 () -> {
+                                    blockerTurnStartedNanos.set(
+                                            ZLinkStateLaneTestAccess.activeTurnStartedNanos(lane));
                                     blocker.run();
                                     return CompletableFuture.completedFuture(null);
                                 }));
@@ -264,6 +267,14 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
                 }
             }
             if (holdOwner || holdPool) blocker.entered.await();
+            if (holdOwner) {
+                long queueDrainDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                while (ZLinkStateLaneTestAccess.queuedTurnCount(lane) > 0
+                        && System.nanoTime() < queueDrainDeadline) {
+                    Thread.onSpinWait();
+                }
+                assertEquals(0, ZLinkStateLaneTestAccess.queuedTurnCount(lane), mode);
+            }
 
             // Start the real deadline clock only after the request and its blockers are in place.
             long deadline = frozenRequestTime.get() + registry.remainingTimeout(id).toNanos();
@@ -273,6 +284,21 @@ class ZLinkInstanceRequestDeadlineDiagnosticsTest {
                 for (long delay; (delay = deadline - System.nanoTime()) > 0; ) {
                     TimeUnit.NANOSECONDS.sleep(delay);
                 }
+                long queueObservationDeadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                while (ZLinkStateLaneTestAccess.queuedTurnCount(lane) < 1
+                        && registry.isPending(id)
+                        && !pending.isDone()
+                        && System.nanoTime() < queueObservationDeadline) {
+                    Thread.onSpinWait();
+                }
+                assertTrue(
+                        ZLinkStateLaneTestAccess.queuedTurnCount(lane) >= 1,
+                        "deadline visit did not queue behind the occupied owner lane");
+                assertTrue(blockerTurnStartedNanos.get() >= 0, mode);
+                assertEquals(
+                        blockerTurnStartedNanos.get(),
+                        ZLinkStateLaneTestAccess.activeTurnStartedNanos(lane),
+                        "deadline visit was not queued behind the owner blocker");
                 assertTrue(registry.isPending(id), mode);
                 assertFalse(pending.isDone(), mode);
                 ownerReleased = System.nanoTime();

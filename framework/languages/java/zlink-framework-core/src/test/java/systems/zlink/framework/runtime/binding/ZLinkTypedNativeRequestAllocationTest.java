@@ -180,7 +180,11 @@ public final class ZLinkTypedNativeRequestAllocationTest {
                                             new IllegalStateException(
                                                     "mesh closed during admission")))) {
                 source.connectPeer(endpoint, TARGET);
-                admitted.join();
+                try {
+                    admitted.get(30, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (Exception failure) {
+                    throw new AssertionError("timed out waiting for peer route admission", failure);
+                }
             }
             runtime.registerSpotRouterNode(MESH, source.spotNode());
         }
@@ -204,7 +208,17 @@ public final class ZLinkTypedNativeRequestAllocationTest {
             } finally {
                 Zlink.has(ZLinkServiceSendHeaderAllocationTest.NATIVE_CALLER_BOUNDARY);
             }
-            CompletableFuture.anyOf(incoming, terminalObservation).join();
+            try {
+                CompletableFuture.anyOf(incoming, terminalObservation)
+                        .get(30, java.util.concurrent.TimeUnit.SECONDS);
+            } catch (Exception failure) {
+                throw new AssertionError(
+                        "timed out waiting for native dispatch or terminal observation", failure);
+            }
+            if (!incoming.isDone())
+                throw new AssertionError(
+                        "typed request terminated before native peer dispatch: "
+                                + terminalObservation);
             try (var record = incoming.join()) {
                 if (cancellation) {
                     Zlink.has(ZLinkServiceSendHeaderAllocationTest.NATIVE_CALLER_BOUNDARY);
