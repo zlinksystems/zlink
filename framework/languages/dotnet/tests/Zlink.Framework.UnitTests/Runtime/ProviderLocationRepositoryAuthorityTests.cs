@@ -9132,6 +9132,56 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     }
 
     [Fact]
+    public async Task SharedOpaqueProvider_StartupRecoveryScansAuthorityOnceForCleanTerminals()
+    {
+        const int authorityCount = 257;
+        var (provider, repository, request) = await SeedInventoryFixtureAsync(authorityCount);
+        request = request with { Participants = [], Capacity = new ZLinkCapacityVector(0, 0, null) };
+        var terminalKeys = new List<ZLinkStoreKey>();
+        foreach (var id in new[] { 3, 1, 2 })
+        {
+            var prepared = Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
+                await repository.PrepareAggregateAsync(request with
+                {
+                    AggregateId = new Guid(id, 0, 0, new byte[8]),
+                })
+            );
+            if (id == 2)
+                Assert.Equal(
+                    ZLinkAggregateCommitResult.Committed,
+                    await repository.CommitAggregateAsync(prepared.Fence)
+                );
+            else
+                Assert.Equal(
+                    ZLinkAggregateAbortResult.Aborted,
+                    await repository.AbortAggregateAsync(prepared.Fence)
+                );
+            terminalKeys.Add(new(AggregatePrefix(prepared.Fence)));
+        }
+
+        var deleted = new List<ZLinkStoreKey>();
+        var observed = new ApplyThenThrowLocationStore(provider)
+        {
+            BeforeWrite = write =>
+            {
+                foreach (var deletion in write.Mutations.OfType<ZLinkStoreMutation.Delete>())
+                    if (terminalKeys.Contains(deletion.Key))
+                        deleted.Add(deletion.Key);
+                return Task.CompletedTask;
+            },
+        };
+        var recovering = new ZLinkProviderLocationRepository(observed);
+        Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
+            await recovering.PrepareAggregateAsync(request with { AggregateId = Guid.NewGuid() })
+        );
+
+        Assert.Equal(terminalKeys.OrderBy(key => key.Value, StringComparer.Ordinal), deleted);
+        foreach (var key in terminalKeys)
+            Assert.IsType<ZLinkStoreReadResult.Missing>(await provider.ReadAsync(key));
+        Assert.Equal((2, authorityCount), (observed.AuthorityScanCalls, observed.AuthorityRowsScanned));
+    }
+
+    [Fact]
     public async Task SharedOpaqueProvider_StartupRecoveryKeepsCorruptTerminalInventory()
     {
         var fixture = await PrepareInventoryFixtureAsync(2);
@@ -9797,6 +9847,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         public Action? OnWriteInterrupted { get; init; }
         public int DeleteBatchCalls { get; private set; }
         private int _inventoryReadCount;
+        public int AuthorityScanCalls { get; private set; }
+        public int AuthorityRowsScanned { get; private set; }
 
         public int InventoryReadCount => Volatile.Read(ref _inventoryReadCount);
 
@@ -9839,10 +9891,20 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             return result;
         }
 
-        public ValueTask<ZLinkStoreScanResult> ScanAsync(
+        public async ValueTask<ZLinkStoreScanResult> ScanAsync(
             ZLinkStoreScanRequest request,
             CancellationToken cancellationToken = default
-        ) => inner.ScanAsync(request, cancellationToken);
+        )
+        {
+            var result = await inner.ScanAsync(request, cancellationToken);
+            if (request.Prefix == "authority\0")
+            {
+                AuthorityScanCalls++;
+                if (result is ZLinkStoreScanResult.Page page)
+                    AuthorityRowsScanned += page.Value.Items.Count;
+            }
+            return result;
+        }
     }
 
     private enum DescriptorConflictMutation
