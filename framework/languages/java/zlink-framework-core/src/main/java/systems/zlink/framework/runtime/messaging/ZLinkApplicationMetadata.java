@@ -16,13 +16,10 @@ public final class ZLinkApplicationMetadata {
     private static final ZLinkApplicationMetadata EMPTY = new ZLinkApplicationMetadata(Map.of());
 
     private final Map<String, String> values;
-    private final MetadataFrame frame;
-    private final ServiceWireValidator.ValidationError frameError;
+    private volatile ValidatedFrame validatedFrame;
 
     private ZLinkApplicationMetadata(Map<String, String> values) {
         this.values = values;
-        frame = frameOf(values);
-        frameError = frame.getItemsCount() == 0 ? null : ServiceWireValidator.validate(frame);
     }
 
     public static ZLinkApplicationMetadata empty() {
@@ -64,9 +61,26 @@ public final class ZLinkApplicationMetadata {
     }
 
     public MetadataFrame frame() {
-        if (frameError != null) throw invalid(frameError.rule() + " at " + frameError.field());
-        return frame;
+        var result = validatedFrame;
+        if (result == null) {
+            synchronized (this) {
+                result = validatedFrame;
+                if (result == null) {
+                    var frame = frameOf(values);
+                    var error = values.isEmpty() ? null : ServiceWireValidator.validate(frame);
+                    result = new ValidatedFrame(frame, error);
+                    validatedFrame = result;
+                }
+            }
+        }
+        var error = result.error();
+        if (error != null) {
+            throw invalid(error.rule() + " at " + error.field());
+        }
+        return result.frame();
     }
+
+    private record ValidatedFrame(MetadataFrame frame, ServiceWireValidator.ValidationError error) {}
 
     /** Projects metadata when its enclosing record owns validation. */
     public static MetadataFrame frameOf(Map<String, String> values) {
