@@ -196,7 +196,7 @@ request_call_t& metadata(metadata_t metadata);
 request_call_t& timeout(std::chrono::milliseconds timeout);
 request_call_t& compress();
 template <typename TReply>
-result_t<TReply> submit(); // 상관관계가 일치하는 reply를 기다리고 TReply로 decode한다.
+result_t<TReply> submit(); // 동기 request 종결자 — 상관관계가 일치하는 reply를 기다리고 TReply로 decode한다(호출 자리는 공통 §7).
 template <typename TReply>
 void submit(std::function<void(result_t<TReply>)> callback);
 ```

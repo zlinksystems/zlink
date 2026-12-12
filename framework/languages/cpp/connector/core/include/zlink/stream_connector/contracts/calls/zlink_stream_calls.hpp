@@ -264,8 +264,6 @@ class request_call_t
         const auto request_name = _packet.value ().name;
         const auto actor_id =
           _actor_binding ? std::optional<std::string> (_actor_binding->actor_id) : std::nullopt;
-        request_sending_context_t sending{request_name, actor_id, _packet.value ().metadata};
-        detail::run_request_sending (_state, sending);
         auto reply =
           detail::submit_request (_state, std::move (_packet.value ()), _timeout, _actor_binding);
         auto result = erased_result_t (_state, reply).template as<TReply> ();
