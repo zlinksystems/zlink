@@ -494,9 +494,9 @@ final class PerfMultiSocketReqRep {
     }
 
     private static final class HeavyContinuation {
-        // Keep the offered load identical across bindings in the two-client
-        // heavy-continuation comparison.
-        private static final int OFFERED_REQUESTS_PER_SECOND = 400;
+        // At 800 requests/s, the 1.25 ms spacing lets the other socket
+        // submit during the 2 ms continuation used by the comparison.
+        private static final int OFFERED_REQUESTS_PER_SECOND = 800;
         private final long cpuNanos;
         private final ThreadMXBean clock = ManagementFactory.getThreadMXBean();
         // Keep one hot request in flight so the strand never accumulates a
