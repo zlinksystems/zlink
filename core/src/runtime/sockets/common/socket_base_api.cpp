@@ -1884,7 +1884,7 @@ void zlink::socket_base_t::pipe_peer_terminated (pipe_t *pipe_, bool drain_compl
     event_disconnected (
       endpoint_pair, ZLINK_DISCONNECT_UNKNOWN, routing_id_data,
       routing_id_size, pipe_->get_transport_lane (), pair_id,
-      pair_generation, ZLINK_EVENT_DISCONNECTED | pipe_monitor_ready_event_mask ());
+      pair_generation);
     // pipe_peer_terminated runs under the command owner. Queue the reconnect so
     // connect_internal does not re-enter that owner while handling this pipe.
     if (reconnect_inproc && !is_terminating ())

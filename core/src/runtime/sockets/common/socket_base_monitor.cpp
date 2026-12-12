@@ -455,8 +455,7 @@ void zlink::socket_base_t::event_disconnected (const endpoint_uri_pair_t &endpoi
                                                size_t routing_id_size_,
                                                transport_lane_t transport_lane_,
                                                uint64_t transport_pair_id_,
-                                               uint64_t transport_pair_generation_,
-                                               uint64_t event_mask_)
+                                               uint64_t transport_pair_generation_)
 {
     uint32_t ready_count = 0;
     bool enqueue_disconnected = false;
@@ -468,7 +467,7 @@ void zlink::socket_base_t::event_disconnected (const endpoint_uri_pair_t &endpoi
         (void) monitor_runtime ().erase_transport_pair_readiness (
           endpoint_uri_pair_, transport_pair_id_,
           transport_pair_generation_);
-        const uint64_t events = monitor_runtime ().events & event_mask_;
+        const uint64_t events = monitor_runtime ().events;
         if (events & ZLINK_EVENT_DISCONNECTED) {
             uint64_t values[1] = {reason_};
             enqueue_disconnected = build_monitor_event_record (
@@ -608,14 +607,14 @@ void zlink::socket_base_t::event_transport_pair_lane_ready (
       generation_);
 }
 
-uint64_t zlink::socket_base_t::pipe_monitor_ready_event_mask () const
+bool zlink::socket_base_t::xreports_pipe_ready () const
 {
-    return ZLINK_EVENT_CONNECTION_READY;
+    return true;
 }
 
 void zlink::socket_base_t::emit_inproc_connection_ready (pipe_t *pipe_)
 {
-    if (!pipe_ || !pipe_monitor_ready_event_mask ())
+    if (!pipe_ || !xreports_pipe_ready ())
         return;
 
     if (!pipe_->mark_connection_ready_event_emitted ())

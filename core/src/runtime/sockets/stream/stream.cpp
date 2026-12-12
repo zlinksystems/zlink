@@ -259,10 +259,10 @@ void zlink::stream_t::xattach_pipe (pipe_t *pipe_, bool subscribe_to_all_, bool 
         queue_stream_notify (pipe_->get_server_socket_routing_id ());
 }
 
-uint64_t zlink::stream_t::pipe_monitor_ready_event_mask () const
+bool zlink::stream_t::xreports_pipe_ready () const
 {
-    // STREAM publishes readiness when the route exposes its public RID.
-    return 0;
+    // STREAM publishes its ready edge after registering the route's public RID.
+    return false;
 }
 
 void zlink::stream_t::xpipe_terminated (pipe_t *pipe_)

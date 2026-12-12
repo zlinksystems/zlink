@@ -740,8 +740,7 @@ class socket_base_t : public own_t,
                              size_t routing_id_size_,
                              transport_lane_t transport_lane_ = transport_lane_application,
                              uint64_t transport_pair_id_ = 0,
-                             uint64_t transport_pair_generation_ = 0,
-                             uint64_t event_mask_ = ZLINK_EVENT_ALL);
+                             uint64_t transport_pair_generation_ = 0);
     void event_handshake_failed_no_detail (const endpoint_uri_pair_t &endpoint_uri_pair_, int err_);
     void event_handshake_failed_auth (const endpoint_uri_pair_t &endpoint_uri_pair_, int err_);
     void event_handshake_failed_protocol (const endpoint_uri_pair_t &endpoint_uri_pair_, int err_);
@@ -877,7 +876,7 @@ class socket_base_t : public own_t,
     virtual void xattach_pipe (zlink::pipe_t *pipe_,
                                bool subscribe_to_all_ = false,
                                bool locally_initiated_ = false) = 0;
-    virtual uint64_t pipe_monitor_ready_event_mask () const;
+    virtual bool xreports_pipe_ready () const;
 
     //  A paired Router may learn the peer routing ID before the Completion
     //    lane makes the transport pair ready. Concrete routing sockets can
