@@ -8,7 +8,7 @@
 #include "runtime/protocol/application_payload.hpp"
 #include "runtime/protocol/operation_reply.hpp"
 
-#include <service_wire_constants.hpp>
+#include <service_wire_validator.generated.hpp>
 
 #include <zlink/framework/contracts/dispatch/execution.hpp>
 
