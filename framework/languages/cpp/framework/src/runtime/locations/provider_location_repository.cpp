@@ -579,6 +579,12 @@ provider_location_repository_t::compare_exchange_authority_core (
         const auto old_member = snapshot.allocation.object_kind == placement_object_kind_t::actor
                                   ? decode_direct_actor_authority_payload (snapshot.payload)
                                   : std::nullopt;
+        if (snapshot.allocation.object_kind == placement_object_kind_t::actor
+            && snapshot.allocation.state == placement_allocation_state_t::active) {
+            const auto identity = authority_key_codec_detail::decode_authority_key (key.value);
+            if (!old_member || !identity || old_member->actor_id != identity->object_id)
+                throw authority_data_loss (row_key, "Invalid active Actor payload");
+        }
         const auto *retarget = std::get_if<authority_retarget_t> (&mutation);
         const auto qualification_owner = retarget                   ? retarget->target.owner
                                          : put && put->preservation ? put->preservation->second
@@ -767,8 +773,14 @@ provider_location_repository_t::list_authorities (std::string key_prefix,
         const auto &logical_key = key->value;
         auto row = store_read_result_t{store_found_t{item.value}};
         std::get<store_found_t> (row).value.store_now = page->store_now;
-        if (auto observed = co_await resolve_authority_async (item.key, row))
-            output.items.push_back ({{logical_key}, std::move (observed->snapshot)});
+        try {
+            if (auto observed = co_await resolve_authority_async (item.key, row))
+                output.items.push_back ({{logical_key}, std::move (observed->snapshot)});
+        }
+        catch (const framework_exception_t &error) {
+            if (error.kind () != framework_error_kind_t::data_lost)
+                throw;
+        }
     }
     if (page->next_cursor)
         output.next_cursor = authority_scan_cursor_t{page->next_cursor->value};
@@ -1618,39 +1630,45 @@ provider_location_repository_t::remove_all_by_owner (location_owner_token_t owne
     } while (cursor);
     std::int64_t removed = 0;
     for (const auto &row : rows) {
-        auto read = store_read_result_t{store_found_t{row.value}};
-        const auto observed = co_await resolve_authority_async (row.key, read);
-        if (!observed)
-            continue;
-        const auto &snapshot = observed->snapshot;
-        if (!same_owner (snapshot.owner, owner))
-            continue;
-        const auto logical = authority_from_store_key (row.key);
-        if (!logical)
-            continue;
-        check_deadline ();
-        if (snapshot.allocation.state == placement_allocation_state_t::active) {
-            auto result = co_await compare_exchange_authority_core (
-              *logical, snapshot.store_version, authority_delete_t{}, {}, deadline);
-            if (std::holds_alternative<authority_deleted_t> (result))
-                ++removed;
-        } else if (snapshot.pending_creation) {
-            const auto decoded =
-              authority_key_codec_detail::decode_authority_key (logical->value).value ();
-            object_abort_request_t request{
-              {snapshot.allocation.object_kind, decoded.object_id},
-              {snapshot.pending_creation->reservation_id, snapshot.store_version,
-               snapshot.object_generation, snapshot.authority_owner_generation,
-               snapshot.allocation.target, snapshot.allocation.capacity_bundle}};
-            auto result = co_await abort (std::move (request), {}, nullptr, {}, {}, deadline);
-            if (std::holds_alternative<object_aborted_t> (result))
-                ++removed;
-            else if (std::holds_alternative<object_abort_conflict_t> (result)) {
-                const auto released = co_await release_ended_reservation (
-                  *logical, snapshot.store_version, {}, std::nullopt, owner);
-                if (released)
+        try {
+            auto read = store_read_result_t{store_found_t{row.value}};
+            const auto observed = co_await resolve_authority_async (row.key, read);
+            if (!observed)
+                continue;
+            const auto &snapshot = observed->snapshot;
+            if (!same_owner (snapshot.owner, owner))
+                continue;
+            const auto logical = authority_from_store_key (row.key);
+            if (!logical)
+                continue;
+            check_deadline ();
+            if (snapshot.allocation.state == placement_allocation_state_t::active) {
+                auto result = co_await compare_exchange_authority_core (
+                  *logical, snapshot.store_version, authority_delete_t{}, {}, deadline);
+                if (std::holds_alternative<authority_deleted_t> (result))
                     ++removed;
+            } else if (snapshot.pending_creation) {
+                const auto decoded =
+                  authority_key_codec_detail::decode_authority_key (logical->value).value ();
+                object_abort_request_t request{
+                  {snapshot.allocation.object_kind, decoded.object_id},
+                  {snapshot.pending_creation->reservation_id, snapshot.store_version,
+                   snapshot.object_generation, snapshot.authority_owner_generation,
+                   snapshot.allocation.target, snapshot.allocation.capacity_bundle}};
+                auto result = co_await abort (std::move (request), {}, nullptr, {}, {}, deadline);
+                if (std::holds_alternative<object_aborted_t> (result))
+                    ++removed;
+                else if (std::holds_alternative<object_abort_conflict_t> (result)) {
+                    const auto released = co_await release_ended_reservation (
+                      *logical, snapshot.store_version, {}, std::nullopt, owner);
+                    if (released)
+                        ++removed;
+                }
             }
+        }
+        catch (const framework_exception_t &error) {
+            if (error.kind () != framework_error_kind_t::data_lost)
+                throw;
         }
     }
     co_return removed;

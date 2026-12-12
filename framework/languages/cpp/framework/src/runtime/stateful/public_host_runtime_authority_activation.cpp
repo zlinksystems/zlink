@@ -485,18 +485,14 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation_core (
                               result_t<std::optional<std::vector<std::uint8_t>>>::success (
                                 instance_relocations->get (reference)));
                         });
-                    if (!bytes)
-                        throw framework_exception_t (framework_error_kind_t::data_lost,
-                                                     "Stored Instance activation is missing");
-                    protocol::instance_activation_recovery_t stored;
-                    try {
-                        stored =
-                          protocol::decode_instance_activation_recovery (*bytes);
-                    }
-                    catch (const protocol::service_wire_error_t &error) {
-                        throw framework_exception_t (framework_error_kind_t::protocol_error,
-                                                     error.what ());
-                    }
+                    const auto size = snapshot->pending_creation
+                                        ? snapshot->pending_creation->request_encoded_size
+                                        : ready->activation_recovery->encoded_size;
+                    const auto &hash = snapshot->pending_creation
+                                         ? snapshot->pending_creation->request_sha256
+                                         : ready->activation_recovery->sha256;
+                    const auto stored = read_stored_instance_activation (
+                      bytes, size, hash, request.target.spot_id, authority_key);
                     validate_retransmission (stored);
                 }
             }
