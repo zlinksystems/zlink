@@ -69,6 +69,14 @@ extern "C" unsigned zlink_wake_phase (unsigned phase_,
     return zlink::wake_trace::phase_set (phase_);
 }
 
+extern "C" void zlink_wake_kqueue_write (int fd_, bool registered_, int error_)
+{
+    if (fd_ >= 0 && fd_ < zlink::wake_trace::kqueue_fd_limit)
+        zlink::wake_trace::g_kqueue_write[fd_].store (
+          (static_cast<uint32_t> (error_) << 2) | (registered_ ? 3u : 1u),
+          std::memory_order_relaxed);
+}
+
 extern "C" unsigned long long zlink_wake_syscall_begin ()
 {
     return zlink::wake_trace::now_ns ();

@@ -14,7 +14,7 @@
 
 struct wake_dump_input_t
 {
-    //  Moment of the dump: "drain_eagain" or "pollout_timeout".
+    //  Moment of the dump: "drain_eagain", "pollout_timeout", or "pollout_sample".
     const char *stage;
     void *server;
     //  Public handles, index == client index used by the test.
@@ -26,6 +26,7 @@ struct wake_dump_input_t
     std::vector<int64_t> pollout_ms;
     //  WRITABLE completion token captured when the client's send got EAGAIN.
     std::vector<uint64_t> wait_tokens;
+    uint64_t trace_start_ns;  // Exclude identities reused from earlier cases.
     int64_t elapsed_since_drain_start_ms;
     size_t drained_total;
     int drain_errno;

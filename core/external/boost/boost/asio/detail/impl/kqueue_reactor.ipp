@@ -154,6 +154,7 @@ int kqueue_reactor::register_descriptor(socket_type descriptor,
   descriptor_data->descriptor_ = descriptor;
   descriptor_data->num_kevents_ = 0;
   descriptor_data->shutdown_ = false;
+  ZLINK_ASIO_KQUEUE_WRITE(descriptor, false, 0);
 
   return 0;
 }
@@ -242,7 +243,11 @@ void kqueue_reactor::start_op(int op_type, socket_type descriptor,
             EV_ADD | EV_CLEAR, 0, 0, descriptor_data);
         BOOST_ASIO_KQUEUE_EV_SET(&events[1], descriptor, EVFILT_WRITE,
             EV_ADD | EV_CLEAR, 0, 0, descriptor_data);
-        if (::kevent(kqueue_fd_, events, num_kevents[op_type], 0, 0, 0) != -1)
+        const int rc =
+          ::kevent(kqueue_fd_, events, num_kevents[op_type], 0, 0, 0);
+        if (num_kevents[op_type] == 2)
+          ZLINK_ASIO_KQUEUE_WRITE(descriptor, rc != -1, rc);
+        if (rc != -1)
         {
           descriptor_data->num_kevents_ = num_kevents[op_type];
         }
@@ -265,7 +270,10 @@ void kqueue_reactor::start_op(int op_type, socket_type descriptor,
           EV_ADD | EV_CLEAR, 0, 0, descriptor_data);
       BOOST_ASIO_KQUEUE_EV_SET(&events[1], descriptor, EVFILT_WRITE,
           EV_ADD | EV_CLEAR, 0, 0, descriptor_data);
-      ::kevent(kqueue_fd_, events, descriptor_data->num_kevents_, 0, 0, 0);
+      const int rc =
+        ::kevent(kqueue_fd_, events, descriptor_data->num_kevents_, 0, 0, 0);
+      if (descriptor_data->num_kevents_ == 2)
+        ZLINK_ASIO_KQUEUE_WRITE(descriptor, true, rc);
     }
   }
 
@@ -364,6 +372,7 @@ void kqueue_reactor::deregister_descriptor(socket_type descriptor,
 
     descriptor_data->descriptor_ = -1;
     descriptor_data->shutdown_ = true;
+    ZLINK_ASIO_KQUEUE_WRITE(descriptor, false, 0);
 
     descriptor_lock.unlock();
 
@@ -513,7 +522,8 @@ void kqueue_reactor::run(long usec, op_queue<operation>& ops)
         struct kevent delete_events[1];
         BOOST_ASIO_KQUEUE_EV_SET(&delete_events[0],
             descriptor_data->descriptor_, EVFILT_WRITE, EV_DELETE, 0, 0, 0);
-        ::kevent(kqueue_fd_, delete_events, 1, 0, 0, 0);
+        const int rc = ::kevent(kqueue_fd_, delete_events, 1, 0, 0, 0);
+        ZLINK_ASIO_KQUEUE_WRITE(descriptor_data->descriptor_, false, rc);
         descriptor_data->num_kevents_ = 1;
       }
 

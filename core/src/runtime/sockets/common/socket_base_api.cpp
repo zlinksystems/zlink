@@ -9,6 +9,7 @@
 #include "core/mailbox.hpp"
 #include "core/msg.hpp"
 #include "core/options.hpp"
+#include "core/wake_trace.hpp"
 #include "utils/err.hpp"
 #include "utils/random.hpp"
 
@@ -1764,6 +1765,7 @@ void zlink::socket_base_t::read_activated (pipe_t *pipe_)
 
 void zlink::socket_base_t::write_activated (pipe_t *pipe_)
 {
+    ZLINK_WAKE_TRACE (ev_socket_write_activated, this, 0, 0, 0, 0);
     const bool completion =
       pipe_ && pipe_->get_transport_pair_id () != 0
       && pipe_->get_transport_lane () == transport_lane_completion;

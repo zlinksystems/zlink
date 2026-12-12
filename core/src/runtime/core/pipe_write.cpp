@@ -12,6 +12,7 @@
 #include "core/command.hpp"
 #include "core/ctx.hpp"
 #include "core/flow_state_frame.hpp"
+#include "core/wake_trace.hpp"
 #include "protocol/zmp_protocol.hpp"
 #include "protocol/zmp_peer_weight.hpp"
 #include "utils/err.hpp"
@@ -988,6 +989,10 @@ bool zlink::pipe_t::write_single_message_and_flush_no_recursive_hwm_check (
                     clear_hwm_credit_wait_unlocked ();
             }
             if (!credit_ready) {
+                ZLINK_WAKE_TRACE (
+                  ev_credit_wait_refused, this, _out_generation, frame_bytes,
+                  _bytes_written.load (std::memory_order_relaxed),
+                  _peers_bytes_read.load (std::memory_order_relaxed));
                 errno = EAGAIN;
                 if (admission_out_)
                     *admission_out_ = pipe_message_admission_hwm_full;
@@ -1257,6 +1262,10 @@ bool zlink::pipe_t::write_message_unlocked (const msg_t *msg_,
                 clear_hwm_credit_wait_unlocked ();
         }
         if (!commit_credit_ready) {
+            ZLINK_WAKE_TRACE (
+              ev_credit_wait_refused, this, _out_generation, _out_incomplete_bytes,
+              _bytes_written.load (std::memory_order_relaxed),
+              _peers_bytes_read.load (std::memory_order_relaxed));
             _out_incomplete_bytes = incomplete_before;
             _out_incomplete_payload_bytes = payload_before;
             _out_multipart_started_empty = multipart_started_empty_before;

@@ -73,6 +73,14 @@ enum event_t
     ev_engine_read_submit = 13,
     //  TCP read completion. obj=engine, a=bytes, b=error value (0 = ok).
     ev_engine_read_complete = 14,
+    //  Socket-level handoff after pipe activation, token publication and
+    //  completion mailbox signal. obj=socket, publish a=number published.
+    ev_socket_write_activated = 15,
+    ev_writable_publish = 16,
+    ev_writable_signal = 17,
+    //  Size-aware HWM refusal after the peer snapshot recheck. obj=writer pipe,
+    //  a=required bytes, b=bytes written, c=cached peer bytes read.
+    ev_credit_wait_refused = 18,
 
     //  --- I/O loop, Asio scheduler and kqueue reactor probe (#110 probe 5) ---
     //  ZLink loop (asio_poller.cpp). obj=poller.
@@ -153,20 +161,25 @@ enum aw_flags_t
 struct alignas (64) slot_t
 {
     std::atomic<uint64_t> seq;  //  1-based record number; written last
-    uint64_t ns;                //  steady_clock ticks (ns) since its epoch
-    uint64_t obj;
-    uint64_t gen;
-    uint64_t a;
-    uint64_t b;
-    uint64_t c;
-    uint32_t event;
-    uint32_t thread;  //  address of a thread_local, a per-thread tag
+    std::atomic<uint64_t> ns;   //  steady_clock ticks (ns) since its epoch
+    std::atomic<uint64_t> obj;
+    std::atomic<uint64_t> gen;
+    std::atomic<uint64_t> a;
+    std::atomic<uint64_t> b;
+    std::atomic<uint64_t> c;
+    std::atomic<uint32_t> event;
+    std::atomic<uint32_t> thread;  //  address of a thread_local, a per-thread tag
 };
 
 const size_t ring_size = 1u << 16;  //  64 Ki slots * 64 B = 4 MiB, fixed
 
 inline slot_t g_ring[ring_size];
 inline std::atomic<uint64_t> g_next (0);
+
+//  Last Asio kqueue write-filter change, indexed by live process fd.
+//  Bit 0 = observed, bit 1 = reactor has a write filter, higher bits = errno.
+constexpr int kqueue_fd_limit = 65536;
+inline std::atomic<uint32_t> g_kqueue_write[kqueue_fd_limit] = {};
 
 //  --- Per-I/O-thread phase slots (#110 probe 6) ---
 //  One slot per asio_poller_t (index taken at loop start). Always updated,
@@ -398,14 +411,17 @@ inline void record (event_t event_, const void *obj_, uint64_t gen_,
     const uint64_t n = g_next.fetch_add (1, std::memory_order_relaxed);
     slot_t &s = g_ring[n & (ring_size - 1)];
     s.seq.store (0, std::memory_order_relaxed);
-    s.ns = ns;
-    s.obj = reinterpret_cast<uintptr_t> (obj_);
-    s.gen = gen_;
-    s.a = a_;
-    s.b = b_;
-    s.c = c_;
-    s.event = static_cast<uint32_t> (event_);
-    s.thread = this_thread_tag ();
+    //  If a reader sees new payload, its acquire fence also sees this slot
+    //  invalidation before it rechecks the sequence.
+    std::atomic_thread_fence (std::memory_order_release);
+    s.ns.store (ns, std::memory_order_relaxed);
+    s.obj.store (reinterpret_cast<uintptr_t> (obj_), std::memory_order_relaxed);
+    s.gen.store (gen_, std::memory_order_relaxed);
+    s.a.store (a_, std::memory_order_relaxed);
+    s.b.store (b_, std::memory_order_relaxed);
+    s.c.store (c_, std::memory_order_relaxed);
+    s.event.store (static_cast<uint32_t> (event_), std::memory_order_relaxed);
+    s.thread.store (this_thread_tag (), std::memory_order_relaxed);
     s.seq.store (n + 1, std::memory_order_release);
     if (phase_slot_t *ps = this_phase_slot ())
         ps->last_ring_seq.store (n + 1, std::memory_order_relaxed);

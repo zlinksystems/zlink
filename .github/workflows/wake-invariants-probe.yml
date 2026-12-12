@@ -194,6 +194,7 @@ jobs:
             "${{ matrix.sample }}" "$level" "$rc" "$outcome" \
             "$(ls probe-logs/wake-dump-*.txt 2>/dev/null | wc -l | tr -d ' ')" | tee probe-logs/result.txt
           grep -F ":${case_name}:" probe-logs/run-1-first-process.log || true
+          grep -E '^([0-9]+: )?WAKE_UNRECOVERED ' probe-logs/run-1-first-process.log || true
           grep -hE '^WAKE_(DUMP|DRAIN_PROFILE|RESAMPLE|STACK|LOOP_GAP|STALL|SYSCALL_TOTALS|SLOW_SYSCALL)' probe-logs/run-1-first-process.log | cut -c1-600 || true
           # Symbol-count check on the test binary (always) and the binary itself
           # on failure, so atos / nm can be run on the artifact afterwards.

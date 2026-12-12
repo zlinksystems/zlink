@@ -31,6 +31,10 @@ extern "C" unsigned zlink_wake_phase (unsigned phase_,
 //  Same as zlink_wake_phase, also stores the op's complete function pointer
 //  (phase 6 entry).
 extern "C" unsigned zlink_wake_phase_handler (unsigned phase_, const void *fn_);
+extern "C" void zlink_wake_kqueue_write (int fd_, bool registered_, int error_);
+
+#define ZLINK_ASIO_KQUEUE_WRITE(fd_, registered_, rc_) \
+    ::zlink_wake_kqueue_write ((fd_), (registered_), (rc_) == -1 ? errno : 0)
 
 //  Event numbers mirror zlink::wake_trace::event_t (wake_trace.hpp).
 #define ZLINK_ASIO_PROBE_SCHED_POST 30
@@ -95,6 +99,7 @@ extern "C" void zlink_wake_syscall_end (unsigned kind_, int fd_,
       6, reinterpret_cast<const void *> (fn_))
 #define ZLINK_ASIO_PHASE_RESTORE(var_) ((void) ::zlink_wake_phase ((var_), 0))
 #else
+#define ZLINK_ASIO_KQUEUE_WRITE(fd_, registered_, rc_) ((void) (rc_))
 #define ZLINK_ASIO_SYS_BEGIN(t_) ((void) 0)
 #define ZLINK_ASIO_SYS_END(t_, kind_, fd_, bytes_, result_, aux_) ((void) 0)
 #define ZLINK_ASIO_PHASE(phase_) ((void) 0)

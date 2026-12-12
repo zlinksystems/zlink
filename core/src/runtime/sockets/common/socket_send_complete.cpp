@@ -6,6 +6,7 @@
 
 #include "core/c_api_copy_internal.hpp"
 #include "core/mailbox.hpp"
+#include "core/wake_trace.hpp"
 #include "sockets/common/socket_base.hpp"
 #include "sockets/common/socket_submit_retry_fault_injection.hpp"
 #include "utils/err.hpp"
@@ -129,6 +130,7 @@ void zlink::socket_base_t::notify_send_writable_completion ()
     // while this new WRITABLE batch must still wake a POLLOUT-only poller.
     notify_request_completion ();
     static_cast<mailbox_t *> (_mailbox)->signal ();
+    ZLINK_WAKE_TRACE (ev_writable_signal, this, 0, 0, 0, 0);
 }
 
 void zlink::socket_base_t::publish_send_writable_target (
@@ -138,6 +140,7 @@ void zlink::socket_base_t::publish_send_writable_target (
     const int published = socket_completion::publish_writable_waiters (
       &completion_runtime (), target_rid_or_null_, ZLINK_SEND_ADMITTED, 0,
       correlation_released_);
+    ZLINK_WAKE_TRACE (ev_writable_publish, this, 0, published, 0, 0);
     if (published > 0)
         notify_send_writable_completion ();
     errno = saved_errno;

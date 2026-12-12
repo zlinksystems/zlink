@@ -26,6 +26,7 @@
 #include "sockets/common/socket_base.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdarg>
@@ -33,6 +34,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <set>
 #include <string>
 #include <thread>
@@ -210,6 +212,29 @@ class session_termination_test_access_t
             v.in_queue_bytes = p_->get_rcv_queue_accounted_bytes ();
         }
         return v;
+    }
+
+    static std::string token_state (socket_base_t *socket_, uint64_t token_)
+    {
+        if (!socket_)
+            return "token_state=no_socket";
+        socket_completion::queue_state_t &q = socket_->completion_runtime ();
+        std::lock_guard<std::mutex> lock (q.mutex);
+        const char *state = "absent";
+        for (const socket_completion::reservation_t *r = q.outstanding_head;
+             token_ != 0 && r; r = r->outstanding_next) {
+            if (r->completion.completion_id == token_) {
+                state = r->ready ? "ready" : r->writable_wait_linked
+                                               ? "waiting" : "reserved";
+                break;
+            }
+        }
+        char buf[160];
+        snprintf (buf, sizeof (buf),
+                  "token_state=%s writable_waiters=%zu ready_writable=%zu",
+                  state, q.writable_waiting_count.load (),
+                  q.ready_writable_count.load ());
+        return buf;
     }
 
     //  Sessions are children of the socket for connecting sockets and of the
@@ -694,6 +719,23 @@ bool ring_rec_less (const ring_rec_t &x_, const ring_rec_t &y_)
     return x_.ns != y_.ns ? x_.ns < y_.ns : x_.seq < y_.seq;
 }
 
+bool read_ring_slot (const zlink::wake_trace::slot_t &s_, ring_rec_t *r_)
+{
+    const uint64_t seq = s_.seq.load (std::memory_order_acquire);
+    if (seq == 0)
+        return false;
+    *r_ = {seq, s_.ns.load (std::memory_order_relaxed),
+           s_.obj.load (std::memory_order_relaxed),
+           s_.gen.load (std::memory_order_relaxed),
+           s_.a.load (std::memory_order_relaxed),
+           s_.b.load (std::memory_order_relaxed),
+           s_.c.load (std::memory_order_relaxed),
+           s_.event.load (std::memory_order_relaxed),
+           s_.thread.load (std::memory_order_relaxed)};
+    std::atomic_thread_fence (std::memory_order_acquire);
+    return s_.seq.load (std::memory_order_relaxed) == seq;
+}
+
 const char *ring_event_name (uint32_t e_)
 {
     using namespace zlink::wake_trace;
@@ -712,6 +754,10 @@ const char *ring_event_name (uint32_t e_)
         case ev_engine_retry_admission: return "engine_retry_admission";
         case ev_engine_read_submit: return "engine_read_submit";
         case ev_engine_read_complete: return "engine_read_complete";
+        case ev_socket_write_activated: return "socket_write_activated";
+        case ev_writable_publish: return "writable_publish";
+        case ev_writable_signal: return "writable_signal";
+        case ev_credit_wait_refused: return "credit_wait_refused";
         case ev_loop_turn_begin: return "loop_turn_begin";
         case ev_loop_timers_return: return "loop_timers_return";
         case ev_loop_poll_return: return "loop_poll_return";
@@ -732,6 +778,115 @@ const char *ring_event_name (uint32_t e_)
         case ev_interrupt_write: return "interrupt_write";
     }
     return "unknown";
+}
+
+void put_unrecovered (std::string *out_, const wake_dump_input_t &in_,
+                      const std::vector<access_t::conn_view_t> &clients_)
+{
+    using namespace zlink::wake_trace;
+    const uint32_t events[] = {
+        ev_credit_wait_refused, ev_reader_credit, ev_send_activate_write, ev_mailbox_send,
+        ev_pipe_activate_write, ev_socket_write_activated, ev_writable_publish,
+        ev_writable_signal
+    };
+    constexpr size_t event_count = sizeof (events) / sizeof (events[0]);
+    struct row_t
+    {
+        size_t idx;
+        zlink::socket_base_t *socket;
+        std::array<ring_rec_t, event_count> latest;
+    };
+    std::vector<row_t> rows;
+    bool have_control = false;
+    for (size_t i = 0; i < clients_.size (); ++i) {
+        if (in_.pollout_ms[i] >= 0) {
+            if (have_control)
+                continue;
+            have_control = true;
+        }
+        rows.push_back ({i, as_socket_handle (in_.clients[i]).socket, {}});
+    }
+
+    //  Scan the existing ring before its output trimming. An absent event
+    //  may have aged out of the ring, so report it explicitly as missing.
+    std::map<uint64_t, row_t *> owners;
+    for (row_t &row : rows) {
+        const access_t::conn_view_t &c = clients_[row.idx];
+        owners[reinterpret_cast<uintptr_t> (c.session_pipe_ptr)] = &row;
+        owners[reinterpret_cast<uintptr_t> (c.app_pipe_ptr)] = &row;
+        owners[reinterpret_cast<uintptr_t> (row.socket)] = &row;
+    }
+    owners.erase (0);
+    for (const slot_t &slot : g_ring) {
+        ring_rec_t r;
+        if (!read_ring_slot (slot, &r) || r.ns < in_.trace_start_ns)
+            continue;
+        const auto owner = owners.find (r.obj);
+        if (owner == owners.end ())
+            continue;
+        row_t &row = *owner->second;
+        const access_t::conn_view_t &c = clients_[row.idx];
+        for (size_t j = 0; j < event_count; ++j) {
+            if (r.event != events[j])
+                continue;
+            const void *const expected =
+              r.event == ev_reader_credit ? c.session_pipe_ptr :
+              (r.event <= ev_pipe_activate_write || r.event == ev_credit_wait_refused)
+                ? c.app_pipe_ptr : row.socket;
+            if (r.obj == reinterpret_cast<uintptr_t> (expected)
+                && ring_rec_less (row.latest[j], r))
+                row.latest[j] = r;
+            break;
+        }
+    }
+
+    for (const row_t &row : rows) {
+        const size_t i = row.idx;
+        const access_t::conn_view_t &c = clients_[i];
+        const access_t::pipe_view_t &p = c.socket_pipe;
+        const int64_t fd = c.has_engine ? static_cast<int64_t> (c.eng.fd) : -1;
+        const uint32_t kq = fd >= 0 && fd < kqueue_fd_limit
+                              ? g_kqueue_write[fd].load (std::memory_order_relaxed)
+                              : 0;
+        const int registered = (kq & 1u) ? static_cast<int> ((kq >> 1) & 1u) : -1;
+        const int enabled = (kq >> 2) == 0 ? registered : -1;
+        const uint64_t issued = p.bytes_written;
+        const uint64_t cached_read = p.peers_bytes_read;
+        const uint64_t published_read = c.session_pipe.published_bytes_read;
+        append (out_,
+                "WAKE_UNRECOVERED stage=%s role=%s idx=%zu drained=%zu "
+                "pollout_ms=%lld fd=%lld local_port=%d pipe_present=%d "
+                "out_active=%d wait_credit=%d wait_flow=%d state=%d "
+                "hwm=%llu reader_lwm=%llu "
+                "cached_in_flight=%llu published_in_flight=%llu "
+                "planned_out_hwm=%llu applied_out_hwm=%llu out_queue=%llu "
+                "write_pending=%d kq_write_registered=%d kq_write_enabled=%d "
+                "kq_write_change_errno=%u token=%llu %s",
+                in_.stage, in_.pollout_ms[i] < 0 ? "missing" : "recovered",
+                i, in_.drained[i], (long long) in_.pollout_ms[i], (long long) fd,
+                c.local_port, (int) p.present, (int) p.out_active,
+                (int) p.waiting_byte_credit, (int) p.waiting_flow_resume, p.state,
+                (unsigned long long) p.hwm,
+                (unsigned long long) c.session_pipe.lwm,
+                (unsigned long long) (issued - std::min (issued, cached_read)),
+                (unsigned long long) (issued - std::min (issued, published_read)),
+                (unsigned long long) p.planned_out_hwm,
+                (unsigned long long) p.applied_out_hwm,
+                (unsigned long long) p.out_queue_bytes, (int) c.eng.write_pending,
+                registered, enabled, kq >> 2,
+                (unsigned long long) in_.wait_tokens[i],
+                access_t::token_state (row.socket, in_.wait_tokens[i]).c_str ());
+        for (size_t j = 0; j < event_count; ++j) {
+            const ring_rec_t &r = row.latest[j];
+            if (r.seq)
+                append (out_, " %s=%llu/%llu/%llu/%llu", ring_event_name (r.event),
+                        (unsigned long long) r.ns, (unsigned long long) r.a,
+                        (unsigned long long) r.b, (unsigned long long) r.c);
+            else
+                append (out_, " %s=missing", ring_event_name (events[j]));
+        }
+        out_->append ("\n");
+    }
 }
 
 struct owner_t
@@ -780,17 +935,7 @@ void dump_wake_ring (const std::vector<const access_t::conn_view_t *> &conns_)
         if (seq1 == 0)
             continue;
         ring_rec_t r;
-        r.seq = seq1;
-        r.ns = s.ns;
-        r.obj = s.obj;
-        r.gen = s.gen;
-        r.a = s.a;
-        r.b = s.b;
-        r.c = s.c;
-        r.event = s.event;
-        r.thread = s.thread;
-        std::atomic_thread_fence (std::memory_order_acquire);
-        if (s.seq.load (std::memory_order_relaxed) != seq1) {
+        if (!read_ring_slot (s, &r) || r.seq != seq1) {
             ++torn_skipped;
             continue;  //  being overwritten
         }
@@ -1053,20 +1198,36 @@ void wake_stall_watch_stop ()
 #endif
 }
 
+static void append_wake_dump_file (const std::string &out_)
+{
+    const char *dir = getenv ("ZLINK_WAKE_DUMP_DIR");
+    char path[1024];
+    snprintf (path, sizeof (path), "%s/wake-dump-%d.txt",
+              dir && *dir ? dir : ".", (int) getpid ());
+    FILE *f = fopen (path, "a");
+    if (f) {
+        fputs (out_.c_str (), f);
+        fclose (f);
+    }
+}
+
 void wake_state_dump (const wake_dump_input_t &in_)
 {
+    const bool pollout_sample = strcmp (in_.stage, "pollout_sample") == 0;
+    const bool drain_failure = strcmp (in_.stage, "drain_eagain") == 0;
     std::atomic<bool> &once =
-      strcmp (in_.stage, "drain_eagain") == 0 ? dumped_drain : dumped_timeout;
+      drain_failure ? dumped_drain : dumped_timeout;
     if (once.exchange (true))
         return;
 
     //  First thing at the failure verdict, before any collection work.
-    if (strcmp (in_.stage, "drain_eagain") == 0)
+    if (drain_failure)
         dump_phase_slots (0);
 
     socket_handle_t server_handle = as_socket_handle (in_.server);
     std::vector<access_t::conn_view_t> server_conns;
-    access_t::collect (server_handle.socket, &server_conns);
+    if (!pollout_sample)
+        access_t::collect (server_handle.socket, &server_conns);
 
     //  Match each server connection to a client by TCP port pair.
     std::map<int, size_t> server_by_peer_port;
@@ -1093,6 +1254,16 @@ void wake_state_dump (const wake_dump_input_t &in_)
                 server_of[i] = static_cast<int> (it->second);
             break;
         }
+    }
+
+    std::string out;
+    if (!drain_failure)
+        put_unrecovered (&out, in_, client_view);
+    if (pollout_sample) {
+        fputs (out.c_str (), stdout);
+        fflush (stdout);
+        append_wake_dump_file (out);
+        return;
     }
 
     size_t observed = 0, drained0 = 0, drained_some = 0, matched = 0;
@@ -1138,7 +1309,6 @@ void wake_state_dump (const wake_dump_input_t &in_)
         }
     }
 
-    std::string out;
     append (&out,
             "WAKE_DUMP stage=%s pid=%d elapsed_since_drain_start_ms=%lld "
             "drained_total=%zu drain_errno=%d clients=%zu "
@@ -1182,19 +1352,11 @@ void wake_state_dump (const wake_dump_input_t &in_)
         dump_wake_ring (ring_conns);
     }
 
-    const char *dir = getenv ("ZLINK_WAKE_DUMP_DIR");
-    char path[1024];
-    snprintf (path, sizeof (path), "%s/wake-dump-%d.txt",
-              dir && *dir ? dir : ".", (int) getpid ());
-    FILE *f = fopen (path, "a");
-    if (f) {
-        fputs (out.c_str (), f);
-        fclose (f);
-    }
+    append_wake_dump_file (out);
 
     //  Only the drain failure gets the follow-up; it already runs after the
     //  test decided it failed, so nothing here touches a passing run.
-    if (strcmp (in_.stage, "drain_eagain") == 0)
+    if (drain_failure)
         wake_followup (in_);
 }
 

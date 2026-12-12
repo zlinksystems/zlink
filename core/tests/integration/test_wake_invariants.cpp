@@ -838,7 +838,7 @@ void dump_wake_failure_state (
   const std::vector<zlink_completion_id_t> &writable_tokens_,
   multi_pollout_wait_state_t *wait_state_,
   const std::chrono::steady_clock::time_point &drain_started_,
-  size_t drained_total_, int drain_error_)
+  size_t drained_total_, int drain_error_, uint64_t trace_start_ns_)
 {
     wake_dump_input_t input;
     input.stage = stage_;
@@ -847,6 +847,7 @@ void dump_wake_failure_state (
     input.drained = drained_;
     input.drained_total = drained_total_;
     input.drain_errno = drain_error_;
+    input.trace_start_ns = trace_start_ns_;
     input.elapsed_since_drain_start_ms =
       std::chrono::duration_cast<std::chrono::milliseconds> (
         std::chrono::steady_clock::now () - drain_started_)
@@ -902,6 +903,9 @@ void print_drain_profile (const char *outcome_,
 
 void test_multi_dealer_dealer_tcp_large_hwm_drain_wakes_all_pollout ()
 {
+    const uint64_t trace_start_ns =
+      std::chrono::duration_cast<std::chrono::nanoseconds> (
+        std::chrono::steady_clock::now ().time_since_epoch ()).count ();
     void *server = test_context_socket (ZLINK_SOCKET_DEALER);
     TEST_ASSERT_NOT_NULL (server);
     configure_socket (server);
@@ -1264,7 +1268,8 @@ void test_multi_dealer_dealer_tcp_large_hwm_drain_wakes_all_pollout ()
         if (drain_error != 0)
             dump_wake_failure_state (
               "drain_eagain", server, clients, drained, writable_tokens,
-              &wait_state, drain_started, drained_total, drain_error);
+              &wait_state, drain_started, drained_total, drain_error,
+              trace_start_ns);
     }
 
     const int64_t drain_elapsed_ms =
@@ -1275,11 +1280,17 @@ void test_multi_dealer_dealer_tcp_large_hwm_drain_wakes_all_pollout ()
     for (size_t i = 0; i < waiters.size (); ++i)
         waiters[i].join ();
 
-    if (fill_ready && wait_state.errno_value != 0
+    if (fill_ready && wait_state.recovered_count < multi_dealer_count
         && forced_dump_failure_mode () != 1)
         dump_wake_failure_state (
           "pollout_timeout", server, clients, drained, writable_tokens,
-          &wait_state, drain_started, drained_total, drain_error);
+          &wait_state, drain_started, drained_total, drain_error,
+          trace_start_ns);
+    else if (fill_ready && getenv ("ZLINK_TEST_WAKE_DUMP_SAMPLE"))
+        dump_wake_failure_state (
+          "pollout_sample", server, clients, drained, writable_tokens,
+          &wait_state, drain_started, drained_total, drain_error,
+          trace_start_ns);
 
     int64_t recovery_after_drain_ms = -1;
     if (wait_state.recovered_count == multi_dealer_count) {
