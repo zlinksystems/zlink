@@ -137,6 +137,49 @@ test('a corrupt ZLAU stays in the Store while authority scans return other IDs',
   assert.deepEqual(after.value.bytes, before.value.bytes);
 });
 
+test('repository preserves a valid inline creation reference from the shared fixture', async () => {
+  const { provider, store, key, authorityKey, envelope } = await fixture();
+  const [vector] = require('../fixtures/creation-content-reference-v1.json').accepted;
+  const pendingCreation = {
+    reservationId: 'reservation',
+    requestContentReference: vector.reference,
+    requestSha256: vector.requestSha256,
+    requestEncodedSize: Number(vector.requestEncodedSize)
+  };
+  const bytes = Buffer.from(JSON.stringify({ ...envelope, pendingCreation }));
+  const written = await provider.write({ conditions: [], mutations: [{ kind: 'put', key, bytes }] });
+  assert.equal(written.kind, 'applied');
+  const snapshot = await store.readAuthority(authorityKey);
+  assert.equal(snapshot.pendingCreation.requestContentReference, vector.reference);
+});
+
+for (const [field, patch] of [
+  ['visibleStoreVersion type', { visibleStoreVersion: 1 }],
+  ['requestContentReference type', { pendingCreation: {
+    reservationId: 'reservation',
+    requestContentReference: 1,
+    requestSha256: 'ab'.repeat(32),
+    requestEncodedSize: 0
+  } }],
+  ['requestContentReference format', { pendingCreation: {
+    reservationId: 'reservation',
+    requestContentReference: 'inline-v1:Zg==',
+    requestSha256: 'ab'.repeat(32),
+    requestEncodedSize: 1
+  } }]
+]) {
+  test(`repository reports DataLost for an invalid authority ${field}`, async () => {
+    const { provider, store, key, authorityKey, envelope } = await fixture();
+    const bytes = Buffer.from(JSON.stringify({ ...envelope, ...patch }));
+    const written = await provider.write({ conditions: [], mutations: [{ kind: 'put', key, bytes }] });
+    assert.equal(written.kind, 'applied');
+    await assert.rejects(store.readAuthority(authorityKey), { kind: ZLinkFrameworkErrorKind.DataLost });
+    const after = await provider.read(key);
+    assert.equal(after.kind, 'found');
+    assert.deepEqual(after.value.bytes, bytes);
+  });
+}
+
 test('phase CAS uses aggregate.relocation once, preserves opaque payload and removes the empty aggregate', async () => {
   const { store, provider, authorityKey, key, envelope } = await fixture();
   let current = await store.readAuthority(authorityKey);

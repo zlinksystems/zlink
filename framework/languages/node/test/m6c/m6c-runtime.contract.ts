@@ -1231,7 +1231,7 @@ async function createActorAuthority(
     key: spotKey,
     intent: {
       stableType: 'room',
-      requestContentReference: 'request:room-a',
+      requestContentReference: 'inline-v1:' + Buffer.from('request:room-a').toString('base64url'),
       requestSha256: Buffer.alloc(32, 1),
       requestEncodedSize: 1n
     },
@@ -1279,7 +1279,7 @@ async function createActorAuthority(
     key: { kind: 'actor', globalId: actorId },
     intent: {
       stableType: 'player',
-      requestContentReference: `request:${actorId}`,
+      requestContentReference: 'inline-v1:' + Buffer.from(`request:${actorId}`).toString('base64url'),
       requestSha256: Buffer.alloc(32, 2),
       requestEncodedSize: BigInt(payload(1n).byteLength)
     },

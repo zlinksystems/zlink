@@ -82,7 +82,7 @@ function userSpotReserveRequest(spotId, target) {
     key: { kind: 'user_spot', globalId: spotId },
     intent: {
       stableType: 'lobby',
-      requestContentReference: `request:${spotId}`,
+      requestContentReference: 'inline-v1:' + Buffer.from(`request:${spotId}`).toString('base64url'),
       requestSha256: Buffer.alloc(SHA256_DIGEST_BYTES, 1),
       requestEncodedSize: 16n
     },

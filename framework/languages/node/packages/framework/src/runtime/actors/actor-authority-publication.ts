@@ -5,6 +5,7 @@ import { ZLinkFrameworkErrorKind, ZLinkFrameworkException, ZLinkSpotKind } from 
 import type { ZLinkLocationOwnerToken } from '../../contracts/Locations';
 import type { ZLinkAuthoritySnapshot } from '../locations/internal-location-contracts';
 import type { ZLinkObjectCreationStore } from '../locations/internal-store-contracts';
+import { encodeLocationCreationContent } from '../locations/creation-content-reference';
 import { randomOperationId } from '../locations/creation-operation-id';
 import {
   decodeActorAuthorityPayload,
@@ -53,7 +54,7 @@ export async function publishInitialActorAuthority(
       key: { kind: 'actor', globalId: identity.actor.actorId },
       intent: {
         stableType: identity.actorType,
-        requestContentReference: `sha256:${digest.toString('hex')}`,
+        requestContentReference: encodeLocationCreationContent(readyPayload),
         requestSha256: digest,
         requestEncodedSize: BigInt(readyPayload.byteLength)
       },
