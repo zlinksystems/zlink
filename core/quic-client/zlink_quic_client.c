@@ -24,6 +24,12 @@
 #include <time.h>
 #include <unistd.h>
 
+typedef struct event_node {
+    zlink_quic_event event;
+    zlink_quic_packet_info info;
+    struct event_node *next;
+} event_node;
+
 enum {
     PACKET_PREFIX_SIZE = 6,
     DATAGRAM_SEQUENCE_OFFSET = 2,
@@ -39,6 +45,10 @@ enum {
     /* Match ZLINK_HWM_BYTES_DFLT in core/include/zlink/socket/api.h. */
     RELIABLE_SEND_BUDGET = 4096000,
     RECEIVE_WINDOW = 8192000,
+    /* Budget the node plus allocator overhead. On 64-bit glibc, the
+     * 48-byte node uses a 64-byte chunk; a 6-byte PACKET uses the minimum
+     * 32-byte chunk. Allow for both chunk headers and size-class padding. */
+    RECEIVE_FRAME_OVERHEAD = sizeof(event_node) + 16 + (32 - PACKET_PREFIX_SIZE),
     /* Bound one read pass so a busy UDP socket cannot starve expiry or writes. */
     UDP_READ_BATCH = 64,
     /* Match the Core STREAM HANDSHAKE_IVL default (options.cpp). */
@@ -50,12 +60,6 @@ enum {
 };
 
 static const unsigned char alpn[] = "\x0e" "zlink-stream/1";
-
-typedef struct event_node {
-    zlink_quic_event event;
-    zlink_quic_packet_info info;
-    struct event_node *next;
-} event_node;
 
 typedef struct send_frame {
     struct send_frame *next;
@@ -114,9 +118,9 @@ typedef struct client_state {
     event_node *disconnected_event;
     event_node *events_head;
     event_node *events_tail;
-    size_t receive_bytes;
+    uint64_t receive_cost;
     size_t receive_datagrams;
-    size_t receive_credit;
+    uint64_t receive_credit;
 } client_state;
 
 typedef struct handle_node {
@@ -263,12 +267,11 @@ typedef struct connection {
     uint64_t send_offset;
     packet_reader reader;
     uint64_t receive_frame_offset;
-    uint64_t receive_polled;
-    uint64_t receive_initially_queued;
+    uint64_t receive_queued_cost;
     uint64_t receive_limit;
     event_node *received_head;
     event_node *received_tail;
-    size_t received_bytes;
+    uint64_t received_cost;
     size_t received_datagrams;
     size_t datagram_receive_room;
     uint32_t last_sequence[CHANNEL_COUNT];
@@ -359,6 +362,11 @@ static void stage_event(connection *io, event_node *node)
     io->received_tail = node;
 }
 
+static uint64_t receive_frame_cost(uint64_t wire_size)
+{
+    return wire_size + RECEIVE_FRAME_OVERHEAD;
+}
+
 /* ngtcp2 delivers contiguous bytes for the only bidi stream. One parser owns
  * the PACKET boundary across callbacks, independently of UDP packet boundaries. */
 static int read_packets(connection *io, const uint8_t *data, size_t len, bool fin)
@@ -403,7 +411,9 @@ static int read_packets(connection *io, const uint8_t *data, size_t len, bool fi
         len -= take;
         if (reader->used == node->event.len) {
             stage_event(io, node);
-            io->received_bytes += node->event.len;
+            const uint64_t cost = receive_frame_cost(node->event.len);
+            io->received_cost += cost;
+            io->receive_queued_cost += cost;
             io->receive_frame_offset += node->event.len;
             reader->message = NULL;
             reader->used = 0;
@@ -477,22 +487,36 @@ static int receive_datagram(ngtcp2_conn *quic, uint32_t flags, const uint8_t *wi
     return 0;
 }
 
-/* The absolute limit covers a queue window beyond the last polled byte.
- * One frame larger than that window can borrow credit as bytes arrive once
- * earlier frames have been polled. Cap the advance at the frame boundary
- * and reconcile it with the full frame's poll credit before granting more. */
+/* Translate the remaining queue budget to an absolute QUIC wire offset.
+ * Until a PACKET prefix gives its length, reserve for the highest possible
+ * frame density (empty PACKETs). A known prefix allows us to grant the
+ * frame's wire bytes and use the remaining budget for unknown frames. */
 static int extend_receive_credit(connection *io)
 {
-    uint64_t limit = RECEIVE_WINDOW + io->receive_polled;
-    limit = limit > io->receive_initially_queued ? limit - io->receive_initially_queued : 0;
-    if (io->reader.message && io->receive_frame_offset + RECEIVE_WINDOW <= limit) {
-        uint64_t end = io->receive_frame_offset + io->reader.message->event.len;
-        if (end > limit) {
-            limit += io->reader.used;
-            if (limit > end)
-                limit = end;
+    uint64_t room = io->receive_queued_cost < RECEIVE_WINDOW
+        ? RECEIVE_WINDOW - io->receive_queued_cost : 0;
+    uint64_t limit = io->receive_frame_offset;
+    if (io->reader.message) {
+        const uint64_t wire_size = io->reader.message->event.len;
+        const uint64_t cost = receive_frame_cost(wire_size);
+        if (cost <= room) {
+            limit += wire_size;
+            room -= cost;
+        } else {
+            uint64_t advance = room > RECEIVE_FRAME_OVERHEAD
+                ? room - RECEIVE_FRAME_OVERHEAD : 0;
+            /* Once earlier frames have been polled, advance as the oversized
+             * frame arrives. Credit for the next frame waits for its poll. */
+            if (io->receive_queued_cost == 0) {
+                advance += io->reader.used;
+                if (advance > wire_size)
+                    advance = wire_size;
+            }
+            limit += advance;
+            room = 0;
         }
     }
+    limit += room / receive_frame_cost(PACKET_PREFIX_SIZE) * PACKET_PREFIX_SIZE;
 
     if (limit <= io->receive_limit)
         return 0;
@@ -576,11 +600,11 @@ static void publish_received(connection *io)
         append_events(client, node, node);
     }
     if (client->phase == CLIENT_CONNECTED && io->received_head) {
-        client->receive_bytes += io->received_bytes;
+        client->receive_cost += io->received_cost;
         client->receive_datagrams += io->received_datagrams;
         append_events(client, io->received_head, io->received_tail);
         io->received_head = io->received_tail = NULL;
-        io->received_bytes = 0;
+        io->received_cost = 0;
         io->received_datagrams = 0;
     }
     pthread_mutex_unlock(&client->mutex);
@@ -750,7 +774,7 @@ static int open_quic(connection *io, ngtcp2_tstamp started)
      * This lets the final update reach exactly an oversized frame's end. */
     client_state *client = io->client;
     pthread_mutex_lock(&client->mutex);
-    io->receive_initially_queued = client->receive_bytes;
+    io->receive_queued_cost = client->receive_cost;
     client->receive_credit = 0;
     pthread_mutex_unlock(&client->mutex);
     int result = ngtcp2_conn_client_new(&io->quic, &dcid, &scid, &io->path,
@@ -862,7 +886,7 @@ static io_commands take_io_commands(connection *io)
     };
     io->datagram_receive_room = UNRELIABLE_RECEIVE_SLOTS - client->receive_datagrams;
     if (io->stream >= 0) {
-        io->receive_polled += client->receive_credit;
+        io->receive_queued_cost -= client->receive_credit;
         client->receive_credit = 0;
     }
     pthread_mutex_unlock(&client->mutex);
@@ -1533,7 +1557,7 @@ static size_t poll_events(zlink_quic_client *handle, zlink_quic_event *events,
 
     pthread_mutex_lock(&client->mutex);
     size_t count = 0;
-    size_t consumed = 0;
+    uint64_t consumed = 0;
     while (count < max_events && client->events_head) {
         event_node *node = client->events_head;
         client->events_head = node->next;
@@ -1545,8 +1569,8 @@ static size_t poll_events(zlink_quic_client *handle, zlink_quic_event *events,
                 free(node);
                 continue;
             }
-        } else {
-            consumed += node->event.len;
+        } else if (node->event.type == ZLINK_QUIC_MESSAGE) {
+            consumed += receive_frame_cost(node->event.len);
         }
         if (packets)
             packets[count] = (zlink_quic_packet_event){.event = node->event, .info = node->info};
@@ -1557,7 +1581,7 @@ static size_t poll_events(zlink_quic_client *handle, zlink_quic_event *events,
     }
     if (!client->events_head)
         client->events_tail = NULL;
-    client->receive_bytes -= consumed;
+    client->receive_cost -= consumed;
     if (consumed && (client->phase == CLIENT_CONNECTED || client->phase == CLIENT_CONNECTING)) {
         if (!client->receive_credit)
             wake_worker(client);
