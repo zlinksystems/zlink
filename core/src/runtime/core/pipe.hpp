@@ -43,6 +43,9 @@ typedef void (*pipe_write_commit_test_hook_fn) (pipe_t *pipe_, bool more_,
                                                 void *userdata_);
 void test_set_pipe_write_commit_hook (pipe_write_commit_test_hook_fn hook_,
                                       void *userdata_);
+typedef void (*pipe_credit_wait_test_hook_fn) (void *userdata_);
+void test_set_pipe_credit_wait_hook (pipe_credit_wait_test_hook_fn hook_,
+                                     void *userdata_);
 #endif
 
 //  Sentinel for the deferred absolute peer-weight slot. It lives here so the

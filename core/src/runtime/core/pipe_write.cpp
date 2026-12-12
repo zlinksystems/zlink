@@ -26,6 +26,15 @@ namespace
 std::atomic<zlink::pipe_write_commit_test_hook_fn> pipe_write_commit_test_hook (
   NULL);
 std::atomic<void *> pipe_write_commit_test_hook_userdata (NULL);
+thread_local zlink::pipe_credit_wait_test_hook_fn credit_wait_test_hook = NULL;
+thread_local void *credit_wait_test_userdata = NULL;
+}
+
+void zlink::test_set_pipe_credit_wait_hook (pipe_credit_wait_test_hook_fn hook_,
+                                            void *userdata_)
+{
+    credit_wait_test_hook = hook_;
+    credit_wait_test_userdata = userdata_;
 }
 
 void zlink::test_set_pipe_write_commit_hook (
@@ -149,6 +158,10 @@ void zlink::pipe_t::arm_hwm_credit_wait_unlocked ()
     // racing reader either observes the waiter and emits activate_write, or
     // its already-published credit is consumed by the writer's recheck.
     std::atomic_thread_fence (std::memory_order_seq_cst);
+#ifdef ZLINK_BUILD_TESTS
+    if (credit_wait_test_hook)
+        credit_wait_test_hook (credit_wait_test_userdata);
+#endif
 }
 
 void zlink::pipe_t::clear_hwm_credit_wait_unlocked ()
