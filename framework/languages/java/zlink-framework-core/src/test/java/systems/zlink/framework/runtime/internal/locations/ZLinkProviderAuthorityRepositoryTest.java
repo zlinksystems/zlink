@@ -3682,6 +3682,42 @@ final class ZLinkProviderAuthorityRepositoryTest {
         }
     }
 
+    @Test
+    void replyScanKeepsHealthyRowsWhenOneRowIsUnreadable() {
+        var provider = new ZLinkInMemoryProviderLocationStore();
+        var repository = new ZLinkProviderAuthorityRepository(provider);
+        var id = new UUID(1, 2);
+        var source = new ZLinkRelocationReplyRow.Source("source", 1, "61", 1);
+        String badOperation = "00000000000000000000000000000001";
+        String goodOperation = "00000000000000000000000000000002";
+        var bad = ZLinkRelocationReplyRow.key(id, source, badOperation);
+        var good = ZLinkRelocationReplyRow.key(id, source, goodOperation);
+        byte[] damaged = {'{'};
+        byte[] row = """
+                {"formatVersion":"1","objectKey":"zla1:a:5:actor","operationId":"00000000000000000000000000000002","relocationId":"00000000-0000-0001-0000-000000000002","replyRouteId":"1","source":{"leaseGeneration":"1","nodeGeneration":"1","nodeRid":"61","ownerId":"source"},"state":"accepted","writer":{"leaseGeneration":"1","ownerId":"writer"}}"""
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+
+        provider.write(new ZLinkStoreWriteRequest(List.of(), List.of(
+                new ZLinkStorePut(bad, damaged, Duration.ofHours(1)),
+                new ZLinkStorePut(good, row, Duration.ofHours(1)))), () -> false)
+                .toCompletableFuture().join();
+        var before = assertInstanceOf(ZLinkStoreReadFound.class,
+                provider.read(bad, () -> false).toCompletableFuture().join());
+
+        var failure = assertThrows(java.util.concurrent.CompletionException.class,
+                () -> repository.readRelocationReply(id, source, badOperation, () -> false)
+                        .toCompletableFuture().join());
+        assertEquals(ZLinkFrameworkErrorKind.DATA_LOST,
+                assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
+        var active = repository.readActiveRelocationReplies(id, () -> false)
+                .toCompletableFuture().join();
+        assertEquals(List.of(good), active.stream().map(entry -> entry.row().key()).toList());
+        var after = assertInstanceOf(ZLinkStoreReadFound.class,
+                provider.read(bad, () -> false).toCompletableFuture().join());
+        assertEquals(before.value().version(), after.value().version());
+        assertArrayEquals(damaged, after.value().bytes());
+    }
+
     @org.junit.jupiter.params.ParameterizedTest
     @org.junit.jupiter.params.provider.ValueSource(ints = {0, 1, 3})
     void targetCommitCreatesTheAcceptedReplyRows(int requests) {
