@@ -478,8 +478,10 @@ append_record (std::vector<std::uint8_t> &stream, pb::RelocationRecordHeader &he
 {
     using google::protobuf::io::CodedOutputStream;
     header.set_payload_length (payload.size ());
-    require_valid (service_wire::validate (header));
-    // The generated validator validates the typed header. The stream bounds apply
+    service_wire::RelocationAttachment attachment;
+    require_valid (service_wire::validate_relocation_record_payload (
+      header, std::as_bytes (payload), attachment));
+    // The generated validator validates the typed header and payload. The stream bounds apply
     // to the serialized header and cumulative frame extent.
     const auto serialized_size = header.ByteSizeLong ();
     if (serialized_size > service_wire::BOUNDS.relocationRecordHeaderBytes)
@@ -554,9 +556,6 @@ stored_frozen_record_t freeze_saved_record (const frozen_record_t &record)
     stored_frozen_record_t saved;
     pb::JoinRelocationSavedWorkPayload attachment;
     if (write_frozen_header (record, saved.record, attachment)) {
-        require_valid (service_wire::validate (attachment));
-        if (attachment.metadata ().ByteSizeLong () > service_wire::BOUNDS.joinRelocationMetadataBytes)
-            throw service_wire_error_t ("Join relocation metadata exceeds the wire bound");
         const auto bytes = attachment.SerializeAsString ();
         saved.payload.assign (bytes.begin (), bytes.end ());
         saved.join_attachment.emplace (std::move (attachment));
