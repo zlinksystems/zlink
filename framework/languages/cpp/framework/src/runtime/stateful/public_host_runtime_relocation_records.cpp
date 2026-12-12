@@ -214,8 +214,8 @@ public_host_runtime_t::stage_relocation_record (const stateful::object_ref_t &ta
         co_return false;
     std::optional<store_put_t> row;
     std::function<bool (const std::optional<protocol::application_payload_t> &)> complete;
-    const auto frozen = protocol::project_saved_record_header (data.record.record);
-    if (frozen.reply_route_id) {
+    if (data.record.record.has_reply_route ()) {
+        const auto frozen = protocol::project_saved_record_header (data.record.record);
         (void) relocation_replies ();
         const auto local = _transport->topology ().local_descriptor ();
         const protocol::relocation_coordinator_fence_t relay_peer{
