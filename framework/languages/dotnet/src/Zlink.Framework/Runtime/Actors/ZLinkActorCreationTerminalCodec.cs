@@ -32,6 +32,11 @@ internal static class ZLinkActorCreationTerminalCodec
             record.Payload = reply.Bytes;
         }
 
+        return Encode(record);
+    }
+
+    internal static byte[] Encode(Pb.CreationOperationTerminalV2 record)
+    {
         if (ServiceWireValidator.Validate(record) is not null)
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.ProtocolError,

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Google.Protobuf;
 using Systems.Zlink.Framework.Runtime.Protocol;
+using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Service;
@@ -605,6 +606,54 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
                 "8203420801120b09020000000000000010031a037372632104000000000000002a240a0673706f742d6110051a036473742107000000000000002806320873746f72652d76"));
             Assert.False(ZLinkManagedMeshNode.TryDecodeIngressRecord([truncatedTarget], out _));
         }
+    }
+
+    [Theory]
+    [InlineData("field-absent-with-internal-generation")]
+    [InlineData("boundary-negotiated-bound-reject")]
+    [InlineData("client-server-negotiated-payload-bound")]
+    [InlineData("client-server-negotiated-context-negative")]
+    [InlineData("boundary-runtime-predicate-reject")]
+    [InlineData("terminal-taxonomy-boundary-failure")]
+    public void Protobuf_boundary_vectors_are_rejected_by_production_encoders(string name)
+    {
+        using var fixture = ReadJson("golden/protobuf-operation-boundaries-v2.json");
+        var vector = fixture.RootElement.GetProperty("reject").EnumerateArray()
+            .Single(item => item.GetProperty("name").GetString() == name);
+        var frames = ReadProtobufFrames(vector);
+        if (name == "terminal-taxonomy-boundary-failure")
+        {
+            var terminal = Pb.CreationOperationTerminalV2.Parser.ParseFrom(frames[0]);
+            var failure = Assert.Throws<ZLinkFrameworkException>(() =>
+                ZLinkActorCreationTerminalCodec.Encode(terminal)
+            );
+            Assert.Equal(ZLinkFrameworkErrorKind.ProtocolError, failure.Kind);
+            return;
+        }
+
+        var wire = Pb.ServiceRecord.Parser.ParseFrom(frames[0]);
+        ArgumentException error;
+        if (wire.Reply is { } reply)
+        {
+            var operation = vector.GetProperty("validation").GetProperty("contexts")
+                .GetProperty("originalOperationKind").GetString();
+            Assert.Equal("MESH_OPERATION_KIND_NODE_REQUEST", operation);
+            error = Assert.Throws<ArgumentException>(() => ZLinkServiceWireCodec.EncodeInstanceSpotReply(
+                reply.Correlation, ZLinkServiceWireCodec.FromWireRequestResult(reply.TerminalResult),
+                (uint)reply.FailureCode, null, Pb.MeshOperationKind.NodeRequest, reply.Tail
+            ));
+        }
+        else
+        {
+            var maximum = vector.TryGetProperty("validation", out var validation)
+                ? validation.GetProperty("maxPayloadBytes").GetInt64()
+                : (long?)null;
+            error = Assert.Throws<ArgumentException>(() =>
+                ZLinkServiceWireCodec.EncodeApplicationFrames(wire, frames[1], maximum)
+            );
+        }
+
+        Assert.Contains($"({vector.GetProperty("rule").GetString()})", error.Message);
     }
 
     [Theory]
