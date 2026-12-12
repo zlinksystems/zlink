@@ -9,11 +9,12 @@ const manifestPath = 'framework/doc/contract-inventory/terminators.json';
 const specPath =
   'framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion.ko.md';
 const frameworkPackage = path.resolve(__dirname, '../../packages/framework');
+const frameworkTsconfigPath = path.resolve(frameworkPackage, '../../tsconfig.base.json');
 const callTypeFilter = {
   namePrefix: 'ZLink',
   nameSuffix: 'Call',
   description:
-    '@zlink-systems/framework의 package exports가 공개하는 interface, class, type alias의 export 이름에 적용한다.'
+    '@zlink-systems/framework의 package exports가 공개하는 named type, anonymous type literal, export 값 객체의 export 이름에 적용한다.'
 };
 const emptyTerminatorTypes = new Set([
   // Actor joins submit deferred work through defer().
@@ -202,10 +203,17 @@ function publicTypes() {
     assert.ok(types?.endsWith('.d.ts'), 'Expected a .d.ts types condition on the framework export');
     return path.resolve(frameworkPackage, types);
   });
+  const config = ts.readConfigFile(frameworkTsconfigPath, ts.sys.readFile);
+  assert.equal(config.error, undefined, `Cannot read ${frameworkTsconfigPath}`);
+  const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, path.dirname(frameworkTsconfigPath));
+  assert.deepEqual(parsed.errors, [], `Invalid ${frameworkTsconfigPath}`);
   const program = ts.createProgram(entries, {
+    ...parsed.options,
     target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.Node16,
-    skipLibCheck: true
+    moduleResolution: ts.ModuleResolutionKind.Node16,
+    types: ['node'],
+    skipLibCheck: false
   });
   const checker = program.getTypeChecker();
   const surface = new Map();
@@ -233,30 +241,35 @@ function publicTypes() {
     for (const exported of checker.getExportsOfModule(module)) {
       const symbol =
         exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported;
-      enqueue(symbol.flags & typeFlags
-        ? checker.getDeclaredTypeOfSymbol(symbol)
-        : checker.getTypeOfSymbol(symbol));
+      enqueue({
+        type: symbol.flags & typeFlags
+          ? checker.getDeclaredTypeOfSymbol(symbol)
+          : checker.getTypeOfSymbol(symbol),
+        exportName: exported.name
+      });
     }
   }
   while (pending.length) {
-    const type = pending.pop();
+    const item = pending.pop();
+    const type = item.type;
     if (type.isUnionOrIntersection()) {
-      for (const constituent of type.types) enqueue(constituent);
+      for (const constituent of type.types) enqueue({ type: constituent });
     }
-    for (const argument of type.typeArguments ?? type.aliasTypeArguments ?? []) enqueue(argument);
+    for (const argument of type.typeArguments ?? type.aliasTypeArguments ?? []) enqueue({ type: argument });
     const symbol = type.aliasSymbol ?? type.getSymbol?.();
     const declaration = symbol?.getDeclarations()?.find((node) =>
       path.resolve(node.getSourceFile().fileName).startsWith(frameworkDist)
     );
-    if (!declaration) continue;
-    const key = `${declaration.getSourceFile().fileName}:${declaration.pos}:${checker.typeToString(type)}`;
+    if (!declaration && !item.exportName) continue;
+    const key = `${declaration?.getSourceFile().fileName ?? item.exportName}:${declaration?.pos ?? ''}:${checker.typeToString(type)}:${item.exportName ?? ''}`;
     if (visited.has(key)) continue;
     visited.add(key);
-    if (symbol.flags & typeFlags) {
-      const name = symbol.name;
+    {
+      const name = item.exportName ?? symbol?.name;
+      if (!name) continue;
       const { instance, statics } = surface.get(name) ?? { instance: new Map(), statics: new Map() };
       collectMethods(checker, type, type, instance);
-      if (symbol.flags & ts.SymbolFlags.Class) {
+      if (symbol?.flags & ts.SymbolFlags.Class) {
         const staticType = checker.getTypeOfSymbol(symbol);
         collectMethods(checker, staticType, type, statics);
         for (const member of checker.getPropertiesOfType(staticType)) {
@@ -264,10 +277,10 @@ function publicTypes() {
           const inaccessible = ts.ModifierFlags.Private | ts.ModifierFlags.Protected;
           if (declarations.some((node) => ts.getCombinedModifierFlags(node) & inaccessible)) continue;
           const memberType = checker.getTypeOfSymbol(member);
-          enqueue(memberType);
+          enqueue({ type: memberType });
           for (const signature of memberType.getCallSignatures()) {
-            enqueue(checker.getReturnTypeOfSignature(signature));
-            for (const parameter of signature.getParameters()) enqueue(checker.getTypeOfSymbol(parameter));
+            enqueue({ type: checker.getReturnTypeOfSignature(signature) });
+            for (const parameter of signature.getParameters()) enqueue({ type: checker.getTypeOfSymbol(parameter) });
           }
         }
       }
@@ -278,15 +291,15 @@ function publicTypes() {
       const inaccessible = ts.ModifierFlags.Private | ts.ModifierFlags.Protected;
       if (declarations.some((node) => ts.getCombinedModifierFlags(node) & inaccessible)) continue;
       const memberType = checker.getTypeOfSymbol(member);
-      enqueue(memberType);
+      enqueue({ type: memberType });
       for (const signature of memberType.getCallSignatures()) {
-        enqueue(checker.getReturnTypeOfSignature(signature));
-        for (const parameter of signature.getParameters()) enqueue(checker.getTypeOfSymbol(parameter));
+        enqueue({ type: checker.getReturnTypeOfSignature(signature) });
+        for (const parameter of signature.getParameters()) enqueue({ type: checker.getTypeOfSymbol(parameter) });
       }
     }
     for (const signature of [...type.getCallSignatures(), ...type.getConstructSignatures()]) {
-      enqueue(checker.getReturnTypeOfSignature(signature));
-      for (const parameter of signature.getParameters()) enqueue(checker.getTypeOfSymbol(parameter));
+      enqueue({ type: checker.getReturnTypeOfSignature(signature) });
+      for (const parameter of signature.getParameters()) enqueue({ type: checker.getTypeOfSymbol(parameter) });
     }
   }
   return surface;
