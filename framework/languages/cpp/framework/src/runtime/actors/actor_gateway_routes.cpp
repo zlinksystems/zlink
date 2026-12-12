@@ -218,7 +218,7 @@ admit_session_relay_unlocked (actor_gateway_state_t &state,
     auto &route = *exact.value ();
     if (target && (target->authority_owner_generation != route.authority_owner_generation
                    || target->owner_lease_generation != route.owner_lease_generation)) {
-        return result_t<void>::failure (framework_error_kind_t::invalid_operation,
+        return result_t<void>::failure (framework_error_kind_t::unavailable,
                                         "Bound Session relay target owner fence is stale");
     }
     if (route.session_sequence_baseline_unknown) {
