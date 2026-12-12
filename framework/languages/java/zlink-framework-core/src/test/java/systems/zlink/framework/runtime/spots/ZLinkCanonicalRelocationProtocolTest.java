@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST_VALUE;
+
 import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.CanonicalRelocationPacket;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
@@ -96,7 +98,7 @@ final class ZLinkCanonicalRelocationProtocolTest {
                         target,
                         object,
                         ZLinkCanonicalRelocationProtocol.TARGET,
-                        35);
+                        FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST_VALUE);
         var data =
                 new ZLinkCanonicalRelocationProtocol.Data(
                         RELOCATION,

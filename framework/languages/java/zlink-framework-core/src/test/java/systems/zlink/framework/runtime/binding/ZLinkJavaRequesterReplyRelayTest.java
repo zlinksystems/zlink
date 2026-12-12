@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -596,7 +597,7 @@ final class ZLinkJavaRequesterReplyRelayTest {
                     1,
                     1,
                     0,
-                    0);
+                    FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
         }
 
         private CompletionStage<ReplyRelayAck> send(ReplyRelay relay, Duration timeout) {

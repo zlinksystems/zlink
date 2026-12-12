@@ -1,6 +1,9 @@
 package systems.zlink.framework.runtime.binding;
 
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
+
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import com.google.protobuf.ByteString;
 
@@ -2462,7 +2465,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                 rejection = ZLinkRequestFailureMapping.receivedFailure(
                         ZLinkFrameworkErrorKind.UNAVAILABLE,
                         "Actor bound-session relay binding is stale",
-                        ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE),
+                        FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE,
                         Map.of());
             } else if (!current.accept(tail.sourceSessionSequence())) {
                 rejection = new ZLinkFrameworkException(
@@ -3040,7 +3043,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                             retired == null
                                     ? RequestResult.CONFLICT.value()
                                     : RequestResult.OK.value(),
-                            0,
+                            FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
                             retired,
                             ""));
             return CompletableFuture.completedFuture(retired != null);
@@ -3049,7 +3052,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             int[] unavailable =
                     ZLinkRequestFailureMapping.outgoing(
                             ZLinkFrameworkErrorKind.UNAVAILABLE,
-                            ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED));
+                            FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE);
             reply.accept(
                     bindReply(command.correlation(), unavailable[0], unavailable[1], null, ""));
             return CompletableFuture.completedFuture(false);
@@ -3094,7 +3097,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                                                                     RequestResult
                                                                                             .TIMED_OUT
                                                                                             .value(),
-                                                                                    0,
+                                                                                    FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
                                                                                     null,
                                                                                     ""));
                                                                 }
@@ -3124,7 +3127,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                 bindReply(
                                         command.correlation(),
                                         RequestResult.INTERNAL_ERROR.value(),
-                                        0,
+                                        FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
                                         null,
                                         ""));
                         result.complete(false);
@@ -3139,7 +3142,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
                                     bindReply(
                                             command.correlation(),
                                             RequestResult.INTERNAL_ERROR.value(),
-                                            0,
+                                            FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
                                             null,
                                             ""));
                         } else {
@@ -3212,7 +3215,7 @@ final class ZLinkJavaRawSpotNode implements ZLinkInternalSpotNode {
             int[] unavailable =
                     ZLinkRequestFailureMapping.outgoing(
                             ZLinkFrameworkErrorKind.UNAVAILABLE,
-                            ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED));
+                            FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE);
             reply.accept(
                     bindReply(command.correlation(), unavailable[0], unavailable[1], null, ""));
             return CompletableFuture.completedFuture(null);

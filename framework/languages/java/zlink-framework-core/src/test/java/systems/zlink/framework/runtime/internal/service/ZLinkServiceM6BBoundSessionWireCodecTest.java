@@ -1,5 +1,8 @@
 package systems.zlink.framework.runtime.internal.service;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
+
 import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -24,7 +27,9 @@ final class ZLinkServiceM6BBoundSessionWireCodecTest {
 
     @Test
     void bindReplyRequiresAcceptedBindingTailAndRejectsMissingTail() {
-        var accepted = new ZLinkServiceM6BWireCodec.BoundSessionBindReply(7, 0, 0, 9, 41);
+        var accepted =
+                new ZLinkServiceM6BWireCodec.BoundSessionBindReply(
+                        7, 0, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE, 9, 41);
         assertEquals(
                 accepted,
                 codec.decodeBoundSessionBindReply(
@@ -33,8 +38,12 @@ final class ZLinkServiceM6BBoundSessionWireCodecTest {
                 ZLinkServiceWireException.class,
                 () ->
                         codec.decodeBoundSessionBindReply(
-                                ZLinkServiceM6AWireCodec.encodeGenericReply(7, 0, 0), true));
-        var stale = new ZLinkServiceM6BWireCodec.BoundSessionBindReply(7, 105, 13, 0, 0);
+                                ZLinkServiceM6AWireCodec.encodeGenericReply(
+                                        7, 0, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE),
+                                true));
+        var stale =
+                new ZLinkServiceM6BWireCodec.BoundSessionBindReply(
+                        7, 105, FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE, 0, 0);
         assertEquals(
                 stale,
                 codec.decodeBoundSessionBindReply(

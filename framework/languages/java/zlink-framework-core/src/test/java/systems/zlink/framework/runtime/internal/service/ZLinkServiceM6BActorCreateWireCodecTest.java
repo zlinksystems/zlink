@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.internal.service;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -75,7 +77,7 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
         var terminal =
                 new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
                         0,
-                        0,
+                        FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
                         new ZLinkServiceM6BWireCodec.ActorCreateTerminal(
                                 ZLinkServiceM6BWireCodec.ActorCreateResult.CREATED,
                                 new ActorRef("actor-1", 9, "game", RoutingId.from("target"))),
@@ -114,7 +116,7 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
         var terminal =
                 new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
                         0,
-                        0,
+                        FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
                         new ZLinkServiceM6BWireCodec.ActorCreateTerminal(
                                 ZLinkServiceM6BWireCodec.ActorCreateResult.CREATED,
                                 new ActorRef("actor-1", 9, "game", RoutingId.from("target"))),
@@ -134,21 +136,21 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
         //  Schema terminal-failure-integrity (spec 51:43-47): the Actor create
         //  reply shares the generated pairing predicate, so a mismatched pair
         //  (104+3: actorAlreadyExists pairs only with conflict) and an unknown
-        //  code (105+23, reserved) are protocol errors before dispatch.
+        //  code (outside the enum) are protocol errors before dispatch.
         assertThrows(
                 ZLinkServiceWireException.class,
                 () ->
                         codec.encodeActorCreateReply(
                                 101,
                                 new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
-                                        104, 3, null, null)));
+                                        104, FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS_VALUE, null, null)));
         assertThrows(
                 ZLinkServiceWireException.class,
                 () ->
                         codec.encodeActorCreateReply(
                                 102,
                                 new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
-                                        105, 23, null, null)));
+                                        105, Integer.MAX_VALUE, null, null)));
         //  The exact schema pair still encodes, and a failed reply carries no
         //  creation tail (the failure producers pass creation == null; the
         //  encoder formerly wrote the tail unconditionally and NPEd).
@@ -157,11 +159,11 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
                         codec.encodeActorCreateReply(
                                 103,
                                 new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
-                                        107, 3, null, null)),
+                                        107, FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS_VALUE, null, null)),
                         "game", RoutingId.from("target"));
         assertEquals(103, failed.correlation());
         assertEquals(107, failed.terminal().terminalResult());
-        assertEquals(3, failed.terminal().failureCode());
+        assertEquals(FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS_VALUE, failed.terminal().failureCode());
         assertEquals(null, failed.terminal().creation());
     }
 

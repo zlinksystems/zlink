@@ -59,7 +59,9 @@ final class ZLinkServiceM6AWireCodecTest {
     @org.junit.jupiter.api.RepeatedTest(100)
     void replyReadsTheBindingBufferWithoutChangingItsBounds() {
         int operationKind = ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST_VALUE;
-        byte[] head = ZLinkServiceM6AWireCodec.encodeGenericReply(Long.MAX_VALUE, 104, 16);
+        byte[] head =
+                ZLinkServiceM6AWireCodec.encodeGenericReply(
+                        Long.MAX_VALUE, 104, FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR_VALUE);
         var storage = ByteBuffer.allocateDirect(head.length + 6);
         storage.position(3).put(head).flip().position(3);
         var received = storage.asReadOnlyBuffer().order(java.nio.ByteOrder.LITTLE_ENDIAN);
@@ -67,7 +69,9 @@ final class ZLinkServiceM6AWireCodecTest {
         int limit = received.limit();
         var reply = ZLinkServiceM6AWireCodec.readReply(
                 received, 1, -1, operationKind);
-        assertEquals(new ZLinkServiceM6AWireCodec.Reply(Long.MAX_VALUE, 104, 16),
+        assertEquals(
+                new ZLinkServiceM6AWireCodec.Reply(
+                        Long.MAX_VALUE, 104, FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR_VALUE),
                 ZLinkServiceM6AWireCodec.replyStatus(reply));
         assertEquals(position, received.position());
         assertEquals(limit, received.limit());
@@ -76,8 +80,13 @@ final class ZLinkServiceM6AWireCodecTest {
             assertThrows(IllegalArgumentException.class, () -> ZLinkServiceM6AWireCodec.readReply(
                     truncated, 1, -1, operationKind));
         }
-        assertThrows(IllegalArgumentException.class,
-                () -> ZLinkServiceM6AWireCodec.encodeGenericReply(Long.MIN_VALUE, 104, 16));
+        assertThrows(
+                IllegalArgumentException.class,
+                () ->
+                        ZLinkServiceM6AWireCodec.encodeGenericReply(
+                                Long.MIN_VALUE,
+                                104,
+                                FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR_VALUE));
         storage.put(3, (byte) 0);
         assertThrows(IllegalArgumentException.class, () -> ZLinkServiceM6AWireCodec.readReply(
                 received, 1, -1, operationKind));
@@ -185,12 +194,18 @@ final class ZLinkServiceM6AWireCodecTest {
         var success = hex("a201080807100122024200");
         var missing = hex("a2010a08081067180f22024200");
         int nodeRequest = ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_NODE_REQUEST_VALUE;
-        assertArrayEquals(success, ZLinkServiceM6AWireCodec.encodeGenericReply(7, 0, 0));
-        assertArrayEquals(missing, ZLinkServiceM6AWireCodec.encodeGenericReply(8, 102, 14));
-        assertEquals(new ZLinkServiceM6AWireCodec.Reply(7, 0, 0),
+        assertArrayEquals(
+                success,
+                ZLinkServiceM6AWireCodec.encodeGenericReply(
+                        7, 0, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE));
+        assertArrayEquals(
+                missing,
+                ZLinkServiceM6AWireCodec.encodeGenericReply(
+                        8, 102, FRAMEWORK_ERROR_CODE_REQUEST_TARGET_NOT_FOUND_VALUE));
+        assertEquals(new ZLinkServiceM6AWireCodec.Reply(7, 0, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE),
                 ZLinkServiceM6AWireCodec.replyStatus(ZLinkServiceM6AWireCodec.readReply(
                         ByteBuffer.wrap(success), 1, -1, nodeRequest)));
-        assertEquals(new ZLinkServiceM6AWireCodec.Reply(8, 102, 14),
+        assertEquals(new ZLinkServiceM6AWireCodec.Reply(8, 102, FRAMEWORK_ERROR_CODE_REQUEST_TARGET_NOT_FOUND_VALUE),
                 ZLinkServiceM6AWireCodec.replyStatus(ZLinkServiceM6AWireCodec.readReply(
                         ByteBuffer.wrap(missing), 1, -1, nodeRequest)));
         assertThrows(ZLinkServiceWireException.class,
@@ -644,8 +659,16 @@ final class ZLinkServiceM6AWireCodecTest {
         assertFalse(validTerminalFailure(REQUEST_TERMINAL_RESULT_NOT_FOUND, 24));
         assertFalse(validTerminalFailure(REQUEST_TERMINAL_RESULT_NOT_FOUND, 99));
         //  The codec enforces the same rule on encode and decode.
-        assertThrows(RuntimeException.class, () -> ZLinkServiceM6AWireCodec.encodeGenericReply(1, 104, 3));
-        assertThrows(RuntimeException.class, () -> ZLinkServiceM6AWireCodec.encodeGenericReply(1, 102, 18));
+        assertThrows(
+                RuntimeException.class,
+                () ->
+                        ZLinkServiceM6AWireCodec.encodeGenericReply(
+                                1, 104, FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS_VALUE));
+        assertThrows(
+                RuntimeException.class,
+                () ->
+                        ZLinkServiceM6AWireCodec.encodeGenericReply(
+                                1, 102, FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL_VALUE));
     }
 
     @Test
@@ -658,7 +681,7 @@ final class ZLinkServiceM6AWireCodecTest {
         //  This pins the inheritance that conversion relies on.
         assertTrue(
                 IllegalArgumentException.class.isAssignableFrom(ZLinkServiceWireException.class));
-        byte[] reply = ZLinkServiceM6AWireCodec.encodeGenericReply(43, 0, 0);
+        byte[] reply = ZLinkServiceM6AWireCodec.encodeGenericReply(43, 0, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
         ZLinkServiceWireException failure =
                 assertThrows(
                         ZLinkServiceWireException.class,

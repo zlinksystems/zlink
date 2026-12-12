@@ -1,7 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE;
+
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.CanonicalRelocationPacket;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import com.google.protobuf.ByteString;
@@ -1645,7 +1645,7 @@ final class ZLinkCanonicalRelocationStateMachine
     }
 
     /** Uses the same failure-code mapping as other Framework replies. */
-    static long wireFailureCode(Throwable cause) {
+    static int wireFailureCode(Throwable cause) {
         ZLinkFrameworkErrorKind kind =
                 cause instanceof ZLinkAggregateRelocationCoordinator.RelocationDataLostException
                         ? ZLinkFrameworkErrorKind.DATA_LOST
@@ -1656,8 +1656,8 @@ final class ZLinkCanonicalRelocationStateMachine
                 kind, ZLinkRequestFailureMapping.causeCode(cause));
     }
 
-    static ZLinkFrameworkErrorKind wireFailureKind(long failureCode) {
-        ZLinkFrameworkErrorKind kind = ZLinkRequestFailureMapping.incoming((int) failureCode);
+    static ZLinkFrameworkErrorKind wireFailureKind(int failureCode) {
+        ZLinkFrameworkErrorKind kind = ZLinkRequestFailureMapping.incoming(failureCode);
         return kind != null ? kind : ZLinkFrameworkErrorKind.INTERNAL_FAILURE;
     }
 
@@ -1703,8 +1703,9 @@ final class ZLinkCanonicalRelocationStateMachine
                 .completeExceptionally(
                         ZLinkRequestFailureMapping.receivedFailure(
                                 wireFailureKind(failure.failureCode()),
-                                "target rejected canonical relocation: " + failure.failureCode(),
-                                (int) failure.failureCode(),
+                                "target rejected canonical relocation: "
+                                        + ZLinkRequestFailureMapping.failureName(failure.failureCode()),
+                                failure.failureCode(),
                                 java.util.Map.of()));
         return CompletableFuture.completedFuture(null);
     }
@@ -2358,7 +2359,7 @@ final class ZLinkCanonicalRelocationStateMachine
                                         ZLinkRequestFailureMapping.receivedFailure(
                                                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                                                 "relocation target attempt does not follow authority state",
-                                                ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE),
+                                                FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE,
                                                 Map.of()));
                             }
                             var payload = request.payload();

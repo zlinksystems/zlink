@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.internal.service;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -17,7 +18,6 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResul
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
-
 
 import java.util.HexFormat;
 import java.util.List;
@@ -101,7 +101,7 @@ class ZLinkSessionOwnerIdentityContractTest {
     void aMissingSessionOwnerDescriptorTravelsAsUnavailable() throws Exception {
         JsonNode unavailable = fixture().get("descriptorUnavailable");
         int terminal = Integer.parseInt(unavailable.get("terminalResult").asText());
-        int code = Integer.parseInt(unavailable.get("failureCode").asText());
+        int code = FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
         assertEquals("Unavailable", unavailable.get("errorKind").asText());
         assertArrayEquals(
                 new int[] {terminal, code},

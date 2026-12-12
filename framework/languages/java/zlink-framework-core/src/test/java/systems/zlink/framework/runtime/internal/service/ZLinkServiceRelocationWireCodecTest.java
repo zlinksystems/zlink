@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.internal.service;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -48,7 +50,7 @@ final class ZLinkServiceRelocationWireCodecTest {
                         8,
                         9,
                         101,
-                        0);
+                        FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
 
         byte[] golden = golden("maintenanceReplyRelay");
         var encoded = codec.encodeReplyRelayFrames(new ZLinkServiceRelocationWireCodec.StoredReply(
@@ -73,7 +75,7 @@ final class ZLinkServiceRelocationWireCodecTest {
                                         expected.participantId(),
                                         expected.sequence(),
                                         102,
-                                        2), null, null)));
+                                        FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED_VALUE), null, null)));
     }
 
     @Test

@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.binding;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
+
 import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkControlWireTestDecoder;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -1103,7 +1105,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
             var reply = ZLinkServiceM6AWireCodec.replyStatus(body);
             assertEquals(correlation, reply.correlation());
             assertEquals(0, reply.terminalResult());
-            assertEquals(0, reply.failureCode());
+            assertEquals(FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE, reply.failureCode());
             try (var decodedParts = ZLinkRouteMeshApplicationWire.parts(
                     body.getPayloadDescriptor(), ByteBuffer.wrap(frames.get(1)))) {
                 assertEquals("reply-" + correlation, decodedParts.getFirst().toUtf8String());

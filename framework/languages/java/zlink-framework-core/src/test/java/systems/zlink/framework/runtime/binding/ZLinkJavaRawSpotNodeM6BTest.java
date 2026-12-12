@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.binding;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -169,7 +171,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                 } else {
                     assertEquals(before, target.boundSessionRoute(actor).orElseThrow());
                     assertEquals(105, reply.terminalResult());
-                    assertEquals(13, reply.failureCode());
+                    assertEquals(FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE, reply.failureCode());
                 }
             }
         }
@@ -3486,7 +3488,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                 Duration timeout) {
                             return CompletableFuture.completedFuture(
                                     new ZLinkServiceM6BWireCodec.BoundSessionBindReply(
-                                            1, 0, 0, generation, 1));
+                                            1, 0, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE, generation, 1));
                         }
 
                         @Override
@@ -3547,7 +3549,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                                 Duration timeout) {
                             return CompletableFuture.completedFuture(
                                     new ZLinkServiceM6BWireCodec.BoundSessionBindReply(
-                                            1, 0, 0, bindingGeneration, 1));
+                                            1, 0, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE, bindingGeneration, 1));
                         }
 
                         @Override

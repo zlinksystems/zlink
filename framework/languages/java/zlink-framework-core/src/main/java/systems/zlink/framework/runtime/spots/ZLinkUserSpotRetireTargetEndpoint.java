@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
+
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration.LEGACY_JSON_CONTENT_TYPE;
 import static systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.BINARY_CONTENT_TYPE;
@@ -953,11 +954,11 @@ final class ZLinkUserSpotRetireTargetEndpoint
                     (int)
                             (kind == ZLinkPlacementObjectKind.ACTOR
                                     ? local
-                                            ? ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ACTOR_ROUTE_NOT_FOUND)
-                                            : ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE)
+                                            ? FRAMEWORK_ERROR_CODE_ACTOR_ROUTE_NOT_FOUND_VALUE
+                                            : FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE
                                     : local
-                                            ? ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_SPOT_ROUTE_NOT_FOUND)
-                                            : ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE));
+                                            ? FRAMEWORK_ERROR_CODE_SPOT_ROUTE_NOT_FOUND_VALUE
+                                            : FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE);
             return ZLinkRequestFailureMapping.receivedFailure(
                     failureKind,
                     "target relocation authority does not match the request",
@@ -1180,7 +1181,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                                 sourceNodeGeneration,
                                                 acceptedSequence,
                                                 RequestResult.INTERNAL_ERROR.value(),
-                                                ZLinkServiceM6AWireCodec.failureCode(FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
+                                                FRAMEWORK_ERROR_CODE_REQUEST_FAILED_VALUE,
                                                 null)),
                         this::sendStored);
         return delivery.whenComplete(

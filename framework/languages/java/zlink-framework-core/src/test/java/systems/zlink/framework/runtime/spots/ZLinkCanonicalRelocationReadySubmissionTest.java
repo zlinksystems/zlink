@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST_VALUE;
+
 import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 
@@ -328,7 +330,7 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                                         failed.target(),
                                         failed.object(),
                                         ZLinkCanonicalRelocationProtocol.TARGET,
-                                        35)))
+                                        FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST_VALUE)))
                 .toCompletableFuture()
                 .join();
         ExecutionException stageFailure =
