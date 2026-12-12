@@ -223,6 +223,17 @@ bool verify_remote_actor_create_target_owns_completion ()
       && closed_reply.error_kind () == zlink::framework::framework_error_kind_t::shutting_down
       && configuration_actor_factory_t::create_count.load (std::memory_order_acquire)
            == factories_before;
+    const auto closed_authority =
+      location_repository
+        .read_authority (
+          zlink::framework::runtime::actor_authority_key ("actor-closed-admission"))
+        .result ();
+    const bool closed_authority_missing =
+      closed_authority
+      && std::holds_alternative<zlink::framework::authority_missing_t> (closed_authority.value ());
+    const auto *closed_snapshot = closed_authority
+      ? std::get_if<zlink::framework::authority_snapshot_t> (&closed_authority.value ())
+      : nullptr;
     target_repository.configure_access ({});
 
     const auto source_stopped = source.shutdown (std::chrono::seconds (2)).result ().value ();
@@ -233,7 +244,7 @@ bool verify_remote_actor_create_target_owns_completion ()
     const bool passed =
       descriptor_rebuilt_once && route_ready && created && authority_active && cpp_schema_encoded
       && node_schema_decoded && exceptional_reply_replayed && closed_admission_reported
-      && source_terminal_reads == 1
+      && closed_authority_missing && source_terminal_reads == 1
       && std::holds_alternative<zlink::framework::actor_create_created_t> (created.value ())
       && remote_create_entry_spot_t::created_count.load (std::memory_order_acquire) == 2
       && remote_create_entry_spot_t::joined_count.load (std::memory_order_acquire) == 0
@@ -261,6 +272,9 @@ bool verify_remote_actor_create_target_owns_completion ()
                                                         : "-")
                   << " source-terminal-reads=" << source_terminal_reads
                   << " closed-admission=" << closed_admission_reported
+                  << " closed-authority-missing=" << closed_authority_missing
+                  << " closed-pending-reservation="
+                  << (closed_snapshot && closed_snapshot->pending_creation.has_value ())
                   << " closed-error=" << (closed_reply.error () ? closed_reply.error ()->what () : "-")
                   << " error=" << (created.error () ? created.error ()->what () : "-") << '\n';
     }
