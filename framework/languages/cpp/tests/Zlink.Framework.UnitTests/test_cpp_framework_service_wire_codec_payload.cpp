@@ -32,8 +32,8 @@ void test_application_payload_wire_bytes ()
                     bytes = std::move (parts);
                 }
                 protocol::application_payload_t payload{
-                  multipart ? protocol::service_wire::CONSTANTS.frameworkMultipartPacketName.data () : "Packet",
-                  multipart ? protocol::service_wire::CONSTANTS.frameworkMultipartContentType.data () : "application/x-protobuf",
+                  multipart ? protocol::framework_multipart_packet_name_text () : "Packet",
+                  multipart ? protocol::framework_multipart_content_type_text () : "application/x-protobuf",
                   bytes};
                 if (traced) {
                     payload.flow_id = "019fc5b9-9df3-786b-bb69-d55358f6d48b";
@@ -513,7 +513,7 @@ void test_instance_spot_application_envelope ()
        .flow_id = messaging::header_text_t (flow),
        .flow_origin = zlink::framework::flow_origin_t::application},
       zlink::message_t::from (json));
-    assert (frame.packet_name () == protocol::service_wire::CONSTANTS.frameworkMultipartPacketName.data ());
+    assert (frame.packet_name () == protocol::framework_multipart_packet_name_text ());
     const auto bytes = protocol::encode_application_payload (frame);
     assert (bytes.front () == 1);
     const auto request = messaging::decode_instance_spot_application (

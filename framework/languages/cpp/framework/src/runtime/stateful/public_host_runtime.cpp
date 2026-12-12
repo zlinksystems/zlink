@@ -1219,7 +1219,7 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
                 },
                 [&] (auto &accepted, const auto &parts) {
                     auto original_header =
-                      application.packet_name () == protocol::service_wire::CONSTANTS.frameworkMultipartPacketName.data ()
+                      application.packet_name () == protocol::framework_multipart_packet_name_text ()
                         ? protocol::decode_application_header (application)
                         : parts.front ().copy ();
                     accepted.set_frozen_invocation (std::move (delivery->turn),

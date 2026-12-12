@@ -628,7 +628,8 @@ namespace
 {
 bool framework_multipart_profile (std::string_view packet, std::string_view content) noexcept
 {
-    return packet == service_wire::CONSTANTS.frameworkMultipartPacketName.data () && content == service_wire::CONSTANTS.frameworkMultipartContentType.data ();
+    return packet == service_wire::CONSTANTS.frameworkMultipartPacketName
+           && content == service_wire::CONSTANTS.frameworkMultipartContentType;
 }
 
 application_payload_t::multipart_t
@@ -642,29 +643,27 @@ retain_application_messages (std::span<const zlink::message_t> parts)
 }
 } // namespace
 
-namespace
+const std::string &framework_multipart_packet_name_text ()
 {
-const std::string &multipart_packet_name_text ()
-{
-    static const std::string value (service_wire::CONSTANTS.frameworkMultipartPacketName.data ());
+    static const std::string value (service_wire::CONSTANTS.frameworkMultipartPacketName);
     return value;
 }
-const std::string &multipart_content_type_text ()
+
+const std::string &framework_multipart_content_type_text ()
 {
-    static const std::string value (service_wire::CONSTANTS.frameworkMultipartContentType.data ());
+    static const std::string value (service_wire::CONSTANTS.frameworkMultipartContentType);
     return value;
 }
-} // namespace
 
 const std::string &application_payload_t::packet_name () const noexcept
 {
-    return parts () || envelope_encoder () ? multipart_packet_name_text ()
+    return parts () || envelope_encoder () ? framework_multipart_packet_name_text ()
                                            : std::get<byte_payload_t> (_body).packet_name;
 }
 
 const std::string &application_payload_t::content_type () const noexcept
 {
-    return parts () || envelope_encoder () ? multipart_content_type_text ()
+    return parts () || envelope_encoder () ? framework_multipart_content_type_text ()
                                            : std::get<byte_payload_t> (_body).content_type;
 }
 
@@ -1245,8 +1244,8 @@ std::size_t application_payload_hwm_bytes (std::span<const std::uint8_t> bytes)
     if (body_offset != body.size ()) {
         throw service_wire_error_t ("application payload has trailing fields");
     }
-    if (packet_name != service_wire::CONSTANTS.frameworkMultipartPacketName.data ()
-        || content_type != service_wire::CONSTANTS.frameworkMultipartContentType.data ()) {
+    if (packet_name != framework_multipart_packet_name_text ()
+        || content_type != framework_multipart_content_type_text ()) {
         return payload_length;
     }
 
