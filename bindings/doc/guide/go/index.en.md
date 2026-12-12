@@ -152,13 +152,22 @@ backed DONTWAIT path without blocking the goroutine in Core; the Context bounds
 the caller wait. Go send has no separate callback or synchronous terminal.
 
 ```go
-err := dealer.Send().Message(msg).Submit(ctx)
+sub, err := dealer.Send().Message(msg).Submit(ctx)
+if err != nil {
+    return err // submit failure without a wait token
+}
+if err := sub.Admitted(ctx); err != nil { // wait for local admission
+    return err
+}
 ```
 
 Request also has one idiomatic terminal:
-`request.Message(...).Timeout(...).Submit(ctx)` returns the reply parts and
-error directly after its socket completion is drained. The reply is not DATA
-received separately. Send and request do not expose callback terminals.
+`request.Message(...).Timeout(...).Submit(ctx)` returns a `RequestSubmission`
+holding the submit-time result. `Admitted(ctx)` waits for local admission and
+`Reply(ctx)` returns the reply parts and error after the socket completion is
+drained. Only these two calls wait, so to slow the next submit, wait on the
+previous submission's `Admitted(ctx)`. The reply is not DATA received
+separately. Send and request do not expose callback terminals.
 
 Core keeps no payload before admission. When a submit returns `BACKPRESSURED` with a
 wait token, the binding keeps the payload and resubmits the same operation after
@@ -174,9 +183,10 @@ and the socket owner still drains the late completion. STREAM must call
 before bind/connect, then use `Recv` or `RecvPacket` respectively.
 
 If a public poller owns `PollCompletion` for a socket, keep another goroutine
-calling `Wait()` while `Submit(ctx)` is outstanding. `Wait()` drains native
-completions and settles or cleans Go state; a blocking submit between waits on
-the same goroutine can stall completion.
+calling `Wait()` while an `Admitted(ctx)` or `Reply(ctx)` wait is outstanding.
+`Wait()` drains native completions and settles or cleans Go state; waiting on
+`Admitted(ctx)` or `Reply(ctx)` between waits on the same goroutine can stall
+completion.
 
 ### 3. Received — the receive envelope
 
