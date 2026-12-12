@@ -5,6 +5,8 @@
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/base64.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
+#include "runtime/stateful/raw_stateful_dispatch.hpp"
+#include <chrono>
 #include <algorithm>
 #include <iostream>
 #include <nlohmann/json.hpp>
@@ -202,6 +204,44 @@ int main ()
         if (!continued)
             std::cerr << "FAIL: authority scan did not return the valid row after DataLost\n";
         rejected &= continued;
+
+        using namespace std::chrono_literals;
+        namespace stateful = zlink::framework::runtime::stateful;
+        const auto source = std::get<owner_lease_claimed_t> (
+          repository.claim_owner_lease ("source-owner", 15s).result ().value ()).token;
+        const auto source_rid = zlink::routing_id_t::from ("source");
+        const auto publication = repository.update_mesh_node (
+          {.mesh_name = "mesh", .rid = source_rid, .lifecycle_generation = 1,
+           .descriptor_revision = 1, .endpoint = "tcp://127.0.0.1:1",
+           .state = framework_runtime_state_t::serving, .security_identity = "test",
+           .owner_id = source.owner_id, .lease_generation = source.lease_generation},
+          location_write_intent_t::new_claim).result ().value ();
+        if (publication.status != location_write_status_t::stored)
+            return 2;
+
+        const auto resolver = stateful::make_location_store_authority_resolver (repository);
+        auto query = stateful::accepted_record_authority_query_t{
+          .target = {stateful::object_kind_t::user_spot, "first", 1, 2, "mesh", "node"},
+          .source_node_routing_id = source_rid.to_bytes (),
+          .source_node_generation = 1,
+          .target_node_routing_id = zlink::routing_id_t::from ("node").to_bytes (),
+          .target_node_generation = 3,
+          .requested_authority_owner_generation = 2,
+          .requested_object_generation = 1};
+        const auto unreadable = resolver (query).result ();
+        const bool data_lost = !unreadable
+                               && unreadable.error_kind () == framework_error_kind_t::data_lost;
+        if (!data_lost)
+            std::cerr << "FAIL: ingress resolver must report DataLost for the unreadable row\n";
+        rejected &= data_lost;
+
+        query.target.key = "spot";
+        const auto resolved = resolver (query).result ();
+        const bool admitted = resolved && resolved.value ()
+                              && resolved.value ()->target_owner_lease_generation == 2;
+        if (!admitted)
+            std::cerr << "FAIL: ingress resolver did not resolve the normal row from the same scan\n";
+        rejected &= admitted;
 
         const auto before = std::get<store_found_t> (store.read (actor).result ().value ());
         const auto deletion = repository.compare_exchange_authority (
