@@ -1623,15 +1623,16 @@ std::vector<std::uint8_t> maintenance_runtime_t::encode_envelope (
                 boundary = record.sequence;
                 if (!record.frozen_record && !record.application_record && record.payload.empty ())
                     continue;
-                protocol::stored_frozen_record_t canonical;
                 if (record.frozen_record)
-                    canonical = *record.frozen_record;
+                    envelope.saved_work.push_back (
+                      {participant_id, record.sequence, *record.frozen_record});
                 else if (record.application_record)
-                    canonical = protocol::freeze_saved_record (*record.application_record);
+                    envelope.saved_work.push_back (
+                      {participant_id, record.sequence,
+                       protocol::freeze_saved_record (*record.application_record)});
                 else
-                    canonical = protocol::decode_saved_record (record.payload);
-                envelope.saved_work.push_back (
-                  {participant_id, record.sequence, std::move (canonical)});
+                    envelope.saved_work.push_back (
+                      {participant_id, record.sequence, record.payload});
             }
 
             std::vector<std::pair<std::string, const logical_timer_t *>> timers;
@@ -1740,10 +1741,11 @@ try {
         if (entry.participant_id == 0 || entry.participant_id > participants.size ())
             return std::nullopt;
         auto &participant = participants[static_cast<std::size_t> (entry.participant_id) - 1];
-        const auto application_payload_bytes = protocol::saved_application_payload_bytes (entry.record);
+        auto &record = std::get<protocol::stored_frozen_record_t> (entry.record);
+        const auto application_payload_bytes = protocol::saved_application_payload_bytes (record);
         participant.pending_application.push_back (
           turn_record_t{entry.order, {}, application_payload_bytes, std::nullopt,
-                        std::move (entry.record)});
+                        std::move (record)});
     }
 
     /* Rebuild the runtime timer model. A schema registration whose handler

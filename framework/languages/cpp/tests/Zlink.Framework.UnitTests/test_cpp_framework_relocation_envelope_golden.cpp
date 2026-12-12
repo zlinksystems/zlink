@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <fstream>
+#include <google/protobuf/io/coded_stream.h>
 #include <iostream>
 #include <nlohmann/json.hpp>
 #include <string>
@@ -95,10 +96,39 @@ int main ()
     const auto envelope = reader.finish ();
     require (envelope == expected, "v2 decoder must preserve every golden field");
     require (envelope.saved_work.size () == 1
-               && protocol::project_saved_record (envelope.saved_work.front ().record) == saved,
+               && protocol::project_saved_record (
+                    std::get<protocol::stored_frozen_record_t> (envelope.saved_work.front ().record)) == saved,
              "v2 saved work must project every golden execution field");
     require (protocol::encode_relocation_envelope (envelope) == stream,
              "restored v2 saved work must retain every golden header and payload byte");
+    google::protobuf::io::CodedInputStream coded (stream.data (), static_cast<int> (stream.size ()));
+    // The golden has a Root and three ApplicationState entries before SavedWork.
+    for (int index = 0; index < 4; ++index) {
+        int header_size = 0;
+        zlink::framework::service::v1::RelocationRecordHeader header;
+        require (coded.ReadVarintSizeAsInt (&header_size), "golden header length must be present");
+        const auto previous_limit = coded.PushLimit (header_size);
+        require (header.ParseFromCodedStream (&coded), "golden header must parse");
+        coded.PopLimit (previous_limit);
+        require (coded.Skip (static_cast<int> (header.payload_length ())),
+                 "golden record must carry its declared payload");
+    }
+    const auto saved_offset = coded.CurrentPosition ();
+    int saved_header_size = 0;
+    zlink::framework::service::v1::RelocationRecordHeader saved_header;
+    require (coded.ReadVarintSizeAsInt (&saved_header_size), "saved header length must be present");
+    const auto saved_limit = coded.PushLimit (saved_header_size);
+    require (saved_header.ParseFromCodedStream (&coded) && saved_header.has_saved_work (),
+             "golden SavedWork header must parse");
+    coded.PopLimit (saved_limit);
+    require (coded.Skip (static_cast<int> (saved_header.payload_length ())),
+             "golden SavedWork must carry its declared payload");
+    auto saved_source = expected;
+    saved_source.saved_work.front ().record =
+      std::vector<std::uint8_t> (stream.begin () + saved_offset,
+                                 stream.begin () + coded.CurrentPosition ());
+    require (protocol::encode_relocation_envelope (saved_source) == stream,
+             "stored SavedWork must match the independent v2 golden bytes");
     for (std::size_t split = 0; split <= stream.size (); ++split) {
         protocol::relocation_stream_reader_t reader (length, crc);
         const std::span<const std::uint8_t> view (stream);
