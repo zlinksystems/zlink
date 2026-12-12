@@ -342,23 +342,23 @@ task_t<bool> public_host_runtime_t::seal_session_remote (
     const auto expected = seal;
     const auto weak_host = weak_from_this ();
     auto response =
-      std::make_shared<std::function<void (foundation::operation_terminal_t, zlink::message_t)>> (
+      std::make_shared<std::function<void (foundation::operation_terminal_t,
+                                           std::optional<protocol::session_relocation_sealed_t>)>> (
         [weak_host, expected, relocation_key, operation_deadline,
          relocations = std::move (relocations), capture_journal = std::move (capture_journal),
          completion = std::move (completion)] (foundation::operation_terminal_t terminal,
-                                               zlink::message_t payload) mutable {
+                                               std::optional<protocol::session_relocation_sealed_t> reply) mutable {
             if (terminal != foundation::operation_terminal_t::completed) {
                 completion (terminal, std::nullopt);
                 return;
             }
             try {
                 const auto host = weak_host.lock ();
-                if (!host) {
+                if (!host || !reply) {
                     completion (foundation::operation_terminal_t::transport_failed, std::nullopt);
                     return;
                 }
-                const auto sealed =
-                  protocol::decode_session_relocation_sealed (protocol::message_bytes (payload));
+                const auto &sealed = *reply;
                 if (sealed.relocation != expected.relocation
                     || sealed.coordinator != expected.coordinator || sealed.actor != expected.actor
                     || sealed.session_owner_node_routing_id
@@ -440,14 +440,9 @@ task_t<bool> public_host_runtime_t::seal_session_remote (
         const auto owner = owner_resolver ();
         if (!owner)
             co_return false;
-        auto local_completion =
-          [response] (foundation::operation_terminal_t terminal,
-                      std::optional<protocol::session_relocation_sealed_t> sealed) mutable {
-              (*response) (terminal, sealed
-                                       ? zlink::message_t::from (
-                                           protocol::encode_session_relocation_sealed (*sealed))
-                                       : zlink::message_t{});
-          };
+        const auto local_completion = [response] (auto terminal, auto sealed) {
+            (*response) (terminal, std::move (sealed));
+        };
         auto [accepted, immediate] =
           admit_session_relocation_seal (seal, *owner, {}, local_completion, reconcile);
         if (!accepted)
@@ -458,11 +453,12 @@ task_t<bool> public_host_runtime_t::seal_session_remote (
     }
     co_return co_await _transport->request_session_relocation_seal (
       session_owner_node.to_bytes (), std::move (seal), timeout,
-      [response] (foundation::operation_terminal_t terminal,
-                  ::zlink::framework::result_t<zlink::message_t> completion_payload) mutable {
-          auto payload = std::move (completion_payload.value ());
-          (*response) (terminal, std::move (payload));
-      });
+      foundation::completion_sink_t::with_reply (
+        [response] (foundation::operation_terminal_t terminal,
+                    foundation::completion_payload_t payload) {
+            auto *sealed = std::get_if<protocol::session_relocation_sealed_t> (&payload.reply);
+            (*response) (terminal, sealed ? std::optional{std::move (*sealed)} : std::nullopt);
+        }));
 }
 
 task_t<stateful::relocation_prepare_result_t>

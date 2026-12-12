@@ -10,8 +10,6 @@
 
 namespace zlink::framework::runtime::protocol
 {
-struct application_payload_t;
-
 struct reply_header_t
 {
     std::uint64_t correlation;
@@ -70,19 +68,4 @@ struct user_spot_close_reply_t
     bool closed = false;
 };
 
-using operation_reply_value_t = std::variant<std::monostate,
-                                             reply_header_t,
-                                             stream_bind_reply_t,
-                                             user_spot_create_reply_t,
-                                             actor_create_reply_t,
-                                             user_spot_close_reply_t>;
-
-struct operation_reply_t
-{
-    operation_reply_t (operation_reply_value_t value,
-                       std::optional<application_payload_t> application);
-
-    operation_reply_value_t value;
-    std::shared_ptr<application_payload_t> application;
-};
 }

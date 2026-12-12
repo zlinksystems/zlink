@@ -977,6 +977,21 @@ struct actor_join_service_record_t
     std::optional<application_payload_t> payload;
 };
 
+using operation_reply_value_t = std::variant<std::monostate,
+                                             reply_header_t,
+                                             stream_bind_reply_t,
+                                             user_spot_create_reply_t,
+                                             actor_create_reply_t,
+                                             user_spot_close_reply_t,
+                                             actor_join_reply_tail_t,
+                                             session_relocation_sealed_t>;
+
+struct operation_reply_t
+{
+    operation_reply_value_t value;
+    std::optional<application_payload_t> application;
+};
+
 struct client_server_client_admission_t
 {
     std::string channel_name;
@@ -1102,6 +1117,8 @@ inline std::span<const std::uint8_t> message_bytes (const zlink::message_t &mess
 {
     return {reinterpret_cast<const std::uint8_t *> (message.data ()), message.size ()};
 }
+std::size_t application_payload_hwm_bytes (std::string_view packet, std::string_view content,
+                                           std::span<const std::uint8_t> bytes);
 std::size_t application_payload_hwm_bytes (const application_payload_t &payload);
 std::size_t service_multipart_hwm_bytes (std::span<const std::uint8_t> bytes);
 // Validate an encoded application envelope and calculate its HWM charge

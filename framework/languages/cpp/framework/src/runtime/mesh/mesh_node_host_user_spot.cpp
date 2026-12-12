@@ -334,7 +334,7 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
         std::optional<message_t> decoded_reply;
         if (application_reply)
             decoded_reply = message_t::from_raw (
-              zlink::message_t::from (application_reply->payload_bytes ()), serializers);
+              protocol::encode_service_payload_frame (*application_reply), serializers);
         completion->complete (result_t<spot_create_result_t>::success (
           {{spot_id_t (reply.spot_id), reply.object_generation, target.mesh_name,
             node_rid_t::from_string (target.rid.to_string ())},
