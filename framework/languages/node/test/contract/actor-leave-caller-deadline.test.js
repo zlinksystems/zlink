@@ -230,7 +230,7 @@ for (const entry of [false, true]) {
           callback();
           return Promise.resolve({
             terminalResult: 0,
-            failureErrno: 0,
+            failureCode: 0,
             kindData: { kind: 'actorJoinCompletion', actor: ref, joinResult: 0 },
             parts: [ZLinkBufferMessage.from('reply')]
           });

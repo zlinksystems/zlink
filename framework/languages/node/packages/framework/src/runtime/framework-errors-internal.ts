@@ -431,11 +431,11 @@ export function requestResultToPublicErrorKind(result: number): ZLinkFrameworkEr
  */
 export function wireReplyFailureException(
   terminalResult: number,
-  failureErrno: number,
+  failureCode: number,
   message: string
 ): ZLinkFrameworkException {
-  if (failureErrno !== 0) {
-    const fine = internalFrameworkErrorKindFromWireFailureCode(failureErrno);
+  if (failureCode !== 0) {
+    const fine = internalFrameworkErrorKindFromWireFailureCode(failureCode);
     if (fine !== undefined) {
       return createInternalFrameworkException(fine, message);
     }

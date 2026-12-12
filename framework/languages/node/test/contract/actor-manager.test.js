@@ -532,7 +532,7 @@ test('public Actor destroy retains its terminal after route cleanup failure', as
         operation();
         return {
           terminalResult: RequestResult.Ok,
-          failureErrno: 0,
+          failureCode: 0,
           operationKind: OperationKind.ActorDestroy,
           kindData: null,
           parts: []
@@ -613,7 +613,7 @@ test('transferred actor materialization creates a fresh actor before restoring s
         operation();
         return {
           terminalResult: 0,
-          failureErrno: 0,
+          failureCode: 0,
           operationKind: 6,
           kindData: null,
           parts: []
@@ -816,7 +816,7 @@ test('transferred actor rollback reports native destroy failure once and retains
         operation();
         return {
           terminalResult: 0,
-          failureErrno: 0,
+          failureCode: 0,
           operationKind: 6,
           kindData: null,
           parts: []
@@ -860,7 +860,7 @@ for (const trace of ['absent', 'disabled']) {
       nativeActorCompletionTableProvider: () => ({
         async submit(operation) {
           operation();
-          return { terminalResult: RequestResult.Ok, failureErrno: 0, operationKind: OperationKind.ActorDestroy, kindData: null, parts: [] };
+          return { terminalResult: RequestResult.Ok, failureCode: 0, operationKind: OperationKind.ActorDestroy, kindData: null, parts: [] };
         }
       })
     });
@@ -922,7 +922,7 @@ test('concurrent transferred rollbacks share the existing Actor terminal complet
         operation();
         return {
           terminalResult: RequestResult.Ok,
-          failureErrno: 0,
+          failureCode: 0,
           operationKind: OperationKind.ActorDestroy,
           kindData: null,
           parts: []
@@ -2471,7 +2471,7 @@ test('remote actor join keeps a timed-out completion when the peer is no longer 
     },
     joinActor(_actorRef, _targetNodeRid, _targetSpotId, _request, callback) {
       callback(
-        { result: RequestResult.TimedOut, failureErrno: 0, joinResultCode: 0, actor: null },
+        { result: RequestResult.TimedOut, failureCode: 0, joinResultCode: 0, actor: null },
         []
       );
       return true;
@@ -5011,7 +5011,7 @@ function createMockSpotNode(overrides) {
       const operationId = { high: 0n, low: nextOperation++ };
       completions.set(operationId.low, {
         terminalResult: 0,
-        failureErrno: 0,
+        failureCode: 0,
         operationKind: 8,
         kindData: null,
         parts: []
@@ -5095,7 +5095,7 @@ function createMockSpotNode(overrides) {
 function legacyJoinCompletion(result, parts, spotId) {
   return {
     terminalResult: result.result,
-    failureErrno: result.failureErrno ?? (result.result === 0 ? code.none : code.actorRouteNotFound),
+    failureCode: result.failureCode ?? (result.result === 0 ? code.none : code.actorRouteNotFound),
     operationKind: 7,
     kindData: {
       kind: 'actorJoinCompletion',

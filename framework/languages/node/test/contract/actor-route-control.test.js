@@ -81,7 +81,7 @@ for (const physical of [false, true]) {
             assert.equal(header.kind, protocol.ZLinkStreamMessageKind.Request);
             assert.equal(header.name, 'zlink.framework.actor.session_disconnected');
             sent.push(String(target.nodeRid));
-            complete({ terminalResult: 0, failureErrno: 0, parts: [ZLinkBufferMessage.from(
+            complete({ terminalResult: 0, failureCode: 0, parts: [ZLinkBufferMessage.from(
               protocol.encodeStreamFrame({
                 kind: protocol.ZLinkStreamMessageKind.Response, codec: protocol.ZLinkStreamCodec.Raw,
                 flags: 0, name: '', requestSeq: header.requestSeq, metadata: new Map()

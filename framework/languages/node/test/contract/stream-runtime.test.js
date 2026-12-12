@@ -585,7 +585,7 @@ for (const notConnected of [false, true]) {
       if (kind === 'bind') bindings.push(...serviceRuntime.allSessionBindings());
       return {
         terminalResult: result?.terminalResult ?? 0,
-        failureErrno: result?.failureCode ?? 0,
+        failureCode: result?.failureCode ?? 0,
         operationKind: 0,
         kindData: kind === 'lookup' ? { kind: 'actorLookupCompletion', location: { actor } } : null,
         parts: []
@@ -763,7 +763,7 @@ test('managed stream preserves synchronous service failure without reserving ano
         const result = operation();
         return Promise.resolve({
           terminalResult: 0,
-          failureErrno: 0,
+          failureCode: 0,
           operationKind: 0,
           kindData:
             result?.low === 1n
@@ -884,7 +884,7 @@ test('managed stream treats an actor-destroy stale unbind as idempotent cleanup'
       const kind = operations.get(id.low);
       return {
         terminalResult: kind === 'unbind' ? RequestResult.NotFound : RequestResult.Ok,
-        failureErrno: kind === 'unbind' ? code.actorLocationStale : code.none,
+        failureCode: kind === 'unbind' ? code.actorLocationStale : code.none,
         operationKind: 0,
         kindData:
           kind === 'lookup'
@@ -1105,7 +1105,7 @@ test('managed stream skips native unbind after transport teardown', async () => 
       const kind = operations.get(id.low);
       return {
         terminalResult: 0,
-        failureErrno: 0,
+        failureCode: 0,
         operationKind: 0,
         kindData:
           kind === 'lookup'
@@ -1218,7 +1218,7 @@ test('managed stream fences a native bind that completes after transport teardow
       if (kind === 'bind') await bindCanFinish;
       return {
         terminalResult: 0,
-        failureErrno: 0,
+        failureCode: 0,
         operationKind: 0,
         kindData:
           kind === 'lookup'
@@ -1336,7 +1336,7 @@ test('managed stream accepts an internal unbind result after the exact delivery 
       const kind = operations.get(id.low);
       return {
         terminalResult: kind === 'unbind' ? RequestResult.InternalError : 0,
-        failureErrno: kind === 'unbind' ? code.requestFailed : code.none,
+        failureCode: kind === 'unbind' ? code.requestFailed : code.none,
         operationKind: 0,
         kindData:
           kind === 'lookup'
@@ -2457,7 +2457,7 @@ test('runtime host bound session disconnect awaits the native close terminal for
       async submit(start) {
         start();
         await closed;
-        return { terminalResult: 0, failureErrno: 0, parts: [] };
+        return { terminalResult: 0, failureCode: 0, parts: [] };
       }
     },
     primaryMeshNode: {
@@ -9759,7 +9759,7 @@ function actorCommand38Fixture(t, request = actorBindingReply) {
       const result = await submitted.promise;
       return {
         terminalResult: result.terminalResult,
-        failureErrno: result.failureCode,
+        failureCode: result.failureCode,
         failureMessage: result.failureMessage,
         parts: []
       };
@@ -9813,7 +9813,7 @@ function recordingBoundActorStream(actor, sessionRid, sessionOwnerNodeRid) {
   const completions = {
     async submit(submit) {
       await submit();
-      return { terminalResult: RequestResult.Ok, failureErrno: 0, parts: [] };
+      return { terminalResult: RequestResult.Ok, failureCode: 0, parts: [] };
     }
   };
   const stream = new framework.ZLinkManagedStream(socket, sessionRid, undefined, service, completions);
@@ -9834,14 +9834,14 @@ function recordActorRequests(mesh, request) {
       void Promise.resolve().then(() => request({ meshName, target, parts, options })).then(
         (response) => complete({
           terminalResult: RequestResult.Ok,
-          failureErrno: 0,
+          failureCode: 0,
           parts: encodeActorReply(
             parts[0], streamProtocol.ZLinkStreamMessageKind.Response, response, undefined, false
           ).map(bindingMessage)
         }),
         (error) => complete({
           terminalResult: RequestResult.InternalError,
-          failureErrno: 0,
+          failureCode: 0,
           parts: [],
           cause: error
         })

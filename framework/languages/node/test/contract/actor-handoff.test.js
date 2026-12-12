@@ -2791,7 +2791,7 @@ test('Message Follow preserves an Unavailable reply from the remote Actor execut
             parts: input,
             reply(parts) {
               complete({ operationId, terminalResult: 0 }, () => ({
-                terminalResult: 0, failureErrno: 0,
+                terminalResult: 0, failureCode: 0,
                 parts: parts.map((part) => zlink.Message.from(part))
               }));
               return 0;

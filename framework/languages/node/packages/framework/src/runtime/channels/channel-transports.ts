@@ -39,6 +39,7 @@ import {
 import { isRemoteChannelErrorReply, requestTerminalResult } from './channel-outbound-operations';
 import { OperationKind } from '../foundation/service-runtime-contracts';
 import { ServiceStaleGenerationError } from '../foundation/service-stateful-registry';
+import { ServiceWireFrameworkErrorCode } from '../foundation/service-wire-constants';
 import type {
   ServiceDirectSpotRouteFence,
   ServiceInstanceRouteFence
@@ -1260,8 +1261,8 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
     requestName?: string
   ): TReply {
     try {
-      if (completion.terminalResult !== 0 || completion.failureErrno !== 0) {
-        throw meshRequestFailure(meshName, completion.terminalResult, completion.failureErrno);
+      if (completion.terminalResult !== 0 || completion.failureCode !== 0) {
+        throw meshRequestFailure(meshName, completion.terminalResult, completion.failureCode);
       }
       if (completion.parts.length === 0 &&
           (completion.operationKind === OperationKind.NodeRequest ||
@@ -1407,7 +1408,8 @@ export function meshRequestFailure(
   const wireKind = canonical
     ? internalFrameworkErrorKindFromWireReply(result, failureCode)
     : undefined;
-  const localNoMember = result === RequestResult.NotFound && failureCode === 0;
+  const localNoMember =
+    result === RequestResult.NotFound && failureCode === ServiceWireFrameworkErrorCode.none;
   const kind: ZLinkFrameworkInternalErrorKindType = localNoMember
     ? ZLinkFrameworkInternalErrorKind.RequestTargetNotFound
     : !canonical

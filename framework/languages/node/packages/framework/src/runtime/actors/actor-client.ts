@@ -735,7 +735,7 @@ export function decodeActorCompletion<TReply>(
 ): TReply {
   if (completion.terminalResult !== RequestResult.Ok) {
     closeMeshCompletion(completion);
-    throw mapRequestResult(completion.terminalResult, completion.failureErrno, 'Actor request');
+    throw mapRequestResult(completion.terminalResult, completion.failureCode, 'Actor request');
   }
   return decodeActorReply<TReply>(completion.parts, serializers, packetName);
 }
@@ -869,13 +869,13 @@ function actorTerminalKind(result: number): ZLinkFrameworkInternalErrorKind {
 
 // The shared table preserves Actor fine kinds; without a recognized fine code,
 // the remote owner/queue terminal supplies the classification.
-function mapRequestResult(result: number, failureErrno: number, operationName: string): Error {
+function mapRequestResult(result: number, failureCode: number, operationName: string): Error {
   const kind =
-    internalFrameworkErrorKindFromWireFailureCode(failureErrno) ?? actorTerminalKind(result);
+    internalFrameworkErrorKindFromWireFailureCode(failureCode) ?? actorTerminalKind(result);
   return createInternalFrameworkException(
     kind,
     `${operationName} failed with request result ${result}` +
-      (failureErrno !== 0 ? ` (failure code ${failureErrno}).` : '.')
+      (failureCode !== 0 ? ` (failure code ${failureCode}).` : '.')
   );
 }
 

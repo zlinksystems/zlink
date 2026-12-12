@@ -222,7 +222,7 @@ for (const raw of [false, true]) {
     complete({
       operationId,
       terminalResult: framework.RequestResult.NotFound,
-      failureErrno: 0,
+      failureCode: 0,
       operationKind: 0,
       kindData: null,
       parts: []

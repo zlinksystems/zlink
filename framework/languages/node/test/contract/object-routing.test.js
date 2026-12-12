@@ -1260,7 +1260,7 @@ for (const terminalKind of ['SpotMoving', 'RequestTargetNotFound']) {
           completions: () => ({
             async submit(operation) {
               operation();
-              return { terminalResult: 0, failureErrno: 0, parts: replyParts };
+              return { terminalResult: 0, failureCode: 0, parts: replyParts };
             }
           }),
           defaultRequestTimeoutMs: 1_000
@@ -1432,7 +1432,7 @@ test('Missing Instance terminal NotFound is not resubmitted after completion', a
         operation();
         return {
           terminalResult: 102,
-          failureErrno: code.actorLocationStale,
+          failureCode: code.actorLocationStale,
           operationKind: 0,
           kindData: null,
           parts: []

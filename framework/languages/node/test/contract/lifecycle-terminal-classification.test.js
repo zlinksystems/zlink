@@ -47,7 +47,7 @@ test('coarse lifecycle terminals classify by ownership (finding 3)', () => {
 });
 
 test('fine failure codes refine the coarse terminal (finding 1)', () => {
-  //  failureErrno is authoritative when present; the terminal is ignored.
+  //  failureCode is authoritative when present; the terminal is ignored.
   const cases = [
     [code.workerQueueFull, ZLinkFrameworkErrorKind.Unavailable],       // workerQueueFull (remote queue)
     [code.workerTimedOut, ZLinkFrameworkErrorKind.DeadlineExceeded],  // workerTimedOut
@@ -92,7 +92,7 @@ test('remote Actor create classifies by ownership, not InternalFailure (round-10
 });
 
 test('Actor destroy classifies the completion pair, not NotFound (round-10 finding 4)', () => {
-  //  actors/index destroy now routes the (terminalResult, failureErrno) pair
+  //  actors/index destroy now routes the (terminalResult, failureCode) pair
   //  through wireReplyFailureException instead of collapsing every failure to
   //  ActorRouteNotFound; only genuine route/target-not-found causes stay
   //  NotFound.

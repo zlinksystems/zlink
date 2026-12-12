@@ -319,7 +319,7 @@ for (const kind of ['actor', 'user_spot']) {
                   ? result.terminalResult
                   : {
                       terminal: result.terminalResult,
-                      code: materialize().failureErrno
+                      code: materialize().failureCode
                     }
               )
           );

@@ -160,7 +160,7 @@ for (const path of [
             }, [], undefined, undefined, options.onAdmitted, entry, {
               operationCompleted(id, parts) {
                 actorReceiver.operationCompleted(id, { terminalResult: zlink.RequestResult.Ok,
-                  failureErrno: 0, parts }, undefined);
+                  failureCode: 0, parts }, undefined);
               },
               operationFailed(id, error) { actorReceiver.operationFailed(id, error, undefined); }
             });

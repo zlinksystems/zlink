@@ -189,7 +189,7 @@ for (const notification of ['delayed', 'lost', 'early-v12']) {
           operation();
           return {
             terminalResult: 0,
-            failureErrno: 0,
+            failureCode: 0,
             operationKind: 7,
             parts: [],
             kindData: {

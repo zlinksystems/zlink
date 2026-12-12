@@ -99,7 +99,7 @@ for (const [changedVersion, departed] of [
             assert.deepEqual(submit(), operationId);
             return {
               terminalResult: RequestResult.Ok,
-              failureErrno: 0,
+              failureCode: 0,
               operationKind: 0,
               kindData: null,
               parts: [

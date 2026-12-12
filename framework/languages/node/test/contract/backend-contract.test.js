@@ -1485,7 +1485,7 @@ test('mesh completion submission registers before a completion can arrive', asyn
       table.complete({
         operationId: { high: 1n, low },
         terminalResult: 0,
-        failureErrno: 0,
+        failureCode: 0,
         operationKind: 0,
         kindData: null,
         parts: [part]
@@ -2089,7 +2089,7 @@ test('framework host dispatches MeshNode node-direct send and request records', 
       applicationMetadata: null,
       kindData: null,
       terminalResult: 0,
-      failureErrno: 0,
+      failureCode: 0,
       reply: () => zlink.SubmitResult.InvalidState,
       replyActorJoin: () => zlink.SubmitResult.NotSupported,
       ...record

@@ -602,9 +602,9 @@ export class ZLinkManagedStream implements ZLinkStream {
       ) {
         throw wireReplyFailureException(
           completion.terminalResult,
-          completion.failureErrno,
+          completion.failureCode,
           completion.failureMessage ??
-            `${operationName} failed with result ${completion.terminalResult} (failure code ${completion.failureErrno}).`
+            `${operationName} failed with result ${completion.terminalResult} (failure code ${completion.failureCode}).`
         );
       }
     } finally {

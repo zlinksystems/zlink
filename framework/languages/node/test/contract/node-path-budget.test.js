@@ -439,7 +439,7 @@ function terminal(operationId) {
   return {
     operationId,
     terminalResult: 0,
-    failureErrno: 0,
+    failureCode: 0,
     operationKind: 0,
     kindData: null,
     parts: []

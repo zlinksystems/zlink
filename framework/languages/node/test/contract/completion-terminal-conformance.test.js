@@ -24,7 +24,7 @@ function record(operationId, terminal) {
   return {
     operationId,
     terminalResult: terminal === 'reply:protocolError' ? 3 : 0,
-    failureErrno: 0,
+    failureCode: 0,
     operationKind: 0,
     kindData: null,
     parts: []

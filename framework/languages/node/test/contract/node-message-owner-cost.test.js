@@ -162,7 +162,7 @@ test('completion transfers an already managed part array without rebuilding it',
   table.complete({
     operationId: id,
     terminalResult: 0,
-    failureErrno: 0,
+    failureCode: 0,
     operationKind: 0,
     kindData: null,
     parts
