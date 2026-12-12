@@ -23,7 +23,6 @@ const emptyTerminatorTypes = new Set([
   // Relocation readiness is deferred through the Spot turn.
   'ZLinkSpotRelocationReadyCall'
 ]);
-const outsideFilterExceptions = new Set();
 
 const nodeInventory = readJson(path.join(repoRoot, manifestPath)).languages['Node.js'];
 const kinds = ['async', 'blocking', 'yield'];
@@ -155,14 +154,8 @@ test('Node.js public call types and terminators match the manifest', () => {
   }
 
   assert.ok(callTypes.size > 0 || expected.size > 0, 'Node.js public call inventory is empty');
-  for (const name of outsideFilter) {
-    if (!outsideFilterExceptions.has(name))
-      differences.push(`${name}: §16 method is outside the call type filter`);
-  }
-  for (const name of outsideFilterExceptions) {
-    if (!outsideFilter.has(name))
-      differences.push(`${name}: §16 exception no longer occurs outside the call type filter`);
-  }
+  for (const name of outsideFilter)
+    differences.push(`${name}: §16 method is outside the call type filter`);
   for (const [name, actualMethods] of callTypes) {
     const expectedMethods = expected.get(name);
     if (!expectedMethods) {
@@ -217,25 +210,80 @@ function publicTypes() {
   const checker = program.getTypeChecker();
   const surface = new Map();
   const typeFlags = ts.SymbolFlags.Interface | ts.SymbolFlags.Class | ts.SymbolFlags.TypeAlias;
+  const frameworkDist = path.resolve(frameworkPackage, 'dist') + path.sep;
+  const pending = [];
+  const visited = new Set();
+  const enqueue = (type) => { if (type) pending.push(type); };
+  for (const entry of entries)
+    assert.ok(program.getSourceFile(entry), `Missing ${entry}; run npm run build first`);
+  for (const source of program.getSourceFiles().filter((file) =>
+    path.resolve(file.fileName).startsWith(frameworkDist)
+  )) {
+    for (const diagnostic of program.getSemanticDiagnostics(source)) {
+      const location = diagnostic.file && diagnostic.start !== undefined
+        ? `${diagnostic.file.fileName}:${diagnostic.file.getLineAndCharacterOfPosition(diagnostic.start).line + 1}`
+        : source.fileName;
+      assert.fail(`Framework dist declaration diagnostic at ${location}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')}`);
+    }
+  }
   for (const entry of entries) {
     const source = program.getSourceFile(entry);
-    assert.ok(source, `Missing ${entry}; run npm run build first`);
     const module = checker.getSymbolAtLocation(source);
     assert.ok(module, `${entry} is not a declaration module`);
     for (const exported of checker.getExportsOfModule(module)) {
       const symbol =
         exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported;
-      if (!(symbol.flags & typeFlags)) continue;
-      const type = checker.getDeclaredTypeOfSymbol(symbol);
-      const { instance, statics } = surface.get(exported.name) ?? {
-        instance: new Map(),
-        statics: new Map()
-      };
+      enqueue(symbol.flags & typeFlags
+        ? checker.getDeclaredTypeOfSymbol(symbol)
+        : checker.getTypeOfSymbol(symbol));
+    }
+  }
+  while (pending.length) {
+    const type = pending.pop();
+    for (const argument of type.typeArguments ?? type.aliasTypeArguments ?? []) enqueue(argument);
+    const symbol = type.aliasSymbol ?? type.getSymbol?.();
+    const declaration = symbol?.getDeclarations()?.find((node) =>
+      path.resolve(node.getSourceFile().fileName).startsWith(frameworkDist)
+    );
+    if (!declaration) continue;
+    const key = `${declaration.getSourceFile().fileName}:${declaration.pos}:${checker.typeToString(type)}`;
+    if (visited.has(key)) continue;
+    visited.add(key);
+    if (symbol.flags & typeFlags) {
+      const name = symbol.name;
+      const { instance, statics } = surface.get(name) ?? { instance: new Map(), statics: new Map() };
       collectMethods(checker, type, type, instance);
       if (symbol.flags & ts.SymbolFlags.Class) {
-        collectMethods(checker, checker.getTypeOfSymbol(symbol), type, statics);
+        const staticType = checker.getTypeOfSymbol(symbol);
+        collectMethods(checker, staticType, type, statics);
+        for (const member of checker.getPropertiesOfType(staticType)) {
+          const declarations = member.getDeclarations() ?? [];
+          const inaccessible = ts.ModifierFlags.Private | ts.ModifierFlags.Protected;
+          if (declarations.some((node) => ts.getCombinedModifierFlags(node) & inaccessible)) continue;
+          const memberType = checker.getTypeOfSymbol(member);
+          enqueue(memberType);
+          for (const signature of memberType.getCallSignatures()) {
+            enqueue(checker.getReturnTypeOfSignature(signature));
+            for (const parameter of signature.getParameters()) enqueue(checker.getTypeOfSymbol(parameter));
+          }
+        }
       }
-      surface.set(exported.name, { instance, statics });
+      surface.set(name, { instance, statics });
+    }
+    for (const member of checker.getPropertiesOfType(type)) {
+      const declarations = member.getDeclarations() ?? [];
+      const inaccessible = ts.ModifierFlags.Private | ts.ModifierFlags.Protected;
+      if (declarations.some((node) => ts.getCombinedModifierFlags(node) & inaccessible)) continue;
+      const memberType = checker.getTypeOfSymbol(member);
+      enqueue(memberType);
+      for (const signature of memberType.getCallSignatures()) {
+        enqueue(checker.getReturnTypeOfSignature(signature));
+        for (const parameter of signature.getParameters()) enqueue(checker.getTypeOfSymbol(parameter));
+      }
+    }
+    for (const signature of [...type.getCallSignatures(), ...type.getConstructSignatures()]) {
+      enqueue(checker.getReturnTypeOfSignature(signature));
+      for (const parameter of signature.getParameters()) enqueue(checker.getTypeOfSymbol(parameter));
     }
   }
   return surface;
