@@ -266,12 +266,14 @@ int bound_session_actor_dispatch_uses_current_binding_without_location_reread ()
                                                        : messaging::message_kind_t::command,
                                        .channel_name = "actor",
                                        .message_name = "MoveMsg",
-                                       .correlation_id = "relay-sequence"},
+                                       .correlation_id = "relay-sequence",
+                                       .flow_id = "019fc5b9-9df3-786b-bb69-d55358f6d48b",
+                                       .flow_origin = flow_origin_t::application},
           zlink::message_t::from (std::string ("move")));
         auto parts = std::move (encoded).take_items ();
         return spots.dispatch_mesh_record (
           owner, record, parts,
-          zlink::framework::runtime::decode_mesh_record_header (record, parts, false).value (),
+          zlink::framework::runtime::decode_mesh_record_header (record, parts, true).value (),
           provider, serializers);
     };
     const auto dispatch = [&] (protocol::actor_route_fence_t target, std::uint64_t sequence,
