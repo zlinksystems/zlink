@@ -204,6 +204,8 @@ bool verify_remote_actor_create_target_owns_completion ()
       && source_location_store->terminal_reads.load (std::memory_order_acquire)
            == exceptional_terminal_reads_before + 2;
 
+    target_location_store->hide_terminal_reads.store (false, std::memory_order_release);
+    target_location_store->force_terminal_write_conflict.store (false, std::memory_order_release);
     auto target_services = target.advanced ().services ().build_provider ();
     auto &target_repository =
       target_services.get_required<zlink::framework::location_repository_t> ();
@@ -212,6 +214,13 @@ bool verify_remote_actor_create_target_owns_completion ()
     target_repository.configure_access (std::move (access));
     const auto factories_before =
       configuration_actor_factory_t::create_count.load (std::memory_order_acquire);
+    const auto terminal_rows = [&] {
+        const auto scanned = location_store
+                               ->scan ({std::string ("creation-terminal") + '\0', std::nullopt})
+                               .result ();
+        return std::get<zlink::framework::store_scan_page_t> (scanned.value ()).items;
+    };
+    const auto terminals_before = terminal_rows ();
     const auto closed_reply =
       actors.get_or_create (zlink::framework::actor_id_t ("actor-closed-admission"),
                             "remote-create-actor")
@@ -234,6 +243,19 @@ bool verify_remote_actor_create_target_owns_completion ()
     const auto *closed_snapshot = closed_authority
       ? std::get_if<zlink::framework::authority_snapshot_t> (&closed_authority.value ())
       : nullptr;
+    const auto descriptors =
+      location_repository.list_mesh_nodes ("host-remote-actor-create-mesh").result ().value ();
+    const auto target_descriptor = std::ranges::find (
+      descriptors.items, zlink::routing_id_t::from ("host-remote-create-target"),
+      &zlink::framework::mesh_node_descriptor_t::rid);
+    const bool closed_capacity_returned =
+      target_descriptor != descriptors.items.end ()
+      && target_descriptor->capacity.actors.reserved == 0;
+    const bool closed_terminal_absent = !terminals_before.empty () && std::ranges::equal (
+      terminals_before, terminal_rows (), [] (const auto &before, const auto &after) {
+          return before.key.value == after.key.value
+                 && before.value.version.value == after.value.version.value;
+      });
     target_repository.configure_access ({});
 
     const auto source_stopped = source.shutdown (std::chrono::seconds (2)).result ().value ();
@@ -244,7 +266,8 @@ bool verify_remote_actor_create_target_owns_completion ()
     const bool passed =
       descriptor_rebuilt_once && route_ready && created && authority_active && cpp_schema_encoded
       && node_schema_decoded && exceptional_reply_replayed && closed_admission_reported
-      && closed_authority_missing && source_terminal_reads == 1
+      && closed_authority_missing && closed_capacity_returned && closed_terminal_absent
+      && source_terminal_reads == 1
       && std::holds_alternative<zlink::framework::actor_create_created_t> (created.value ())
       && remote_create_entry_spot_t::created_count.load (std::memory_order_acquire) == 2
       && remote_create_entry_spot_t::joined_count.load (std::memory_order_acquire) == 0
@@ -273,6 +296,8 @@ bool verify_remote_actor_create_target_owns_completion ()
                   << " source-terminal-reads=" << source_terminal_reads
                   << " closed-admission=" << closed_admission_reported
                   << " closed-authority-missing=" << closed_authority_missing
+                  << " closed-capacity-returned=" << closed_capacity_returned
+                  << " closed-terminal-absent=" << closed_terminal_absent
                   << " closed-pending-reservation="
                   << (closed_snapshot && closed_snapshot->pending_creation.has_value ())
                   << " closed-error=" << (closed_reply.error () ? closed_reply.error ()->what () : "-")
