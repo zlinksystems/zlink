@@ -279,6 +279,9 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                                     ):
                                         settle_admission(completion_events.slot(offset))
                                         settle_replies(completion_events.slot(offset))
+                                # doc/perf/PERF_MULTI_TEST_POLICY.md:285-288: one wait(0) per turn,
+                                # then a zero-delay cooperative yield for awaitable continuations.
+                                await asyncio.sleep(0)
 
                         drain_deadline = now() + drain_timeout_s
                         while (
@@ -297,6 +300,7 @@ async def run_reqrep_client(argv, *, pattern, routed_request):
                                 ):
                                     settle_admission(completion_events.slot(offset))
                                     settle_replies(completion_events.slot(offset))
+                            await asyncio.sleep(0)
 
                         if any(replies) or any(admissions):
                             still_pending = tuple(
