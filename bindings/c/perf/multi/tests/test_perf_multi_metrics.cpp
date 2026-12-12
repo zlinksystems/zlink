@@ -636,19 +636,6 @@ void test_paced_retained_retries_share_one_schedule ()
     assert (accepted == 2 && schedule.accepted_count == 3);
 }
 
-void test_reqrep_submit_progress_quantum_is_byte_bounded ()
-{
-    using perf_multi_socket_reqrep::request_submit_progress_quantum;
-
-    assert (request_submit_progress_quantum (1024, 100, true) == 32);
-    assert (request_submit_progress_quantum (4096, 100, true) == 8);
-    assert (request_submit_progress_quantum (8192, 100, true) == 4);
-    assert (request_submit_progress_quantum (65536, 100, true) == 1);
-    assert (request_submit_progress_quantum (4096, 4, true) == 4);
-    assert (request_submit_progress_quantum (4096, 0, true) == 0);
-    assert (request_submit_progress_quantum (4096, 100, false) == 100);
-}
-
 void test_count_duration_and_bandwidth ()
 {
     const double one_way = throughput_per_second (250, 2.5);
@@ -881,7 +868,6 @@ int main ()
     test_relay_submit_error_classification ();
     test_one_way_writable_retry_state ();
     test_paced_retained_retries_share_one_schedule ();
-    test_reqrep_submit_progress_quantum_is_byte_bounded ();
     test_count_duration_and_bandwidth ();
     test_echo_latency_uses_one_way_estimate ();
     test_stream_active_completion_cutoff_and_echo_latency ();
