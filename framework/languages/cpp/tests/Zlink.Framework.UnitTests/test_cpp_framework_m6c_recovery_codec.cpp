@@ -111,6 +111,29 @@ void test_envelope_round_trip (test_context_t &test)
     test.require (maintenance_runtime_t::encode_envelope ({unordered}, relocation).empty (),
                   "encoder must reject duplicate or unordered queue sequences");
 
+    auto with_retained_turn = frozen;
+    with_retained_turn.pending_application.insert (
+      with_retained_turn.pending_application.begin (), turn_record_t{3, {}});
+    std::uint32_t retained_crc = 0;
+    const auto retained_bytes = maintenance_runtime_t::encode_envelope (
+      {with_retained_turn}, relocation, 1, {}, &retained_crc);
+    const auto retained_envelope = read_stream (retained_bytes, retained_bytes.size (), retained_crc);
+    test.require (retained_envelope && retained_envelope->saved_work.size () == 1
+                    && retained_envelope->saved_work.front ().order == 4,
+                  "a retained turn without saved work must preserve the next saved sequence");
+
+    auto invalid_capture = admitted;
+    invalid_capture.operation_kind = ::zlink::framework::service::v1::MESH_OPERATION_KIND_UNSPECIFIED;
+    auto with_invalid_capture = with_retained_turn;
+    with_invalid_capture.pending_application.front ().application_record = std::move (invalid_capture);
+    test.require (maintenance_runtime_t::encode_envelope ({with_invalid_capture}, relocation).empty (),
+                  "a saved application capture that fails to freeze must fail the envelope");
+
+    auto with_invalid_payload = with_retained_turn;
+    with_invalid_payload.pending_application.front ().payload = {0xff};
+    test.require (maintenance_runtime_t::encode_envelope ({with_invalid_payload}, relocation).empty (),
+                  "a saved payload that fails to decode must fail the envelope");
+
     // A two-participant aggregate: the canonical inventory order is the
     // UTF-8 authority-key byte order, so the Actor precedes the Spot.
     frozen_object_state_t actor{.owner = {.kind = object_kind_t::actor,
