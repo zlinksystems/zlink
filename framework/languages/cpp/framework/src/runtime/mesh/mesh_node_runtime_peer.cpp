@@ -714,8 +714,7 @@ mesh_node_runtime_t::create_application_actor_async (std::string actor_type,
                         runtime::stateful::object_kind_t::actor, actor_id, object_generation,
                         authority_owner_generation, descriptor.mesh_name,
                         zlink::routing_id_t::from (descriptor.node_routing_id).to_string ()});
-        co_await _state->spot_state->lane.run_task (
-          [&] { _state->spot_state->core_actor_membership_epochs.try_emplace (actor_id, 1); });
+        co_await spot_node_runtime_t (_state->spot_state).track_reserved_actor (native.ref ());
         co_return native.ref ();
     }
     catch (...) {

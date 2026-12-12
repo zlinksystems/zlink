@@ -196,9 +196,13 @@ spot_node_runtime_t::commit_accepted_actor_join (
           _state->lane
             .run ([&] {
                 const auto target = find_context_core (plan.target_spot_id);
+                const auto generation = _state->actor_generations.find (key);
                 if (!target || target->_state.get () != context._state.get ()
                     || !target_state.accepts_membership_core (*_state)
-                    || target_state.spot_instance.get () != plan.target_spot_instance.get ()) {
+                    || target_state.spot_instance.get () != plan.target_spot_instance.get ()
+                    || _state->destroyed_actor_keys.contains (key)
+                    || (generation != _state->actor_generations.end ()
+                        && generation->second != committed.object_generation ())) {
                     return false;
                 }
                 _state->actor_created_keys.insert (key);

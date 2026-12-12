@@ -98,6 +98,13 @@ void mesh_node_runtime_t::settle_application_actor_creation (const actor_ref_t &
     spot_node_runtime_t spots (_state->spot_state);
     if (!ready) {
         spots.cancel_local_actor_handoff (actor);
+        auto discarded = spots.discard_local_actor_async (actor);
+        detail::observe_task_completion (
+          discarded, [state = _state->spot_state] (const result_t<result_t<bool>> &completion) {
+              if (auto failure =
+                    completion ? completion.value ().exception () : completion.exception ())
+                  state->runtime_failures ()->report_diagnostic (std::move (failure));
+          });
         return;
     }
     auto opened = spots.open_local_actor_handoff (actor);
