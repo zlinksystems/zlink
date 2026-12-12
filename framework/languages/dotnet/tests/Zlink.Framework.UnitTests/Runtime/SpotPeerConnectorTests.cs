@@ -69,15 +69,15 @@ public sealed class SpotPeerConnectorTests
     }
 
     [Fact]
-    public void Auto_Router_Logs_None_For_An_Absent_Peer_Rid()
+    public async Task Auto_Router_Logs_None_For_An_Absent_Peer_Rid()
     {
         if (Environment.GetEnvironmentVariable("ZLINK_TEST_FRAMEWORK_DEBUG_LOG_PROBE") == "enabled")
         {
             var originalError = Console.Error;
-            using var capturedError = new StringWriter();
-            try
+            using var capturedError = new BlockingTraceWriter();
+            Console.SetError(capturedError);
+            var caller = Task.Run(() =>
             {
-                Console.SetError(capturedError);
                 var node = DispatchProxy.Create<IZLinkBackendSpotNode, BusyOnceSpotNode>();
                 var proxy = (BusyOnceSpotNode)(object)node;
                 var connector = new ZLinkSpotPeerConnector(node, new ZLinkSpotPeerConnectionSet());
@@ -89,17 +89,55 @@ public sealed class SpotPeerConnectorTests
                 Assert.Equal(1, proxy.ConnectAttempts);
                 Assert.True(connector.ConnectPeerAuto(null, "tcp://peer:1", "none"));
                 Assert.Equal(2, proxy.ConnectAttempts);
+            });
+            var timeout = TimeSpan.FromSeconds(5);
+            bool completedWhileBlocked;
+            try
+            {
+                await capturedError.Entered.Task.WaitAsync(timeout);
+                completedWhileBlocked = await Task.WhenAny(caller, Task.Delay(timeout)) == caller;
+                capturedError.Release.TrySetResult();
+                await caller.WaitAsync(timeout);
+                await capturedError.Delivered.Task.WaitAsync(timeout);
             }
             finally
             {
+                capturedError.Release.TrySetResult();
                 Console.SetError(originalError);
             }
 
+            Assert.True(
+                completedWhileBlocked,
+                "The peer connect caller did not complete while stderr was blocked."
+            );
             Assert.Contains("spot_peer_claim peer=<none>", capturedError.ToString());
             return;
         }
 
         RunIsolatedTraceProbe(nameof(Auto_Router_Logs_None_For_An_Absent_Peer_Rid), "enabled");
+    }
+
+    private sealed class BlockingTraceWriter : StringWriter
+    {
+        internal TaskCompletionSource Entered { get; } = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        internal TaskCompletionSource Release { get; } = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        internal TaskCompletionSource Delivered { get; } = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        private int _lines;
+
+        public override void WriteLine(string? value)
+        {
+            Entered.TrySetResult();
+            Release.Task.GetAwaiter().GetResult();
+            base.WriteLine(value);
+            if (++_lines == 2)
+                Delivered.SetResult();
+        }
     }
 
     [Fact]
