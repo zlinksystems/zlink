@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/runtime_failure_fixture.hpp"
+#include "../support/spot_authority_fixture.hpp"
 #include "../support/location_reclaim_clock.hpp"
 #include "../support/manual_deadlines.hpp"
 #include "../support/telemetry_observation.hpp"
@@ -205,6 +206,7 @@ static void verify_ended_instance_intent (bool provider, bool disabled)
     initial.capacity_bundle = {0, 1,
                                fw::spot_type_capacity_delta_t{
                                  fw::placement_object_kind_t::instance_spot, "traced-player", 1}};
+    initial.creating_payload = fw::test::spot_authority_fixture (initial, true);
     const auto initial_result = store->reserve (initial).result ().value ();
     ASSERT_TRUE (std::holds_alternative<fw::object_reserved_t> (initial_result))
       << initial_result.index ();
@@ -461,6 +463,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation, StoredActivationMismatchPreservesAut
                   0, 1,
                   fw::spot_type_capacity_delta_t{fw::placement_object_kind_t::instance_spot, "room",
                                                  1}};
+                reserve.creating_payload = fw::test::spot_authority_fixture (reserve, true);
                 const auto reserved_result = store->reserve (reserve).result ().value ();
                 ASSERT_TRUE (std::holds_alternative<fw::object_reserved_t> (reserved_result));
                 if (active) {
