@@ -344,17 +344,19 @@ pb::PayloadDescriptor *write_saved_body (const frozen_record_t &record, pb::Froz
     }
 }
 
-const pb::PayloadDescriptor *read_saved_body (const pb::FrozenRecordBody &wire, frozen_record_t &record)
+const pb::PayloadDescriptor *read_saved_body (const pb::FrozenRecordBody &wire, frozen_record_t *record)
 {
     const auto read_spot = [&] (const auto &body) -> const pb::PayloadDescriptor * {
         const auto &spot = body.target_spot ();
-        record.target = read_target_fence (relocation_object_kind_t::user_spot, spot.spot_id (),
+        if (record)
+            record->target = read_target_fence (relocation_object_kind_t::user_spot, spot.spot_id (),
                                            spot.spot_object_generation (), spot);
         return &body.payload_descriptor ();
     };
     const auto read_actor = [&] (const auto &body) -> const pb::PayloadDescriptor * {
         const auto &actor = body.target_actor ();
-        record.target = read_target_fence (relocation_object_kind_t::actor, actor.actor_id (),
+        if (record)
+            record->target = read_target_fence (relocation_object_kind_t::actor, actor.actor_id (),
                                            actor.actor_object_generation (), actor);
         return &body.payload_descriptor ();
     };
@@ -364,26 +366,35 @@ const pb::PayloadDescriptor *read_saved_body (const pb::FrozenRecordBody &wire, 
         case pb::FrozenRecordBody::kCase2:
             return &wire.case_2 ().payload_descriptor ();
         case pb::FrozenRecordBody::kCase3:
-            record.channel_name = wire.case_3 ().channel_name ();
+            if (record)
+                record->channel_name = wire.case_3 ().channel_name ();
             return &wire.case_3 ().payload_descriptor ();
         case pb::FrozenRecordBody::kCase4:
-            record.channel_name = wire.case_4 ().channel_name ();
+            if (record)
+                record->channel_name = wire.case_4 ().channel_name ();
             return &wire.case_4 ().payload_descriptor ();
         case pb::FrozenRecordBody::kCase7:
-            record.channel_name = wire.case_7 ().channel_name ();
-            record.topic = wire.case_7 ().topic ();
+            if (record) {
+                record->channel_name = wire.case_7 ().channel_name ();
+                record->topic = wire.case_7 ().topic ();
+            }
             return &wire.case_7 ().payload_descriptor ();
         case pb::FrozenRecordBody::kCase11: {
             const auto &body = wire.case_11 ();
-            record.terminal_result = static_cast<std::uint32_t> (wire_enum::decode (body.terminal_result (), wire_enum::terminal_results));
-            if (body.has_failure_code ())
-                record.failure_code = static_cast<std::uint32_t> (wire_enum::decode (body.failure_code (), wire_enum::failure_codes));
+            if (record) {
+                record->terminal_result = static_cast<std::uint32_t> (
+                  wire_enum::decode (body.terminal_result (), wire_enum::terminal_results));
+                if (body.has_failure_code ())
+                    record->failure_code = static_cast<std::uint32_t> (
+                      wire_enum::decode (body.failure_code (), wire_enum::failure_codes));
+            }
             return body.has_payload_descriptor () ? &body.payload_descriptor () : nullptr;
         }
         case pb::FrozenRecordBody::kCase8:
         case pb::FrozenRecordBody::kCase12:
         case pb::FrozenRecordBody::kCase13:
-            record.control_body.record = std::make_shared<const pb::FrozenRecordBody> (wire);
+            if (record)
+                record->control_body.record = std::make_shared<const pb::FrozenRecordBody> (wire);
             return nullptr;
         case pb::FrozenRecordBody::kCase5:
             return read_spot (wire.case_5 ());
@@ -395,16 +406,21 @@ const pb::PayloadDescriptor *read_saved_body (const pb::FrozenRecordBody &wire, 
             return read_actor (wire.case_10 ());
         case pb::FrozenRecordBody::kCase14: {
             const auto &body = wire.case_14 ();
-            record.instance_route = frozen_instance_spot_route_t{
-              instance_spot_wire::read_instance_route (body.route ()), body.source_node_generation ()};
-            const auto &target = record.instance_route->target;
-            if (target.authority_owner_generation != 0)
-                record.target = frozen_target_identity_t{
-                  relocation_object_kind_t::instance_spot, target.spot_id, target.object_generation,
-                  target.target_node_routing_id, target.target_node_generation,
-                  target.authority_owner_generation, target.owner_lease_generation};
+            if (record) {
+                record->instance_route = frozen_instance_spot_route_t{
+                  instance_spot_wire::read_instance_route (body.route ()), body.source_node_generation ()};
+                const auto &target = record->instance_route->target;
+                if (target.authority_owner_generation != 0)
+                    record->target = frozen_target_identity_t{
+                      relocation_object_kind_t::instance_spot, target.spot_id,
+                      target.object_generation, target.target_node_routing_id,
+                      target.target_node_generation, target.authority_owner_generation,
+                      target.owner_lease_generation};
+            }
             return &body.payload_descriptor ();
         }
+        case pb::FrozenRecordBody::kJoinRelocationSavedWork:
+            return nullptr;
         default:
             throw service_wire_error_t ("unsupported frozen application record");
     }
@@ -523,7 +539,7 @@ frozen_record_t read_frozen_service_record (const pb::FrozenRecord &wire,
         record.operation_kind = wire.operation_kind ();
     record.operation = {wire.operation_id ().high (), wire.operation_id ().low ()};
     record.reply_route_id = read_reply_route (wire.reply_route ());
-    if (const auto *descriptor = read_saved_body (wire.body (), record)) {
+    if (const auto *descriptor = read_saved_body (wire.body (), &record)) {
         if (payload_frame)
             record.application = application_payload_t::from_service_frame (
               descriptor->packet_name (), descriptor->content_type (), payload_frame->copy ());
@@ -576,6 +592,20 @@ std::span<const std::uint8_t> frozen_source_node_rid (const pb::FrozenRecord &re
         default:
             return {};
     }
+}
+
+const pb::PayloadDescriptor *saved_application_descriptor (const pb::FrozenRecord &record)
+{
+    return read_saved_body (record.body (), nullptr);
+}
+
+std::optional<std::size_t> saved_application_payload_bytes (const stored_frozen_record_t &record)
+{
+    const auto *descriptor = saved_application_descriptor (record.record);
+    if (!descriptor)
+        return std::nullopt;
+    return application_payload_hwm_bytes (
+      descriptor->packet_name (), descriptor->content_type (), message_bytes (record.payload));
 }
 
 frozen_record_t project_saved_record_header (const pb::FrozenRecord &record)
