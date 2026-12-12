@@ -2794,6 +2794,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                         .filter(state -> sealSessionOnLane(state))
                                         .peek(SessionState::cancelLivenessTimer)
                                         .toList());
+        receiveLoops.values().forEach(reader -> reader.stream.shutdownBoundSessionEgress());
 
         var closed =
                 CompletableFuture.allOf(

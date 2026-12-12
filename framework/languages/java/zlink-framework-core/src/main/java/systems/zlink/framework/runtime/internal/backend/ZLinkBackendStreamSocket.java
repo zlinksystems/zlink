@@ -73,6 +73,9 @@ public interface ZLinkBackendStreamSocket extends ZLinkBackendSocket, ZLinkBacke
         // Alternate test backends may not own a native STREAM transport.
     }
 
+    /** Discards pending bound Session egress when the runtime stops admission. */
+    default void shutdownBoundSessionEgress() {}
+
     /** Requests a physical peer close for a specific bound Actor slot. */
     default CompletionStage<Void> disconnectBoundSessionPeerAsync(
             RoutingId routingId, int actorSlot) {

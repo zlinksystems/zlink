@@ -183,6 +183,8 @@ final class ZLinkSessionActorRebindStreamOrderTest {
                                 await(spots.destroyActor(old, TIMEOUT));
                                 next = spots.createActor(ACTOR, 2, create);
                                 var pending = session.bind(ref(next));
+                                // Retirement settles the old data while its egress is still held.
+                                await(queuedOldPush.get().handle((ignored, failure) -> null));
                                 bindWaitedForOldSlot = !pending.toCompletableFuture().isDone();
                                 releaseOldSlot.run();
                                 replacement = await(pending);
@@ -200,7 +202,7 @@ final class ZLinkSessionActorRebindStreamOrderTest {
                             assertThrows(
                                     ExecutionException.class, () -> await(queuedOldPush.get()));
                     assertEquals(
-                            ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                            ZLinkFrameworkErrorKind.UNAVAILABLE,
                             assertInstanceOf(ZLinkFrameworkException.class, retired.getCause()).kind());
 
                     await(sendPush(spots, next, "after"));

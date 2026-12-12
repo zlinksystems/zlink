@@ -785,7 +785,8 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
     }
 
     private enum BindingRetirement {
-        RUNTIME_CLEANUP,
+        RUNTIME_SHUTDOWN,
+        STREAM_CLOSE,
         UNBIND,
         PEER_RETIRE,
         CLOSED_LANE
@@ -835,7 +836,8 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                                 : stream.sendBoundSessionPushAsync(rid, 7, List.of(frame));
                 CompletionStage<Void> control = CompletableFuture.completedFuture(null);
                 switch (retirement) {
-                    case RUNTIME_CLEANUP -> stream.close();
+                    case RUNTIME_SHUTDOWN -> stream.shutdownBoundSessionEgress();
+                    case STREAM_CLOSE -> stream.close();
                     case UNBIND ->
                             control = stream.sendAsync(
                                     rid,
@@ -871,7 +873,12 @@ final class ZLinkJavaStreamSocketAsyncTerminalTest {
                 control.toCompletableFuture().get(5, TimeUnit.SECONDS);
                 var failure = observed.toCompletableFuture().get(5, TimeUnit.SECONDS);
                 assertEquals(
-                        ZLinkFrameworkErrorKind.SHUTTING_DOWN,
+                        switch (retirement) {
+                            case RUNTIME_SHUTDOWN, STREAM_CLOSE ->
+                                    ZLinkFrameworkErrorKind.SHUTTING_DOWN;
+                            case UNBIND, PEER_RETIRE, CLOSED_LANE ->
+                                    ZLinkFrameworkErrorKind.UNAVAILABLE;
+                        },
                         assertInstanceOf(
                                         ZLinkFrameworkException.class,
                                         failure,
