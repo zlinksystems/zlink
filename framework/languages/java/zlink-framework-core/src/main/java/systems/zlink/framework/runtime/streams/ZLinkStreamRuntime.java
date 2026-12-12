@@ -2660,21 +2660,19 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                         .routeReady(state.routingId, state.routeClosing)
                         .toCompletableFuture();
         if (ready.isDone() && !ready.isCompletedExceptionally()) {
-            state.routeEstablished = true;
+            establishRouteOnLane(state, ready.join());
         } else {
             state.serials()
                     .executeControl(
                             () ->
                                     ready.handleAsync(
-                                            (ignored, failure) -> {
+                                            (reported, failure) -> {
                                                 if (failure != null) {
                                                     closeForRoute(state, failure);
                                                 } else {
                                                     inStateLane(
                                                             () -> {
-                                                                state.routeEstablished =
-                                                                        !state.serials()
-                                                                                .admissionSealed();
+                                                                establishRouteOnLane(state, reported);
                                                                 return null;
                                                             });
                                                 }
@@ -2691,6 +2689,10 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                                                         ZLinkHandlerStages.fromStageSupplier(
                                                                 state.session()::onConnected))
                                         : CompletableFuture.completedFuture(null));
+    }
+
+    private void establishRouteOnLane(SessionState state, boolean reported) {
+        state.routeEstablished = reported && !state.serials().admissionSealed();
     }
 
     private void closeForRoute(SessionState state, Throwable failure) {

@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.binding;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -281,7 +282,7 @@ final class ZLinkJavaStreamSocketUnreliableRouteTest {
         }
     }
 
-    private static ZLinkBackendSocketMonitor monitorOf(List<ZLinkBackendSocketMonitorEvent> list) {
+    static ZLinkBackendSocketMonitor monitorOf(List<ZLinkBackendSocketMonitorEvent> list) {
         var events = new ArrayDeque<>(list);
         var monitorType = ZLinkBackendSocketMonitor.class;
         return (ZLinkBackendSocketMonitor)
@@ -297,7 +298,7 @@ final class ZLinkJavaStreamSocketUnreliableRouteTest {
                                 });
     }
 
-    private static ZLinkBackendSocketMonitorEvent event(MonitorEventType type, RoutingId rid) {
+    static ZLinkBackendSocketMonitorEvent event(MonitorEventType type, RoutingId rid) {
         return new ZLinkBackendSocketMonitorEvent(
                 type.name(),
                 Optional.of(rid),
@@ -356,6 +357,8 @@ final class ZLinkJavaStreamSocketUnreliableRouteTest {
 
     @Test
     void aLateRouteWaitDoesNotReopenADisconnectedPeer() {
+        var disconnected = RoutingId.from(0xffff_ffffL);
+        var next = RoutingId.from(1L);
         try (var context = Zlink.createContext();
                 var stream =
                         new ZLinkJavaStreamSocket(
@@ -363,15 +366,25 @@ final class ZLinkJavaStreamSocketUnreliableRouteTest {
                                 new ZLinkStateLane(),
                                 new Admission())) {
             stream.receiveMonitorEvents(
-                            monitorOf(List.of(event(MonitorEventType.DISCONNECTED, PEER))),
+                            monitorOf(List.of(event(MonitorEventType.DISCONNECTED, disconnected))),
                             (rid, type, code, message) -> {})
                     .toCompletableFuture()
                     .join();
-            var late =
-                    stream.routeReady(PEER, CompletableFuture.completedFuture(null))
-                            .toCompletableFuture();
-            assertTrue(late.isDone(), "a late waiter recreated a route after DISCONNECTED");
-            assertTrue(stream.route(PEER).isEmpty());
+            var closing = new CompletableFuture<Void>();
+            var late = stream.routeReady(disconnected, closing).toCompletableFuture();
+            assertTrue(late.isCompletedExceptionally(), "a late wait must fail immediately");
+            assertInstanceOf(
+                    IllegalStateException.class,
+                    assertThrows(java.util.concurrent.CompletionException.class, late::join)
+                            .getCause());
+            assertFalse(closing.isDone());
+            assertTrue(stream.route(disconnected).isEmpty());
+            var nextWait = stream.routeReady(next, closing).toCompletableFuture();
+            assertFalse(nextWait.isDone(), "the next canonical RID is still awaiting Ready");
+            ready(stream, next, "tcp://127.0.0.1:1");
+            assertTrue(nextWait.join());
+            assertTrue(stream.routeReady(disconnected, closing).toCompletableFuture()
+                    .isCompletedExceptionally());
         }
     }
 
