@@ -7,7 +7,6 @@ find_package(Protobuf REQUIRED)
 find_path(TERMINATOR_OTEL_INCLUDE opentelemetry/metrics/meter_provider.h REQUIRED)
 
 enable_testing()
-include("${ZLINK_FRAMEWORK_CPP_DIR}/cmake/zlink-cpp-test-registration.cmake")
 include(register.cmake)
 # These are the public headers installed by the checkout Core and binding packages.
 zlink_framework_cpp_add_terminator_inventory(

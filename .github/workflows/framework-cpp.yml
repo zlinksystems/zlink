@@ -189,7 +189,30 @@ jobs:
 
       - name: Install system dependencies
         if: ${{ !inputs.skip_tests }}
-        run: bash scripts/ci/framework-cpp-install-system-deps.sh full
+        run: |
+          set -euo pipefail
+          mkdir -p "${APT_CACHE_DIR}"
+          sudo install -d -o _apt -g root -m 0755 "${APT_CACHE_DIR}/partial"
+          # This job installs Ubuntu archive packages only. The hosted image's
+          # packages.microsoft.com source intermittently answers 403, and apt-get
+          # update then fails the job before any build step runs.
+          if [[ "${RUNNER_ENVIRONMENT}" == github-hosted ]]; then
+            { grep -l -r packages.microsoft.com /etc/apt/sources.list.d/ || true; } | xargs -r sudo rm -f
+          fi
+          # Self-hosted runners on one host share apt's locks. DPkg::Lock::Timeout waits for the dpkg
+          # lock but `apt-get update` fails at once on the lists lock (home WSL, 2026-12-11), so the
+          # runners on a host take turns through one host-wide lock file.
+          flock -w 900 /tmp/zlink-ci-apt.lock bash -c '
+            set -euo pipefail
+            sudo apt-get -o DPkg::Lock::Timeout=600 update
+            # Core is built separately with system OpenSSL.
+            sudo apt-get -o DPkg::Lock::Timeout=600 \
+              -o Dir::Cache::archives="${APT_CACHE_DIR}" \
+              -o APT::Keep-Downloaded-Packages=true \
+              -o Binary::apt::APT::Keep-Downloaded-Packages=true \
+              install -y \
+                build-essential cmake ninja-build git pkg-config curl openssl libssl-dev time
+          '
 
       - name: Resolve the runner vcpkg
         if: ${{ !inputs.skip_tests }}

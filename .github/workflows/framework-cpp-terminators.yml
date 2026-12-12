@@ -12,8 +12,6 @@ on:
       - 'framework/languages/cpp/connector/core/include/**'
       - 'framework/languages/cpp/connector/e2e-client/include/**'
       - 'framework/languages/cpp/tests/Zlink.Framework.ContractTests/terminator_inventory/**'
-      - 'framework/languages/cpp/cmake/zlink-cpp-test-registration.cmake'
-      - 'framework/languages/cpp/CMakeLists.txt'
       - 'framework/languages/cpp/vcpkg.json'
       - 'bindings/cpp/include/**'
       - 'core/include/**'
@@ -32,7 +30,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Clang tooling and consumer dependencies
-        run: bash scripts/ci/framework-cpp-install-system-deps.sh gate
+        run: bash scripts/ci/framework-cpp-install-system-deps.sh
       - name: Prepare OpenTelemetry consumer headers
         run: |
           # Use the same API header version as the Framework's vcpkg build.

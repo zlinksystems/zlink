@@ -20,14 +20,14 @@ function(zlink_framework_cpp_add_terminator_inventory)
   target_include_directories(test_cpp_framework_terminator_surface SYSTEM PRIVATE "${terminator_clang_include}")
   target_link_libraries(test_cpp_framework_terminator_surface PRIVATE "${terminator_clang_cpp}" "${terminator_llvm}")
 
-  zlink_framework_cpp_add_test(
+  add_test(
     NAME test_cpp_framework_terminator_inventory
     COMMAND "${Python3_EXECUTABLE}" "${directory}/check.py"
       "$<TARGET_FILE:test_cpp_framework_terminator_surface>" "${terminator_clang}"
       "${cpp}/common/include" "${cpp}/connector/core/include" "${cpp}/connector/e2e-client/include"
       "$<REMOVE_DUPLICATES:${ARGN}>"
-    COMMAND_EXPAND_LISTS
-    TIER contract
-    LABELS framework-contract
+    COMMAND_EXPAND_LISTS)
+  set_tests_properties(test_cpp_framework_terminator_inventory PROPERTIES
+    LABELS "contract;framework-contract"
     TIMEOUT 60)
 endfunction()
