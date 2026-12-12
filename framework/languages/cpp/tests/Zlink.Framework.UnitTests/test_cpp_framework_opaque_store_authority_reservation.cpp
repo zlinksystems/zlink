@@ -598,7 +598,7 @@ TEST (CppFrameworkOpaqueLocationStore, PrivateRepositoryPersistsAuthorityLifecyc
     const auto *recreated_reservation = std::get_if<object_reserved_t> (&recreated);
     ASSERT_NE (recreated_reservation, nullptr);
     const auto recreated_commit =
-      reopened.commit ({request.key, recreated_reservation->fence, bytes ("recreated")})
+      reopened.commit ({request.key, recreated_reservation->fence, actor_record ("recreated")})
         .result ()
         .value ();
     ASSERT_TRUE (std::holds_alternative<object_committed_t> (recreated_commit));
