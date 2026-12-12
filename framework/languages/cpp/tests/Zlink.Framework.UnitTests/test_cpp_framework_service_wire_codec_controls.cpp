@@ -8,7 +8,6 @@
 #include "runtime/protocol/actor_join_recovery_record.hpp"
 #include "service_wire_validator.generated.hpp"
 
-#include <service_wire_codec.hpp>
 
 namespace service_wire_codec_tests
 {

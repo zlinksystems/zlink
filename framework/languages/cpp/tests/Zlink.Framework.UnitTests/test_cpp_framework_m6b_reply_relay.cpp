@@ -4,7 +4,6 @@
 
 #include "runtime/protocol/service_record_codec.hpp"
 #include "mailbox_claim_fixture.hpp"
-#include <service_wire_codec.hpp>
 #include "../support/stateful_ingress_fixture.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "../support/m6b_cases.hpp"
