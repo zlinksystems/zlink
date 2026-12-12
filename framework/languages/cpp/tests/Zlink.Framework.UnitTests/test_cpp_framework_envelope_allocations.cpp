@@ -743,13 +743,16 @@ TEST (EnvelopeL2Cost, DeferredServicePackingDoesNotAllocateAHeaderWriter)
     auto application = std::move (parts).take_application_payload ();
     zlink::message_t frame;
     const auto allocations = count_allocations (
-      [&] { frame = fw::runtime::protocol::encode_application_payload_message (application); });
+      [&] { frame = fw::runtime::protocol::encode_service_payload_frame (application); });
     std::printf ("deferred service packing allocations=%zu\n", allocations);
     EXPECT_EQ (allocations, 0u);
-    EXPECT_TRUE (frame.valid ());
+    ASSERT_TRUE (frame.valid ());
+    const auto decoded = fw::runtime::protocol::decode_service_multipart (frame.copy ());
+    ASSERT_EQ (decoded.size (), 2u);
+    EXPECT_EQ (decoded.back ().to_string (), "7");
     auto retained_application = std::move (*retained).take_application_payload ();
     auto retained_frame =
-      fw::runtime::protocol::encode_application_payload_message (retained_application);
+      fw::runtime::protocol::encode_service_payload_frame (retained_application);
     EXPECT_TRUE (std::ranges::equal (frame.bytes (), retained_frame.bytes ()));
 }
 
