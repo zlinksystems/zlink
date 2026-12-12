@@ -1074,7 +1074,9 @@ internal sealed partial class ZLinkProviderLocationRepository
             var page = ((ZLinkStoreScanResult.Page)scan).Value;
             foreach (var item in page.Items)
             {
-                var stored = await ReadScannedAuthorityAsync(item.Key, item.Value, cancellationToken)
+                var stored = await ReadScannedAuthorityAsync(
+                        item.Key, item.Value, cancellationToken, requireTypedPayload: true
+                    )
                     .ConfigureAwait(false);
                 if (
                     stored is null
@@ -3318,14 +3320,24 @@ internal sealed partial class ZLinkProviderLocationRepository
     private async ValueTask<StoredAuthority?> ReadScannedAuthorityAsync(
         ZLinkStoreKey storeKey,
         ZLinkStoreValue value,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool requireTypedPayload = false
     )
     {
-        var key = DecodeAuthorityKey(storeKey);
+        ZLinkAuthorityKey key;
+        try
+        {
+            key = DecodeAuthorityKey(storeKey);
+        }
+        catch (Exception error) when (error is InvalidDataException or ArgumentException)
+        {
+            ZLinkLocationStoreFailure.ObserveDataLost(storeKey.Value, error);
+            return null;
+        }
         try
         {
             return await ReadAuthorityRecordAsync(
-                    key, value, projectCommittedAggregate: true, cancellationToken
+                    key, value, projectCommittedAggregate: true, cancellationToken, requireTypedPayload
                 )
                 .ConfigureAwait(false);
         }

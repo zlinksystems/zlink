@@ -8868,6 +8868,25 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     }
 
     [Fact]
+    public async Task SharedOpaqueProvider_AuthorityScanSkipsMalformedLogicalKey()
+    {
+        var (provider, repository, request) = await SeedInventoryFixtureAsync(1);
+        var actor = request.Participants[0].Key;
+        var malformed = new ZLinkStoreKey("authority\0actor");
+        var corrupt = Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await provider.WriteAsync(new([], [new ZLinkStoreMutation.Put(malformed, "{}"u8.ToArray(), null)]))
+        );
+
+        var page = Assert.IsType<ZLinkAuthorityScanResult.Page>(
+            await repository.ListAuthoritiesAsync("", null, 1)
+        );
+        Assert.Equal(actor, Assert.Single(page.Value.Items).Key);
+        var retained = Assert.IsType<ZLinkStoreReadResult.Found>(await provider.ReadAsync(malformed));
+        Assert.Equal(corrupt.PutVersions[malformed], retained.Value.Version);
+        Assert.Equal("{}"u8.ToArray(), retained.Value.Bytes.ToArray());
+    }
+
+    [Fact]
     public async Task SharedOpaqueProvider_ReorderedInventoryRootIsDataLost()
     {
         var fixture = await PrepareInventoryFixtureAsync(1025);
