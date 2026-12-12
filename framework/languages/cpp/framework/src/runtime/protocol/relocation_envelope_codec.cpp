@@ -515,13 +515,12 @@ constexpr std::pair<std::uint8_t, pb::TimerOverrunPolicyKind> timer_overrun_poli
 
 std::span<const std::uint8_t>
 append_record (std::vector<std::uint8_t> &stream, pb::RelocationRecordHeader &header,
-               std::span<const std::uint8_t> payload = {})
+               std::span<const std::uint8_t> payload = {},
+               const pb::JoinRelocationSavedWorkPayload *join = nullptr)
 {
     using google::protobuf::io::CodedOutputStream;
-    header.set_payload_length (payload.size ());
-    service_wire::RelocationAttachment attachment;
-    require_valid (service_wire::validate_relocation_record_payload (
-      header, std::as_bytes (payload), attachment));
+    const auto payload_size = join && payload.empty () ? join->ByteSizeLong () : payload.size ();
+    header.set_payload_length (payload_size);
     // The generated validator validates the typed header and payload. The stream bounds apply
     // to the serialized header and cumulative frame extent.
     const auto serialized_size = header.ByteSizeLong ();
@@ -529,15 +528,33 @@ append_record (std::vector<std::uint8_t> &stream, pb::RelocationRecordHeader &he
         throw service_wire_error_t ("Relocation header exceeds the wire bound");
     const auto header_size = static_cast<std::uint32_t> (serialized_size);
     const auto prefix_size = CodedOutputStream::VarintSize32 (header_size);
-    const auto next_size = stream.size () + prefix_size + header_size + payload.size ();
+    const auto next_size = stream.size () + prefix_size + header_size + payload_size;
     if (next_size > service_wire::BOUNDS.relocationEnvelopeBytes)
         throw service_wire_error_t ("Relocation stream exceeds the wire bound");
     const auto offset = stream.size ();
-    stream.resize (offset + prefix_size + header_size);
+    const auto payload_offset = offset + prefix_size + header_size;
+    stream.resize (payload_offset);
     auto *wire = CodedOutputStream::WriteVarint32ToArray (header_size, stream.data () + offset);
     if (!header.SerializeToArray (wire, static_cast<int> (header_size)))
         throw service_wire_error_t ("cannot serialize relocation stream header");
-    stream.insert (stream.end (), payload.begin (), payload.end ());
+    if (join && !payload.empty ()) {
+        // The reader already validated the Join attachment against this FrozenRecord.
+        require_valid (service_wire::validate (header));
+        stream.insert (stream.end (), payload.begin (), payload.end ());
+    } else {
+        if (join) {
+            stream.resize (next_size);
+            if (!join->SerializeToArray (stream.data () + payload_offset,
+                                         static_cast<int> (payload_size)))
+                throw service_wire_error_t ("cannot serialize saved Join relocation attachment");
+            payload = std::span<const std::uint8_t> (stream).subspan (payload_offset);
+        }
+        service_wire::RelocationAttachment attachment;
+        require_valid (service_wire::validate_relocation_record_payload (
+          header, std::as_bytes (payload), attachment));
+        if (!join)
+            stream.insert (stream.end (), payload.begin (), payload.end ());
+    }
     return std::span<const std::uint8_t> (stream).subspan (offset);
 }
 
@@ -579,8 +596,13 @@ frozen_record_t read_frozen_service_record (const pb::FrozenRecord &wire,
 
 bool operator== (const stored_frozen_record_t &left, const stored_frozen_record_t &right)
 {
-    return std::ranges::equal (message_bytes (left.payload), message_bytes (right.payload))
-           && google::protobuf::util::MessageDifferencer::Equals (left.record, right.record);
+    using google::protobuf::util::MessageDifferencer;
+    if (!MessageDifferencer::Equals (left.record, right.record))
+        return false;
+    if (left.join_attachment && right.join_attachment
+        && (left.payload.size () == 0 || right.payload.size () == 0))
+        return MessageDifferencer::Equals (*left.join_attachment, *right.join_attachment);
+    return std::ranges::equal (message_bytes (left.payload), message_bytes (right.payload));
 }
 
 stored_frozen_record_t freeze_saved_record (const frozen_record_t &record)
@@ -588,10 +610,6 @@ stored_frozen_record_t freeze_saved_record (const frozen_record_t &record)
     stored_frozen_record_t saved;
     pb::JoinRelocationSavedWorkPayload attachment;
     if (write_join_relocation_record (record, saved.record, attachment)) {
-        saved.payload = zlink::message_t (attachment.ByteSizeLong ());
-        if (!attachment.SerializeToArray (saved.payload.data (),
-                                          static_cast<int> (saved.payload.size ())))
-            throw service_wire_error_t ("cannot serialize saved Join relocation attachment");
         saved.join_attachment.emplace (std::move (attachment));
     } else {
         write_frozen_identity (record, record.instance_metadata, saved.record);
@@ -753,7 +771,9 @@ std::vector<std::uint8_t> encode_relocation_envelope (const relocation_envelope_
         value.set_participant_id (work.participant_id);
         value.set_order (work.order);
         value.mutable_record ()->CopyFrom (work.record.record);
-        accumulate (append_record (stream, header, message_bytes (work.record.payload)));
+        accumulate (append_record (stream, header, message_bytes (work.record.payload),
+                                   work.record.join_attachment ? &*work.record.join_attachment
+                                                               : nullptr));
     }
     for (const auto &timer : envelope.timer_registrations) {
         header.Clear ();
