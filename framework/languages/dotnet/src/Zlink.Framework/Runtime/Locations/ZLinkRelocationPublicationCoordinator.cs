@@ -363,11 +363,11 @@ internal sealed class ZLinkRelocationPublicationCoordinator(
             throw new ArgumentOutOfRangeException(nameof(request), "The target fence is invalid.");
         if (
             request.ApplicationAuthorityPayload.Length
-            > (int)ServiceWireConstants.AuthorityEnvelopeBytes
+            > ZLinkCanonicalRelocationAuthorityStateCodec.MaximumPayloadBytes
         )
             throw new ArgumentOutOfRangeException(
                 nameof(request),
-                $"The application authority payload cannot exceed {ServiceWireConstants.AuthorityEnvelopeBytes} bytes."
+                $"The application authority payload cannot exceed {ZLinkCanonicalRelocationAuthorityStateCodec.MaximumPayloadBytes} bytes."
             );
     }
 
@@ -465,6 +465,7 @@ internal sealed record ZLinkRelocationAuthorityPayload(
 
 internal static class ZLinkRelocationAuthorityPayloadCodec
 {
+    // The compatibility wrapper uses the authority payload bound for existing Store records.
     private const uint Magic = 0x5a4c4152; // ZLAR
     private const ushort Version = 1;
 
@@ -483,9 +484,9 @@ internal static class ZLinkRelocationAuthorityPayloadCodec
         writer.Write(payload.TargetOwnerLeaseGeneration);
         WriteBytes(writer, payload.ApplicationPayload.Span);
         writer.Flush();
-        if (stream.Length > (int)ServiceWireConstants.AuthorityEnvelopeBytes)
+        if (stream.Length > ZLinkCanonicalRelocationAuthorityStateCodec.MaximumPayloadBytes)
             throw new InvalidOperationException(
-                $"The authority relocation payload cannot exceed {ServiceWireConstants.AuthorityEnvelopeBytes} bytes."
+                $"The authority relocation payload cannot exceed {ZLinkCanonicalRelocationAuthorityStateCodec.MaximumPayloadBytes} bytes."
             );
         return stream.ToArray();
     }
@@ -610,7 +611,7 @@ internal static class ZLinkRelocationAuthorityPayloadCodec
     private static byte[] ReadBytes(BinaryReader reader)
     {
         var size = reader.ReadInt32();
-        if (size < 0 || size > (int)ServiceWireConstants.AuthorityEnvelopeBytes)
+        if (size < 0 || size > ZLinkCanonicalRelocationAuthorityStateCodec.MaximumPayloadBytes)
             throw new InvalidDataException();
         return ReadExact(reader, size);
     }

@@ -8,6 +8,7 @@ using Zlink.Framework.Runtime.Messaging;
 
 namespace Zlink.Framework.Runtime.Locations;
 
+// Canonical JSON phase names and ZLAU compatibility projections share the persisted phase values.
 internal sealed record ZLinkAuthorityRelocation(
     Guid RelocationId,
     [property: JsonConverter(

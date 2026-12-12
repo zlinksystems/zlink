@@ -30,25 +30,45 @@ public sealed class ServiceWireV1ProtoTests
                 {
                     if (!vector.TryGetProperty("framesHex", out var frames))
                         continue;
-                    yield return
-                    [
-                        vector.GetProperty("name").GetString()!,
-                        vector.GetProperty("message").GetString()!,
-                        frames.EnumerateArray().Select(frame => frame.GetString()!).ToArray(),
-                        section == "reject" ? vector.GetProperty("layer").GetString() : null,
-                        vector.TryGetProperty("rule", out var rule) ? rule.GetString() : null,
-                        vector.TryGetProperty("validation", out var validation)
-                            ? validation.GetRawText()
-                            : "{}",
-                    ];
+                    var (name, message, encoded, layer, rule, validation) =
+                        ReadProtobufGoldenVector(vector, frames, section == "reject");
+                    yield return [name, message, encoded, layer!, rule!, validation];
                 }
             }
         }
     }
 
+    private static (
+        string Name, string Message, string[] Frames, string? Layer, string? Rule, string Validation
+    ) ReadProtobufGoldenVector(JsonElement vector, JsonElement frames, bool reject) =>
+    (
+        vector.GetProperty("name").GetString()!,
+        vector.GetProperty("message").GetString()!,
+        frames.EnumerateArray().Select(frame => frame.GetString()!).ToArray(),
+        reject ? vector.GetProperty("layer").GetString() : null,
+        vector.TryGetProperty("rule", out var rule) ? rule.GetString() : null,
+        vector.TryGetProperty("validation", out var validation) ? validation.GetRawText() : "{}"
+    );
+
+    internal static void AssertProtobufGoldenVector(JsonElement vector, bool reject)
+    {
+        var (name, message, frames, layer, rule, validation) =
+            ReadProtobufGoldenVector(vector, vector.GetProperty("framesHex"), reject);
+        AssertProtobufGoldenVector(name, message, frames, layer, rule, validation);
+    }
+
     [Theory]
     [MemberData(nameof(RawProtobufVectors))]
     public void Generated_message_conforms_at_the_protobuf_boundary(
+        string vectorName,
+        string messageType,
+        string[] frames,
+        string? layer,
+        string? rule,
+        string validation
+    ) => AssertProtobufGoldenVector(vectorName, messageType, frames, layer, rule, validation);
+
+    private static void AssertProtobufGoldenVector(
         string vectorName,
         string messageType,
         string[] frames,
@@ -145,7 +165,10 @@ public sealed class ServiceWireV1ProtoTests
     [InlineData("instance-activation-recovery-v2")]
     [InlineData("relocation-data-chunk-v2")]
     [InlineData("relocation-manifest-v2")]
-    public void Durable_golden_envelopes_match_generated_framing(string name)
+    public void Durable_golden_envelopes_match_generated_framing(string name) =>
+        AssertDurableGoldenEnvelope(name);
+
+    internal static void AssertDurableGoldenEnvelope(string name)
     {
         using var document = ReadGolden(name);
         var format = name switch

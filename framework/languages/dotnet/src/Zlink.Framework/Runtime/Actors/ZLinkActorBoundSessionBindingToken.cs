@@ -13,6 +13,7 @@ internal static class ZLinkActorBoundSessionBindingToken
         ulong bindingGeneration
     )
     {
+        // Persisted ZLAU bindings retain the SHA-256 input from the original binding layout.
         var bytes =
             Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.EncodeRelocationSessionBinding(
                 new(
