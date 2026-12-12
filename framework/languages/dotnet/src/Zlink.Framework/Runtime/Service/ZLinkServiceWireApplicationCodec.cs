@@ -31,6 +31,10 @@ internal static partial class ZLinkServiceWireCodec
         return WriteServiceHeadBytes(wire);
     }
 
+    internal static ReadOnlyMemory<byte>[] EncodeApplicationFrames(
+        Pb.ServiceRecord wire, ReadOnlyMemory<byte> payload
+    ) => [EncodeApplicationRecord(wire, payload.Length), payload];
+
     private static void ValidateApplicationRecord(Pb.ServiceRecord wire, long payloadBytes)
     {
         var context = new ValidatorContext { FrameCount = 2, PayloadBytes = payloadBytes };

@@ -3329,7 +3329,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             request.TargetSpotGeneration,
             request.ContentType
         );
-        var head = ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinHead(
+        var wire = ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinFrames(
             new ActorJoinRequest(
                 operation.OperationId.Low,
                 actor,
@@ -3354,7 +3354,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             request.TargetNodeRid,
             request.TargetNodeGeneration,
             operation,
-            [Message.From(head), Message.From(request.ApplicationPayload)]
+            wire
         );
         if (submit != SubmitResult.Ok)
             CompleteManagedOperation(
@@ -4702,7 +4702,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(requestParts)
                 )
                 : null;
-            var head = ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinHead(
+            var wire = ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinFrames(
                 new ActorJoinRequest(
                     operation.OperationId.Low,
                     actorRef,
@@ -4719,9 +4719,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 ),
                 application
             );
-            IReadOnlyList<Message> wire = application is { } payload
-                ? [Message.From(head), Message.From(payload.Payload)]
-                : [Message.From(head)];
             var submit = SubmitNativeDurableRequest(
                 targetNodeRid,
                 targetAuthority.TargetNodeGeneration,

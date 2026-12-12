@@ -12,6 +12,17 @@ namespace Zlink.Framework.Runtime.Backend.DotNet;
 // the actor/lifecycle/join plane already consumes.
 internal static class ZLinkMeshRecordAdapters
 {
+    internal static IReadOnlyList<Message> EncodeCanonicalActorJoinFrames(
+        ActorJoinRequest request,
+        ZLinkApplicationPayloadEnvelope? application
+    )
+    {
+        var head = EncodeCanonicalActorJoinHead(request, application);
+        return application is { } payload
+            ? [Message.From(head), Message.From(payload.Payload)]
+            : [Message.From(head)];
+    }
+
     internal static byte[] EncodeCanonicalActorJoinHead(
         ActorJoinRequest request,
         ZLinkApplicationPayloadEnvelope? application = null

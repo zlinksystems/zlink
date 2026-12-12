@@ -406,9 +406,12 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
                 // Canonical cases check both parse/validation and the emitted bytes.
                 // Both directions use the same generated validator for semantic rejection.
                 Assert.Equal($"operationCases.{name}", protobuf.Vector.GetProperty("legacy").GetString());
-                cases.Add(() => ServiceWireV1ProtoTests.AssertProtobufGoldenVector(
-                    protobuf.Vector, protobuf.Reject
-                ));
+                cases.Add(() =>
+                {
+                    ServiceWireV1ProtoTests.AssertProtobufGoldenVector(protobuf.Vector, protobuf.Reject);
+                    if (name is "boundary-payload-accept" or "boundary-negotiated-bound-accept")
+                        AssertCanonicalCommand(ReadProtobufFrames(protobuf.Vector), name);
+                });
                 continue;
             }
 
@@ -664,29 +667,52 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     private static void AssertCanonicalCommand(byte[][] frames, string label)
     {
         Assert.True(TryDecodeProtobufCommand(frames, out var wire), label);
-        var encoded = wire.CommandCase switch
+        byte[][] encoded = wire.CommandCase switch
         {
-            Pb.ServiceRecord.CommandOneofCase.ActorJoin => EncodeActorJoin(wire.ActorJoin, frames),
-            Pb.ServiceRecord.CommandOneofCase.UserSpotCreate => ZLinkServiceWireCodec.EncodeUserSpotCreate(
-                ZLinkServiceWireCodec.ProjectUserSpotOperation(wire).Create),
-            Pb.ServiceRecord.CommandOneofCase.UserSpotClose => ZLinkServiceWireCodec.EncodeUserSpotClose(
-                ZLinkServiceWireCodec.ProjectUserSpotOperation(wire).Close),
-            Pb.ServiceRecord.CommandOneofCase.ActorCreate => ZLinkServiceWireCodec.EncodeActorCreate(
-                ZLinkServiceWireCodec.ProjectActorCreateOperation(wire.ActorCreate).Operation),
-            _ => ZLinkServiceWireCodec.EncodeApplicationRecord(wire, frames[1].Length),
+            Pb.ServiceRecord.CommandOneofCase.ActorJoin => RoundTripActorJoin(frames),
+            Pb.ServiceRecord.CommandOneofCase.UserSpotCreate => [ZLinkServiceWireCodec.EncodeUserSpotCreate(
+                ZLinkServiceWireCodec.ProjectUserSpotOperation(wire).Create)],
+            Pb.ServiceRecord.CommandOneofCase.UserSpotClose => [ZLinkServiceWireCodec.EncodeUserSpotClose(
+                ZLinkServiceWireCodec.ProjectUserSpotOperation(wire).Close)],
+            Pb.ServiceRecord.CommandOneofCase.ActorCreate => [ZLinkServiceWireCodec.EncodeActorCreate(
+                ZLinkServiceWireCodec.ProjectActorCreateOperation(wire.ActorCreate).Operation)],
+            _ => RoundTripRawApplication(wire, frames[1]),
         };
-        Assert.Equal(frames[0], encoded);
+        Assert.Equal(frames.Length, encoded.Length);
+        for (var index = 0; index < frames.Length; index++)
+            Assert.Equal(frames[index], encoded[index]);
     }
 
-    private static byte[] EncodeActorJoin(Pb.ActorJoin body, byte[][] frames)
+    private static byte[][] RoundTripRawApplication(Pb.ServiceRecord wire, byte[] rawPayload)
     {
-        Assert.True(ZLinkMeshRecordAdapters.TryProjectCanonicalActorJoin(body, "mesh", out var request));
-        ZLinkApplicationPayloadEnvelope? payload = body.PayloadDescriptor is { } descriptor
-            ? new(descriptor.PacketName, descriptor.ContentType, frames[1])
-            : null;
-        if (payload is { } application)
-            Assert.Equal(frames[1], application.Payload.ToArray());
-        return ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinHead(request.Request, payload);
+        using var receivedPayload = Message.From(rawPayload);
+        return ZLinkServiceWireCodec.EncodeApplicationFrames(wire, receivedPayload.AsReadOnlyMemory())
+            .Select(frame => frame.ToArray()).ToArray();
+    }
+
+    private static byte[][] RoundTripActorJoin(byte[][] frames)
+    {
+        var received = frames.Select(frame => Message.From(frame)).ToArray();
+        try
+        {
+            var join = ZLinkMeshRecordAdapters.TryDecodeCanonicalActorJoin(received, "mesh");
+            Assert.NotNull(join);
+            var sent = ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinFrames(
+                join.Request.Request, join.Payload
+            );
+            try
+            {
+                return sent.Select(frame => frame.AsReadOnlySpan().ToArray()).ToArray();
+            }
+            finally
+            {
+                ZLinkMessageParts.DisposeAll(sent);
+            }
+        }
+        finally
+        {
+            ZLinkMessageParts.DisposeAll(received);
+        }
     }
 
     private static void AssertProtobufRelocationStreamRoundTrip()
