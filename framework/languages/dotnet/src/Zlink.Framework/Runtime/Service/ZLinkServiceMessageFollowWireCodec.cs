@@ -62,12 +62,6 @@ internal static partial class ZLinkServiceWireCodec
             ulong originalReplyRouteId
         )
         {
-            if (
-                source.ObjectKind != target.ObjectKind
-                || !string.Equals(source.ObjectId, target.ObjectId, StringComparison.Ordinal)
-                || source.ObjectGeneration != target.ObjectGeneration
-            )
-                throw new ArgumentOutOfRangeException(nameof(source));
             Source = source;
             Target = target;
             HopCount = hopCount;
@@ -104,41 +98,23 @@ internal static partial class ZLinkServiceWireCodec
             },
         });
 
-    internal static bool TryDecodeMessageFollow(ReadOnlySpan<byte> bytes, out MessageFollowRecord record, out DecodeError error)
-    {
-        record = default;
-        if (!TryDecodeServiceRecord(bytes, 1, out var wire, out error))
-            return false;
-        if (wire.MessageFollow is not { } follow)
-        {
-            error = DecodeError.UnknownCommand;
-            return false;
-        }
-        if (!TryProjectMessageFollow(follow, out record))
-        {
-            error = DecodeError.InvalidField;
-            return false;
-        }
-        return true;
-    }
-
     internal static bool TryProjectMessageFollow(Pb.MessageFollow follow, out MessageFollowRecord record)
     {
         var route = follow.Route;
-        try
-        {
-            record = new(
-                ProjectMessageFollowRoute(route.Source), ProjectMessageFollowRoute(route.Target),
-                checked((byte)route.HopCount), route.QueuedMessages, route.QueuedBytes,
-                new(route.OriginalOperation.High, route.OriginalOperation.Low), route.OriginalReplyRouteId
-            );
-            return true;
-        }
-        catch (ArgumentOutOfRangeException)
+        var source = ProjectMessageFollowRoute(route.Source);
+        var target = ProjectMessageFollowRoute(route.Target);
+        if (source.ObjectKind != target.ObjectKind
+            || !string.Equals(source.ObjectId, target.ObjectId, StringComparison.Ordinal)
+            || source.ObjectGeneration != target.ObjectGeneration)
         {
             record = default;
             return false;
         }
+        record = new(
+            source, target, (byte)route.HopCount, route.QueuedMessages, route.QueuedBytes,
+            new(route.OriginalOperation.High, route.OriginalOperation.Low), route.OriginalReplyRouteId
+        );
+        return true;
     }
 
     private static Pb.MessageFollowRoute ToWireMessageFollowRoute(MessageFollowRoute route) =>

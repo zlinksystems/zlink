@@ -118,9 +118,10 @@ public sealed class ServiceRuntimeFoundationTests
         Assert.Equal(1U, parsed.MessageFollow.Route.HopCount);
         Assert.Equal(encoded, parsed.ToByteArray());
         Assert.True(
-            ZLinkServiceWireCodec.TryDecodeMessageFollow(encoded, out var decoded, out var error)
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(encoded, 1, out var wire, out var error)
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
+        Assert.True(ZLinkServiceWireCodec.TryProjectMessageFollow(wire.MessageFollow, out var decoded));
         Assert.Equal(record, decoded);
         Assert.Equal(encoded, ZLinkServiceWireCodec.EncodeMessageFollow(decoded));
     }
@@ -151,12 +152,12 @@ public sealed class ServiceRuntimeFoundationTests
 
         var missingHop = Pb.ServiceRecord.Parser.ParseFrom(encoded);
         missingHop.MessageFollow.Route.ClearHopCount();
-        Assert.False(ZLinkServiceWireCodec.TryDecodeMessageFollow(missingHop.ToByteArray(),
+        Assert.False(ZLinkServiceWireCodec.TryDecodeServiceRecord(missingHop.ToByteArray(), 1,
             out _, out var fieldError));
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.InvalidField, fieldError);
 
         var trailing = encoded.Concat(new byte[] { 0 }).ToArray();
-        Assert.False(ZLinkServiceWireCodec.TryDecodeMessageFollow(trailing, out _, out var trailingError));
+        Assert.False(ZLinkServiceWireCodec.TryDecodeServiceRecord(trailing, 1, out _, out var trailingError));
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.TruncatedField, trailingError);
 
         var volumeRecord = new ZLinkServiceWireCodec.MessageFollowRecord(
@@ -169,13 +170,14 @@ public sealed class ServiceRuntimeFoundationTests
             0
         );
         Assert.True(
-            ZLinkServiceWireCodec.TryDecodeMessageFollow(
-                ZLinkServiceWireCodec.EncodeMessageFollow(volumeRecord),
-                out var decodedVolumeRecord,
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                ZLinkServiceWireCodec.EncodeMessageFollow(volumeRecord), 1,
+                out var volumeWire,
                 out var volumeError
             )
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, volumeError);
+        Assert.True(ZLinkServiceWireCodec.TryProjectMessageFollow(volumeWire.MessageFollow, out var decodedVolumeRecord));
         Assert.Equal(volumeRecord, decodedVolumeRecord);
     }
 
@@ -209,19 +211,19 @@ public sealed class ServiceRuntimeFoundationTests
         var encoded = ZLinkServiceWireCodec.EncodeBoundSessionReplaced(record);
         Assert.Equal(expected, encoded);
         Assert.True(
-            ZLinkServiceWireCodec.TryDecodeBoundSessionReplaced(
-                encoded,
-                out var decoded,
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                encoded, 1,
+                out var wire,
                 out var error
             )
         );
         Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
-        Assert.Equal(record, decoded);
+        Assert.Equal(record, ZLinkServiceWireCodec.ProjectBoundSessionReplaced(wire.BoundSessionReplaced));
 
         var trailing = encoded.Append((byte)0).ToArray();
         Assert.False(
-            ZLinkServiceWireCodec.TryDecodeBoundSessionReplaced(
-                trailing,
+            ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                trailing, 1,
                 out _,
                 out var trailingError
             )
