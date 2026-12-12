@@ -13,7 +13,6 @@
 #include <zlink/framework/contracts/configuration/mesh_node.hpp>
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/mesh/service_channel_membership.hpp"
-#include "runtime/mesh/mesh_metadata_codec.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
 
 #include <array>
@@ -524,8 +523,7 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                 std::map<std::string, std::string> entries;
                 for (const auto &entry : metadata->items ())
                     entries.emplace (entry.key (), entry.value ());
-                received->service_metadata = std::make_shared<const std::vector<std::uint8_t>> (
-                  detail::mesh_metadata_codec_t::encode (entries));
+                received->service_metadata = std::make_shared<const std::map<std::string, std::string>> (std::move (entries));
             }
             if (route)
                 received->application_route =

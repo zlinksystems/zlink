@@ -121,7 +121,7 @@ enum class turn_domain_t
 struct ready_instance_spot_send_t
 {
     protocol::instance_spot_activation_header_t header;
-    std::optional<std::vector<std::uint8_t>> metadata;
+    std::optional<std::map<std::string, std::string>> metadata;
     protocol::application_payload_t payload;
 };
 
@@ -445,7 +445,7 @@ class stateful_object_runtime_t
                                       std::uint64_t object_generation) const;
     task_t<stateful_error_t>
     forward_committed_instance_spot (const protocol::instance_spot_activation_header_t &header,
-                                     const std::optional<std::vector<std::uint8_t>> &metadata,
+                                     const std::optional<std::map<std::string, std::string>> &metadata,
                                      const protocol::application_payload_t &payload);
     task_t<std::optional<retained_relocation_source_t>>
     retained_relocation_source (object_ref_t owner) const;

@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include <map>
+
 #include "runtime/mesh/service_topology_registry.hpp"
 #include "runtime/operations/call_id.hpp"
 #include "runtime/protocol/application_envelope_encoder.hpp"
@@ -885,7 +887,7 @@ struct instance_spot_activation_header_t
 struct instance_spot_service_record_t
 {
     instance_spot_activation_header_t activation;
-    std::optional<std::vector<std::uint8_t>> metadata;
+    std::optional<std::map<std::string, std::string>> metadata;
     std::string packet_name;
     std::string content_type;
 };
@@ -893,7 +895,7 @@ struct instance_spot_service_record_t
 struct instance_activation_recovery_t
 {
     instance_spot_activation_header_t activation;
-    std::optional<std::vector<std::uint8_t>> metadata;
+    std::optional<std::map<std::string, std::string>> metadata;
     application_payload_t application_payload;
 
     friend bool operator== (const instance_activation_recovery_t &,

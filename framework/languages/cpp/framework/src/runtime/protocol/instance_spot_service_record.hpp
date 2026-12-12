@@ -1,7 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
-#include "runtime/mesh/mesh_metadata_codec.hpp"
 #include "runtime/protocol/service_record_codec.hpp"
 
 #include <limits>
@@ -73,28 +72,27 @@ inline instance_spot_activation_target_t read_instance_route (const pb::Instance
 }
 
 template <typename Record>
-void write_metadata (const std::optional<std::vector<std::uint8_t>> &encoded, Record &record)
+void write_metadata (const std::optional<std::map<std::string, std::string>> &metadata,
+                     Record &record)
 {
-    if (!encoded)
+    if (!metadata)
         return;
-    std::map<std::string, std::string> metadata;
-    if (!::zlink::framework::detail::mesh_metadata_codec_t::decode (*encoded, metadata))
-        throw service_wire_error_t ("invalid Instance Spot metadata");
-    for (auto &[key, value] : metadata) {
+    for (const auto &[key, value] : *metadata) {
         auto &entry = *record.mutable_metadata ()->add_items ();
         entry.set_key (key);
-        entry.set_value (std::move (value));
+        entry.set_value (value);
     }
 }
 
-inline std::optional<std::vector<std::uint8_t>> read_metadata (const pb::MetadataFrame &metadata)
+inline std::optional<std::map<std::string, std::string>> read_metadata (
+  const pb::MetadataFrame &metadata)
 {
     if (metadata.items ().empty ())
         return std::nullopt;
     std::map<std::string, std::string> entries;
     for (const auto &item : metadata.items ())
         entries.emplace (item.key (), item.value ());
-    return ::zlink::framework::detail::mesh_metadata_codec_t::encode (entries);
+    return entries;
 }
 
 template <typename Record>
@@ -119,7 +117,7 @@ void read_instance_source (const Record &record, instance_spot_activation_header
 
 template <typename Record>
 void write_application (Record &record,
-                        const std::optional<std::vector<std::uint8_t>> &metadata,
+                        const std::optional<std::map<std::string, std::string>> &metadata,
                         std::string_view packet_name, std::string_view content_type)
 {
     write_metadata (metadata, record);
@@ -143,7 +141,7 @@ inline std::vector<std::uint8_t> serialize (const pb::ServiceRecord &record, std
 
 inline std::vector<std::uint8_t>
 encode_instance_spot_service_record (const instance_spot_activation_header_t &activation,
-                                     const std::optional<std::vector<std::uint8_t>> &metadata,
+                                     const std::optional<std::map<std::string, std::string>> &metadata,
                                      std::string_view packet_name, std::string_view content_type,
                                      std::size_t payload_bytes)
 {
@@ -167,7 +165,7 @@ encode_instance_spot_service_record (const instance_spot_activation_header_t &ac
 
 inline std::vector<std::uint8_t> encode_instance_spot_follow_service_record (
   const instance_spot_activation_header_t &source, const spot_route_fence_t &target,
-  std::uint8_t hop, const std::optional<std::vector<std::uint8_t>> &metadata,
+  std::uint8_t hop, const std::optional<std::map<std::string, std::string>> &metadata,
   std::string_view packet_name, std::string_view content_type, std::size_t payload_bytes)
 {
     using namespace instance_spot_wire;

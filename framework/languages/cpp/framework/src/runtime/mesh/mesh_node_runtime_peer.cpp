@@ -246,7 +246,7 @@ void mesh_node_runtime_t::dispatch_message_follow (
 task_t<bool> mesh_node_runtime_t::activate_instance_spot_remote (
   const zlink::routing_id_t &target_node,
   runtime::protocol::instance_spot_activation_header_t request,
-  std::optional<std::vector<std::uint8_t>> metadata,
+  std::optional<std::map<std::string, std::string>> metadata,
   runtime::protocol::application_payload_t application_payload,
   std::chrono::milliseconds timeout,
   host::instance_spot_activation_completion_t completion)
@@ -261,7 +261,7 @@ task_t<bool> mesh_node_runtime_t::activate_instance_spot_remote (
 task_t<bool> mesh_node_runtime_t::send_instance_spot_activation_remote (
   const zlink::routing_id_t &target_node,
   runtime::protocol::instance_spot_activation_header_t request,
-  std::optional<std::vector<std::uint8_t>> metadata,
+  std::optional<std::map<std::string, std::string>> metadata,
   runtime::protocol::application_payload_t application_payload)
 {
     if (!_node)

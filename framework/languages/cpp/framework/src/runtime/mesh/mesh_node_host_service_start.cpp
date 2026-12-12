@@ -16,7 +16,6 @@
 #include "runtime/locations/location_runtime.hpp"
 #include "runtime/locations/spot_address_resolvers.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
-#include "runtime/mesh/mesh_metadata_codec.hpp"
 #include "runtime/mesh/mesh_record_dispatcher.hpp"
 #include "runtime/mesh/receive_management_test_probe.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
@@ -379,10 +378,7 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                           request.request ? messaging::message_kind_t::request
                                           : messaging::message_kind_t::command,
                           detail::message_flow_tracer_t (_dispatch_options).flow_tracing ());
-                        std::map<std::string, std::string> decoded;
-                        if (!decoded_application
-                            || (metadata
-                                && !detail::mesh_metadata_codec_t::decode (*metadata, decoded))) {
+                        if (!decoded_application) {
                             done ({static_cast<std::uint32_t> (
                                      protocol::request_terminal_result::protocolError),
                                    static_cast<std::uint32_t> (
@@ -412,7 +408,8 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                               spot_id_t (request.target.spot_id),
                               std::string (decoded_header.message_name),
                               std::string (decoded_header.content_type),
-                              std::move (decoded_application.value ().body), std::move (decoded),
+                              std::move (decoded_application.value ().body),
+                              metadata.value_or (std::map<std::string, std::string>{}),
                               request, services, *_serializers, std::move (accept_activation),
                               std::move (flow_id), decoded_header.flow_origin, terminal.get (),
                               original, decoded_header.flow_id ? nullptr : &terminal_flow));

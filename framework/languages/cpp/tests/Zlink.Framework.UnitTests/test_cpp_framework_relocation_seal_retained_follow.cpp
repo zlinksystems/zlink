@@ -426,7 +426,7 @@ TEST (FrameworkRelocationSealContract, ReadyInstanceOneWayKeepsTheOriginalSender
                  .value (),
                stateful::stateful_error_t::none);
 
-    const auto metadata = mesh_metadata_codec_t::encode ({{"trace", "preserved"}});
+    const auto metadata = std::map<std::string, std::string>{{"trace", "preserved"}};
     const protocol::application_payload_t payload{"instance-probe", "application/json", {1, 2, 3}};
     protocol::instance_spot_activation_header_t first;
     first.target = {.target_node_routing_id = old.node_routing_id,
