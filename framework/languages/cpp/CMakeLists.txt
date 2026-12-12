@@ -4634,7 +4634,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   add_executable(test_cpp_framework_gtest_harness
     tests/Zlink.Framework.UnitTests/test_cpp_framework_gtest_harness.cpp)
   add_executable(test_cpp_framework_route_payload_ownership
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_route_payload_ownership.cpp)
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_route_payload_ownership.cpp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_route_payload_relay.cpp)
   target_use_zlink_gtest_main(test_cpp_framework_route_payload_ownership)
   target_link_libraries(test_cpp_framework_route_payload_ownership PRIVATE zlink::framework)
   target_sources(test_cpp_framework_route_payload_ownership PRIVATE
