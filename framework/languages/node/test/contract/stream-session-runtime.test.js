@@ -2046,8 +2046,9 @@ for (const reason of [0, 3, 4, 5]) {
       const callbacks = [];
       const counts = [];
       let monitorHandler;
+      const socket = new FakeStreamSocket();
       const runtime = createStreamRuntime({
-        socket: new FakeStreamSocket(),
+        socket,
         monitor: { onEvent(handler) { monitorHandler = handler; } },
         metrics: {
           change() {},
@@ -2080,10 +2081,14 @@ for (const reason of [0, 3, 4, 5]) {
           readyEdge: true, value: 1n,
           localAddr: 'tcp://local-reason', remoteAddr: 'tcp://remote-reason'
         });
+        // An ingress RID associates the queued metadata before an endpointless disconnect.
+        socket.emitPacket('reason-session', fakeHeader({ name: 'Ready' }), fakeJsonMessage('ready'));
+        await waitForCondition(() => runtime.findSession('reason-session')?.stream.localAddr === 'tcp://local-reason', 'queued ready metadata');
+      } else {
+        runtime.markConnected('reason-session',
+          'tcp://local-reason',
+          addressing === 'endpoint' ? 'tcp://remote-reason' : undefined);
       }
-      runtime.markConnected('reason-session',
-        'tcp://local-reason',
-        addressing === 'endpoint' ? 'tcp://remote-reason' : undefined);
       await new Promise(resolve => setImmediate(resolve));
       monitorHandler(event);
       monitorHandler(event);
@@ -2101,6 +2106,41 @@ for (const reason of [0, 3, 4, 5]) {
     });
   }
 }
+
+test('ConnectionReady without a local endpoint closes the unresolved session without dispatch', async (t) => {
+  const socket = new FakeStreamSocket();
+  const errors = [];
+  const events = [];
+  let monitorHandler;
+  const runtime = createStreamRuntime({
+    socket,
+    monitor: { onEvent(handler) { monitorHandler = handler; } },
+    onError(error) { errors.push(error); },
+    sessionFactory(context) {
+      return {
+        context,
+        async onConnected() { events.push('connected'); },
+        async onDispatch() { events.push('dispatch'); },
+        async onDisconnected() { events.push('disconnected'); }
+      };
+    }
+  });
+  t.after(() => runtime.dispose());
+  runtime.start();
+  socket.emitPacket('missing-local', fakeHeader({ name: 'Ready' }), fakeJsonMessage('ready'));
+  await waitForCondition(() => runtime.findSession('missing-local') !== undefined, 'unresolved session');
+  monitorHandler({
+    nativeEvent: framework.ZLinkSocketNativeEventType.ConnectionReady,
+    readyEdge: true,
+    value: 1n,
+    routingId: 'missing-local',
+    remoteAddr: 'tcp://remote'
+  });
+  await waitForCondition(() => runtime.findSession('missing-local') === undefined, 'unresolved session closed');
+  assert.match(errors[0]?.message, /local endpoint 'undefined'/);
+  assert.deepEqual(events, ['disconnected']);
+  assert.deepEqual(socket.disconnects, ['missing-local']);
+});
 
 test('non-DISCONNECTED transport error has no disconnectReason property', async (t) => {
   const errors = [];

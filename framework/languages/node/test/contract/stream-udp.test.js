@@ -352,7 +352,7 @@ test('TCP binding submits bound, generation 1, and unbound on the reliable path'
       frames.push([decodeStreamHeader(frame.header).name, Buffer.from(frame.payload)]);
     }
   }, 'tcp-session');
-  stream.updateAddresses('udp://127.0.0.1:1', 'peer');
+  stream.updateAddresses('tcp://127.0.0.1:1', 'peer');
   const routes = new framework.ZLinkActorSessionBindingRegistry();
   const actor = { actorId: 'actor', ref: { actorId: 'actor' } };
   const context = {
