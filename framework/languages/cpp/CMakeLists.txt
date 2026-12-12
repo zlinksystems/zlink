@@ -1656,7 +1656,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
     ${ZLINK_FRAMEWORK_CPP_DIR}/tests/support)
   target_compile_definitions(test_cpp_framework_operation_registry PRIVATE
-    ZLINK_COMPLETION_TERMINAL_CONFORMANCE_PATH="${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/conformance/completion-terminal-v1.json")
+    ZLINK_COMPLETION_TERMINAL_CONFORMANCE_PATH="${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/conformance/completion-terminal-v1.json"
+    ZLINK_ERROR_MAPPING_CONFORMANCE_PATH="${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/conformance/framework-error-mapping-v1.json")
   target_link_libraries(test_cpp_framework_operation_registry PRIVATE
     zlink::framework_provider_abstractions
     zlink::cpp
@@ -3778,7 +3779,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
     target_use_zlink_gtest_main(test_cpp_framework_manual_ingress_wait)
     target_include_directories(test_cpp_framework_manual_ingress_wait PRIVATE
+      ${CMAKE_CURRENT_BINARY_DIR}
       ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    target_link_libraries(test_cpp_framework_manual_ingress_wait PRIVATE protobuf::libprotobuf)
     target_link_options(test_cpp_framework_manual_ingress_wait PRIVATE
       "LINKER:--wrap=zlink_poller_add" "LINKER:--wrap=zlink_poller_wait"
       "LINKER:--wrap=zlink_set_router_option" "LINKER:--wrap=zlink_socket_monitor_recv")
@@ -3789,7 +3792,9 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     "framework-unit;framework-regression;framework-client-server")
   target_use_zlink_gtest_main(test_cpp_framework_manual_dispatch_owner)
   target_include_directories(test_cpp_framework_manual_dispatch_owner PRIVATE
+    ${CMAKE_CURRENT_BINARY_DIR}
     ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+  target_link_libraries(test_cpp_framework_manual_dispatch_owner PRIVATE protobuf::libprotobuf)
   add_zlink_framework_test(
     test_cpp_framework_manual_client_connections
     tests/Zlink.Framework.UnitTests/test_cpp_framework_manual_client_connections.cpp
@@ -4420,7 +4425,10 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
       framework/src/runtime/mesh/raw_mesh_node_peers.cpp
       framework/src/runtime/mesh/raw_mesh_node_owner.cpp)
     target_include_directories(test_cpp_framework_raw_send_sync PRIVATE
+      ${CMAKE_CURRENT_BINARY_DIR}
+      ${ZLINK_FRAMEWORK_CPP_SERVICE_WIRE_VALIDATOR_DIR}
       ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    target_link_libraries(test_cpp_framework_raw_send_sync PRIVATE protobuf::libprotobuf)
     target_link_options(test_cpp_framework_raw_send_sync PRIVATE "LINKER:--wrap=pthread_mutex_lock")
   endif()
   target_sources(test_cpp_framework_completion_allocations PRIVATE

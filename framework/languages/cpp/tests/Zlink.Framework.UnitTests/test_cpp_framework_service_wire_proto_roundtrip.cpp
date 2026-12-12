@@ -201,7 +201,7 @@ void check_aggregate (const json &value)
     const auto tree = runtime::aggregate_inventory::build_tree (
       {{{input.at ("authorityKey").get<std::string> ()},
         input.at ("expectedStoreVersion").get<std::string> (),
-        runtime::authority_generation_transition_t::preserve,
+        zlink::framework::authority_generation_transition_t::preserve,
         bytes ("authorityPayloadHex"),
         bytes ("membershipMutationHex")}});
     const auto &expected = value.at ("expected");

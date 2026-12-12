@@ -69,8 +69,6 @@
 namespace zlink::framework
 {
 
-namespace service = runtime::host;
-
 namespace
 {
 void erase_retired_actor_route_on_lane (detail::spot_node_builder_state_t &state,

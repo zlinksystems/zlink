@@ -69,8 +69,6 @@
 namespace zlink::framework
 {
 
-namespace service = runtime::host;
-
 namespace
 {
 using detail::actor_request_dedup_prefix;
@@ -95,7 +93,7 @@ task_t<void> spot_node_runtime_t::request_location_execution_discard (
     struct cleanup_t
     {
         static task_t<void> prepare (
-          std::shared_ptr<service::mesh_node_t> native,
+          std::shared_ptr<runtime::host::mesh_node_t> native,
           runtime::serial_execution_queue_t::execution_admission_t allowed,
           std::function<task_t<void> (authority_key_t, authority_snapshot_t, task_t<void>)> cleanup,
           std::shared_ptr<task_completion_source_t<void>> settled)

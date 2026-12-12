@@ -5,8 +5,6 @@
 namespace zlink::framework::detail
 {
 
-namespace service = runtime::host;
-
 task_t<zlink::message_t>
 spot_node_runtime_t::notify_actor_disconnected_erased (void *instance,
                                                        std::type_index actor_type,
@@ -294,7 +292,7 @@ spot_node_runtime_t::dispatch_subscription (const spot_context_t &context,
                                             runtime::handler_entry_t before_application_handler,
                                             std::function<void ()> transfer_owner_reservation,
                                             std::size_t transferred_owner_byte_cost,
-                                            const service::receive_record_t *multicast) const
+                                            const runtime::host::receive_record_t *multicast) const
 {
     using submission_t = std::optional<task_t<zlink::message_t>>;
     if (!context._state || !context._state->spot_instance) {
