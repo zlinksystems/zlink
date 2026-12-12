@@ -77,15 +77,16 @@ function fixture() {
   }, staging: {}, target: {} });
   runtime.reserveTargetForPrepare = async () => ({ prepared: {} });
   const session = new ZLinkNativeFallbackBoundSession({
-    runtime: {}, actorId: 'a', reportError() {}, flowCreationEnabled: () => false,
+    runtime: { async sendNativeBoundSession() {
+      return { status: ready ? ZLinkSubmitStatus.Submitted : ZLinkSubmitStatus.RouteNotConnected };
+    } }, actorId: 'a', reportError() {}, flowCreationEnabled: () => false,
     targetProvider: () => ({
-      actorRef: undefined,
+      actorRef: { actorId: 'a', objectGeneration: 5n, nodeRid: 'target', bindingGeneration: 9n },
       remoteTarget: { routerChannelId: 'mesh', targetNodeRid: 'session-owner', spotId: 'entry' }
     }),
-    nativeActorNodeProvider: () => undefined,
+    nativeActorNodeProvider: () => node,
     localActorProvider: () => false,
-    remoteActorPacketTargetProvider: () => undefined,
-    routedTransport: { async submitInfrastructure() { return { status: ready ? ZLinkSubmitStatus.Submitted : ZLinkSubmitStatus.RouteNotConnected }; } }
+
   });
   return { runtime, node, prepare, requested, restored, events, session,
     connect() { ready = true; connected.resolve(); },

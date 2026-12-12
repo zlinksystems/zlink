@@ -301,7 +301,6 @@ test('unbound native fallback does not attempt a native bound-session send', asy
         return { status: ZLinkSubmitStatus.TargetNotFound };
       }
     } as never,
-    routedTransport: {} as never,
     targetProvider: () => ({
       actorRef: {
         actorId: 'actor-unbound',
@@ -314,7 +313,6 @@ test('unbound native fallback does not attempt a native bound-session send', asy
     }),
     nativeActorNodeProvider: () => ({}) as never,
     localActorProvider: () => true,
-    remoteActorPacketTargetProvider: () => undefined,
     actorId: 'actor-unbound',
     reportError: () => undefined
   });
@@ -352,7 +350,6 @@ test('unbound native fallback disconnect reports session-not-bound without nativ
         return { status: ZLinkSubmitStatus.TargetNotFound };
       }
     } as never,
-    routedTransport: {} as never,
     targetProvider: () => ({
       actorRef: {
         actorId: 'actor-unbound',
@@ -365,7 +362,6 @@ test('unbound native fallback disconnect reports session-not-bound without nativ
     }),
     nativeActorNodeProvider: () => ({}) as never,
     localActorProvider: () => true,
-    remoteActorPacketTargetProvider: () => undefined,
     actorId: 'actor-unbound',
     reportError: () => undefined
   });
@@ -378,61 +374,6 @@ test('unbound native fallback disconnect reports session-not-bound without nativ
   );
   assert.equal(nativeDisconnects, 0);
   assert.equal(routedDisconnects, 1);
-});
-
-test('routed bound-session sends use infrastructure node routing after native binding becomes stale', async () => {
-  let directSubmits = 0;
-  let infrastructureSubmits = 0;
-  let spotRoute: unknown;
-  const session = new ZLinkNativeFallbackBoundSession({
-    runtime: {
-      async submitLocalBoundSession() {
-        return { status: ZLinkSubmitStatus.TargetNotFound };
-      },
-      async sendNativeBoundSession() {
-        return { status: ZLinkSubmitStatus.TargetNotFound };
-      }
-    } as never,
-    routedTransport: {
-      async submit() {
-        directSubmits += 1;
-        return { status: ZLinkSubmitStatus.TargetNotFound };
-      },
-      async submitInfrastructure() {
-        infrastructureSubmits += 1;
-        return { status: ZLinkSubmitStatus.Submitted };
-      },
-      async sendToSpot(route: unknown) {
-        spotRoute = route;
-        return { status: ZLinkSubmitStatus.Submitted };
-      }
-    } as never,
-    targetProvider: () => ({
-      actorRef: {
-        actorId: 'actor-a',
-        objectGeneration: 7n,
-        meshName: 'mesh',
-        nodeRid: 'node-a',
-        bindingGeneration: 3n
-      },
-      remoteTarget: {
-        routerChannelId: 'mesh',
-        targetNodeRid: 'gateway',
-        spotId: 'gateway'
-      }
-    }),
-    nativeActorNodeProvider: () => ({}) as never,
-    localActorProvider: () => true,
-    remoteActorPacketTargetProvider: () => undefined,
-    actorId: 'actor-a',
-    reportError: () => undefined
-  });
-
-  class SessionNotice {}
-  await session.send(new SessionNotice()).submit();
-  assert.equal(directSubmits, 0);
-  assert.equal(infrastructureSubmits, 1);
-  assert.equal(spotRoute, undefined);
 });
 
 test('Message Follow command preserves route fences and rejects mismatched objects', async () => {

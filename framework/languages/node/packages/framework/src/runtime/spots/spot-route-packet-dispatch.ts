@@ -18,8 +18,7 @@ import {
 import {
   ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET,
   ZLINK_REMOTE_BOUND_SESSION_ERROR_PACKET,
-  ZLINK_REMOTE_BOUND_SESSION_RESPONSE_PACKET,
-  ZLINK_REMOTE_BOUND_SESSION_SEND_PACKET
+  ZLINK_REMOTE_BOUND_SESSION_RESPONSE_PACKET
 } from '../actors';
 import type { ZLinkApplicationWorkClaim } from '../admission';
 import { releaseApplicationJobPermitBeforeHandler } from '../application-jobs/application-job-queue-scope';
@@ -100,7 +99,6 @@ export class ZLinkSpotRoutePacketDispatch {
     if (
       envelope.packetName === REMOTE_ACTOR_JOIN_PACKET ||
       envelope.packetName === ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET ||
-      envelope.packetName === ZLINK_REMOTE_BOUND_SESSION_SEND_PACKET ||
       envelope.packetName === ZLINK_REMOTE_BOUND_SESSION_RESPONSE_PACKET ||
       envelope.packetName === ZLINK_REMOTE_BOUND_SESSION_ERROR_PACKET
     ) {

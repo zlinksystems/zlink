@@ -185,7 +185,7 @@ test('a bound unreliable submission with no capture on the stream uses the slot 
     }
   };
   const service = new ZLinkBoundSessionService({
-    async route() { return route; },
+    currentRoute() { return route; },
     async submitCurrent(_actorId, _token, submit) { return submit(route); }
   }, new ZLinkStreamFrameMessageFactory({ flowCreationEnabled: () => false }), {});
   assert.equal((await service.submitLocalBoundSession(

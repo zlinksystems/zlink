@@ -2,40 +2,31 @@ import { requireUnreliableChannel } from './session-calls';
 import { DEFAULT_REQUEST_TIMEOUT_MS } from '../../contracts/Configuration/Registration';
 import {
   createInternalFrameworkException,
+  noUnreliableBoundSessionRoute,
   ZLinkFrameworkInternalErrorKind
 } from '../framework-errors-internal';
 import type { ActorRef, ZLinkBoundSession, ZLinkBoundSessionSendCall } from '../../contracts';
-import { ZLinkSpotKind } from '../../contracts';
 import {
   requireOneWayCompletion,
   throwAlreadySubmitted,
   ZLinkSubmitStatus,
   type ZLinkSubmitResult
 } from '../messaging/submission-result';
-import {
-  ZLINK_REMOTE_BOUND_SESSION_SEND_PACKET,
-  type ZLinkActorRoutedJoinTransport,
-  type ZLinkRemoteActorPacketTarget,
-  type ZLinkRemoteBoundSessionTarget
-} from '../actors';
-import { encodeRemoteActorPacketTarget } from '../actors/actor-packet-relay-wire';
-import { encodeRemoteBoundSessionSendPayload } from '../actors/bound-session-wire';
+import type { ZLinkRemoteBoundSessionTarget } from '../actors';
 import type { ZLinkNativeFallbackBoundSessionPort } from './stream-binding-runtime-ports';
 import type { ZLinkBackendActorSessionNode } from '../backend';
 import { resolveFrameworkPacketName } from '../messaging/packet-name';
 import { routingIdsEqual } from '../routing-id';
-import { currentOrCreateFlow, runWithOutboundFlow } from '../diagnostics/flow-context';
+import { runWithOutboundFlow } from '../diagnostics/flow-context';
 
 export interface ZLinkNativeFallbackBoundSessionOptions {
   readonly runtime: ZLinkNativeFallbackBoundSessionPort;
-  readonly routedTransport: ZLinkActorRoutedJoinTransport;
   readonly targetProvider: () => {
     readonly actorRef: ActorRef | undefined;
     readonly remoteTarget: ZLinkRemoteBoundSessionTarget | undefined;
   };
   readonly nativeActorNodeProvider: () => ZLinkBackendActorSessionNode | undefined;
   readonly localActorProvider?: () => boolean;
-  readonly remoteActorPacketTargetProvider: () => ZLinkRemoteActorPacketTarget | undefined;
   readonly requestTimeoutMs?: number;
   readonly actorId: string;
   readonly onSend?: (actorId: string, packetName: string) => void;
@@ -115,114 +106,75 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
   }
 
   private execute(packetName: string): Promise<ZLinkSubmitResult> {
-    // Call-scoped flow (spec 27 §4): the relay JSON flow pair and any nested
-    // routed-transport envelope share one ambient flow that does not outlive
-    // this submit call.
     return runWithOutboundFlow(this.options.flowCreationEnabled?.() ?? true, () =>
-      this.executeScoped(packetName)
+      this.executeScoped(packetName).then((result) => {
+        this.traceSubmitted(result, packetName);
+        return result;
+      })
     );
   }
 
-  private async executeScoped(packetName: string): Promise<ZLinkSubmitResult> {
+  private executeScoped(packetName: string): Promise<ZLinkSubmitResult> {
     const localActor = this.options.localActorProvider?.() === true;
     const { actorRef, remoteTarget } = this.options.targetProvider();
+    const ownerNodeRid = remoteTarget?.sessionNodeRid;
+    const bindingGeneration = currentBindingGeneration(actorRef);
     const sameNodeBinding =
       localActor &&
-      currentBindingGeneration(actorRef) !== undefined &&
-      (remoteTarget === undefined ||
-        (remoteTarget.sessionNodeRid !== undefined &&
-          actorRef?.nodeRid !== undefined &&
-          routingIdsEqual(remoteTarget.sessionNodeRid, actorRef.nodeRid)));
+      bindingGeneration !== undefined &&
+      (ownerNodeRid === undefined
+        ? remoteTarget === undefined
+        : actorRef?.nodeRid !== undefined && routingIdsEqual(ownerNodeRid, actorRef.nodeRid));
+    const remoteSession = ownerNodeRid !== undefined && !sameNodeBinding;
+    const channel = this.unreliableChannel;
     const shouldSubmitLocally = sameNodeBinding
-      ? this.unreliableChannel !== undefined
-      : localActor || remoteTarget === undefined;
-    if (shouldSubmitLocally) {
-      const localResult = await this.options.runtime.submitLocalBoundSession(
-        this.options.actorId,
-        this.message,
-        packetName,
-        this.selectedMetadata,
-        undefined,
-        remoteTarget === undefined || sameNodeBinding ? this.unreliableChannel : undefined
-      );
-      if (localResult.status !== ZLinkSubmitStatus.TargetNotFound) {
-        this.traceSubmitted(localResult, packetName);
-        return localResult;
+      ? channel !== undefined
+      : ownerNodeRid === undefined && (localActor || remoteTarget === undefined);
+    const fallback = () => {
+      const node =
+        channel === undefined || remoteSession ? this.options.nativeActorNodeProvider() : undefined;
+      if (actorRef !== undefined && node !== undefined && bindingGeneration !== undefined) {
+        return this.options.runtime.sendNativeBoundSession(
+          node,
+          actorRef,
+          this.message,
+          packetName,
+          this.selectedMetadata,
+          undefined,
+          channel
+        );
       }
-    }
-    if (remoteTarget !== undefined && !sameNodeBinding) {
-      const ownershipGeneration = (
-        actorRef as (ActorRef & { ownershipGeneration?: bigint }) | undefined
-      )?.ownershipGeneration;
-      const payload = encodeRemoteBoundSessionSendPayload({
-        actorId: this.options.actorId,
-        actorMeshName: actorRef?.meshName,
-        actorNodeRid: actorRef === undefined ? undefined : String(actorRef.nodeRid),
-        actorNodeRidHex: (actorRef?.nodeRid as { toHex?: () => string } | undefined)?.toHex?.(),
-        actorGeneration: actorRef?.objectGeneration.toString(),
-        actorOwnershipGeneration: ownershipGeneration?.toString(),
-        message: this.message,
-        boundPacketName: packetName,
-        metadata: this.selectedMetadata,
-        actorPacketTarget: encodeRemoteActorPacketTarget(
-          this.options.remoteActorPacketTargetProvider()
-        ),
-        ...((this.options.flowCreationEnabled?.() ?? true)
-          ? currentOrCreateFlow('Application')
-          : undefined)
-      });
-      const submit =
-        this.options.routedTransport.submitInfrastructure ?? this.options.routedTransport.submit;
-      const result =
-        submit === undefined
-          ? await this.options.routedTransport.sendToSpot(
-              {
-                routerChannelId: remoteTarget.routerChannelId,
-                targetNodeRid: remoteTarget.targetNodeRid,
-                spotId: remoteTarget.spotId,
-                spotKind: ZLinkSpotKind.Entry
-              },
-              payload,
-              { packetName: ZLINK_REMOTE_BOUND_SESSION_SEND_PACKET }
-            )
-          : await submit.call(
-              this.options.routedTransport,
-              remoteTarget.routerChannelId,
-              String(remoteTarget.targetNodeRid),
-              ZLINK_REMOTE_BOUND_SESSION_SEND_PACKET,
-              payload
-            );
-      this.traceSubmitted(result, packetName);
-      return result;
-    }
-    const node = this.options.nativeActorNodeProvider();
-    const bindingGeneration = currentBindingGeneration(actorRef);
-    if (actorRef !== undefined && node !== undefined && bindingGeneration !== undefined) {
-      const result = await this.options.runtime.sendNativeBoundSession(
-        node,
-        actorRef,
+      if (channel !== undefined) {
+        throw noUnreliableBoundSessionRoute(this.options.actorId);
+      }
+      if (localActor || remoteTarget !== undefined) {
+        throw createInternalFrameworkException(
+          ZLinkFrameworkInternalErrorKind.ActorSessionNotBound,
+          `No current session binding exists for actor '${this.options.actorId}'.`,
+          true
+        );
+      }
+      return this.options.runtime.sendBoundSession(
+        this.options.actorId,
         this.message,
         packetName,
         this.selectedMetadata
       );
-      this.traceSubmitted(result, packetName);
-      return result;
-    }
-    if (localActor) {
-      throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.ActorSessionNotBound,
-        `No current session binding exists for actor '${this.options.actorId}'.`,
-        true
-      );
-    }
-    const result = await this.options.runtime.sendBoundSession(
+    };
+    if (!shouldSubmitLocally) return fallback();
+    const local = this.options.runtime.submitLocalBoundSession(
       this.options.actorId,
       this.message,
       packetName,
-      this.selectedMetadata
+      this.selectedMetadata,
+      undefined,
+      channel
     );
-    this.traceSubmitted(result, packetName);
-    return result;
+    return channel === undefined
+      ? local.then((result) =>
+          result.status === ZLinkSubmitStatus.TargetNotFound ? fallback() : result
+        )
+      : local;
   }
 
   private traceSubmitted(result: ZLinkSubmitResult, packetName: string): void {

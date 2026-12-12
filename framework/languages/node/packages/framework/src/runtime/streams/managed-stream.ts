@@ -252,7 +252,7 @@ export class ZLinkManagedStream implements ZLinkStream {
   }
 
   /** Submits from the caller's Session egress turn without entering the FIFO again. */
-  private submitBoundSessionInTurn(
+  submitBoundSessionInTurn(
     frame: ZLinkUnencodedStreamFrame,
     channel: number,
     slot: ZLinkBoundSessionSlot
