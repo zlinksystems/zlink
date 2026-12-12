@@ -3076,7 +3076,7 @@ internal sealed partial class ZLinkFrameworkRuntime
         RoutingId targetNodeRid,
         RoutingId sourceNodeRid,
         ulong sourceNodeGeneration,
-        ServiceWireCodec.BoundSessionBind38 request,
+        Pb.BoundSessionBind request,
         Action<RequestResult, uint, string?> reply,
         CancellationToken cancellationToken
     )
@@ -3092,21 +3092,17 @@ internal sealed partial class ZLinkFrameworkRuntime
                 cancellationToken
             )
             .ConfigureAwait(false);
-        var actorId = request.Actor.Actor.ActorId.Value;
+        var actorId = request.Actor.ActorId;
         var actorRef = new ZLinkBackendActorRef(
             targetNodeRid,
             actorId,
-            request.Actor.Actor.ObjectGeneration.Value
+            request.Actor.ActorObjectGeneration
         );
-        var sessionRid = RoutingId.From(request.SessionRid.Value);
+        var sessionRid = RoutingId.From(request.SessionRid.Span);
         var bindingGeneration = request.Binding switch
         {
-            ServiceWireCodec.BoundSessionBindingTransitionCase0 active => active
-                .BindingGeneration
-                .Value,
-            ServiceWireCodec.BoundSessionBindingTransitionCase1 retired => retired
-                .RetiredBindingGeneration
-                .Value,
+            { Case1: { } active } => active.BindingGeneration,
+            { Case2: { } retired } => retired.RetiredBindingGeneration,
             _ => throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.ProtocolError,
                 "Invalid binding transition."
@@ -3126,7 +3122,7 @@ internal sealed partial class ZLinkFrameworkRuntime
                 ZLinkFrameworkErrorKind.Unavailable,
                 $"Actor '{actorId}' is unavailable for session binding."
             );
-        if (request.Binding is ServiceWireCodec.BoundSessionBindingTransitionCase1)
+        if (request.Binding.Case2 is not null)
         {
             var expected = new ZLinkActorBoundSession(
                 sourceNodeRid,
@@ -3134,10 +3130,10 @@ internal sealed partial class ZLinkFrameworkRuntime
                 token,
                 bindingGeneration,
                 actorRef.Generation,
-                request.Actor.ExpectedAuthorityOwnerGeneration.Value,
+                request.Actor.ExpectedAuthorityOwnerGeneration,
                 ZLinkMeshName.FromBoundary(meshName, nameof(meshName)),
-                request.Actor.TargetNodeGeneration.Value,
-                request.Actor.ExpectedOwnerLeaseGeneration.Value,
+                request.Actor.TargetNodeGeneration,
+                request.Actor.ExpectedOwnerLeaseGeneration,
                 sourceNodeGeneration,
                 0,
                 sessionOwner.OwnerId,
@@ -3167,9 +3163,9 @@ internal sealed partial class ZLinkFrameworkRuntime
                 token,
                 bindingGeneration,
                 actorRef.Generation,
-                request.Actor.ExpectedAuthorityOwnerGeneration.Value,
+                request.Actor.ExpectedAuthorityOwnerGeneration,
                 meshName,
-                request.Actor.TargetNodeGeneration.Value,
+                request.Actor.TargetNodeGeneration,
                 ownerLease,
                 sourceNodeGeneration,
                 0,
@@ -3346,8 +3342,8 @@ internal sealed partial class ZLinkFrameworkRuntime
                         actorId,
                         actorRef.Generation,
                         targetNodeRid,
-                        request.Actor.TargetNodeGeneration.Value,
-                        request.Actor.ExpectedAuthorityOwnerGeneration.Value,
+                        request.Actor.TargetNodeGeneration,
+                        request.Actor.ExpectedAuthorityOwnerGeneration,
                         ownerLease
                     ),
                     new(
@@ -3370,14 +3366,14 @@ internal sealed partial class ZLinkFrameworkRuntime
         void ValidateAuthority(ZLinkActorRuntimeState current)
         {
             if (
-                RoutingId.From(request.Actor.TargetNodeRid.Value) != targetNodeRid
-                || node.LifecycleGeneration != request.Actor.TargetNodeGeneration.Value
+                RoutingId.From(request.Actor.TargetNodeRid.Span) != targetNodeRid
+                || node.LifecycleGeneration != request.Actor.TargetNodeGeneration
                 || current.IsDispatchBlocked
                 || current.Actor is null
                 || current.NativeActorRef != actorRef
                 || node is not IZLinkBackendLocalActorAuthorityReader reader
                 || !reader.TryGetLocalActorAuthority(actorRef, out var authority, out _)
-                || authority != request.Actor.ExpectedAuthorityOwnerGeneration.Value
+                || authority != request.Actor.ExpectedAuthorityOwnerGeneration
             )
                 throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.Unavailable,
@@ -4892,7 +4888,7 @@ internal sealed partial class ZLinkFrameworkRuntime
 
     internal ValueTask CloseSessionBindingAsync(
         ZLinkServiceWireCodec.RequestSourceFence? sessionOwner,
-        ServiceWireCodec.BoundSessionClose54 request,
+        Pb.BoundSessionClose request,
         CancellationToken cancellationToken
     ) =>
         _actorBoundSessionCoordinator.CloseSessionBindingAsync(

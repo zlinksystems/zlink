@@ -1439,19 +1439,16 @@ internal sealed class ZLinkActorBoundSessionCoordinator
             );
         var owner = session.SessionNodeRid ?? node.RoutingId;
         return close.CloseBoundSessionAsync(
-            new Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.BoundSessionClose54(
-                0,
-                new(node.AllocateOperationId().Low),
-                new(new(actorId), new(session.ObjectGeneration)),
-                new(
-                    new(owner.ToBytes().ToArray()),
-                    new(session.SessionOwnerNodeGeneration),
-                    new(session.SessionOwnerId),
-                    new(session.SessionOwnerLeaseGeneration),
-                    new(session.SessionRid.ToBytes().ToArray()),
-                    new(session.BindingGeneration)
-                )
-            ),
+            new Pb.BoundSessionClose
+            {
+                Correlation = node.AllocateOperationId().Low,
+                ActorId = actorId,
+                ActorObjectGeneration = session.ObjectGeneration,
+                Session = ZLinkServiceWireCodec.ToWireRetiredSessionFence(
+                    owner, session.SessionOwnerNodeGeneration, session.SessionOwnerId,
+                    session.SessionOwnerLeaseGeneration, session.SessionRid, session.BindingGeneration
+                ),
+            },
             _registration.DefaultRequestTimeout,
             cancellationToken
         );
@@ -1459,7 +1456,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
 
     internal ValueTask CloseSessionBindingAsync(
         ZLinkServiceWireCodec.RequestSourceFence? sessionOwner,
-        Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.BoundSessionClose54 request,
+        Pb.BoundSessionClose request,
         CancellationToken cancellationToken
     ) => _sessionBindings.CloseCurrentAsync(sessionOwner, request, cancellationToken);
 

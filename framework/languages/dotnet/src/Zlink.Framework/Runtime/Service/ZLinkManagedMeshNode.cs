@@ -1057,7 +1057,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     }
 
     private Func<
-        ServiceWireCodec.BoundSessionClose54,
+        Pb.BoundSessionClose,
         CancellationToken,
         ValueTask
     >? _boundSessionCloseHandler;
@@ -1065,7 +1065,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     private Func<
         RoutingId,
         ulong,
-        ServiceWireCodec.BoundSessionBind38,
+        Pb.BoundSessionBind,
         Action<RequestResult, uint, string?>,
         CancellationToken,
         ValueTask
@@ -1075,7 +1075,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         Func<
             RoutingId,
             ulong,
-            ServiceWireCodec.BoundSessionBind38,
+            Pb.BoundSessionBind,
             Action<RequestResult, uint, string?>,
             CancellationToken,
             ValueTask
@@ -1083,14 +1083,14 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     ) => RunState(() => _boundSessionBindHandler = handler);
 
     internal async ValueTask<Pb.RequestSpecificTail.Types.Case3?> BindBoundSessionAsync(
-        ServiceWireCodec.BoundSessionBind38 request,
+        Pb.BoundSessionBind request,
         TimeSpan timeout,
         CancellationToken cancellationToken
     )
     {
-        var correlation = request.Correlation.Value;
+        var correlation = request.Correlation;
         var encoded = ZLinkServiceWireCodec.EncodeBoundSessionBind(request);
-        var target = RoutingId.From(request.Actor.TargetNodeRid.Value);
+        var target = RoutingId.From(request.Actor.TargetNodeRid.Span);
         if (target == _routingId)
         {
             RequestResult? localResult = null;
@@ -1141,17 +1141,17 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     "Bound-session bind"
                 );
             }
-            return request.Binding is ServiceWireCodec.BoundSessionBindingTransitionCase0 active
+            return request.Binding.Case1 is { } active
                 ? new()
                 {
-                    BindingGeneration = active.BindingGeneration.Value,
-                    AuthorityOwnerGeneration = request.Actor.ExpectedAuthorityOwnerGeneration.Value,
+                    BindingGeneration = active.BindingGeneration,
+                    AuthorityOwnerGeneration = request.Actor.ExpectedAuthorityOwnerGeneration,
                 }
                 : null;
         }
         var replyParts = await RequestNativeDurableWireAsync(
                 target,
-                request.Actor.TargetNodeGeneration.Value,
+                request.Actor.TargetNodeGeneration,
                 ZLinkRawRouterServicePort.CreateMessages(
                     new[] { encoded },
                     static frame => Message.From(frame)
@@ -1213,7 +1213,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     }
 
     private ValueTask AcceptBoundSessionBindAsync(
-        ServiceWireCodec.BoundSessionBind38 request,
+        Pb.BoundSessionBind request,
         RoutingId source,
         ulong sourceGeneration,
         Action<RequestResult, uint, string?> reply,
@@ -1233,7 +1233,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         RoutingId sourceRid,
         ulong sourceGeneration,
         ReplyOperation nativeReply,
-        ServiceWireCodec.BoundSessionBind38 request
+        Pb.BoundSessionBind request
     )
     {
         var flowContext = _flow?.CaptureEnabled == true ? ZLinkFlowContext.Current : null;
@@ -1270,12 +1270,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                             ZLinkDispatchErrorSurface.StreamSession,
                             ZLinkDispatchMessageKind.Control,
                             PacketName: nameof(WireCommand.BoundSessionBind),
-                            CorrelationId: request.Correlation.Value.ToString(
+                            CorrelationId: request.Correlation.ToString(
                                 System.Globalization.CultureInfo.InvariantCulture
                             ),
                             SourceRid: sourceRid.ToHex(),
                             TargetRid: _routingId.ToHex(),
-                            ActorId: request.Actor.Actor.ActorId.Value,
+                            ActorId: request.Actor.ActorId,
                             SourceMeshGeneration: sourceGeneration,
                             Result: ZLinkMessageFlowResult.Failed
                         )
@@ -1299,15 +1299,15 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 new ReadOnlyMemory<byte>[]
                 {
                     ZLinkServiceWireCodec.EncodeBoundSessionTerminal(
-                        request.Correlation.Value,
+                        request.Correlation,
                         result,
                         failure,
                         result == RequestResult.Ok
-                            && request.Binding is ServiceWireCodec.BoundSessionBindingTransitionCase0 active
+                            && request.Binding.Case1 is { } active
                             ? new() { Case3 = new()
                                 {
-                                    BindingGeneration = active.BindingGeneration.Value,
-                                    AuthorityOwnerGeneration = request.Actor.ExpectedAuthorityOwnerGeneration.Value,
+                                    BindingGeneration = active.BindingGeneration,
+                                    AuthorityOwnerGeneration = request.Actor.ExpectedAuthorityOwnerGeneration,
                                 } }
                             : result == RequestResult.Rejected && rejectionMessage is not null
                                 ? new() { Case4 = new() { RejectionMessage = rejectionMessage } }
@@ -1322,18 +1322,18 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     }
 
     internal void SetBoundSessionCloseHandler(
-        Func<ServiceWireCodec.BoundSessionClose54, CancellationToken, ValueTask> handler
+        Func<Pb.BoundSessionClose, CancellationToken, ValueTask> handler
     ) => RunState(() => _boundSessionCloseHandler = handler);
 
     internal async ValueTask CloseBoundSessionAsync(
-        ServiceWireCodec.BoundSessionClose54 request,
+        Pb.BoundSessionClose request,
         TimeSpan timeout,
         CancellationToken cancellationToken
     )
     {
-        var correlation = request.Correlation.Value;
+        var correlation = request.Correlation;
         var encoded = ZLinkServiceWireCodec.EncodeBoundSessionClose(request);
-        var target = RoutingId.From(request.Session.SessionOwnerNodeRid.Value);
+        var target = RoutingId.From(request.Session.SessionOwnerNodeRid.Span);
         if (target == _routingId)
         {
             // The existing command deadline also cancels a close queued behind egress.
@@ -1407,7 +1407,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     }
 
     private ValueTask AcceptBoundSessionCloseAsync(
-        ServiceWireCodec.BoundSessionClose54 request,
+        Pb.BoundSessionClose request,
         CancellationToken cancellationToken
     )
     {
@@ -1423,7 +1423,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     private void ProcessBoundSessionClose(
         RoutingId sourceRid,
         ReplyOperation nativeReply,
-        ServiceWireCodec.BoundSessionClose54 request
+        Pb.BoundSessionClose request
     )
     {
         RunInboundOperation(async () =>
@@ -1447,7 +1447,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 new ReadOnlyMemory<byte>[]
                 {
                     ZLinkServiceWireCodec.EncodeBoundSessionTerminal(
-                        request.Correlation.Value,
+                        request.Correlation,
                         result,
                         failureCode,
                         new() { OtherwiseCase = new() },
@@ -7149,12 +7149,12 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         }
         if (wire.BoundSessionBind is { } bind)
         {
-            ProcessBoundSessionBind(sourceRid, sourceGeneration, captureNativeReply(), ZLinkServiceWireCodec.ProjectBoundSessionBind(bind));
+            ProcessBoundSessionBind(sourceRid, sourceGeneration, captureNativeReply(), bind);
             return true;
         }
         if (wire.BoundSessionClose is { } close)
         {
-            ProcessBoundSessionClose(sourceRid, captureNativeReply(), ZLinkServiceWireCodec.ProjectBoundSessionClose(close));
+            ProcessBoundSessionClose(sourceRid, captureNativeReply(), close);
             return true;
         }
         if (wire.BoundSessionReplaced is { } replacement)

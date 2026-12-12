@@ -60,7 +60,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         Func<
             RoutingId,
             ulong,
-            ServiceWireCodec.BoundSessionBind38,
+            Pb.BoundSessionBind,
             Action<RequestResult, uint, string?>,
             CancellationToken,
             ValueTask
@@ -68,21 +68,21 @@ internal sealed class ZLinkBackendSpotNodeWrapper
     ) => _node.SetBoundSessionBindHandler(handler);
 
     public ValueTask<Pb.RequestSpecificTail.Types.Case3?> BindBoundSessionAsync(
-        ServiceWireCodec.BoundSessionBind38 request,
+        Pb.BoundSessionBind request,
         TimeSpan timeout,
         CancellationToken cancellationToken
     ) => _node.BindBoundSessionAsync(request, timeout, cancellationToken);
 
     public void SetBoundSessionCloseHandler(
         Func<
-            Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.BoundSessionClose54,
+            Pb.BoundSessionClose,
             CancellationToken,
             ValueTask
         > handler
     ) => _node.SetBoundSessionCloseHandler(handler);
 
     public ValueTask CloseBoundSessionAsync(
-        Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.BoundSessionClose54 request,
+        Pb.BoundSessionClose request,
         TimeSpan timeout,
         CancellationToken cancellationToken
     ) => _node.CloseBoundSessionAsync(request, timeout, cancellationToken);

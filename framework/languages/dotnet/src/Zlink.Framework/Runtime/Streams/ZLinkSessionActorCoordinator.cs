@@ -1,3 +1,5 @@
+using Google.Protobuf;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
 namespace Zlink.Framework.Runtime.Streams;
@@ -12,6 +14,7 @@ using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Messaging;
+using Zlink.Framework.Runtime.Service;
 
 internal sealed class ZLinkSessionActorCoordinator(
     ZLinkFrameworkRuntime runtime,
@@ -333,22 +336,16 @@ internal sealed class ZLinkSessionActorCoordinator(
             );
         var route = await rows.ReadActorSessionBindingRowAsync(actor, cancellationToken)
             .ConfigureAwait(false);
-        var request = new ServiceWireCodec.BoundSessionBind38(
-            0,
-            new(bindingGeneration),
-            new(
-                new(new(actor.ActorId), new(actor.ObjectGeneration)),
-                new(actor.NodeRid.ToBytes().ToArray()),
-                new(route.OwnerNodeGeneration),
-                new(route.AuthorityOwnerGeneration),
-                new(checked((ulong)route.LeaseGeneration))
+        var request = new Pb.BoundSessionBind
+        {
+            Correlation = bindingGeneration,
+            Actor = ZLinkServiceWireCodec.ToWireActorRouteFence(
+                actor.ActorId, actor.ObjectGeneration, actor.NodeRid, route.OwnerNodeGeneration,
+                route.AuthorityOwnerGeneration, checked((ulong)route.LeaseGeneration)
             ),
-            new(sessionRid.ToBytes().ToArray()),
-            new ServiceWireCodec.BoundSessionBindingTransitionCase0(
-                ServiceWireCodec.BoundSessionBindingState.Active,
-                new(bindingGeneration)
-            )
-        );
+            SessionRid = ByteString.CopyFrom(sessionRid.ToBytes()),
+            Binding = new() { Case1 = new() { BindingGeneration = bindingGeneration } },
+        };
         var accepted =
             await sender
                 .BindBoundSessionAsync(

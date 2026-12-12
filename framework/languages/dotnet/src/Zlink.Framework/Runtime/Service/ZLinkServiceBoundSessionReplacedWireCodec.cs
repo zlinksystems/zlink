@@ -1,5 +1,4 @@
 using Google.Protobuf;
-using Wire = Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
 namespace Zlink.Framework.Runtime.Service;
@@ -66,7 +65,7 @@ internal static partial class ZLinkServiceWireCodec
         );
     }
 
-    private static Pb.RetiredBoundSessionRouteFence ToWireRetiredSessionFence(RoutingId ownerNode,
+    internal static Pb.RetiredBoundSessionRouteFence ToWireRetiredSessionFence(RoutingId ownerNode,
         ulong ownerNodeGeneration, string ownerId, ulong leaseGeneration, RoutingId session, ulong bindingGeneration) =>
         new()
         {
@@ -78,73 +77,14 @@ internal static partial class ZLinkServiceWireCodec
             RetiredBindingGeneration = bindingGeneration,
         };
 
-    internal static byte[] EncodeBoundSessionBind(Wire.BoundSessionBind38 request) =>
-        EncodeInfrastructureRecord(new()
-        {
-            BoundSessionBind = new()
-            {
-                Correlation = request.Correlation.Value,
-                Actor = ToWireActorRouteFence(request.Actor.Actor.ActorId.Value, request.Actor.Actor.ObjectGeneration.Value,
-                    request.Actor.TargetNodeRid.RoutingId, request.Actor.TargetNodeGeneration.Value,
-                    request.Actor.ExpectedAuthorityOwnerGeneration.Value, request.Actor.ExpectedOwnerLeaseGeneration.Value),
-                SessionRid = ByteString.CopyFrom(request.SessionRid.Value),
-                Binding = request.Binding switch
-                {
-                    Wire.BoundSessionBindingTransitionCase0 bound => new()
-                    {
-                        Case1 = new() { BindingGeneration = bound.BindingGeneration.Value },
-                    },
-                    Wire.BoundSessionBindingTransitionCase1 retired => new()
-                    {
-                        Case2 = new() { RetiredBindingGeneration = retired.RetiredBindingGeneration.Value },
-                    },
-                    _ => throw new ArgumentOutOfRangeException(nameof(request)),
-                },
-            },
-        });
+    internal static byte[] EncodeBoundSessionBind(Pb.BoundSessionBind request) =>
+        EncodeInfrastructureRecord(new() { BoundSessionBind = request });
 
-    internal static Wire.BoundSessionBind38 ProjectBoundSessionBind(Pb.BoundSessionBind request)
-    {
-        var actor = request.Actor;
-        return new(0, new(request.Correlation),
-            new(new(new(actor.ActorId), new(actor.ActorObjectGeneration)), new(RoutingId.From(actor.TargetNodeRid.Span)),
-                new(actor.TargetNodeGeneration), new(actor.ExpectedAuthorityOwnerGeneration), new(actor.ExpectedOwnerLeaseGeneration)),
-            new(RoutingId.From(request.SessionRid.Span)),
-            request.Binding.Case1 is { } bound
-                ? new Wire.BoundSessionBindingTransitionCase0(Wire.BoundSessionBindingState.Active, new(bound.BindingGeneration))
-                : new Wire.BoundSessionBindingTransitionCase1(Wire.BoundSessionBindingState.Tombstone,
-                    new(request.Binding.Case2.RetiredBindingGeneration))
-        );
-    }
+    internal static byte[] EncodeBoundSessionClose(Pb.BoundSessionClose request) =>
+        EncodeInfrastructureRecord(new() { BoundSessionClose = request });
 
-    internal static byte[] EncodeBoundSessionClose(Wire.BoundSessionClose54 request)
-    {
-        var session = request.Session;
-        return EncodeInfrastructureRecord(new()
-        {
-            BoundSessionClose = new()
-            {
-                Correlation = request.Correlation.Value,
-                ActorId = request.Actor.ActorId.Value,
-                ActorObjectGeneration = request.Actor.ObjectGeneration.Value,
-                Session = ToWireRetiredSessionFence(session.SessionOwnerNodeRid.RoutingId, session.SessionOwnerNodeGeneration.Value,
-                    session.SessionOwnerId.Value, session.SessionOwnerLeaseGeneration.Value, session.SessionRid.RoutingId,
-                    session.RetiredBindingGeneration.Value),
-            },
-        });
-    }
-
-    internal static Wire.BoundSessionClose54 ProjectBoundSessionClose(Pb.BoundSessionClose request)
-    {
-        var session = request.Session;
-        return new(0, new(request.Correlation), new(new(request.ActorId), new(request.ActorObjectGeneration)),
-            new(new(RoutingId.From(session.SessionOwnerNodeRid.Span)), new(session.SessionOwnerNodeGeneration),
-                new(session.SessionOwnerId), new(session.SessionOwnerLeaseGeneration), new(RoutingId.From(session.SessionRid.Span)),
-                new(session.RetiredBindingGeneration)));
-    }
-
-    internal static Pb.MeshOperationKind BoundSessionOperationKind(Wire.BoundSessionBind38 request) =>
-        request.Binding is Wire.BoundSessionBindingTransitionCase0
+    internal static Pb.MeshOperationKind BoundSessionOperationKind(Pb.BoundSessionBind request) =>
+        request.Binding.Case1 is not null
             ? Pb.MeshOperationKind.StreamBind
             : Pb.MeshOperationKind.StreamUnbind;
 

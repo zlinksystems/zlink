@@ -858,22 +858,21 @@ public sealed partial class RelocationBehaviorConformanceTests
         }
         // The raw Session owner can submit after receiving ADMIT, but never answers HELLO.
         Assert.False(Assert.Single(actorNode.MeshPeers()).IsAdmitted);
-        var request = new ServiceWireCodec.BoundSessionBind38(
-            0,
-            new(1),
-            new(
-                new(new(actorId), new(staleActor ? actorRef.Generation + 1 : actorRef.Generation)),
-                new(actorStatus.RoutingId.ToBytes().ToArray()),
-                new(actorStatus.LifecycleGeneration),
-                new(authority),
-                new(lease)
-            ),
-            new(RoutingId.From("bind-before-admit-session").ToBytes().ToArray()),
-            new ServiceWireCodec.BoundSessionBindingTransitionCase0(
-                ServiceWireCodec.BoundSessionBindingState.Active,
-                new(1)
-            )
-        );
+        var request = new Pb.BoundSessionBind
+        {
+            Correlation = 1,
+            Actor = new()
+            {
+                ActorId = actorId,
+                ActorObjectGeneration = staleActor ? actorRef.Generation + 1 : actorRef.Generation,
+                TargetNodeRid = ByteString.CopyFrom(actorStatus.RoutingId.ToBytes()),
+                TargetNodeGeneration = actorStatus.LifecycleGeneration,
+                ExpectedAuthorityOwnerGeneration = authority,
+                ExpectedOwnerLeaseGeneration = lease,
+            },
+            SessionRid = ByteString.CopyFrom(RoutingId.From("bind-before-admit-session").ToBytes()),
+            Binding = new() { Case1 = new() { BindingGeneration = 1 } },
+        };
         using var head = Message.From(
             ZLinkServiceWireCodec.EncodeBoundSessionBind(request)
         );

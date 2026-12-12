@@ -1929,7 +1929,7 @@ internal sealed class ZLinkSessionActorBindingTable
 
     internal async ValueTask CloseCurrentAsync(
         ZLinkServiceWireCodec.RequestSourceFence? sessionOwner,
-        ServiceWireCodec.BoundSessionClose54 request,
+        Pb.BoundSessionClose request,
         CancellationToken cancellationToken
     )
     {
@@ -1942,24 +1942,24 @@ internal sealed class ZLinkSessionActorBindingTable
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var session = request.Session;
-                var sessionOwnerNodeRid = RoutingId.From(session.SessionOwnerNodeRid.Value);
+                var sessionOwnerNodeRid = RoutingId.From(session.SessionOwnerNodeRid.Span);
                 if (
                     sessionOwner is not { } owner
                     || !owner.IdentifiesSessionOwner(
                         sessionOwnerNodeRid,
-                        session.SessionOwnerNodeGeneration.Value,
-                        session.SessionOwnerId.Value,
-                        session.SessionOwnerLeaseGeneration.Value
+                        session.SessionOwnerNodeGeneration,
+                        session.SessionOwnerId,
+                        session.SessionOwnerLeaseGeneration
                     )
                     || !TryGetCurrentEntry(
-                        ZLinkActorId.FromBoundary(request.Actor.ActorId.Value, nameof(request)),
+                        ZLinkActorId.FromBoundary(request.ActorId, nameof(request)),
                         out var entry
                     )
-                    || entry.ObjectGeneration != request.Actor.ObjectGeneration.Value
-                    || entry.BindingGeneration != session.RetiredBindingGeneration.Value
+                    || entry.ObjectGeneration != request.ActorObjectGeneration
+                    || entry.BindingGeneration != session.RetiredBindingGeneration
                     || entry.SessionOwnerNodeRid != sessionOwnerNodeRid
-                    || entry.SessionOwnerNodeGeneration != session.SessionOwnerNodeGeneration.Value
-                    || entry.ActorRef.SessionRid != RoutingId.From(session.SessionRid.Value)
+                    || entry.SessionOwnerNodeGeneration != session.SessionOwnerNodeGeneration
+                    || entry.ActorRef.SessionRid != RoutingId.From(session.SessionRid.Span)
                 )
                     throw new ZLinkFrameworkException(
                         ZLinkFrameworkErrorKind.Unavailable,
