@@ -565,6 +565,26 @@ stored_frozen_record_t freeze_saved_record (const frozen_record_t &record)
     return saved;
 }
 
+std::span<const std::uint8_t> frozen_source_node_rid (const pb::FrozenRecord &record)
+{
+    const auto &source = record.source ();
+    const auto bytes = [] (const std::string &rid) -> std::span<const std::uint8_t> {
+        return {reinterpret_cast<const std::uint8_t *> (rid.data ()), rid.size ()};
+    };
+    switch (source.selected_case_case ()) {
+        case pb::FrozenSourceIdentity::kCase1:
+            return bytes (source.case_1 ().source_node_rid ());
+        case pb::FrozenSourceIdentity::kCase2:
+            return bytes (source.case_2 ().source_node_rid ());
+        case pb::FrozenSourceIdentity::kCase3:
+            return bytes (source.case_3 ().source_node_rid ());
+        case pb::FrozenSourceIdentity::kCase4:
+            return bytes (source.case_4 ().source_node_rid ());
+        default:
+            return {};
+    }
+}
+
 frozen_record_t project_saved_record (const stored_frozen_record_t &saved)
 {
     return read_frozen_service_record (saved.record, saved.payload,
