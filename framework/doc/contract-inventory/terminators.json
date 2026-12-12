@@ -5,6 +5,23 @@
   "scope": "framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion.ko.md:19-36",
   "languages": {
     ".NET": {
+      "publishedPackages": [
+        "Zlink.Framework",
+        "Zlink.Framework.AspNetCore",
+        "Zlink.Framework.Codecs.MessagePack",
+        "Zlink.Framework.Codecs.Protobuf",
+        "Zlink.Framework.Contracts",
+        "Zlink.Framework.Locations.Etcd",
+        "Zlink.Framework.Locations.Postgresql",
+        "Zlink.Framework.Locations.Redis",
+        "Zlink.Framework.Provider.Abstractions",
+        "Zlink.HttpClient",
+        "Zlink.Stream.Connector",
+        "zlink-location-postgresql-admin"
+      ],
+      "excludedPackages": [
+        {"name": "zlink-location-postgresql-admin", "reason": "Packaged command-line tool with no library surface."}
+      ],
       "terminators": {
         "async": "Async",
         "blocking": "Submit",
@@ -560,6 +577,17 @@
     }
   },
   "packages": {
+    "shared": {
+      "languages": {
+        ".NET": {
+          "callTypeFilter": {
+            "assemblies": ["Zlink.Framework.Contracts", "Zlink.Framework.Provider.Abstractions"],
+            "namePatterns": [["IZLink", "Call"], ["ZLink", "RequestBuilder"]]
+          },
+          "callTypes": []
+        }
+      }
+    },
     "streamConnector": {
       "source": "framework/doc/framework/common/spec/stream-connector/32-stream-connector.ko.md:699-704",
       "languages": {
@@ -584,6 +612,7 @@
             },
             {
               "type": "Systems.Zlink.Stream.Connector.Contracts.Calls.IZlinkStreamRequestCall",
+              "overloadCounts": {"Submit": {"regular": 0, "callback": 2}},
               "source": "framework/languages/dotnet/src/Systems.Zlink.Stream.Connector/Contracts/Calls/ZlinkStreamCalls.cs:24",
               "terminators": ["Async"],
               "callbackTerminators": ["Submit"]
@@ -612,6 +641,7 @@
             },
             {
               "type": "Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamTypedRequestBuilder",
+              "overloadCounts": {"Submit": {"regular": 0, "callback": 2}},
               "source": "framework/languages/dotnet/src/Systems.Zlink.Stream.Connector/Contracts/ZlinkStreamTypedConnectorExtensions.cs:462",
               "terminators": ["Async"],
               "callbackTerminators": ["Submit"]
