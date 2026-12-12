@@ -100,15 +100,13 @@ class LocationAggregateInventory : public zlink::framework::test::location_aggre
     void reject_unprojectable_relocation (location_repository_t &repository,
                                           placement_object_kind_t invalid_kind)
     {
-        auto request = make_request (repository);
+        std::vector<std::vector<std::byte>> source_payloads;
+        auto request = make_request (repository, &source_payloads);
         auto &representative = request.participants.back ();
         auto &unprojectable = invalid_kind == placement_object_kind_t::actor
                                 ? request.participants.front ()
                                 : representative;
         unprojectable.authority_payload = bytes ("invalid");
-        std::vector<std::vector<std::byte>> source_payloads;
-        for (const auto &participant : request.participants)
-            source_payloads.push_back (current (repository, participant.key).payload);
         auto coordinator = position (source);
         coordinator["expectedStoreVersion"] = representative.expected_store_version;
         auto destination = position (target);
@@ -157,13 +155,11 @@ class LocationAggregateInventory : public zlink::framework::test::location_aggre
         in_memory_location_repository_t memory;
         auto &repository = use_provider ? static_cast<location_repository_t &> (persistent)
                                         : static_cast<location_repository_t &> (memory);
-        auto request = make_request (repository);
+        std::vector<std::vector<std::byte>> source_payloads;
+        auto request = make_request (repository, &source_payloads);
         auto &first = request.participants[0];
         auto &second = request.participants[1];
         auto &representative = request.participants[2];
-        const std::array source_payloads{current (repository, first.key).payload,
-                                         current (repository, second.key).payload,
-                                         current (repository, representative.key).payload};
         const auto id = aggregate_inventory::uuid (request.aggregate_id);
         for (auto *participant : {&first, &representative}) {
             auto coordinator = position (source);
