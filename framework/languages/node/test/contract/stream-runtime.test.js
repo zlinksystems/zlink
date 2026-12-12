@@ -9948,11 +9948,14 @@ test('stream node runtime does not reuse a disconnected session for the same rou
   });
   runtime.start();
 
+  runtime.markConnected('rid-reused', 'tcp://local', 'tcp://old');
   socket.emitFrame('rid-reused', streamHeader('FirstPacket'), bindingMessage('{}'));
   await waitForCondition(() => dispatched.length === 1, 'first stream dispatch');
   assert.equal(contexts.length, 1);
 
   runtime.markDisconnected('rid-reused', new Error('old session disconnected'));
+  await waitForCondition(() => disconnected.length === 1, 'old stream disconnect');
+  runtime.markConnected('rid-reused', 'tcp://local', 'tcp://new');
   socket.emitFrame('rid-reused', streamHeader('SecondPacket'), bindingMessage('{}'));
   await waitForCondition(() => dispatched.length === 2, 'second stream dispatch');
 
@@ -9960,7 +9963,6 @@ test('stream node runtime does not reuse a disconnected session for the same rou
   assert.equal(dispatched[0].context, contexts[0]);
   assert.equal(dispatched[1].context, contexts[1]);
   assert.notEqual(contexts[0], contexts[1]);
-  await waitForCondition(() => disconnected.length === 1, 'old stream disconnect');
   await runtime.dispose();
 });
 
@@ -9995,6 +9997,7 @@ test('stream session runtime does not invent correlation ids from request sequen
   });
   runtime.start();
 
+  runtime.markConnected('rid-correlation', 'tcp://local', 'tcp://remote');
   socket.emitFrame('rid-correlation', streamRequestHeader('OkRequest', 41n), bindingMessage('{}'));
   await waitForCondition(() => flowEvents.length === 3, 'successful request flow events');
 

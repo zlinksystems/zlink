@@ -90,6 +90,10 @@ export class ZLinkSessionSerialExecutor {
     return this.scheduler.close();
   }
 
+  discardQueued(error: unknown): void {
+    this.scheduler.discardQueued(error);
+  }
+
   discardPending(error: unknown): void {
     this.scheduler.discardPending(error);
   }

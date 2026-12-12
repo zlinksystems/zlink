@@ -283,6 +283,8 @@ export class ZLinkStreamSessionRuntime {
       undefined,
       options.nativeSessionRouteForMesh,
       () => {
+        // No queued callback can run without a route. The terminal job still needs the lane.
+        if (this.stream.route === undefined) this.serial.discardQueued(createAbortError());
         this.context.tokenLifecycle.finish(false);
         this.completeAuthenticationRequests();
       },
@@ -301,6 +303,13 @@ export class ZLinkStreamSessionRuntime {
       this.traceFrameWritten(kind, packetName, correlationId);
     });
     this.creation = this.createSession(admission);
+    this.serial.executeControl(
+      () => this.runFirstJob(),
+      {},
+      (error) => {
+        if (!isAbortError(error)) this.options.onError?.(error);
+      }
+    );
   }
 
   get session(): Promise<ZLinkSession | undefined> {
@@ -465,18 +474,22 @@ export class ZLinkStreamSessionRuntime {
     remoteAddr?: string,
     connectedAt = this.livenessClock.now()
   ): void {
-    // The route is set here, outside the serial lane: a kind 6 packet already running in that lane
-    // waits for it, so setting it from a lane job queued behind that packet would never finish.
+    if (this.stream.shutdownTransportClosed) return;
+    // Publish from the monitor so the first job can resume even with packets queued behind it.
+    const firstReady = this.stream.route === undefined;
     try {
       this.stream.updateAddresses(localAddr, remoteAddr);
     } catch (error) {
       this.closeForUnknownTransport(error);
       return;
     }
-    this.serial.executeControl(async () => this.markConnected(connectedAt));
+    if (firstReady) {
+      this.nextHeartbeatPingAt = connectedAt + this.liveness.heartbeatIntervalMs;
+      this.lastInboundFrameAt = Math.max(this.lastInboundFrameAt, connectedAt);
+    }
   }
 
-  /** Core reported a connection whose transport sets no unreliable route: close it, not run it. */
+  /** A session with no usable transport ends through the regular disconnect lifecycle. */
   private closeForUnknownTransport(error: unknown): void {
     this.options.onError?.(error);
     const diagnostic = error instanceof Error ? error.message : String(error);
@@ -702,6 +715,7 @@ export class ZLinkStreamSessionRuntime {
     this.context.tokenLifecycle.finish(false);
     this.completeAuthenticationRequests();
     this.stopLivenessChecks();
+    if (this.stream.route === undefined) this.stream.markTransportClosed();
     await this.waitForShutdown(this.serial.dispose());
     this.stream.markTransportClosed();
     if (!this.disconnected && !this.stream.isShutdownForced()) {
@@ -723,6 +737,7 @@ export class ZLinkStreamSessionRuntime {
     let failure: { error: unknown } | undefined;
     try {
       this.closeReason = 'server_drain';
+      if (this.stream.route === undefined) this.stream.markTransportClosed();
       if (isRelocationDebugEnabled())
         relocationDebug(
           'drainClose.final.submit',
@@ -804,33 +819,26 @@ export class ZLinkStreamSessionRuntime {
     }
   }
 
-  /**
-   * A kind 6 packet without the Core prefix reaches here before its connection's route may be
-   * known. Only this session waits for it (its own serial lane); other sessions keep receiving.
-   * Kind 6 on a datagram route is a decode error and closes the connection.
-   */
-  private async acceptUnreliableKind(): Promise<boolean> {
-    const route = await this.stream.routeKnown();
-    if (route === undefined) return false;
-    if (route !== ZLinkStreamRoute.Datagram) return true;
-    try {
-      rejectUnreliableOnDatagram(ZLinkStreamMessageKind.Unreliable);
-    } catch (error) {
-      this.closeForProtocolError(error);
+  private async runFirstJob(): Promise<void> {
+    if (this.stream.shutdownTransportClosed) return;
+    if (this.stream.route === undefined) {
+      // Use the heartbeat timeout even if queued packets have exhausted the reader's permits.
+      this.livenessTimer = this.livenessClock.setTimer(() => {
+        if (this.stream.route === undefined && !this.stream.shutdownTransportClosed) {
+          this.closeForUnknownTransport(new Error('Timed out waiting for STREAM ConnectionReady.'));
+        }
+      }, this.liveness.heartbeatTimeoutMs);
+      try {
+        await this.stream.waitForRoute();
+      } finally {
+        this.stopLivenessChecks();
+      }
     }
-    return false;
-  }
-
-  private async markConnected(connectedAt: number): Promise<void> {
-    if (this.connected) {
-      return;
-    }
+    if (this.stream.shutdownTransportClosed) return;
     const session = await this.session;
     if (session === undefined || this.stream.isShutdownForced()) return;
     this.connected = true;
     this.lastApplicationActivityAt = this.livenessClock.now();
-    this.nextHeartbeatPingAt = connectedAt + this.liveness.heartbeatIntervalMs;
-    this.lastInboundFrameAt = Math.max(this.lastInboundFrameAt, connectedAt);
     this.scheduleLivenessCheck();
     this.options.metrics?.change(METRIC_NAMES.StreamConnectionsActive, 1, { transport: 'tcp' });
     this.options.metrics?.count(METRIC_NAMES.StreamConnectionsOpened, 1, { transport: 'tcp' });
@@ -850,7 +858,17 @@ export class ZLinkStreamSessionRuntime {
     try {
       const session = await this.session;
       if (session === undefined || this.stream.isShutdownForced()) return;
-      if (unreliable?.fromUnreliableKind === true && !(await this.acceptUnreliableKind())) return;
+      if (
+        unreliable?.fromUnreliableKind === true &&
+        this.stream.route === ZLinkStreamRoute.Datagram
+      ) {
+        try {
+          rejectUnreliableOnDatagram(decodedHeader.kind);
+        } catch (error) {
+          this.closeForProtocolError(error);
+          return;
+        }
+      }
       if (
         unreliable !== undefined &&
         this.context.udpBindingGenerationForSlot(decodedHeader.actorSlot) !==

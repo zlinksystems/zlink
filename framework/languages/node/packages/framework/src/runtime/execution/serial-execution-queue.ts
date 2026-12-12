@@ -240,6 +240,10 @@ export class ZLinkSerialExecutionQueue {
   /** Seals the gate and rejects both lanes' unstarted work. */
   discardPending(error: unknown): void {
     this.closeAdmission();
+    this.discardQueued(error);
+  }
+
+  discardQueued(error: unknown): void {
     this.discardPendingLane(this.application, error);
     this.discardPendingLane(this.lifecycle, error);
   }

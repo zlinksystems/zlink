@@ -410,12 +410,18 @@ test('UDP dispatch rejects stale and unknown generations and uses the same handl
   const runtime = new ZLinkStreamSessionRuntime({
     socket: {},
     bindingRuntime,
-    metrics: { count(name, value, labels) { drops.push([name, value, labels]); } },
+    metrics: {
+      change() {},
+      count(name, value, labels) {
+        if (name === 'zlink.stream.unreliable.dropped') drops.push([name, value, labels]);
+      }
+    },
     sessionFactory: (context) => ({
       context,
       async onDispatch(dispatch, payload) { handled.push([dispatch, payload.decode()]); }
     })
   }, 'session');
+  runtime.enqueueConnected('udp://local', 'udp://peer');
   const session = await runtime.session;
   const actor = { actorId: 'actor' };
   session.context.bindLocal(actor, 'token', 3, 1);
@@ -448,6 +454,7 @@ test('UDP dispatch rejects stale and unknown generations and uses the same handl
     assert.equal('unreliable' in dispatch, false);
   }
   assert.equal(runtime.stream.shutdownTransportClosed, false);
+  await runtime.dispose();
 });
 
 test('local bound Send uses the generation announced by its binding', async () => {

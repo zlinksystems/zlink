@@ -137,7 +137,7 @@ export class ZLinkManagedStream implements ZLinkStream {
   private currentRemoteAddr: string | undefined;
   private transportClosed = false;
   private currentRoute: ZLinkStreamRoute | undefined;
-  private routeWaiters: Array<(route: ZLinkStreamRoute | undefined) => void> = [];
+  private releaseRouteWait?: () => void;
   private readonly nativeActorBindings = new Map<string, ZLinkManagedActorBinding>();
 
   constructor(
@@ -195,29 +195,16 @@ export class ZLinkManagedStream implements ZLinkStream {
     return this.currentRemoteAddr;
   }
 
-  /**
-   * How this connection carries unreliable sends. Core reports the transport in ConnectionReady
-   * and `updateAddresses` sets the route from it once. A send before that is a bug, not a case
-   * with a default route (spec 32 §5.1: there is no send whose path is unknown).
-   */
-  get route(): ZLinkStreamRoute {
-    if (this.currentRoute === undefined) {
-      throw new Error(
-        'STREAM unreliable send before Core reported the connection; its route is not known.'
-      );
-    }
+  /** The route published by Core's ConnectionReady event. */
+  get route(): ZLinkStreamRoute | undefined {
     return this.currentRoute;
   }
 
-  get knownRoute(): ZLinkStreamRoute | undefined {
-    return this.currentRoute;
-  }
-
-  /** Resolves when the route is known, or `undefined` when the transport closed first. */
-  routeKnown(): Promise<ZLinkStreamRoute | undefined> {
-    if (this.currentRoute !== undefined) return Promise.resolve(this.currentRoute);
-    if (this.transportClosed) return Promise.resolve(undefined);
-    return new Promise((resolve) => this.routeWaiters.push(resolve));
+  /** Waits for ConnectionReady or transport teardown. Only the first Session job waits here. */
+  waitForRoute(): Promise<void> {
+    return new Promise((resolve) => {
+      this.releaseRouteWait = resolve;
+    });
   }
 
   write(payload: ZLinkMessage, flags?: ZLinkBackendSendFlags): boolean {
@@ -305,7 +292,9 @@ export class ZLinkManagedStream implements ZLinkStream {
   ): void {
     if (this.isShutdownForced())
       throw new ZLinkBackendResultError('submit', SubmitResult.Terminated);
-    const byteStream = this.route === ZLinkStreamRoute.ByteStream;
+    const route = this.route;
+    if (route === undefined) throw new ZLinkBackendResultError('submit', SubmitResult.NotConnected);
+    const byteStream = route === ZLinkStreamRoute.ByteStream;
     const { header, payload } = source;
     let encodedHeader: Uint8Array;
     try {
@@ -691,18 +680,16 @@ export class ZLinkManagedStream implements ZLinkStream {
     this.currentLocalAddr = localAddr;
     this.currentRemoteAddr = remoteAddr;
     this.currentRoute = route;
-    const waiters = this.routeWaiters;
-    this.routeWaiters = [];
-    for (const resolve of waiters) resolve(route);
+    this.releaseRouteWait?.();
+    this.releaseRouteWait = undefined;
   }
 
   /** @internal Marks transport teardown before asynchronous lifecycle cleanup begins. */
   markTransportClosed(): void {
     if (this.transportClosed) return;
     this.transportClosed = true;
-    const waiters = this.routeWaiters;
-    this.routeWaiters = [];
-    for (const resolve of waiters) resolve(undefined);
+    this.releaseRouteWait?.();
+    this.releaseRouteWait = undefined;
     this.onTransportClosed?.();
   }
 

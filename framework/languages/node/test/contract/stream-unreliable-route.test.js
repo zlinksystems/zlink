@@ -67,13 +67,21 @@ test('route comes from the local endpoint scheme Core reports, once per connecti
   }
 });
 
-test('an unreliable send before the route is known throws and writes nothing', async () => {
-  const socket = recordingSocket();
-  const stream = new ZLinkManagedStream(socket, 'session');
-  const frame = { header: sendHeader(), payload: Buffer.from('{}') };
-  await assert.rejects(() => stream.submitUnreliableFrame(frame, 1), /route is not known/);
-  assert.equal(socket.unreliable.length, 0);
-  assert.equal(socket.reliable.length, 0);
+test('a session unreliable send before ConnectionReady reports Unavailable or ShuttingDown', async () => {
+  const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
+  for (const forced of [false, true]) {
+    const socket = recordingSocket();
+    const stream = new ZLinkManagedStream(socket, 'session');
+    const runtime = new ZLinkStreamBindingRuntime({ flowCreationEnabled: () => false });
+    const session = runtime.createSessionContext(stream);
+    if (forced) stream.shutdownSignal = AbortSignal.abort();
+    await assert.rejects(
+      () => session.client.send({}).packetName('Snapshot').unreliable(1).submit(),
+      { kind: forced ? ZLinkFrameworkErrorKind.ShuttingDown : ZLinkFrameworkErrorKind.Unavailable }
+    );
+    assert.equal(socket.unreliable.length, 0);
+    assert.equal(socket.reliable.length, 0);
+  }
 });
 
 test('TCP session unreliable send reaches Core as a kind 6 header with the chosen channel', async () => {
