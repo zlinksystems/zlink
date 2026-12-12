@@ -1926,9 +1926,6 @@ export class RawServiceMeshRuntime {
       if (pending.nodeRequestStartedMs !== undefined) pending.replyReceivedMs = performance.now();
       try {
         const value = decodeStatefulReply(replyParts, correlation, command);
-        if (value.terminalResult === RequestResult.Ok && value.payload === undefined) {
-          throw new ServiceWireProtocolError('Successful node or channel reply omits its payload.');
-        }
         if (requestOperation !== undefined && observer !== undefined)
           observer.operationCompleted(pending.id, value, operationKind);
         else pending.reply(value);

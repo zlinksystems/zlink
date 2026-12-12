@@ -491,6 +491,7 @@ function projectServiceRelocationEnvelope(
   });
   if (aggregateId === undefined) throw new TypeError('Invalid relocation identity.');
   positiveBigInt(aggregateGeneration, 'aggregate generation');
+  // #66 PM wire 후속: 이 불변식은 스펙·생성 validator로 옮긴다.
   if (generated.applicationStates.length === 0 ||
       (generated.object.kind !== 'userSpot' && generated.applicationStates.length !== 1)) {
     throw new TypeError('Relocation application-state inventory does not match its root.');

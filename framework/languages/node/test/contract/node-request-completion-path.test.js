@@ -144,6 +144,33 @@ test('an observed remote request registers once without a registry Promise', asy
 });
 
 for (const method of ['requestToNode', 'requestToChannel']) {
+  test(`remote ${method} accepts a successful reply without payload`, async () => {
+    const { RequestResult } = require('@zlink-systems/zlink');
+    const { ServiceWireFrameworkErrorCode } =
+      require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+    const { bindingPort } = rawMeshBinding({
+      request(_target, _parts, _timeout, reply) {
+        // 06-wire-protocol.ko.md:271 permits command 20 without payload.
+        // Protobuf ServiceRecord: reply(correlation 1, terminal OK, otherwise tail).
+        reply([Buffer.from('a201080801100122024200', 'hex')]);
+      }
+    });
+    const runtime = createRuntime(bindingPort);
+    const peer = { descriptor: { nodeRoutingId: 'target' } };
+    runtime.topology.readyPeer = () => peer;
+    runtime.topology.selectChannel = () => peer;
+    runtime.isPeerRouteReady = () => true;
+    try {
+      const pending = runtime[method]('target', payload(), 1000);
+      const reply = await pending.promise;
+      assert.equal(reply.terminalResult, RequestResult.Ok);
+      assert.equal(reply.failureCode, ServiceWireFrameworkErrorCode.none);
+      assert.equal(reply.payload, undefined);
+    } finally {
+      runtime.close();
+    }
+  });
+
   test(`observed remote ${method} expires through Framework maintenance exactly once`, async (t) => {
     t.mock.method(performance, 'now', () => 100);
     const events = [];
