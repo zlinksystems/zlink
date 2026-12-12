@@ -564,8 +564,8 @@ public sealed class InstanceSpotReadyFollowTests
                 },
                 PayloadDescriptor = new()
                 {
-                    PacketName = ServiceWireConstants.FrameworkMultipartPacketName,
-                    ContentType = ServiceWireConstants.FrameworkMultipartContentType,
+                    PacketName = ServiceWireValidator.CONSTANTS.frameworkMultipartPacketName,
+                    ContentType = ServiceWireValidator.CONSTANTS.frameworkMultipartContentType,
                 },
             },
         };

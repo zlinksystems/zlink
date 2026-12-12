@@ -7,6 +7,7 @@ using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using static Zlink.Framework.Runtime.Execution.ZLinkStateLaneWait;
 
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
@@ -2955,9 +2956,9 @@ internal abstract partial class ZLinkSpotActivation
     )
     {
         var application = request.ApplicationPayload;
-        if (application.PacketName == ServiceWireConstants.FrameworkMultipartPacketName)
+        if (application.PacketName == ServiceWireValidator.CONSTANTS.frameworkMultipartPacketName)
         {
-            if (application.ContentType != ServiceWireConstants.FrameworkMultipartContentType
+            if (application.ContentType != ServiceWireValidator.CONSTANTS.frameworkMultipartContentType
                 || !ZLinkApplicationPayloadEnvelopeCodec.TrySliceMultipartPayload(application.Payload, out var parts))
                 throw new InvalidDataException("The accepted Spot multipart payload is invalid.");
             return parts;

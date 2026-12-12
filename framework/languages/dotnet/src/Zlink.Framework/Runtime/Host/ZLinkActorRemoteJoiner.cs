@@ -1,6 +1,6 @@
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Backend.DotNet.Mappings;
 using Zlink.Framework.Runtime.Identifiers;
 
@@ -1417,7 +1417,7 @@ internal sealed class ZLinkActorRemoteJoiner(
                 // The ZLJR saved-work row (command 40) fences this as the
                 // fixed outer service-wire profile, not the reply's actual
                 // typed content type — see ZLinkRemoteActorAdmissionReply.
-                RecoveryReplyContentType: ServiceWireConstants.FrameworkMultipartContentType
+                RecoveryReplyContentType: ServiceWireValidator.CONSTANTS.frameworkMultipartContentType
             );
             return new CanonicalAdmission(reply, handoffId);
         }

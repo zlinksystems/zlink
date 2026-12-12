@@ -1,5 +1,4 @@
 using Google.Protobuf;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Service;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
@@ -32,11 +31,7 @@ internal static class ZLinkInstanceActivationRecoveryCodec
             ReplyRoute = operation.IsRequest ? new() { ReplyRouteId = operation.ReplyRouteId } : null,
             DeadlineUnixMs = operation.DeadlineUnixMs,
             Metadata = metadata,
-            PayloadDescriptor = new()
-            {
-                PacketName = ServiceWireConstants.FrameworkMultipartPacketName,
-                ContentType = ServiceWireConstants.FrameworkMultipartContentType,
-            },
+            PayloadDescriptor = ZLinkServiceWireCodec.FrameworkMultipartDescriptor(),
             Payload = UnsafeByteOperations.UnsafeWrap(
                 ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload(parts)
             ),

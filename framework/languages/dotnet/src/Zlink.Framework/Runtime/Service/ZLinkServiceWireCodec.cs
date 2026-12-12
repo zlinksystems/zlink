@@ -746,13 +746,13 @@ internal static partial class ZLinkServiceWireCodec
 
     internal static Pb.PayloadDescriptor FrameworkMultipartDescriptor() => new()
     {
-        PacketName = ServiceWireConstants.FrameworkMultipartPacketName,
-        ContentType = ServiceWireConstants.FrameworkMultipartContentType,
+        PacketName = ServiceWireValidator.CONSTANTS.frameworkMultipartPacketName,
+        ContentType = ServiceWireValidator.CONSTANTS.frameworkMultipartContentType,
     };
 
     internal static bool IsFrameworkMultipartDescriptor(Pb.PayloadDescriptor descriptor) =>
-        descriptor.PacketName == ServiceWireConstants.FrameworkMultipartPacketName
-        && descriptor.ContentType == ServiceWireConstants.FrameworkMultipartContentType;
+        descriptor.PacketName == ServiceWireValidator.CONSTANTS.frameworkMultipartPacketName
+        && descriptor.ContentType == ServiceWireValidator.CONSTANTS.frameworkMultipartContentType;
 
     private static readonly MessageParser<Pb.ServiceRecord> DiscardingUnknownFieldsParser =
         Pb.ServiceRecord.Parser.WithDiscardUnknownFields(true);
