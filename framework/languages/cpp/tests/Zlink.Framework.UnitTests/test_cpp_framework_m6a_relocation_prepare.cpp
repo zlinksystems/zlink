@@ -32,7 +32,6 @@
 #include "runtime/client_server/weighted_selector.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 
-#include <service_wire_pilot_codec.hpp>
 
 #include <algorithm>
 #include <atomic>
