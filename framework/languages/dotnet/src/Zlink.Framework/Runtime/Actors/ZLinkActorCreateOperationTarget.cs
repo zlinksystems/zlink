@@ -105,6 +105,7 @@ internal sealed class ZLinkActorOperationTarget(
                 ZLinkFrameworkDebugLog.SpotDiscovery(
                     $"actor_create_prepare_start actor={operation.ActorId} target={node.RoutingId} generation={snapshot.ObjectGeneration} authority_generation={snapshot.AuthorityOwnerGeneration}"
                 );
+                runtime.LocationLifecycle?.EnsureOwnerAdmissionOpen();
                 admission = runtime
                     .GetMeshNodeRuntime(meshName)
                     .ActivationAdmission.Acquire("ACTOR '" + operation.ActorId + "'");
@@ -125,16 +126,25 @@ internal sealed class ZLinkActorOperationTarget(
                 ZLinkFrameworkDebugLog.SpotDiscovery(
                     $"actor_create_prepare_failed actor={operation.ActorId} target={node.RoutingId} exception={exception.GetType().Name} message={exception.Message}"
                 );
-                try
+                if (admission is not null)
                 {
-                    await runtime
-                        .DiscardReservedActorAsync(operation.ActorId, CancellationToken.None)
-                        .ConfigureAwait(false);
+                    try
+                    {
+                        await runtime
+                            .DiscardReservedActorAsync(operation.ActorId, CancellationToken.None)
+                            .ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        // Teardown reconciliation remains owned by the Actor runtime.
+                    }
                 }
-                catch
+                if (exception is ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.ShuttingDown })
                 {
-                    // The durable Failed terminal still closes the reservation.
-                    // Teardown reconciliation remains owned by the Actor runtime.
+                    await authorityStore
+                        .AbortAsync(Reservation(operation, key, snapshot), CancellationToken.None)
+                        .ConfigureAwait(false);
+                    throw;
                 }
                 return await FailAsync(
                         operation,
