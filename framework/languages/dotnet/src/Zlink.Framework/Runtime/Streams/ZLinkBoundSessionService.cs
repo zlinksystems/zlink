@@ -121,18 +121,19 @@ internal sealed class ZLinkBoundSessionService(ZLinkFrameworkRuntime runtime)
 
     private ZLinkActorBoundSession ResolveSessionRoute(string actorId)
     {
-        if (
-            runtime.TryGetActorBoundSessionForOutbound(actorId, out var route)
-            && !route.SessionRid.IsEmpty
-            && route.BindingGeneration != 0
-        )
-            return route;
-
-        throw new ZLinkFrameworkException(
-            ZLinkFrameworkErrorKind.Unavailable,
-            $"No Session route is ready for actor '{actorId}'.",
-            ZLinkRetryAdvice.RetryAfterBackoff
-        );
+        if (!runtime.TryGetActorBoundSessionForOutbound(actorId, out var route))
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.InvalidOperation,
+                $"Actor '{actorId}' has no current bound session.",
+                ZLinkRetryAdvice.RetryAfterBackoff
+            );
+        if (route.SessionRid.IsEmpty || route.BindingGeneration == 0)
+            throw new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.Unavailable,
+                $"No Session route is ready for actor '{actorId}'.",
+                ZLinkRetryAdvice.RetryAfterBackoff
+            );
+        return route;
     }
 
     private static byte[] CreateBoundSessionFrame<TPayload>(

@@ -9598,7 +9598,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 await boundSession.Send(new ProbeRouteMessage("push")).Async()
             );
 
-            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, exception.Kind);
+            Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, exception.Kind);
             Assert.Empty(node.BoundSessionReplies);
         }
         finally

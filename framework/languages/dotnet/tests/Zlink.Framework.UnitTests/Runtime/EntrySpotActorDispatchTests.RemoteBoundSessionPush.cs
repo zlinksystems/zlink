@@ -12,9 +12,12 @@ namespace Zlink.Framework.UnitTests.Runtime;
 public sealed partial class EntrySpotActorDispatchTests
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Actor_without_a_session_route_completes_push_unavailable_without_submission_or_drop(
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Actor_binding_readiness_classifies_push_without_submission_or_drop(
+        bool hasBinding,
         bool unreliable
     )
     {
@@ -28,6 +31,28 @@ public sealed partial class EntrySpotActorDispatchTests
         try
         {
             runtime.GetOrCreateActorState(actor.ActorId).BindNativeActorRef(actor);
+            if (hasBinding)
+            {
+                // The Actor binding is published, but its Session owner has no matching entry.
+                var session = RoutingId.From("not-ready-session");
+                runtime.BindActorSession(
+                    actor.ActorId,
+                    node.RoutingId,
+                    session,
+                    ZLinkActorBoundSessionBindingToken.Canonical(
+                        node.RoutingId, 1, "session-owner", 1, session, 5
+                    ),
+                    bindingGeneration: 5,
+                    objectGeneration: actor.Generation,
+                    authorityOwnerGeneration: 1,
+                    meshName: "entry",
+                    ownerLeaseGeneration: 1
+                );
+            }
+            Assert.Equal(
+                hasBinding,
+                runtime.TryGetActorBoundSessionForOutbound(actor.ActorId, out _)
+            );
             var call = new ZLinkBoundSessionService(runtime)
                 .Create(actor.ActorId)
                 .Send(new ProbeRouteMessage("push-before-route"));
@@ -37,7 +62,10 @@ public sealed partial class EntrySpotActorDispatchTests
             var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
                 await call.Async()
             );
-            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
+            Assert.Equal(
+                hasBinding ? ZLinkFrameworkErrorKind.Unavailable : ZLinkFrameworkErrorKind.InvalidOperation,
+                failure.Kind
+            );
 
             Assert.Empty(node.BoundSessionPushes);
             MessageFlowDeliveryTests.WaitForDelivery();
