@@ -12,7 +12,7 @@
 #include "runtime/locations/location_record_fields.hpp"
 #include "runtime/locations/location_store_write.hpp"
 #include "runtime/locations/sha256.hpp"
-#include "runtime/protocol/service_runtime_rule.hpp"
+#include <service_wire_validator.generated.hpp>
 #include "runtime/transport/endpoint_notation.hpp"
 #include "runtime/utils/uuid.hpp"
 
@@ -52,8 +52,7 @@
 namespace zlink::framework
 {
 const std::chrono::milliseconds creation_terminal_retention (
-  runtime::protocol::service_wire::runtime_rule_value<std::int64_t> (
-    "actor-create-terminal-operation-integrity", 3));
+  runtime::protocol::service_wire::CONSTANTS.actor_creation_terminal_retention_ms);
 }
 
 namespace zlink::framework::runtime
