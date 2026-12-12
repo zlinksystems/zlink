@@ -4802,9 +4802,15 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
       signal
     );
     if (pending === undefined) return;
-    const stored = decodeMaintenanceReplyRelay(
-      decodeMultipartParts(Buffer.from(pending.reply, 'base64'), (part) => part)
-    );
+    let stored: ServiceMaintenanceReplyRelay;
+    try {
+      stored = decodeMaintenanceReplyRelay(
+        decodeMultipartParts(Buffer.from(pending.reply, 'base64'), (part) => part)
+      );
+    } catch (error) {
+      if (!(error instanceof ServiceWireProtocolError)) throw error;
+      return relocationReplyDataLost('Stored terminal reply cannot be decoded.', error);
+    }
     if (
       !sameWireId(stored.relocation, relay.relocation) ||
       !sameWireId(stored.operation, relay.operation) ||

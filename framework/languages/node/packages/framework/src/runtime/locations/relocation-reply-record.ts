@@ -46,8 +46,8 @@ export function relocationReplyKey(identity: RelocationReplyIdentity): string {
   return `${relocationReplyPrefix(relocationId)}${ownerId}.${leaseGeneration}.${nodeRid}.${nodeGeneration}/${operationId}`;
 }
 
-export function relocationReplyDataLost(message: string): never {
-  throw new ZLinkFrameworkException(ZLinkFrameworkErrorKind.DataLost, `DataLost: ${message}`);
+export function relocationReplyDataLost(message: string, cause?: unknown): never {
+  throw new ZLinkFrameworkException(ZLinkFrameworkErrorKind.DataLost, `DataLost: ${message}`, cause);
 }
 
 /** The fields below are emitted in RFC 8785 property order. */

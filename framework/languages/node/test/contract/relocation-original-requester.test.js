@@ -253,6 +253,30 @@ async function fixture(targetRid = 'C', expired = false, sourceRid = 'A', flowEn
   };
 }
 
+test('unreadable stored terminal reply fails with DataLost without delivery', async () => {
+  const f = await fixture();
+  try {
+    const [accepted] = await f.replies.rows();
+    const corrupt = Buffer.from([0]).toString('base64');
+    await f.replies.store.complete(accepted, f.replies.writer, corrupt, () => corrupt);
+    const before = await f.replies.rows();
+    assert.equal(before[0].state, 'pending');
+    assert.equal(before[0].reply, corrupt);
+    await assert.rejects(
+      f.target.relayTerminalReply('mesh', f.stage, f.coordinator, 1n, f.packet, {
+        index: 0,
+        ok: false,
+        errorKind: ZLinkFrameworkInternalErrorKind.RouteNotConnected
+      }),
+      { kind: ZLinkFrameworkErrorKind.DataLost }
+    );
+    assert.deepEqual(f.relays, []);
+    assert.deepEqual(await f.replies.rows(), before);
+  } finally {
+    f.requester.close();
+  }
+});
+
 for (const mode of ['off', 'errors', 'normal', 'detailed']) {
   test(`relocated Actor reply respects current tracing mode ${mode}`, async () => {
     const enabled = mode === 'normal' || mode === 'detailed';
