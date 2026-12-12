@@ -108,7 +108,7 @@ encode_saved_turn_fixture (const runtime::protocol::frozen_record_t &record)
     namespace wire = runtime::protocol;
     const wire::relocation_envelope_t envelope{
       {1, 1}, {wire::relocation_object_kind_t::instance_spot, "fixture", "fixture", 1, 0},
-      1, {{1, false, {}}}, {{1, 1, record}}, {}, {}, {}};
+      1, {{1, false, {}}}, {{1, 1, runtime::protocol::freeze_saved_record (record)}}, {}, {}, {}};
     const auto bytes = wire::encode_relocation_envelope (envelope);
     google::protobuf::io::CodedInputStream input (bytes.data (), static_cast<int> (bytes.size ()));
     // The first two records are Root and absent ApplicationState, with zero payload length.

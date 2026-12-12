@@ -1614,15 +1614,15 @@ std::vector<std::uint8_t> maintenance_runtime_t::encode_envelope (
                 if (record.sequence == 0 || record.sequence <= boundary)
                     return {};
                 boundary = record.sequence;
-                protocol::frozen_record_t canonical;
+                protocol::stored_frozen_record_t canonical;
                 try {
                     if (record.frozen_record)
                         canonical = *record.frozen_record;
                     else if (record.application_record)
-                        canonical =
-                          protocol::summarize_frozen_application_record (*record.application_record);
+                        canonical = protocol::freeze_saved_record (
+                          protocol::summarize_frozen_application_record (*record.application_record));
                     else
-                        canonical = protocol::decode_frozen_record (record.payload);
+                        canonical = protocol::decode_saved_record (record.payload);
                 }
                 catch (const protocol::service_wire_error_t &) {
                     // The accepted boundary includes retained turns without saved work.
@@ -1739,9 +1739,9 @@ try {
             return std::nullopt;
         auto &participant = participants[static_cast<std::size_t> (entry.participant_id) - 1];
         std::optional<std::size_t> application_payload_bytes;
-        if (entry.record.application)
-            application_payload_bytes =
-              protocol::application_payload_hwm_bytes (*entry.record.application);
+        const auto projection = protocol::project_saved_record (entry.record);
+        if (projection.application)
+            application_payload_bytes = protocol::application_payload_hwm_bytes (*projection.application);
         participant.pending_application.push_back (
           turn_record_t{entry.order, {}, application_payload_bytes,
                         std::nullopt, entry.record});
