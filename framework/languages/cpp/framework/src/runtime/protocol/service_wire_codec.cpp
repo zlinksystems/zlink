@@ -2977,7 +2977,7 @@ encode_client_server_server_admission (command kind,
     server.set_lifecycle_generation (admission.lifecycle_generation);
     server.set_descriptor_revision (admission.descriptor_revision);
     server.set_weight (admission.weight);
-    server.set_runtime_state (protobuf_runtime_states[runtime_state_wire (admission.state)]);
+    server.set_runtime_state (wire_enum::encode (admission.state, wire_enum::node_states));
     server.set_security_identity (admission.security_identity);
     server.set_normalized_effective_max_message_bytes (admission.effective_max_message_bytes);
     server.set_advertised_endpoint (admission.advertised_endpoint);
@@ -2997,8 +2997,7 @@ client_server_server_admission_t client_server_descriptor (const pb::ServiceReco
             server.lifecycle_generation (),
             server.descriptor_revision (),
             server.weight (),
-            descriptor_runtime_states[std::ranges::find (protobuf_runtime_states, server.runtime_state ())
-                                      - protobuf_runtime_states.begin ()],
+            wire_enum::decode (server.runtime_state (), wire_enum::node_states),
             server.security_identity (),
             server.normalized_effective_max_message_bytes (),
             transport::normalize_endpoint (server.advertised_endpoint ())};
