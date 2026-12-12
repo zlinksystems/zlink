@@ -40,7 +40,8 @@ other — the counter-issuance key, and the opaque storage format for the six
 records — is a **MUST-level public contract**, and if the code disagrees, the
 code is fixed; a non-Redis provider doesn't need to follow this part. The
 storage format of the official etcd provider is owned by
-[07. Location Store (etcd)](07-location-store-etcd.en.md). The
+[07. Location Store (etcd)](07-location-store-etcd.en.md), and that of the official PostgreSQL provider by
+[08. Location and Relocation Store (PostgreSQL)](08-location-store-postgresql.en.md). The
 rest — implementation detail the Redis provider chooses internally, such as
 Lua script splitting or connection management — is called out explicitly at
 the end of §9, and that part is updated in the document, not the code, if the
@@ -53,8 +54,9 @@ do not establish this guarantee. Operators must ensure that recovery or promotio
 successful writes and fences writes from the previous primary. Restoring the same namespace
 from a backup that lacks writes made after the last successful mutation is also a rollback. A
 Redis or Valkey deployment that combines asynchronous replication with automatic promotion
-doesn't meet this requirement. The official provider that meets it through consensus (Raft)
-is defined by [07. Location Store (etcd)](07-location-store-etcd.en.md). On detected rollback, the
+doesn't meet this requirement. The official providers that meet it are defined by
+[07. Location Store (etcd)](07-location-store-etcd.en.md), replicated by consensus (Raft), and
+[08. Location and Relocation Store (PostgreSQL)](08-location-store-postgresql.en.md), replicated synchronously. On detected rollback, the
 Framework discards all local objects without retention and rejoins empty
 ([Location runtime §5.1](01-location-runtime.en.md#51-retention-and-rejoining-after-a-short-outage)).
 A node detects rollback only when an observation of an issuing counter's current value,

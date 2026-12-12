@@ -1046,7 +1046,6 @@ test('rejected provisional Join releases its current Actor mailbox record before
               record.drain((...args) => executeChild(() => replayInCurrentActorTurn(...args))),
             preparation: record.preparation,
             workOptions: {
-              payloadBytes: record.payloadBytes,
               onWithdrawable: record.onWithdrawable
             }
           }))
@@ -1294,7 +1293,6 @@ for (const firstJoin of ['accepted', 'rejected', 'transferred']) {
                 }),
               preparation: record.preparation,
               workOptions: {
-                payloadBytes: record.payloadBytes,
                 onWithdrawable: record.onWithdrawable
               }
             }))

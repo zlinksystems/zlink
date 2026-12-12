@@ -31,6 +31,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -627,13 +628,40 @@ final class ZLinkSpotTimerRegistry implements AutoCloseable {
                                                     invocation.handlerType(),
                                                     this.invocation,
                                                     tick)
-                                            .whenComplete(
+                                            .handle(
                                                     (ignored, error) ->
-                                                            completeDispatch(
+                                                            finishDispatch(
                                                                     selected,
                                                                     tick,
                                                                     error,
-                                                                    invocation.completion())));
+                                                                    invocation.completion()))
+                                            .thenCompose(Function.identity()));
+        }
+
+        private CompletionStage<Void> finishDispatch(
+                ZLinkSpotTimerSchedule.PendingTick selected,
+                ZLinkTimerTick tick,
+                Throwable handlerFailure,
+                CompletableFuture<Void> dispatchCompletion) {
+            completeDispatch(selected, tick, handlerFailure, dispatchCompletion);
+            // Cancellation drains this dispatch before it publishes the generation terminal.
+            // Hold the Spot turn until that terminal is published as well.
+            var terminal =
+                    dispatchCompletion
+                            .handle(
+                                    (ignored, failure) ->
+                                            disposed ? finalization : dispatchCompletion)
+                            .thenCompose(Function.identity());
+            if (handlerFailure == null) return terminal;
+            return terminal.handle(
+                    (ignored, terminalFailure) -> {
+                        Throwable failure = unwrap(handlerFailure);
+                        if (terminalFailure != null) {
+                            Throwable cleanupFailure = unwrap(terminalFailure);
+                            if (cleanupFailure != failure) failure.addSuppressed(cleanupFailure);
+                        }
+                        throw new CompletionException(failure);
+                    });
         }
 
         private void completeDispatch(
@@ -691,7 +719,7 @@ final class ZLinkSpotTimerRegistry implements AutoCloseable {
                             reportCompletionFailure(failure);
                             return;
                         }
-                        publishDispatchCompletion(result, selected, tick, error);
+                        publishDispatchCompletion(result, tick, error);
                     });
         }
 
@@ -705,10 +733,7 @@ final class ZLinkSpotTimerRegistry implements AutoCloseable {
         }
 
         private void publishDispatchCompletion(
-                DispatchResult result,
-                ZLinkSpotTimerSchedule.PendingTick selected,
-                ZLinkTimerTick tick,
-                Throwable error) {
+                DispatchResult result, ZLinkTimerTick tick, Throwable error) {
             Throwable completionFailure = null;
             try {
                 if (result.stillCurrent() && error != null) {

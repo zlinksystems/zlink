@@ -61,9 +61,11 @@ for (const transport of transports) {
       const socket = adapter.createStreamSocket(context);
       let tempDir;
       let runtime;
+      let monitor;
       const peers = [];
       t.after(async () => {
         await runtime?.dispose();
+        await monitor?.dispose();
         for (const peer of peers) await peer.close();
         await socket.dispose();
         await context.dispose();
@@ -87,8 +89,23 @@ for (const transport of transports) {
         await submit(rid, message);
         captures.push({ rid: rid.toHex(), name: header.name, at, reason: frame.payload[1] });
       });
+      if (transport === 'inproc') {
+        // PAIR-to-STREAM also reports monitor RIDs that cannot address a STREAM packet peer.
+        // This fixture exercises liveness of the real packet peer and supplies its Ready event.
+        const recvPacket = socket.recvPacket.bind(socket);
+        t.mock.method(socket, 'recvPacket', (packet, flags) => {
+          const received = recvPacket(packet, flags);
+          if (received && runtime.findSession(packet.routingId) === undefined) {
+            runtime.markConnected(packet.routingId, socket.lastEndpoint);
+          }
+          return received;
+        });
+      } else {
+        monitor = factory.createMonitoringAdapter().openSocketMonitor(socket);
+      }
       runtime = new ZLinkStreamSessionNodeRuntime({
         socket,
+        monitor,
         readablePoller: adapter.createReadablePoller(socket),
         createPacket: () => adapter.createStreamPacket(),
         applicationJobQueue: queue,
@@ -130,7 +147,6 @@ for (const transport of transports) {
           `initial application frame on ${tag}`
         );
         const rid = sessions.get(tag);
-        runtime.markConnected(rid, 'tcp://local', 'tcp://remote');
         await clock.flush();
         return { peer, rid };
       }

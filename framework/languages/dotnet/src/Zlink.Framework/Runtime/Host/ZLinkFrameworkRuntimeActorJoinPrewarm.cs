@@ -117,8 +117,8 @@ internal sealed partial class ZLinkFrameworkRuntime
             {
                 try
                 {
-                    await _actorHandoffAdmissions
-                        .WaitForPreparationExpiryAsync(deadline, ct)
+                    await ZLinkDeadlineDelay
+                        .WaitAsync(deadline, Registration.TimeProvider, ct)
                         .ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)

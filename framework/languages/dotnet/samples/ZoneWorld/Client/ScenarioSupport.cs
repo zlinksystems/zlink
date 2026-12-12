@@ -261,7 +261,8 @@ public sealed record ClientOptions(
     string GatewayEndpoint,
     string OpsEndpoint,
     bool StreamTrace,
-    string? FaultArmFile
+    string? FaultArmFile,
+    string? TestD1SourceLeaveFile = null
 )
 {
     public static ClientOptions From(ZoneWorldClientSettings settings) =>
@@ -269,6 +270,7 @@ public sealed record ClientOptions(
             settings.GatewayEndpoint,
             settings.OpsEndpoint,
             settings.StreamTrace,
-            settings.FaultArmFile
+            settings.FaultArmFile,
+            settings.TestD1SourceLeaveFile
         );
 }

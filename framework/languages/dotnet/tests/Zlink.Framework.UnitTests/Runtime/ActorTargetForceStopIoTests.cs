@@ -120,17 +120,15 @@ public sealed partial class RelocationBehaviorConformanceTests
     internal static Task WaitForRelocationPeerPairAsync(
         RelocationBehaviorHost source,
         RelocationBehaviorHost target
-    ) =>
-        WaitUntilAsync(() =>
-            source
-                .Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName)
-                .Node.Status()
-                .ActivePeerCount == 1
-            && target
-                .Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName)
-                .Node.Status()
-                .ActivePeerCount == 1
+    )
+    {
+        var sourceNode = source.Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName).Node;
+        var targetNode = target.Runtime.GetMeshNodeRuntime(RelocationBehaviorHost.MeshName).Node;
+        return WaitUntilAsync(() =>
+            sourceNode.ObservePeerRoute(targetNode.RoutingId).ReadyGeneration != 0
+            && targetNode.ObservePeerRoute(sourceNode.RoutingId).ReadyGeneration != 0
         );
+    }
 
     public enum ActorTargetStopWait
     {

@@ -2452,6 +2452,30 @@ public sealed partial class RelocationRuntimeTests
     }
 
     [Fact]
+    public async Task SpotMessageFollowExpiryBeyondTimerLimitWaitsUntilCancelled()
+    {
+        var owner = new ZLinkLocationOwnerToken("source-owner", 3);
+        var messageFollow = new ZLinkSpotMessageFollow(
+            RoutingId.From("target-node"),
+            5,
+            11,
+            12,
+            7,
+            8,
+            owner,
+            new ZLinkLocationOwnerToken("target-owner", 4),
+            System.Diagnostics.Stopwatch.GetElapsedTime(0) + TimeSpan.FromDays(60)
+        );
+        using var cancellation = new CancellationTokenSource();
+
+        var drained = messageFollow.WaitForExpiryAndDrainAsync(cancellation.Token).AsTask();
+
+        Assert.False(drained.IsCompleted);
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => drained);
+    }
+
+    [Fact]
     public void SpotMessageFollowCountsWireBytesAtConfiguredAdmissionBoundary()
     {
         const long byteCapacity = 16L * 1024 * 1024;

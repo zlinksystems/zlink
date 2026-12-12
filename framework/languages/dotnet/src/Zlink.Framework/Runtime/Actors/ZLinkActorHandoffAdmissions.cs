@@ -761,28 +761,6 @@ internal sealed class ZLinkActorHandoffAdmissions(
     private static TimeSpan ReadPreparationClock(TimeProvider clock) =>
         clock.GetElapsedTime(0, clock.GetTimestamp());
 
-    internal async ValueTask WaitForPreparationExpiryAsync(
-        TimeSpan deadline,
-        CancellationToken cancellationToken
-    )
-    {
-        // The .NET timer reserves uint.MaxValue for an infinite wait.
-        var maxDelay = TimeSpan.FromMilliseconds(uint.MaxValue - 1);
-        var remaining = deadline - ReadPreparationClock(_timeProvider);
-        while (remaining > maxDelay)
-        {
-            await Task.Delay(maxDelay, _timeProvider, cancellationToken).ConfigureAwait(false);
-            remaining = deadline - ReadPreparationClock(_timeProvider);
-        }
-
-        // Round up so the final timer does not expire a fractional millisecond early.
-        if (remaining > TimeSpan.Zero)
-        {
-            var delay = TimeSpan.FromMilliseconds(Math.Ceiling(remaining.TotalMilliseconds));
-            await Task.Delay(delay, _timeProvider, cancellationToken).ConfigureAwait(false);
-        }
-    }
-
     private async Task ExpireAsync(
         string handoffId,
         PendingAdmission pending,
@@ -791,7 +769,8 @@ internal sealed class ZLinkActorHandoffAdmissions(
     {
         try
         {
-            await WaitForPreparationExpiryAsync(pending.Deadline, cancellationToken)
+            await ZLinkDeadlineDelay
+                .WaitAsync(pending.Deadline, _timeProvider, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

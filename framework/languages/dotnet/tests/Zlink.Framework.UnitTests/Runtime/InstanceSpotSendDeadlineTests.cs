@@ -346,7 +346,7 @@ public sealed partial class EntrySpotActorDispatchTests
             using var payload = Message.From("authority lookup");
             using var infrastructure = await runtime
                 .GetSpotNodeRuntime("entry")
-                .RequestToNodeAsync(
+                .RequestToOwnerNodeAsync(
                     node.RoutingId,
                     [payload],
                     TimeSpan.FromSeconds(5),

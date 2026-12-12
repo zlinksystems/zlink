@@ -10,7 +10,7 @@ namespace Zlink.NetworkSync.FpsDemo
     internal sealed class DemoClient : IAsyncDisposable
     {
         private readonly IZlinkStreamConnector connector;
-        private NetworkSyncClient<Point, Point, RoomView>? match;
+        private NetworkSyncClient<Point, Point, RoomSyncObject>? match;
         private DemoPredictor? predictor;
 
         public string Status { get; private set; } = "Connecting";
@@ -27,7 +27,7 @@ namespace Zlink.NetworkSync.FpsDemo
             connector.On<MatchFound>((message, _) =>
             {
                 predictor = new DemoPredictor(PlayerId);
-                match = new NetworkSyncClient<Point, Point, RoomView>();
+                match = new NetworkSyncClient<Point, Point, RoomSyncObject>();
                 match.WithPrediction(predictor);
                 match.Attach(connector, message.Payload.RoomId);
                 Status = "Synchronizing";
@@ -56,7 +56,8 @@ namespace Zlink.NetworkSync.FpsDemo
         }
 
         /// <summary>The frame to draw, updated by <see cref="UpdateAsync"/>.</summary>
-        public NetworkSyncFrame<RoomView> Frame { get; private set; }
+        public NetworkSyncFrame Frame { get; private set; }
+        public NetworkSyncObjects<RoomSyncObject>? Objects => match?.Objects;
 
         public async Task UpdateAsync(Point move, Point? shot, TimeSpan deltaTime, CancellationToken ct)
         {

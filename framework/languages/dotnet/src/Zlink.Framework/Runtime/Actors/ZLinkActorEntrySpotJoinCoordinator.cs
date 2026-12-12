@@ -252,7 +252,7 @@ internal sealed class ZLinkActorEntrySpotJoinCoordinator(
         );
         var parts = ZLinkClientCallCodec.EncodeEnvelopeParts(header, request, registration.Codecs);
         var replyParts = await nodeRuntime
-            .RequestToNodeAsync(
+            .RequestToOwnerNodeAsync(
                 spotNodeRid,
                 parts,
                 registration.DefaultRequestTimeout,

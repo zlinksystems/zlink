@@ -51,8 +51,9 @@ When managed send or request retries may be outstanding and a public poller
 owns the socket's completion drain, register both `PollOut` and
 `PollCompletion`. Keep calling `Wait` from another goroutine while a managed
 send or request `Submit(ctx)` is outstanding; `Wait` pulls the completion queue
-to no-data. A WRITABLE-only wake advances the exact retry and remains visible
-as `PollOut`, not as a successful-send `PollCompletion`.
+to no-data. When the drain dequeues one or more records, `Wait` reports
+`PollCompletion` as completion progress. This includes a WRITABLE-only drain
+that advances a managed retry. `PollOut` reports writable readiness.
 
 `Publish(...).Flags(SendFlagsDontWait).Submit(ctx)` performs one attempt and
 returns `(false, nil)` on back-pressure. PUB/XPUB has no wait-token completion.

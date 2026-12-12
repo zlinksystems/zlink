@@ -258,6 +258,8 @@ connector owns a per-connector-instance typed codec option
 | An application handler exception | Not a transport error, so the session error callback isn't run — the handler exception-handling path is used instead. |
 | Session object creation failure (the registered session type's factory or DI ends with an exception) | Follows the "Session creation failure" rule below. There is no session, so the session error callback isn't run. |
 
+**A session is created once per connection.** A [STREAM session](../00-foundation/02-glossary.en.md#stream-session) is one per connection. The framework decides session object creation (calling the registered session type's factory or DI) once, at that connection's session admission boundary. If connection setup and the first packet both ask for creation at the same time, the factory runs once and the later one uses that result as is (the created session, or the creation failure below). The framework never builds a session object only to discard it, because the application's constructor side effects would run twice.
+
 **Session creation failure.** When the framework can't build the session object for one connection (at connection setup or at the first packet), it does the following exactly once at that connection's session admission boundary — once even if connection setup and the first packet both see the same failure.
 
 - It records the original exception once in the existing runtime logger at `Error` level, regardless of debug settings.
@@ -418,6 +420,7 @@ and the inter-node wire records. Each item leads to one contract test.
 - Handshake failure and socket-level errors don't run the session error
   callback and are only recorded in runtime monitoring.
 - When the session factory throws, at connection setup and at the first packet alike the original exception is recorded once at Error and the client observes the disconnect with close reason `TransportError`. If the first packet is a `Request`, it receives an `Error(InternalFailure)` reply. Other connections on the same host keep working.
+- On a connection where connection setup and the first packet overlap (order forced by delay injection), the session factory runs exactly once and the first packet goes to that session's handler.
 - In the error callback of a session that ended with Core's `DISCONNECTED` event, the event's
   `zlink_disconnect_reason_t` value can be read, and it equals the value Core reported.
 

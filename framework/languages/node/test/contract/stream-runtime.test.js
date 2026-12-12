@@ -1684,6 +1684,7 @@ test('one-way remote actor session bind completes only after its route send is s
   });
   host.routeTransport.sendToSpot = async () => {
     await sendSubmitted;
+    return { status: ZLinkSubmitStatus.Submitted };
   };
   let completed = false;
 
@@ -7557,6 +7558,7 @@ test('runtime host relays bound remote actor send through route channel without 
       packetName: options.packetName,
       request
     });
+    return { status: ZLinkSubmitStatus.Submitted };
   };
 
   const context = host.streamBindingRuntime.createSessionContext(stream);
@@ -8562,6 +8564,73 @@ test('stream session replacement confirmation failure keeps the new binding curr
   assert.deepEqual(operations, ['bind:session-old', 'bind:session-new']);
 });
 
+for (const [status, kind] of [
+  [ZLinkSubmitStatus.RouteNotConnected, framework.ZLinkFrameworkErrorKind.Unavailable],
+  [ZLinkSubmitStatus.TargetNotFound, framework.ZLinkFrameworkErrorKind.NotFound],
+  [ZLinkSubmitStatus.Shutdown, framework.ZLinkFrameworkErrorKind.ShuttingDown],
+  [ZLinkSubmitStatus.Backpressured, framework.ZLinkFrameworkErrorKind.Unavailable]
+]) {
+  test(`stream session replacement reports remote bind submit failure (${status})`, async () => {
+    const { host, relay: hostRelay } = createRelayHost({
+      registration: framework.createFrameworkRegistration({
+        routeChannels: [{ routerChannelId: 'actor.route' }]
+      })
+    });
+    let acknowledgedRequests = 0;
+    host.routeTransport.request = () => {
+      acknowledgedRequests += 1;
+      return prepareZLinkRequestReply(
+        Promise.resolve({ ok: true, response: { acknowledged: true } }),
+        identityRequestReply
+      );
+    };
+    let oneWaySends = 0;
+    host.routeTransport.sendToSpot = async () => {
+      oneWaySends += 1;
+      return { status };
+    };
+    const failures = [];
+    const runtime = new framework.ZLinkStreamBindingRuntime({
+      confirmRemoteActorSessionBinding: (actor, sessionRid, signal, options) =>
+        hostRelay.actorPackets.confirmRemoteSessionBinding(
+          actor, 'session-node', sessionRid, signal, options
+        ),
+      errorSink: () => ({
+        reportRuntimeTaskException(task, error) {
+          failures.push({ task, error });
+        }
+      })
+    });
+    const socket = new FakeStreamSocket();
+    const previous = runtime.createSessionContext(
+      new framework.ZLinkManagedStream(socket, 'session-old')
+    );
+    const replacement = runtime.createSessionContext(
+      new framework.ZLinkManagedStream(socket, 'session-new')
+    );
+    const actorRef = {
+      nodeRid: 'actor-node',
+      actorId: 'actor-bind-submit-failure',
+      objectGeneration: 3n,
+      meshName: 'actor.route'
+    };
+    await previous.actors.bindOrGet(actorRef);
+
+    const rebound = await replacement.actors.bindOrGet(actorRef);
+
+    assert.equal(rebound.actorId, actorRef.actorId);
+    assert.equal(await previous.actors.find(actorRef.actorId), undefined);
+    assert.equal(await replacement.actors.find(actorRef.actorId), rebound);
+    assert.equal(acknowledgedRequests, 1);
+    assert.equal(oneWaySends, 1);
+    assert.equal(failures.length, 1, 'replacement submit failure must reach the runtime error sink');
+    const [{ task, error }] = failures;
+    assert.equal(task, 'remote session binding confirmation');
+    assert.ok(error instanceof framework.ZLinkFrameworkException);
+    assert.equal(error.kind, kind);
+  });
+}
+
 test('stream session replacement waits for the one-way remote binding submission', async () => {
   const socket = {
     send() {
@@ -9281,11 +9350,14 @@ test('stream node runtime does not reuse a disconnected session for the same rou
   });
   runtime.start();
 
+  runtime.markConnected('rid-reused', 'tcp://local', 'tcp://old');
   socket.emitFrame('rid-reused', streamHeader('FirstPacket'), bindingMessage('{}'));
   await waitForCondition(() => dispatched.length === 1, 'first stream dispatch');
   assert.equal(contexts.length, 1);
 
   runtime.markDisconnected('rid-reused', new Error('old session disconnected'));
+  await waitForCondition(() => disconnected.length === 1, 'old stream disconnect');
+  runtime.markConnected('rid-reused', 'tcp://local', 'tcp://new');
   socket.emitFrame('rid-reused', streamHeader('SecondPacket'), bindingMessage('{}'));
   await waitForCondition(() => dispatched.length === 2, 'second stream dispatch');
 
@@ -9293,7 +9365,6 @@ test('stream node runtime does not reuse a disconnected session for the same rou
   assert.equal(dispatched[0].context, contexts[0]);
   assert.equal(dispatched[1].context, contexts[1]);
   assert.notEqual(contexts[0], contexts[1]);
-  await waitForCondition(() => disconnected.length === 1, 'old stream disconnect');
   await runtime.dispose();
 });
 
@@ -9328,6 +9399,7 @@ test('stream session runtime does not invent correlation ids from request sequen
   });
   runtime.start();
 
+  runtime.markConnected('rid-correlation', 'tcp://local', 'tcp://remote');
   socket.emitFrame('rid-correlation', streamRequestHeader('OkRequest', 41n), bindingMessage('{}'));
   await waitForCondition(() => flowEvents.length === 3, 'successful request flow events');
 

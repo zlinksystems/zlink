@@ -83,7 +83,7 @@ class FakePacket {
   close() { this.current = undefined; }
 }
 
-function createRuntime(socket, events, metrics, onError, initializeSession) {
+function createRuntime(socket, events, metrics, onError, initializeSession, liveness) {
   const readyPoller = {
     wait() { return true; },
     waitForReadable() { return new Promise((resolve) => setImmediate(() => resolve(true))); },
@@ -96,6 +96,7 @@ function createRuntime(socket, events, metrics, onError, initializeSession) {
     readablePoller: readyPoller,
     createPacket: () => new FakePacket(),
     applicationJobQueue: new ApplicationJobQueue(resolveApplicationJobQueueConfiguration()),
+    ...liveness,
     metrics,
     onError,
     headerDecoder: (header) => ({ name: header.getString() }),
@@ -106,6 +107,7 @@ function createRuntime(socket, events, metrics, onError, initializeSession) {
         async onDispatch(header, payload) {
           events.push(['dispatch', context.sessionId, header.packetName, payload.decode()]);
         },
+        async onConnected() { events.push(['connected', context.sessionId]); },
         async onDisconnected() { events.push(['disconnected', context.sessionId]); }
       };
     }
@@ -212,21 +214,70 @@ test('an unknown transport scheme in ConnectionReady closes only that session', 
   await runtime.dispose();
 });
 
-test('a session whose ConnectionReady is late waits alone; other sessions keep receiving', async () => {
+test('a session whose ConnectionReady is late waits alone; other sessions keep receiving', async (t) => {
   const socket = new FakeSocket();
   const events = [];
   const runtime = createRuntime(socket, events);
+  t.after(() => runtime.dispose());
   runtime.start();
-  // Session "late" gets kind 6 data before Core reports its connection; "fast" is ready.
   runtime.markConnected('fast', 'tcp://local', 'tcp://remote');
-  socket.emit('late', unreliableHeader({ channel: 1 }), JSON.stringify('late-1'));
+  socket.emit('late', sendHeader(), JSON.stringify('late-1'));
+  socket.emit('late', unreliableHeader({ channel: 1 }), JSON.stringify('late-2'));
   socket.emit('fast', sendHeader(), JSON.stringify('fast-1'));
   socket.emit('fast', unreliableHeader({ channel: 2 }), JSON.stringify('fast-2'));
   await until(() => events.filter(([kind, id]) => kind === 'dispatch' && id === 'fast').length === 2, 'fast dispatches');
-  assert.equal(events.some(([kind, id]) => kind === 'dispatch' && id === 'late'), false);
-  // ConnectionReady for "late" arrives: its held packet is dispatched, never dropped.
+  assert.deepEqual(events.filter(([, id]) => id === 'late'), []);
   runtime.markConnected('late', 'tcp://local', 'tcp://remote');
-  await until(() => events.some(([kind, id]) => kind === 'dispatch' && id === 'late'), 'late dispatch');
+  await until(() => events.filter(([kind, id]) => kind === 'dispatch' && id === 'late').length === 2, 'late dispatches');
+  assert.deepEqual(events.filter(([, id]) => id === 'late'), [
+    ['connected', 'late'],
+    ['dispatch', 'late', 'Move', 'late-1'],
+    ['dispatch', 'late', 'Move', 'late-2']
+  ]);
   assert.deepEqual(socket.disconnects, []);
-  await runtime.dispose();
 });
+
+for (const terminal of ['disconnect', 'dispose', 'drain', 'timeout']) {
+  test(`a pending ConnectionReady releases queued packets on ${terminal}`, { timeout: 3000 }, async (t) => {
+    const socket = new FakeSocket();
+    const events = [];
+    const errors = [];
+    const queue = new ApplicationJobQueue(
+      resolveApplicationJobQueueConfiguration({ maxQueuedApplicationJobs: 4n })
+    );
+    let expire;
+    const liveness = {
+      applicationJobQueue: queue,
+      ...(terminal === 'timeout' && {
+        livenessClock: {
+          now: () => 0,
+          setTimer(callback, delayMs) {
+            assert.equal(delayMs, 5000);
+            expire = callback;
+            return callback;
+          },
+          clearTimer() {}
+        }
+      })
+    };
+    const runtime = createRuntime(socket, events, undefined, (error) => errors.push(error), undefined, liveness);
+    t.after(() => runtime.dispose());
+    runtime.start();
+    socket.emit('pending', unreliableHeader({ channel: 1 }), JSON.stringify('pending-1'));
+    socket.emit('pending', sendHeader(), JSON.stringify('pending-2'));
+    await until(() => runtime.findSession('pending') !== undefined && socket.received.length === 0, 'queued packets');
+    if (terminal === 'disconnect') runtime.markDisconnected('pending');
+    if (terminal === 'dispose') await runtime.dispose();
+    if (terminal === 'drain') await runtime.drainCloseSessions();
+    if (terminal === 'timeout') {
+      expire();
+    }
+    await until(() => events.some(([kind]) => kind === 'disconnected'), 'pending session closed');
+    assert.deepEqual(events, [['disconnected', 'pending']]);
+    assert.equal(queue.snapshot().queuedApplicationJobs, 0n);
+    if (terminal === 'timeout') {
+      assert.match(errors[0]?.message, /ConnectionReady/);
+      assert.deepEqual(socket.disconnects, ['pending']);
+    }
+  });
+}

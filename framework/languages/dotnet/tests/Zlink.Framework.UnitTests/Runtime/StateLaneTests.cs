@@ -8,6 +8,204 @@ namespace Zlink.Framework.UnitTests;
 /// </summary>
 public sealed class StateLaneTests(Xunit.Abstractions.ITestOutputHelper output)
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SynchronousTurn_PreservesOwnershipAcrossInlineTurns(bool suppressFlow)
+    {
+        await using var outer = new ZLinkStateLane();
+        await using var inner = new ZLinkStateLane();
+        var suppression = suppressFlow ? ExecutionContext.SuppressFlow() : default;
+        try
+        {
+            Assert.True(
+                outer.TryRunSynchronously(
+                    unused =>
+                    {
+                        Assert.Same(outer, ZLinkStateLane.Current);
+                        Assert.True(outer.IsOnLane);
+                        Assert.Throws<InvalidOperationException>(() =>
+                            outer.TryRunSynchronously(static _ => true, 0, out _)
+                        );
+
+                        var inline = inner.RunAsync(() =>
+                        {
+                            Assert.Same(inner, ZLinkStateLane.Current);
+                            Assert.True(inner.IsOnLane);
+                            Assert.True(outer.IsOnLane);
+                            Assert.Throws<InvalidOperationException>(outer.ThrowIfReentrant);
+                            return true;
+                        });
+                        Assert.True(inline.IsCompleted);
+                        Assert.True(inline.GetAwaiter().GetResult());
+                        Assert.Same(outer, ZLinkStateLane.Current);
+                        return true;
+                    },
+                    0,
+                    out _
+                )
+            );
+            Assert.Null(ZLinkStateLane.Current);
+            Assert.False(outer.IsOnLane);
+            Assert.False(inner.IsOnLane);
+            Assert.Equal(suppressFlow, ExecutionContext.IsFlowSuppressed());
+        }
+        finally
+        {
+            if (suppressFlow)
+                suppression.Undo();
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SynchronousTurn_RestoresNestedOwnershipAfterFailure(bool suppressFlow)
+    {
+        await using var outer = new ZLinkStateLane();
+        await using var inner = new ZLinkStateLane();
+        var failure = new InvalidOperationException("turn failed");
+        var suppression = suppressFlow ? ExecutionContext.SuppressFlow() : default;
+        try
+        {
+            var thrown = Assert.Throws<InvalidOperationException>(() =>
+                outer.TryRunSynchronously<int, bool>(
+                    unused =>
+                    {
+                        var nested = Assert.Throws<InvalidOperationException>(() =>
+                            inner.TryRunSynchronously<int, bool>(
+                                _ =>
+                                {
+                                    Assert.Same(inner, ZLinkStateLane.Current);
+                                    Assert.True(inner.IsOnLane);
+                                    Assert.True(outer.IsOnLane);
+                                    throw failure;
+                                },
+                                0,
+                                out _
+                            )
+                        );
+                        Assert.Same(failure, nested);
+                        Assert.Same(outer, ZLinkStateLane.Current);
+                        Assert.True(outer.IsOnLane);
+                        Assert.False(inner.IsOnLane);
+                        throw failure;
+                    },
+                    0,
+                    out _
+                )
+            );
+            Assert.Same(failure, thrown);
+            Assert.Null(ZLinkStateLane.Current);
+            Assert.False(outer.IsOnLane);
+            Assert.False(inner.IsOnLane);
+            Assert.True(
+                outer.TryRunSynchronously(static lane => lane.IsOnLane, outer, out var owns)
+            );
+            Assert.True(owns);
+        }
+        finally
+        {
+            if (suppressFlow)
+                suppression.Undo();
+        }
+        Assert.True(await inner.RunAsync(static lane => lane.IsOnLane, inner));
+        Assert.True(await outer.RunAsync(static lane => lane.IsOnLane, outer));
+        Assert.Null(ZLinkStateLane.Current);
+    }
+
+    [Fact]
+    public async Task SynchronousTurn_DoesNotFlowOwnershipIntoCancellationCallback()
+    {
+        await using var lane = new ZLinkStateLane();
+        using var source = new CancellationTokenSource();
+        var callerThread = Environment.CurrentManagedThreadId;
+        (int Thread, bool IsOnLane, ZLinkStateLane? Current) observed = default;
+        Assert.True(
+            lane.TryRunSynchronously(
+                _ =>
+                    source.Token.Register(() =>
+                        observed = (
+                            Environment.CurrentManagedThreadId,
+                            lane.IsOnLane,
+                            ZLinkStateLane.Current
+                        )
+                    ),
+                0,
+                out var registration
+            )
+        );
+
+        using (registration)
+            await Task.Factory.StartNew(
+                () => source.Cancel(),
+                CancellationToken.None,
+                TaskCreationOptions.LongRunning,
+                TaskScheduler.Default
+            );
+        Assert.NotEqual(0, observed.Thread);
+        Assert.NotEqual(callerThread, observed.Thread);
+        Assert.False(observed.IsOnLane);
+        Assert.Null(observed.Current);
+    }
+
+#if DEBUG
+    [Fact]
+    public async Task SynchronousTurn_RejectsBlockingInfrastructureWait()
+    {
+        await using var lane = new ZLinkStateLane();
+        Assert.True(
+            lane.TryRunSynchronously(
+                static _ =>
+                {
+                    Assert.Throws<InvalidOperationException>(() =>
+                        ZLinkInfrastructureWaitGuard.ThrowIfBlocking(false, "test completion")
+                    );
+                    ZLinkInfrastructureWaitGuard.ThrowIfBlocking(true, "test completion");
+                    return true;
+                },
+                0,
+                out _
+            )
+        );
+    }
+#endif
+
+    [Fact]
+    public async Task TryRunSynchronously_UsesIdleLaneAndRefusesAnEarlierSuspendedTurn()
+    {
+        await using var lane = new ZLinkStateLane();
+        var callerThread = Environment.CurrentManagedThreadId;
+        Assert.True(
+            lane.TryRunSynchronously(
+                static state => Environment.CurrentManagedThreadId == state,
+                callerThread,
+                out var ranOnCaller
+            )
+        );
+        Assert.True(ranOnCaller);
+
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finish = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var predecessor = lane.RunAsync(
+            (Func<ValueTask>)(async () =>
+            {
+                entered.TrySetResult();
+                await finish.Task;
+            })
+        );
+        await entered.Task;
+        Assert.False(lane.TryRunSynchronously(static _ => 1, 0, out _));
+
+        var follower = lane.RunAsync(static () => 2);
+        Assert.False(follower.IsCompleted);
+        finish.TrySetResult();
+        await predecessor;
+        Assert.Equal(2, await follower);
+        Assert.True(lane.TryRunSynchronously(static _ => 3, 0, out var afterDrain));
+        Assert.Equal(3, afterDrain);
+    }
+
     [Fact]
     public async Task InlineAndQueuedCancellationExceptions_KeepTheSameFaultedResult()
     {

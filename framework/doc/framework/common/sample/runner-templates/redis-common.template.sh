@@ -3,6 +3,10 @@
 # Copy this helper into each language sample runner area and keep the behavior
 # equivalent across languages.
 
+# Runner setting, not an environment interface (sample-e2e-configuration-policy §5): every
+# docker create/start/rm of a sample Redis container waits at most this many seconds.
+readonly ZLINK_RUNNER_REDIS_DOCKER_TIMEOUT_SECONDS=10
+
 zlink_redis_port_is_available() {
   python3 - "$1" <<'PY'
 import socket
@@ -26,7 +30,7 @@ zlink_redis_is_bind_conflict() {
 
 zlink_redis_remove_by_id() {
   local container_id="$1"
-  local docker_timeout_seconds="${ZLINK_REDIS_DOCKER_TIMEOUT_SECONDS:-10}"
+  local docker_timeout_seconds="${ZLINK_RUNNER_REDIS_DOCKER_TIMEOUT_SECONDS}"
 
   [[ "${container_id}" =~ ^[0-9a-f]{12,64}$ ]] || return 1
   timeout -k 2s "${docker_timeout_seconds}s" docker rm -fv \
@@ -51,7 +55,7 @@ zlink_redis_start_scoped() {
   local image="${2:-redis:7-alpine}"
   local redis_min_port="$3"
   local redis_max_port="$4"
-  local docker_timeout_seconds="${ZLINK_REDIS_DOCKER_TIMEOUT_SECONDS:-10}"
+  local docker_timeout_seconds="${ZLINK_RUNNER_REDIS_DOCKER_TIMEOUT_SECONDS}"
   local run_id="${ZLINK_REDIS_RUN_ID:-$$}"
   local pool_size=$((redis_max_port - redis_min_port + 1))
   local start_port=$((redis_min_port + RANDOM % pool_size))

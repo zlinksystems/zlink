@@ -421,6 +421,7 @@ message DeliverZoneStateMsg {
 message DeliverWorldAnnounceMsg {
   announcementId: string
   text: string
+  zoneId: string
 }
 ```
 
@@ -505,6 +506,11 @@ different zone on the same NodeId is a new admission and is rejected too). Even 
 cache is stale, target admission is the sole final decider and source/Entry caches never produce
 a terminal. Ops records desired state to the maintenance store, so the maintenance state for the
 same NodeId is restored after a ZoneNode restart.
+
+For a world announcement, each Zone Spot sends DeliverWorldAnnounceMsg to its resident Actors with the sending zone's ZoneId.
+An Actor pushes to its game client only when that ZoneId equals its current zone. Right after a zone move the Actor can still be in the
+old Zone Spot's resident list (the source leave is asynchronous), so two Zone Spots can send the same announcement; the Actor alone
+decides eligibility from this ZoneId.
 
 This maintenance is application admission desired state and does not invoke
 [Host relocation flow](../../spec/server/05-location-relocation/05-host-relocation-flow.en.md)'s
