@@ -2622,50 +2622,57 @@ internal sealed partial class ZLinkProviderLocationRepository
 
         foreach (var (key, stored) in recovery)
         {
-            var fence = ZLinkAggregateInventory.Fence(stored.Record);
-            if (
-                await _provider.ReadAsync(key, cancellationToken).ConfigureAwait(false)
-                is ZLinkStoreReadResult.Missing
-            )
-                continue;
-            switch (stored.Record.State)
+            try
             {
-                case "preparing":
-                    await ReadInventoryEntriesAsync(fence, stored.Record, cancellationToken)
-                        .ConfigureAwait(false);
-                    await AbortAggregateStagingAsync(fence, stored, cancellationToken)
-                        .ConfigureAwait(false);
-                    break;
-                case "prepared":
-                case "aborted":
-                    await AbortAggregateAsync(fence, cancellationToken).ConfigureAwait(false);
-                    break;
-                case "committed":
-                    await NormalizeCommittedAggregateAsync(fence, stored.Record, cancellationToken)
-                        .ConfigureAwait(false);
-                    break;
-            }
-            if (stored.Record.State is "preparing" or "prepared")
-                continue;
-            var settled = await ReadAggregateAsync(key, cancellationToken).ConfigureAwait(false);
-            if (settled is null)
-                continue;
-            if (
-                settled.Record.State is not ("committed" or "aborted")
-                || await _provider
-                    .ReadAsync(ZLinkAggregateInventory.RootKey(Prefix, fence), cancellationToken)
-                    .ConfigureAwait(false) is ZLinkStoreReadResult.Found
-            )
-                continue;
-            await _provider
-                .WriteAsync(
-                    new(
-                        [new ZLinkStoreCondition.Version(key, settled.Version)],
-                        [new ZLinkStoreMutation.Delete(key)]
-                    ),
-                    cancellationToken
+                var fence = ZLinkAggregateInventory.Fence(stored.Record);
+                if (
+                    await _provider.ReadAsync(key, cancellationToken).ConfigureAwait(false)
+                    is ZLinkStoreReadResult.Missing
                 )
-                .ConfigureAwait(false);
+                    continue;
+                switch (stored.Record.State)
+                {
+                    case "preparing":
+                        await ReadInventoryEntriesAsync(fence, stored.Record, cancellationToken)
+                            .ConfigureAwait(false);
+                        await AbortAggregateStagingAsync(fence, stored, cancellationToken)
+                            .ConfigureAwait(false);
+                        break;
+                    case "prepared":
+                    case "aborted":
+                        await AbortAggregateAsync(fence, cancellationToken).ConfigureAwait(false);
+                        break;
+                    case "committed":
+                        await NormalizeCommittedAggregateAsync(fence, stored.Record, cancellationToken)
+                            .ConfigureAwait(false);
+                        break;
+                }
+                if (stored.Record.State is "preparing" or "prepared")
+                    continue;
+                var settled = await ReadAggregateAsync(key, cancellationToken).ConfigureAwait(false);
+                if (settled is null)
+                    continue;
+                if (
+                    settled.Record.State is not ("committed" or "aborted")
+                    || await _provider
+                        .ReadAsync(ZLinkAggregateInventory.RootKey(Prefix, fence), cancellationToken)
+                        .ConfigureAwait(false) is ZLinkStoreReadResult.Found
+                )
+                    continue;
+                await _provider
+                    .WriteAsync(
+                        new(
+                            [new ZLinkStoreCondition.Version(key, settled.Version)],
+                            [new ZLinkStoreMutation.Delete(key)]
+                        ),
+                        cancellationToken
+                    )
+                    .ConfigureAwait(false);
+            }
+            catch (ZLinkRelocationDataLostException error)
+            {
+                ZLinkLocationStoreFailure.ObserveDataLost(key.Value, error);
+            }
         }
     }
 

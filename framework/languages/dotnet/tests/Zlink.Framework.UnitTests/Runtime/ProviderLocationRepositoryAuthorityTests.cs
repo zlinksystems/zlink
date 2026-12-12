@@ -8830,6 +8830,43 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         Assert.Equal("{not-valid-json"u8.ToArray(), retained.Value.Bytes.ToArray());
     }
 
+    [Theory]
+    [InlineData("root")]
+    [InlineData("page:0:0")]
+    public async Task SharedOpaqueProvider_StartupRecoverySkipsCorruptInventory(string record)
+    {
+        var fixture = await PrepareInventoryFixtureAsync(2);
+        _ = await fixture.Repository.ReleaseOwnerLeaseAsync(fixture.Request.TargetOwner);
+        var healthyOwner = await ClaimAsync(fixture.Repository, "healthy-aggregate-owner");
+        var healthyTarget = Descriptor("healthy-aggregate-target", healthyOwner);
+        await PublishAsync(fixture.Repository, healthyTarget, ZLinkLocationWriteIntent.NewClaim);
+        var next = AggregateRequest([], healthyTarget, healthyOwner);
+        var prefix = AggregatePrefix(fixture.Prepared.Fence);
+        var key = new ZLinkStoreKey(InventoryPrefix(prefix) + record);
+        var original = Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(key));
+        var corrupt = Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await fixture.Provider.WriteAsync(
+                new(
+                    [new ZLinkStoreCondition.Version(key, original.Value.Version)],
+                    [new ZLinkStoreMutation.Put(key, "{"u8.ToArray(), null)]
+                )
+            )
+        );
+        var keysBefore = await ScanKeysAsync(fixture.Provider, prefix);
+        var recovering = new ZLinkProviderLocationRepository(fixture.Provider);
+
+        Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
+            await recovering.PrepareAggregateAsync(next)
+        );
+        await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(async () =>
+            await recovering.PrepareAggregateAsync(fixture.Request)
+        );
+        Assert.Equal(keysBefore, await ScanKeysAsync(fixture.Provider, prefix));
+        var retained = Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(key));
+        Assert.Equal(corrupt.PutVersions[key], retained.Value.Version);
+        Assert.Equal("{"u8.ToArray(), retained.Value.Bytes.ToArray());
+    }
+
     [Fact]
     public async Task SharedOpaqueProvider_ReorderedInventoryRootIsDataLost()
     {
