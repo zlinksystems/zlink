@@ -304,7 +304,7 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
     ValueTask SubmitActorPacketAsync(
         RoutingId targetNodeRid,
         ulong targetNodeGeneration,
-        byte[] head,
+        Pb.ServiceRecord wire,
         IReadOnlyList<Message> parts,
         ulong correlation,
         TimeSpan timeout,

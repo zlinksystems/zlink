@@ -1372,14 +1372,14 @@ internal sealed class ZLinkBackendSpotNodeWrapper
     public ValueTask SubmitActorPacketAsync(
         RoutingId targetNodeRid,
         ulong targetNodeGeneration,
-        byte[] head,
+        Pb.ServiceRecord wire,
         IReadOnlyList<Message> parts,
         ulong correlation,
         TimeSpan timeout,
         Func<byte[]?, Exception?, ValueTask>? complete,
         CancellationToken cancellationToken
     ) => _node.SubmitActorPacketAsync(
-        targetNodeRid, targetNodeGeneration, head, parts, correlation, timeout, complete,
+        targetNodeRid, targetNodeGeneration, wire, parts, correlation, timeout, complete,
         cancellationToken
     );
 

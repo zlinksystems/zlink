@@ -38,7 +38,7 @@ internal static partial class ZLinkServiceWireCodec
             throw new ArgumentException($"Invalid application record at {error.Field} ({error.Rule}).");
     }
 
-    private static byte[] WriteServiceHeadBytes(Pb.ServiceRecord wire)
+    internal static byte[] WriteServiceHeadBytes(Pb.ServiceRecord wire)
     {
         var encoded = new byte[wire.CalculateSize()];
         wire.WriteTo(encoded.AsSpan());
@@ -230,6 +230,15 @@ internal static partial class ZLinkServiceWireCodec
         bool request, ulong correlation, MeshOperationId operation, ActorRef actor,
         ulong targetGeneration, ulong authorityGeneration, ulong leaseGeneration, long payloadBytes,
         byte hop = 0, Pb.BoundSessionTail? boundSession = null, Pb.MetadataFrame? metadata = default
+    ) => WriteServiceHeadBytes(CreateActorRecord(
+        request, correlation, operation, actor, targetGeneration, authorityGeneration, leaseGeneration,
+        payloadBytes, hop, boundSession, metadata
+    ));
+
+    internal static Pb.ServiceRecord CreateActorRecord(
+        bool request, ulong correlation, MeshOperationId operation, ActorRef actor,
+        ulong targetGeneration, ulong authorityGeneration, ulong leaseGeneration, long payloadBytes,
+        byte hop = 0, Pb.BoundSessionTail? boundSession = null, Pb.MetadataFrame? metadata = default
     )
     {
         var fence = new Pb.ActorRouteFence
@@ -262,7 +271,8 @@ internal static partial class ZLinkServiceWireCodec
                     Metadata = metadata, PayloadDescriptor = descriptor,
                 },
             };
-        return EncodeApplicationRecord(wire, payloadBytes);
+        ValidateApplicationRecord(wire, payloadBytes);
+        return wire;
     }
 
     internal static StatefulRecord ProjectStateful(Pb.ServiceRecord wire, string meshName)

@@ -4162,7 +4162,7 @@ internal sealed partial class ZLinkFrameworkRuntime
             && routeContext.MessageFollowHopCount == 0
             ? routeContext.OperationId.Low
             : replyRequestId;
-        var head = ZLinkServiceWireCodec.EncodeActorRecord(
+        var wire = ZLinkServiceWireCodec.CreateActorRecord(
             correlation != 0,
             correlation,
             routeContext.OperationId,
@@ -4188,7 +4188,7 @@ internal sealed partial class ZLinkFrameworkRuntime
             await node.SubmitActorPacketAsync(
                 actor.NodeRid,
                 targetNodeGeneration,
-                head,
+                wire,
                 parts,
                 correlation,
                 timeout,
