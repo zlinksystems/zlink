@@ -267,6 +267,40 @@ class CompletionStrandContractTest {
     }
 
     @Test
+    void settlementFailureDoesNotStrandRemainingReplies() throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            var entered = new CompletableFuture<Void>();
+            var release = new CompletableFuture<Void>();
+            var first = request(fixture.a, "first").thenAccept(parts -> {
+                Message.closeAll(parts);
+                entered.complete(null);
+                release.join();
+            });
+            fixture.echo("first");
+            fixture.waitFor(1);
+            try {
+                await(entered);
+                var failing = request(fixture.a, "failing").thenAccept(Message::closeAll);
+                fixture.echo("failing");
+                fixture.waitFor(1);
+                owner(fixture.a).wrapQueuedSettlements(settlement -> () -> {
+                    settlement.run();
+                    throw new AssertionError("injected settlement failure");
+                });
+                var next = request(fixture.a, "next").thenAccept(Message::closeAll);
+                fixture.echo("next");
+                fixture.waitFor(1);
+                release.complete(null);
+                await(failing);
+                await(next);
+            } finally {
+                release.complete(null);
+            }
+            await(first);
+        }
+    }
+
+    @Test
     void heavyContinuationsOnDifferentSocketsRunConcurrently() throws Exception {
         int parallelism = ForkJoinPool.getCommonPoolParallelism();
         assertTrue(parallelism > 1, "commonPool parallelism is " + parallelism);

@@ -922,6 +922,27 @@ final class CompletionOwner implements AutoCloseable {
             implements RequestSubmission {
     }
 
+    // Test seam. Wrap captured settlements so tests can observe each complete()
+    // invocation, including attempts a CompletableFuture would ignore.
+    void wrapQueuedSettlements(java.util.function.UnaryOperator<Runnable> wrap) {
+        synchronized (strand) {
+            PublicSettlement original = strand.head;
+            strand.head = null;
+            strand.tail = null;
+            while (original != null) {
+                Runnable completion = wrap.apply(original::complete);
+                PublicSettlement observed = new PublicSettlement() {
+                    @Override
+                    void complete() {
+                        completion.run();
+                    }
+                };
+                strand.enqueue(observed, observed);
+                original = original.next;
+            }
+        }
+    }
+
     private static final class CompletionStrand implements Runnable {
         private static final Object SCHEDULED = new Object();
 
