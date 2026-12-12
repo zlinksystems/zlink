@@ -386,6 +386,36 @@ final class GeneratedServiceWireCommandCodecConformanceTest {
     }
 
     @Test
+    void durableRelocationManifestReadsItsGoldenChecksumAndSealsTheSameBytes() throws Exception {
+        var fixture = fixture("relocation-manifest-v2.json");
+        byte[] expected = hex(fixture.required("canonical").get(0), "hex");
+        var format = ServiceWireValidator.DURABLE.RelocationManifestV2;
+        assertNull(ServiceWireValidator.openDurable(format, expected, 0, expected.length));
+        var manifest = ServiceWireV1.RelocationManifestV2.parser().parseFrom(expected,
+                ServiceWireValidator.DURABLE_BODY_OFFSET,
+                expected.length - ServiceWireValidator.DURABLE_OVERHEAD);
+        assertNull(ServiceWireValidator.validate(manifest));
+        assertEquals(0x3a09a84eL, Integer.toUnsignedLong(manifest.getTotalChecksumCrc32C()));
+
+        byte[] body = manifest.toByteArray();
+        byte[] sealed = new byte[expected.length];
+        assertNull(ServiceWireValidator.sealDurable(format, body, 0, body.length, sealed, 0));
+        assertArrayEquals(expected, sealed);
+
+        var crcFailure = fixture.required("reject").findValues("name").stream()
+                .anyMatch(name -> name.asText().equals("crcMismatch"));
+        assertTrue(crcFailure);
+        for (var row : fixture.required("reject")) {
+            if (row.required("name").asText().equals("crcMismatch")) {
+                byte[] broken = hex(row, "hex");
+                assertEquals(new ServiceWireValidator.ValidationError(
+                                row.required("rule").asText(), row.required("field").asText()),
+                        ServiceWireValidator.openDurable(format, broken, 0, broken.length));
+            }
+        }
+    }
+
+    @Test
     void statefulMessagesUseSharedSchemaBytes() throws Exception {
         var shared = fixture("stateful-message-v2.json");
         var canonical = shared.required("canonical");

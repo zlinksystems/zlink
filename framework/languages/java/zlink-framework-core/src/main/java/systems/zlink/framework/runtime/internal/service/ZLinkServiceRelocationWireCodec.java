@@ -16,6 +16,7 @@ import java.util.List;
 /** Canonical service-wire command 33/46 relocation reply codec. */
 public final class ZLinkServiceRelocationWireCodec {
     public List<byte[]> encodeReplyRelayFrames(StoredReply reply) {
+        if (reply.receivedFrames != null) return reply.receivedFrames;
         var value = reply.relay();
         var relay = ServiceWireV1.ReplyRelay.newBuilder()
                 .setOperation(protobufOperation(value.operation()))
@@ -44,10 +45,15 @@ public final class ZLinkServiceRelocationWireCodec {
         byte[] payload = frames.size() == 2 ? frames.get(1) : null;
         ZLinkServiceM6AWireCodec.validateRecord(record, frames.size(), payload == null ? -1 : payload.length);
         if (!record.hasReplyRelay()) throw invalid("expected command 33");
-        return projectReplyRelay(record.getReplyRelay(), payload);
+        return projectReplyRelay(record.getReplyRelay(), payload, List.copyOf(frames));
     }
 
     public StoredReply projectReplyRelay(ServiceWireV1.ReplyRelay value, byte[] payload) {
+        return projectReplyRelay(value, payload, null);
+    }
+
+    private StoredReply projectReplyRelay(
+            ServiceWireV1.ReplyRelay value, byte[] payload, List<byte[]> receivedFrames) {
         if (!value.getContext().hasCase2()) throw invalid("command 33 maintenance context");
         var context = value.getContext().getCase2();
         var relay = new ReplyRelay(projectOperation(value.getOperation()), value.getReplyRouteId(),
@@ -56,11 +62,42 @@ public final class ZLinkServiceRelocationWireCodec {
                 ZLinkServiceM6AWireCodec.terminalResult(value.getTerminalResult()),
                 value.getFailureCodeValue());
         return new StoredReply(relay,
-                value.hasPayloadDescriptor() ? value.getPayloadDescriptor() : null, payload);
+                value.hasPayloadDescriptor() ? value.getPayloadDescriptor() : null, payload,
+                receivedFrames);
     }
 
-    public record StoredReply(
-            ReplyRelay relay, ServiceWireV1.PayloadDescriptor payloadDescriptor, byte[] payload) {
+    public static final class StoredReply {
+        private final ReplyRelay relay;
+        private final ServiceWireV1.PayloadDescriptor payloadDescriptor;
+        private final byte[] payload;
+        private final List<byte[]> receivedFrames;
+
+        public StoredReply(
+                ReplyRelay relay, ServiceWireV1.PayloadDescriptor payloadDescriptor, byte[] payload) {
+            this(relay, payloadDescriptor, payload, null);
+        }
+
+        private StoredReply(
+                ReplyRelay relay, ServiceWireV1.PayloadDescriptor payloadDescriptor, byte[] payload,
+                List<byte[]> receivedFrames) {
+            this.relay = relay;
+            this.payloadDescriptor = payloadDescriptor;
+            this.payload = payload;
+            this.receivedFrames = receivedFrames;
+        }
+
+        public ReplyRelay relay() {
+            return relay;
+        }
+
+        public ServiceWireV1.PayloadDescriptor payloadDescriptor() {
+            return payloadDescriptor;
+        }
+
+        public byte[] payload() {
+            return payload;
+        }
+
         public List<Message> parts() {
             if (payload == null) return List.of();
             var multipart = ZLinkServiceM6AWireCodec.multipartDescriptor();
