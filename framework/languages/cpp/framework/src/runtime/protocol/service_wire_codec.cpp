@@ -2666,7 +2666,7 @@ void prepare_relocation_data (relocation_data_t &record)
       std::make_shared<const std::vector<std::vector<std::uint8_t>>> (std::move (frames));
 }
 
-relocation_control_t relocation_service_record (const pb::ServiceRecord &record,
+relocation_control_t relocation_service_record (pb::ServiceRecord record,
                                                  std::span<const std::uint8_t> received_head,
                                                  const zlink::message_t *payload)
 {
@@ -2700,9 +2700,9 @@ relocation_control_t relocation_service_record (const pb::ServiceRecord &record,
             return value;
         }
         case pb::ServiceRecord::kRelocationData: {
-            const auto &source = record.relocation_data ();
+            auto &source = *record.mutable_relocation_data ();
             auto value = read_relocation_identity<relocation_data_t> (source);
-            value.record.record = source.record ();
+            value.record.record.Swap (source.mutable_record ());
             if (payload)
                 value.record.payload = payload->copy ();
             value.frozen_wire_bytes = relocation_data_frozen_bytes (received_head);
@@ -2729,7 +2729,7 @@ relocation_control_t decode_relocation_service_reply (std::span<const std::uint8
             && record.command_case () != pb::ServiceRecord::kRelocationFailed))
         throw service_wire_error_t ("expected relocation prepare reply");
     validate_service_record (record, frame_count);
-    return relocation_service_record (record, head);
+    return relocation_service_record (std::move (record), head);
 }
 
 std::vector<std::uint8_t>
