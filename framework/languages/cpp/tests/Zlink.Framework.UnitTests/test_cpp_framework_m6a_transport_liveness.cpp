@@ -30,6 +30,7 @@
 #include <zlink/Contracts/Sockets/routed_socket_contracts.hpp>
 #include <zlink/socket/api.h>
 #include "runtime/client_server/weighted_selector.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "../support/cpp_source_root.hpp"
 
