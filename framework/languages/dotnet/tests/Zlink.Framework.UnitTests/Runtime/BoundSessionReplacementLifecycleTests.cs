@@ -11,6 +11,7 @@ using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Backend.DotNet;
+using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Dispatch;
@@ -72,6 +73,98 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
         Assert.Equal(token, (await table.GetBindingAsync("actor-a", token))!.BindingToken);
         Assert.Null(await table.GetBindingAsync("actor-a", "invalid"));
+    }
+
+    [Fact]
+    public async Task Pending_remote_bound_push_is_unavailable_when_mesh_peer_intent_retires()
+    {
+        const string actorId = "actor-a";
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        await using var target = await HostedReplacementFixture.CreateAsync(
+            RoutingId.From("push-target-" + suffix),
+            "tcp://127.0.0.1:0",
+            ReplacementCallbackBehavior.Success
+        );
+        await using var source = await HostedReplacementFixture.CreateAsync(
+            RoutingId.From("push-source-" + suffix),
+            "tcp://127.0.0.1:0",
+            ReplacementCallbackBehavior.Success
+        );
+        var mesh = Assert.IsType<ZLinkBackendSpotNodeWrapper>(source.Node).NativeNode;
+        var intent = mesh.ConnectPeer(target.Endpoint, target.Node.RoutingId);
+        await WaitUntilAsync(() =>
+            mesh.Status().AdmittedPeerCount == 1 && target.Node.MeshStatus().AdmittedPeerCount == 1
+        );
+        target.BindRetiredSessionActor(actorId);
+        source.Runtime.BindActorSession(
+            actorId,
+            target.Node.RoutingId,
+            target.SessionRid,
+            ZLinkActorBoundSessionBindingToken.Canonical(
+                target.Node.RoutingId,
+                target.SessionOwnerNodeGeneration,
+                target.SessionOwnerId,
+                target.SessionOwnerLeaseGeneration,
+                target.SessionRid,
+                target.BindingGeneration
+            ),
+            bindingGeneration: target.BindingGeneration,
+            objectGeneration: 1,
+            authorityOwnerGeneration: 3,
+            meshName: "actors",
+            targetNodeGeneration: mesh.Status().LifecycleGeneration,
+            ownerLeaseGeneration: 5,
+            sessionOwnerNodeGeneration: target.SessionOwnerNodeGeneration
+        );
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var timeout = TimeSpan.FromSeconds(5);
+        var blocker = Task.Factory.StartNew(
+            () =>
+            {
+                entered.SetResult();
+                Assert.True(release.Wait(timeout));
+            },
+            CancellationToken.None,
+            TaskCreationOptions.None,
+            mesh._routedSubmitScheduler.ExclusiveScheduler
+        );
+        Task push;
+        var writes = target.Socket.SendCount;
+        try
+        {
+            await entered.Task.WaitAsync(timeout);
+            push = new ZLinkBoundSessionService(source.Runtime)
+                .Create(actorId)
+                .Send("pending-remote-push")
+                .Unreliable(7)
+                .Async()
+                .AsTask();
+
+            using var pending = new CancellationTokenSource(timeout);
+            while (
+                !push.IsCompleted
+                && !await mesh._inboundOperationLane.RunAsync(() =>
+                    mesh._inboundOperations.Count > 0
+                )
+            )
+                await Task.Delay(10, pending.Token);
+            Assert.False(push.IsCompleted);
+            mesh.RemovePeerConnection(intent);
+            Assert.Equal(0U, mesh.Status().AdmittedPeerCount);
+        }
+        finally
+        {
+            release.Set();
+            await blocker;
+        }
+
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            push.WaitAsync(timeout)
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
+        Assert.True(source.Runtime.IsStarted);
+        Assert.Equal(writes, target.Socket.SendCount);
     }
 
     [Theory]

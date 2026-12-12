@@ -507,7 +507,12 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         AwaitStateLane(_sessionBindings.UnsealCommittedRouteAsync(request));
 
     public ZLinkSessionBindingEntry? GetSessionBinding(string actorId, string bindingToken) =>
-        AwaitStateLane(_sessionBindings.GetBindingAsync(actorId, bindingToken));
+        AwaitStateLane(GetSessionBindingAsync(actorId, bindingToken));
+
+    public ValueTask<ZLinkSessionBindingEntry?> GetSessionBindingAsync(
+        string actorId,
+        string bindingToken
+    ) => _sessionBindings.GetBindingAsync(actorId, bindingToken);
 
     public ValueTask<ZLinkSessionBindingRoute?> GetSessionRouteAsync(ZLinkSessionActor actorRef) =>
         _sessionBindings.GetRouteAsync(actorRef);

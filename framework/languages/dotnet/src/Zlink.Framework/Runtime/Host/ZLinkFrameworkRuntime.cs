@@ -1390,7 +1390,8 @@ internal sealed partial class ZLinkFrameworkRuntime : IZLinkSpotManager
         );
 
     internal bool IsBoundSessionShutdownRequested =>
-        _state?.BoundSessionStopTokenSource.IsCancellationRequested == true;
+        Volatile.Read(ref _lifecyclePhase) == (int)ZLinkRuntimeLifecyclePhase.Stopping
+        || _state?.BoundSessionStopTokenSource.IsCancellationRequested == true;
 
     internal CancellationToken BoundSessionShutdownToken =>
         _state?.BoundSessionStopTokenSource.Token ?? new CancellationToken(canceled: true);

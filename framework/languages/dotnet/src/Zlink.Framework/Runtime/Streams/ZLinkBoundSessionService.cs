@@ -44,7 +44,10 @@ internal sealed class ZLinkBoundSessionService(ZLinkFrameworkRuntime runtime)
         var selectedLocalBinding =
             unreliableChannel.HasValue
             && ZLinkActorBoundSessionBindingToken.IsNative(route.BindingToken)
-            && runtime.TryGetSessionActorBinding(actorId, route.BindingToken, out var entry)
+            && await runtime
+                .GetSessionActorBindingAsync(actorId, route.BindingToken)
+                .ConfigureAwait(false)
+                is { } entry
             && entry.BindingGeneration == route.BindingGeneration
             && entry.ObjectGeneration == route.ObjectGeneration;
         using var flow = ZLinkFlowContext.EnterCurrentOrCreate(

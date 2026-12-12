@@ -1152,7 +1152,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
     internal ZLinkMessageFlowReason? EgressStopReason =>
         Volatile.Read(ref _terminalClose)?.EgressStopReason;
 
-    internal static ZLinkMessageFlowReason GetEgressStopReason(
+    private static ZLinkMessageFlowReason GetEgressStopReason(
         ZlinkStreamCloseReason reason,
         bool socketClose = false
     ) =>
@@ -1242,8 +1242,7 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
         if (
             !TryScheduleTerminal(
                 ZlinkStreamCloseReason.TransportError,
-                () => CompleteAfterTransportClosedAsync(notifyDisconnected: true),
-                socketClose: true
+                () => CompleteAfterTransportClosedAsync(notifyDisconnected: true)
             )
         )
             return ValueTask.CompletedTask;

@@ -4837,6 +4837,11 @@ internal sealed partial class ZLinkFrameworkRuntime
         return found is not null;
     }
 
+    internal ValueTask<ZLinkSessionBindingEntry?> GetSessionActorBindingAsync(
+        string actorId,
+        string bindingToken
+    ) => _actorBoundSessionCoordinator.GetSessionBindingAsync(actorId, bindingToken);
+
     internal bool TryGetSessionActorBinding(
         string actorId,
         string bindingToken,
@@ -5036,22 +5041,33 @@ internal sealed partial class ZLinkFrameworkRuntime
         }
     }
 
-    internal ValueTask<ZLinkOneWaySubmitResult> SendActorBoundSessionIfCurrentAsync(
+    internal async ValueTask<ZLinkOneWaySubmitResult> SendActorBoundSessionIfCurrentAsync(
         string actorId,
         string expectedBindingToken,
         IReadOnlyList<Message> parts,
         CancellationToken cancellationToken,
         byte? unreliableChannel = null,
         bool selectedLocalBinding = false
-    ) =>
-        _actorBoundSessionCoordinator.SendIfBoundToAsync(
-            actorId,
-            expectedBindingToken,
-            parts,
-            cancellationToken,
-            unreliableChannel,
-            selectedLocalBinding
-        );
+    )
+    {
+        var result = await _actorBoundSessionCoordinator
+            .SendIfBoundToAsync(
+                actorId,
+                expectedBindingToken,
+                parts,
+                cancellationToken,
+                unreliableChannel,
+                selectedLocalBinding
+            )
+            .ConfigureAwait(false);
+        // Mesh lookup stops at the Stopping publication, before admission
+        // sealing finishes and the bound Session token cancels pending sends.
+        return
+            result.Status == ZLinkOneWaySubmitStatus.RouteNotConnected
+            && IsBoundSessionShutdownRequested
+            ? new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.Shutdown)
+            : result;
+    }
 
     internal async ValueTask ReplyActorNoBindAsync(
         ZLinkBackendActorRef actor,

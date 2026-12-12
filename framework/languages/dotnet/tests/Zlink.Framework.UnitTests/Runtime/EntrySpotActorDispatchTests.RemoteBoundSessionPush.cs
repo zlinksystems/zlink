@@ -1,9 +1,14 @@
+using System.Net.Sockets;
 using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
+using Zlink.Framework.Runtime.Backend.DotNet;
+using Zlink.Framework.Runtime.Backend.DotNet.Adapters;
+using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Diagnostics;
+using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Streams;
@@ -242,19 +247,11 @@ public sealed partial class EntrySpotActorDispatchTests
         }
     }
 
-    [Fact]
-    public void Client_close_reason_is_unavailable_for_bound_session_egress()
-    {
-        Assert.Equal(
-            ZLinkMessageFlowReason.StaleTarget,
-            ZLinkStreamSessionRuntime.GetEgressStopReason(ZlinkStreamCloseReason.ClientClose)
-        );
-    }
-
     [Theory]
     [InlineData("unbind", ZLinkFrameworkErrorKind.Unavailable)]
     [InlineData("replace", ZLinkFrameworkErrorKind.Unavailable)]
-    [InlineData("STREAM disconnect", ZLinkFrameworkErrorKind.Unavailable)]
+    [InlineData("replacement grace close", ZLinkFrameworkErrorKind.Unavailable)]
+    [InlineData("TCP peer FIN", ZLinkFrameworkErrorKind.Unavailable)]
     [InlineData("runtime stop", ZLinkFrameworkErrorKind.ShuttingDown)]
     [InlineData("STREAM close", ZLinkFrameworkErrorKind.ShuttingDown)]
     public async Task Queued_unreliable_bound_push_completes_when_binding_ends(
@@ -274,20 +271,59 @@ public sealed partial class EntrySpotActorDispatchTests
         Task blocker = Task.CompletedTask;
         Task stop = Task.CompletedTask;
         Task? push = null;
+        ZLinkStreamNodeRuntime? streamNode = null;
+        ZLinkBackendStreamSocketWrapper? backend = null;
+        using var peer = new TcpClient();
+        await using var native =
+            teardown == "TCP peer FIN" ? Systems.Zlink.Zlink.CreateContext() : null;
         try
         {
-            var session = RoutingId.From("queued-session-rid");
             var socket = new CountingStreamSocket();
-            sessionRuntime = await ZLinkStreamSessionRuntime.CreateAsync(
-                services,
-                socket,
-                session,
-                typeof(PhysicalCloseSession),
-                static _ => { },
-                "tcp",
-                TimeProvider.System
-            );
-            sessionRuntime.Stream.UpdateAddresses("tcp://127.0.0.1:5555", null);
+            if (native is not null)
+            {
+                backend = new ZLinkBackendStreamSocketWrapper(
+                    native.CreateStreamSocket(),
+                    null!,
+                    new ZLinkMeshCompletionTable(),
+                    ownsNode: false
+                );
+                backend.Bind("tcp://127.0.0.1:0");
+                streamNode = new ZLinkStreamNodeRuntime(
+                    "bound-push-fin",
+                    services,
+                    backend,
+                    new ZLinkDotNetMonitoringBackendAdapter().OpenSocketMonitor(backend),
+                    typeof(PhysicalCloseSession),
+                    new ZLinkRuntimeTaskRunner(
+                        runtime.ErrorSink,
+                        CancellationToken.None,
+                        runtime.ExecutionOwner
+                    ),
+                    "tcp"
+                );
+                streamNode.Start();
+                var endpoint = new Uri(backend.GetLastEndpoint());
+                using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await peer.ConnectAsync(endpoint.Host, endpoint.Port, deadline.Token);
+                await capture.Connected.Task.WaitAsync(deadline.Token);
+                sessionRuntime = Assert.IsType<ZLinkStreamSessionRuntime>(
+                    capture.Context.SessionRuntime
+                );
+            }
+            else
+            {
+                sessionRuntime = await ZLinkStreamSessionRuntime.CreateAsync(
+                    services,
+                    socket,
+                    RoutingId.From("queued-session-rid"),
+                    typeof(PhysicalCloseSession),
+                    static _ => { },
+                    "tcp",
+                    TimeProvider.System
+                );
+                sessionRuntime.Stream.UpdateAddresses("tcp://127.0.0.1:5555", null);
+            }
+            var session = sessionRuntime.Stream.RoutingId!.Value;
             var (context, entry) = BindLocalPushFixture(
                 runtime,
                 node,
@@ -335,13 +371,53 @@ public sealed partial class EntrySpotActorDispatchTests
                         new ZLinkManagedStream(socket, replacement, runtime.Registration.Codecs)
                     );
                     break;
-                case "STREAM disconnect":
-                    sessionRuntime.EnqueueDisconnected(
-                        new ZLinkStreamError(
-                            ZLinkStreamSessionError.TransportError,
-                            "peer disconnected"
+                case "replacement grace close":
+                    // The Actor points to the new owner while this Session owner
+                    // still holds the retired physical binding named by command 51.
+                    var newOwner = RoutingId.From("new-session-owner");
+                    var newSession = RoutingId.From("new-session");
+                    var newGeneration = entry.BindingGeneration + 1;
+                    var newToken = ZLinkActorBoundSessionBindingToken.Canonical(
+                        newOwner,
+                        1,
+                        "new-owner",
+                        1,
+                        newSession,
+                        newGeneration
+                    );
+                    runtime.BindActorSession(
+                        actor.ActorId,
+                        newOwner,
+                        newSession,
+                        newToken,
+                        bindingGeneration: newGeneration,
+                        objectGeneration: actor.Generation,
+                        authorityOwnerGeneration: 3,
+                        meshName: "entry",
+                        targetNodeGeneration: 2,
+                        ownerLeaseGeneration: 4,
+                        sessionOwnerId: "new-owner",
+                        sessionOwnerLeaseGeneration: 1
+                    );
+                    Assert.True(
+                        runtime.TryGetActorBoundSessionForOutbound(actor.ActorId, out var current)
+                    );
+                    Assert.Equal(newToken, current.BindingToken);
+                    Assert.Equal(1, entry.EgressLane.QueuedWorkCount);
+                    Assert.True(
+                        sessionRuntime.TryEnqueueActorBindingReplaced(
+                            actor.ActorId,
+                            entry.SessionOwnerNodeRid,
+                            entry.SessionOwnerNodeGeneration,
+                            entry.SessionOwnerId,
+                            entry.SessionOwnerLeaseGeneration,
+                            session,
+                            entry.BindingGeneration
                         )
                     );
+                    break;
+                case "TCP peer FIN":
+                    peer.Client.Shutdown(SocketShutdown.Send);
                     break;
                 case "runtime stop":
                     stop = runtime.StopAsync(CancellationToken.None).AsTask();
@@ -357,6 +433,12 @@ public sealed partial class EntrySpotActorDispatchTests
             Assert.Equal(expected, failure.Kind);
             Assert.Equal(0, entry.EgressLane.QueuedWorkCount);
             Assert.Empty(node.BoundSessionPushes);
+            if (teardown == "TCP peer FIN")
+            {
+                var error = await capture.Error.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                Assert.Equal(ZLinkStreamSessionError.TransportError, error.Error);
+                Assert.Equal("Disconnected", error.Message);
+            }
         }
         finally
         {
@@ -365,8 +447,79 @@ public sealed partial class EntrySpotActorDispatchTests
             if (push is not null)
                 await Task.WhenAny(push, Task.Delay(TimeSpan.FromSeconds(5)));
             await stop;
-            if (sessionRuntime is not null)
+            if (streamNode is not null)
+                await streamNode.DisposeAsync();
+            else if (sessionRuntime is not null)
                 await sessionRuntime.DisposeAsync();
+            else if (backend is not null)
+                await backend.DisposeAsync();
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task Admitted_native_push_observes_stopping_before_bound_session_token_cancels()
+    {
+        var node = new CapturingSpotNode { BoundSessionSendAccepted = true };
+        var (runtime, actor) = await CreateStartedRuntimeAsync(node);
+        using var allowEncoding = new ManualResetEventSlim();
+        using var allowStop = new ManualResetEventSlim();
+        var encoding = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sealing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var timeout = TimeSpan.FromSeconds(5);
+        Task? push = null;
+        Task? stop = null;
+        try
+        {
+            var bound = CreateNativeBoundSession(runtime, actor);
+            Assert.True(runtime.DrainAdmission.TryBeginRelocationFence(static _ => true));
+            var rollback = runtime.DrainAdmission.TryAcquireRelocationRollbackLease(static () =>
+                true
+            );
+            using var lease = Assert.IsType<ZLinkRelocationRollbackLease>(rollback.Lease);
+            using var delaySeal = lease.CancellationToken.Register(() =>
+            {
+                sealing.TrySetResult();
+                allowStop.Wait(timeout);
+            });
+            var message = new RouteLossDuringEncoding(() =>
+            {
+                encoding.TrySetResult();
+                Assert.True(allowEncoding.Wait(timeout));
+            });
+            push = Task.Run(() => bound.Send(message).Async().AsTask());
+            await encoding.Task.WaitAsync(timeout);
+
+            var stopping = runtime.BoundSessionShutdownToken;
+            stop = Task.Run(() => runtime.StopAsync(CancellationToken.None).AsTask());
+            try
+            {
+                await sealing.Task.WaitAsync(timeout);
+                Assert.False(runtime.IsStarted);
+                Assert.False(stopping.IsCancellationRequested);
+                allowEncoding.Set();
+                var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                    push.WaitAsync(timeout)
+                );
+                Assert.Equal(ZLinkFrameworkErrorKind.ShuttingDown, failure.Kind);
+                Assert.False(stopping.IsCancellationRequested);
+                Assert.Equal(0, node.BoundSessionSendAttempts);
+            }
+            finally
+            {
+                allowStop.Set();
+            }
+        }
+        finally
+        {
+            allowEncoding.Set();
+            if (push is not null)
+                await push.ConfigureAwait(
+                    ConfigureAwaitOptions.SuppressThrowing
+                        | ConfigureAwaitOptions.ContinueOnCapturedContext
+                );
+            if (stop is not null)
+                await stop;
             await runtime.StopAsync(CancellationToken.None);
         }
     }
