@@ -12,6 +12,7 @@ import {
   type ZLinkStoreScanItem
 } from '../../contracts/Locations/Stores';
 import { macrotaskBoundary } from '../abort';
+import { logDiagnostic } from '../diagnostics/diagnostic-log';
 import type { ZLinkLocationOwnerToken } from './internal-location-contracts';
 import { storeKey } from './in-memory-provider-location-store';
 import { isIndeterminateLocationStoreFailure } from './location-store-failure';
@@ -129,7 +130,14 @@ export class RelocationReplyStore {
 
   async *scan(relocationId: string, signal?: AbortSignal): AsyncGenerator<RelocationReplyRecord> {
     for await (const item of this.snapshot(relocationReplyPrefix(relocationId), signal)) {
-      yield decodeRelocationReplyRecord(item.value.bytes, item.key.value);
+      let row: RelocationReplyRecord;
+      try {
+        row = decodeRelocationReplyRecord(item.value.bytes, item.key.value);
+      } catch (error) {
+        observeScannedReplyDataLost(item.key.value, error);
+        continue;
+      }
+      yield row;
     }
   }
 
@@ -159,13 +167,17 @@ export class RelocationReplyStore {
         RELOCATION_REPLY_RETENTION_MS / 2
       )
         continue;
-      const row = decodeRelocationReplyRecord(value.bytes, key.value);
-      if (
-        row.state === 'accepted' &&
-        row.writer.ownerId === writer.ownerId &&
-        row.writer.leaseGeneration === writer.leaseGeneration.toString()
-      )
-        await this.retain(row, writer, signal);
+      try {
+        const row = decodeRelocationReplyRecord(value.bytes, key.value);
+        if (
+          row.state === 'accepted' &&
+          row.writer.ownerId === writer.ownerId &&
+          row.writer.leaseGeneration === writer.leaseGeneration.toString()
+        )
+          await this.retain(row, writer, signal);
+      } catch (error) {
+        observeScannedReplyDataLost(key.value, error);
+      }
     }
   }
 
@@ -223,7 +235,12 @@ export class RelocationReplyStore {
           {
             conditions: [{ kind: 'version', key, expected: read.value.version }, lease],
             mutations: [
-              { kind: 'put', key, bytes: encodeRelocationReplyRecord(replacement), retentionMs }
+              {
+                kind: 'put',
+                key,
+                bytes: replacement === row ? read.value.bytes : encodeRelocationReplyRecord(replacement),
+                retentionMs
+              }
             ]
           },
           signal
@@ -241,4 +258,13 @@ export class RelocationReplyStore {
       await macrotaskBoundary();
     }
   }
+}
+
+function observeScannedReplyDataLost(storeKey: string, error: unknown): void {
+  if (!(error instanceof ZLinkFrameworkException) || error.kind !== ZLinkFrameworkErrorKind.DataLost)
+    throw error;
+  logDiagnostic(undefined, 'error', 'location', 'relocation_reply_data_lost', {
+    detail: { storeKey },
+    error
+  });
 }
