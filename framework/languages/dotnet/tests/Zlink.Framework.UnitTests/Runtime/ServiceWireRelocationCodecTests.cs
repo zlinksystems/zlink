@@ -59,6 +59,30 @@ public sealed class ServiceWireRelocationCodecTests
     }
 
     [Theory]
+    [InlineData(4, "a", 2UL, "value", null)]
+    [InlineData(1, "a", 0UL, "record", "nonzero-u64: expectedAuthorityOwnerGeneration")]
+    [InlineData(3, "", 0UL, "record", "text8: spotId")]
+    public void V2_relocation_prepare_sender_rejects_invalid_identity(
+        byte kind, string objectId, ulong ownerGeneration, string parameter, string? expectedRule)
+    {
+        var record = new ZLinkServiceWireCodec.RelocationPrepareRecord(
+            new(4, 5), 6, Coordinator(), Target(), ZLinkRelocationRole.Source,
+            new(1, string.Empty, "a", 1, 2), RoutingId.From("node-a"),
+            11, 0, 0, 0, 1, 1
+        );
+        var accepted = Pb.ServiceRecord.Parser.ParseFrom(ZLinkServiceWireCodec.EncodeRelocationPrepare(record));
+        Assert.Equal(Convert.FromHexString("0a070a016110011802"), accepted.RelocationPrepare.Object.ToByteArray());
+
+        var invalid = record with { Object = new(kind, kind == 3 ? "t" : "", objectId, 1, ownerGeneration) };
+        var error = Assert.Throws<ArgumentOutOfRangeException>(() =>
+            ZLinkServiceWireCodec.EncodeRelocationPrepare(invalid)
+        );
+        Assert.Equal(parameter, error.ParamName);
+        if (expectedRule is not null)
+            Assert.Contains(expectedRule, error.Message);
+    }
+
+    [Theory]
     [InlineData(1UL)]
     [InlineData((ulong)long.MaxValue)]
     public void Command_40_deadline_is_a_required_unsigned_wire_field(ulong deadline)
