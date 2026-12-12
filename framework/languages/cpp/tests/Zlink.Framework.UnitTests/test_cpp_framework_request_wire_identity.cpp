@@ -190,6 +190,8 @@ TEST (RequestWireIdentity, CopiesCanMaterializePartsAndReleaseWithoutEncoding)
 
     auto discarded = encode_request (request_header (0), true).take_application_payload ();
     discarded.flow_id = "invalid";
+    EXPECT_THROW (protocol::encode_application_payload (discarded),
+                  protocol::service_wire_error_t);
     // Raw ServiceRecord multipart body with a ChannelHeader carrying an invalid flow UUID.
     const auto invalid_flow = fw::tests::from_hex (
       "00000002000000420801120562656e63681a0c42656e63685061796c6f616422166170706c69636174696f6e2f782d"
@@ -200,6 +202,24 @@ TEST (RequestWireIdentity, CopiesCanMaterializePartsAndReleaseWithoutEncoding)
     EXPECT_NO_THROW (discarded.release_body ());
     ASSERT_NE (discarded.parts (), nullptr);
     EXPECT_TRUE (discarded.parts ()->empty ());
+}
+
+TEST (RequestWireIdentity, DurableWriterRejectsUnpairedFlowId)
+{
+    auto application = encode_request (request_header (0), true).take_application_payload ();
+    application.flow_id = request_header (3).flow_id;
+    ASSERT_FALSE (application.flow_origin);
+    EXPECT_THROW (protocol::encode_application_payload (application),
+                  protocol::service_wire_error_t);
+}
+
+TEST (RequestWireIdentity, DurableWriterRejectsUnpairedFlowOrigin)
+{
+    auto application = encode_request (request_header (0), true).take_application_payload ();
+    application.flow_origin = fw::flow_origin_t::application;
+    ASSERT_FALSE (application.flow_id);
+    EXPECT_THROW (protocol::encode_application_payload (application),
+                  protocol::service_wire_error_t);
 }
 
 TEST (RequestWireIdentity, FlowUsesTheSharedV2HeaderValidationAndWriter)
