@@ -1,3 +1,4 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Configuration;
@@ -39,7 +40,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                     "Target rejected Prepare."
                 )
                 {
-                    FrameworkFailureCode = 1,
+                    FrameworkFailureCode = (int)Pb.FrameworkErrorCode.ActorRouteNotFound,
                 }
                 : null,
         };
