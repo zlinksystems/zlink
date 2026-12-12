@@ -118,7 +118,7 @@ final class ZLinkJavaStreamSocketUnreliableRouteTest {
                                         });
         ZLinkBackendStreamErrorHandler handler =
                 (peer, event, code, message) -> delivered.add(event);
-        stream.receiveMonitorEvents(monitor, handler);
+        stream.receiveMonitorEvents(monitor, handler).toCompletableFuture().join();
         return delivered;
     }
 
@@ -254,7 +254,7 @@ final class ZLinkJavaStreamSocketUnreliableRouteTest {
     }
 
     @Test
-    void routeReadyCompletesAtConnectionReadyAndFailsOnUnknownTransportOrTimeout()
+    void routeReadyCompletesAtConnectionReadyAndFailsOnUnknownTransportOrEndsOnClose()
             throws Exception {
         try (var context = Zlink.createContext();
                 var stream =
@@ -262,7 +262,7 @@ final class ZLinkJavaStreamSocketUnreliableRouteTest {
                                 context.createStreamSocket(),
                                 new ZLinkStateLane(),
                                 new Admission())) {
-            var wait = stream.routeReady(PEER, Duration.ofSeconds(5)).toCompletableFuture();
+            var wait = stream.routeReady(PEER, new CompletableFuture<>()).toCompletableFuture();
             assertTrue(!wait.isDone(), "completed before ConnectionReady");
             ready(stream, PEER, "tcp://127.0.0.1:1");
             wait.get(5, TimeUnit.SECONDS);
@@ -270,13 +270,14 @@ final class ZLinkJavaStreamSocketUnreliableRouteTest {
 
             var unknown = RoutingId.from("unknown");
             var unknownWait =
-                    stream.routeReady(unknown, Duration.ofSeconds(5)).toCompletableFuture();
+                    stream.routeReady(unknown, new CompletableFuture<>()).toCompletableFuture();
             ready(stream, unknown, "foo://x");
             assertThrows(ExecutionException.class, () -> unknownWait.get(5, TimeUnit.SECONDS));
-            var never =
-                    stream.routeReady(RoutingId.from("never"), Duration.ofMillis(100))
-                            .toCompletableFuture();
-            assertThrows(ExecutionException.class, () -> never.get(5, TimeUnit.SECONDS));
+            var closing = new CompletableFuture<Void>();
+            var never = stream.routeReady(RoutingId.from("never"), closing).toCompletableFuture();
+            assertTrue(!never.isDone());
+            closing.complete(null);
+            never.get(5, TimeUnit.SECONDS);
         }
     }
 
@@ -308,6 +309,73 @@ final class ZLinkJavaStreamSocketUnreliableRouteTest {
     }
 
     @Test
+    void aBlockedReadyHandlerDoesNotDelayAnotherPeerThroughAMonitorBurst() throws Exception {
+        try (var context = Zlink.createContext();
+                var stream =
+                        new ZLinkJavaStreamSocket(
+                                context.createStreamSocket(),
+                                new ZLinkStateLane(),
+                                new Admission())) {
+            var other = RoutingId.from("last-peer");
+            var entered = new CompletableFuture<Void>();
+            var release = new CompletableFuture<Void>();
+            var delivered = new CompletableFuture<Void>();
+            var events = new ArrayList<ZLinkBackendSocketMonitorEvent>();
+            events.add(event(MonitorEventType.CONNECTION_READY, PEER));
+            // Exceed the former socket-wide callback queue while the first peer is blocked.
+            for (int index = 0; index < 1100; index++) {
+                events.add(
+                        event(MonitorEventType.CONNECTION_READY, RoutingId.from("peer-" + index)));
+            }
+            events.add(event(MonitorEventType.CONNECTION_READY, other));
+            var reader =
+                    Thread.ofPlatform()
+                            .daemon()
+                            .start(
+                                    () ->
+                                            stream.receiveMonitorEvents(
+                                                    monitorOf(events),
+                                                    (rid, type, code, message) -> {
+                                                        if (rid.equals(PEER)) {
+                                                            entered.complete(null);
+                                                            release.join();
+                                                        } else if (rid.equals(other)) {
+                                                            delivered.complete(null);
+                                                        }
+                                                    }));
+            try {
+                entered.get(5, TimeUnit.SECONDS);
+                delivered.get(5, TimeUnit.SECONDS);
+                assertEquals(Optional.of(ZLinkStreamRoute.BYTE_STREAM), stream.route(other));
+            } finally {
+                release.complete(null);
+                reader.join(5000);
+            }
+        }
+    }
+
+    @Test
+    void aLateRouteWaitDoesNotReopenADisconnectedPeer() {
+        try (var context = Zlink.createContext();
+                var stream =
+                        new ZLinkJavaStreamSocket(
+                                context.createStreamSocket(),
+                                new ZLinkStateLane(),
+                                new Admission())) {
+            stream.receiveMonitorEvents(
+                            monitorOf(List.of(event(MonitorEventType.DISCONNECTED, PEER))),
+                            (rid, type, code, message) -> {})
+                    .toCompletableFuture()
+                    .join();
+            var late =
+                    stream.routeReady(PEER, CompletableFuture.completedFuture(null))
+                            .toCompletableFuture();
+            assertTrue(late.isDone(), "a late waiter recreated a route after DISCONNECTED");
+            assertTrue(stream.route(PEER).isEmpty());
+        }
+    }
+
+    @Test
     void disconnectCleanupFollowsTheEarlierReadyHandlerOfTheSameConnection() throws Exception {
         try (var context = Zlink.createContext();
                 var stream =
@@ -335,17 +403,18 @@ final class ZLinkJavaStreamSocketUnreliableRouteTest {
                             List.of(
                                     event(MonitorEventType.CONNECTION_READY, PEER),
                                     event(MonitorEventType.DISCONNECTED, PEER)));
-            var reader = new Thread(() -> stream.receiveMonitorEvents(monitor, handler));
-            reader.start();
-            assertTrue(entered.await(5, TimeUnit.SECONDS));
-            // DISCONNECTED has been read, but its clean-up waits behind the READY handler.
-            Thread.sleep(200);
-            assertEquals(
-                    Optional.of(ZLinkStreamRoute.BYTE_STREAM),
-                    stream.route(PEER),
-                    "the route was dropped before the earlier READY handler finished");
-            release.countDown();
-            reader.join(5000);
+            var drained = stream.receiveMonitorEvents(monitor, handler).toCompletableFuture();
+            try {
+                assertTrue(entered.await(5, TimeUnit.SECONDS));
+                assertTrue(!drained.isDone());
+                assertEquals(
+                        Optional.of(ZLinkStreamRoute.BYTE_STREAM),
+                        stream.route(PEER),
+                        "the route was dropped before the earlier READY handler finished");
+            } finally {
+                release.countDown();
+            }
+            drained.get(5, TimeUnit.SECONDS);
             assertEquals(
                     List.of(MonitorEventType.CONNECTION_READY, MonitorEventType.DISCONNECTED),
                     order);
@@ -371,11 +440,13 @@ final class ZLinkJavaStreamSocketUnreliableRouteTest {
                         }
                     };
             stream.receiveMonitorEvents(
-                    monitorOf(
-                            List.of(
-                                    event(MonitorEventType.CONNECTION_READY, PEER),
-                                    event(MonitorEventType.CONNECTION_READY, other))),
-                    handler);
+                            monitorOf(
+                                    List.of(
+                                            event(MonitorEventType.CONNECTION_READY, PEER),
+                                            event(MonitorEventType.CONNECTION_READY, other))),
+                            handler)
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
             assertEquals(
                     List.of(MonitorEventType.CONNECTION_READY, MonitorEventType.CONNECTION_READY),
                     order);
@@ -384,7 +455,7 @@ final class ZLinkJavaStreamSocketUnreliableRouteTest {
     }
 
     @Test
-    void anInterruptedReaderStillStopsItsHandlerThread() throws Exception {
+    void anInterruptedReaderCanObserveItsLastCallbackCompletion() throws Exception {
         try (var context = Zlink.createContext();
                 var stream =
                         new ZLinkJavaStreamSocket(
@@ -398,15 +469,18 @@ final class ZLinkJavaStreamSocketUnreliableRouteTest {
                     new Thread(
                             () -> {
                                 stream.receiveMonitorEvents(
-                                        monitorOf(
-                                                List.of(
-                                                        event(
-                                                                MonitorEventType.CONNECTION_READY,
-                                                                PEER))),
-                                        (peer, type, code, message) -> {
-                                            deliverer.set(Thread.currentThread());
-                                            readerRef.get().interrupt();
-                                        });
+                                                monitorOf(
+                                                        List.of(
+                                                                event(
+                                                                        MonitorEventType
+                                                                                .CONNECTION_READY,
+                                                                        PEER))),
+                                                (peer, type, code, message) -> {
+                                                    deliverer.set(Thread.currentThread());
+                                                    readerRef.get().interrupt();
+                                                })
+                                        .toCompletableFuture()
+                                        .join();
                                 stillInterrupted.set(Thread.currentThread().isInterrupted());
                             });
             readerRef.set(reader);

@@ -601,6 +601,28 @@ final class ZLinkStreamRuntimeIngressTest {
     }
 
     @Test
+    void idleExpiryReleasesAnUnreadySessionWithoutDispatchingItsPackets() throws Exception {
+        var stream = new FakeStream();
+        var clock = new AtomicLong();
+        var ready = new CompletableFuture<Void>();
+        stream.routeGates.put(PEER_A, ready);
+        var runtime = startDeterministic(stream, clock, b -> b.idleTimeout(Duration.ofSeconds(1)));
+        try {
+            stream.enqueue(PEER_A, frame("waiting-for-route", "{}"));
+            awaitCondition(() -> runtime.sessionContextCount() == 1, "Session was not registered");
+            var session = TestSession.created.getFirst();
+            clock.set(Duration.ofSeconds(1).toNanos());
+            runLivenessTimers(runtime);
+            assertEquals(List.of("disconnected"), session.transportClosed.get(5, TimeUnit.SECONDS));
+            assertFalse(TestSession.connected.isDone());
+            assertTrue(session.packetNames.isEmpty());
+            assertFalse(ready.isDone(), "liveness completed the backend's ready signal");
+        } finally {
+            ready.complete(null);
+        }
+    }
+
+    @Test
     void malformedRoutingIdPacketsReuseSessionAndPublicSessionId() throws Exception {
         var stream = new FakeStream();
         var runtime = startDeterministic(stream, new java.util.concurrent.atomic.AtomicLong());
@@ -5151,19 +5173,12 @@ final class ZLinkStreamRuntimeIngressTest {
         }
 
         @Override
-        public java.util.concurrent.CompletionStage<Void> routeReady(
-                RoutingId rid, java.time.Duration timeout) {
+        public CompletionStage<Void> routeReady(
+                RoutingId rid, CompletionStage<Void> sessionClosing) {
             CompletableFuture<Void> gate = routeGates.get(rid);
-            return gate == null ? CompletableFuture.completedFuture(null) : gate;
-        }
-
-        // The blocking wait of the first version of the fix; kept so the same test can show
-        // that it held the reader back. Not part of ZLinkBackendStreamSocket any more.
-        public void awaitRoute(RoutingId rid, java.time.Duration timeout) {
-            CompletableFuture<Void> gate = routeGates.get(rid);
-            if (gate != null) {
-                gate.orTimeout(timeout.toMillis(), TimeUnit.MILLISECONDS).join();
-            }
+            return gate == null
+                    ? CompletableFuture.completedFuture(null)
+                    : gate.applyToEither(sessionClosing, ignored -> null);
         }
 
         volatile Runnable readabilityObserver = () -> {};

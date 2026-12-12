@@ -24,6 +24,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamErrorH
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkSocketMonitorDrainLoop;
+import systems.zlink.framework.runtime.internal.execution.ZLinkExecutionSubmission;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamActorControl;
@@ -37,12 +38,11 @@ import systems.zlink.runtime.framework.FrameworkStreamOperations;
 import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
@@ -65,6 +65,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
     // ConnectionReady and dropped when the connection ends.
     private final Map<RoutingId, CompletableFuture<ZLinkStreamRoute>> routes =
             new ConcurrentHashMap<>();
+    private final Map<RoutingId, CompletableFuture<Void>> routeWaiters = new HashMap<>();
     private final BoundSessionLifecycle boundSessionLifecycle;
     private final Map<BindingKey, SessionBinding> bindings = new ConcurrentHashMap<>();
     // Core admission waits belong to the affected Session/Actor binding, not this socket owner.
@@ -359,11 +360,24 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
      * set.
      */
     private RuntimeException setRoute(RoutingId routingId, String localEndpoint) {
-        CompletableFuture<ZLinkStreamRoute> slot =
-                routes.computeIfAbsent(routingId, ignored -> new CompletableFuture<>());
+        CompletableFuture<ZLinkStreamRoute> reported;
+        RuntimeException failure = null;
         try {
-            ZLinkStreamRoute route = ZLinkStreamRoute.fromLocalEndpoint(localEndpoint);
-            if (!slot.complete(route) && !route.equals(slot.getNow(null))) {
+            reported =
+                    CompletableFuture.completedFuture(
+                            ZLinkStreamRoute.fromLocalEndpoint(localEndpoint));
+        } catch (IllegalStateException unknownTransport) {
+            failure = unknownTransport;
+            reported = CompletableFuture.failedFuture(failure);
+        }
+        CompletableFuture<Void> waiting;
+        synchronized (routeWaiters) {
+            if (closed.get()) return null;
+            var previous = routes.putIfAbsent(routingId, reported);
+            if (previous != null
+                    && failure == null
+                    && (previous.isCompletedExceptionally()
+                            || previous.join() != reported.join())) {
                 return new IllegalStateException(
                         "STREAM connection "
                                 + routingId
@@ -371,155 +385,119 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                                 + localEndpoint
                                 + "'.");
             }
-            return null;
-        } catch (IllegalStateException unknownTransport) {
-            slot.completeExceptionally(unknownTransport);
-            return unknownTransport;
+            waiting = routeWaiters.remove(routingId);
         }
+        if (waiting != null) {
+            if (failure == null) waiting.complete(null);
+            else waiting.completeExceptionally(failure);
+        }
+        return failure;
     }
 
     @Override
     public Optional<ZLinkStreamRoute> route(RoutingId routingId) {
         CompletableFuture<ZLinkStreamRoute> slot = routes.get(routingId);
-        return slot != null && slot.isDone() && !slot.isCompletedExceptionally()
+        return slot != null && !slot.isCompletedExceptionally()
                 ? Optional.of(slot.join())
                 : Optional.empty();
     }
 
     @Override
-    public CompletionStage<Void> routeReady(RoutingId routingId, Duration timeout) {
-        CompletableFuture<ZLinkStreamRoute> slot =
-                routes.computeIfAbsent(routingId, ignored -> new CompletableFuture<>());
-        // A copy keeps the timeout from completing the connection's own route future.
-        return slot.copy()
-                .orTimeout(timeout.toNanos(), java.util.concurrent.TimeUnit.NANOSECONDS)
-                .handle(
-                        (route, failure) -> {
-                            if (failure != null) {
-                                throw new IllegalStateException(
-                                        "STREAM connection " + routingId + " has no usable route",
-                                        failure);
-                            }
-                            return null;
-                        });
+    public CompletionStage<Void> routeReady(
+            RoutingId routingId, CompletionStage<Void> sessionClosing) {
+        var closing = sessionClosing.toCompletableFuture();
+        CompletableFuture<Void> waiting;
+        synchronized (routeWaiters) {
+            if (closing.isDone()) return closing;
+            if (closed.get()) return CompletableFuture.failedFuture(routeDisconnected(routingId));
+            var reported = routes.get(routingId);
+            if (reported != null) return reported.thenAccept(route -> {});
+            waiting = routeWaiters.computeIfAbsent(routingId, ignored -> new CompletableFuture<>());
+        }
+        closing.whenComplete(
+                (ignored, failure) -> {
+                    synchronized (routeWaiters) {
+                        routeWaiters.remove(routingId, waiting);
+                    }
+                    waiting.complete(null);
+                });
+        return waiting;
     }
 
-    /**
-     * Reads Core's monitor events. The reader sets a connection's route as soon as its
-     * ConnectionReady is read and hands every event to one handler thread through a bounded queue
-     * (a full queue stops the reader, so a slow handler still pushes back on the monitor socket).
-     * The handler thread runs everything else about an event in order, including the clean-up of a
-     * DISCONNECTED connection, so it never overtakes the handling of that connection's earlier
-     * ConnectionReady. A handler that blocks (Session construction runs user code there) therefore
-     * delays other connections' handlers but not their routes. The method returns after every
-     * queued event has been handled.
-     */
-    void receiveMonitorEvents(
-            ZLinkBackendSocketMonitor eventMonitor, ZLinkBackendStreamErrorHandler handler) {
-        final Object stop = new Object();
-        BlockingQueue<Object> queue = new ArrayBlockingQueue<>(MONITOR_EVENT_QUEUE_CAPACITY);
-        Thread deliverer =
-                Thread.ofPlatform()
-                        .name("zlink-stream-monitor-handler")
-                        .daemon()
-                        .start(
-                                () -> {
-                                    try {
-                                        while (true) {
-                                            Object next = queue.take();
-                                            if (next == stop) {
-                                                return;
-                                            }
-                                            ((Runnable) next).run();
-                                        }
-                                    } catch (InterruptedException interrupted) {
-                                        Thread.currentThread().interrupt();
-                                    }
-                                });
-        try {
-            while (!closed.get() && !eventMonitor.isClosed()) {
-                ZLinkBackendSocketMonitorEvent event;
-                MonitorEventType eventType;
-                try {
-                    if (!eventMonitor.waitForReadable(ZLinkBackendSocketMonitor.WAIT_UNTIL_EVENT)) {
-                        continue;
-                    }
-                    event = eventMonitor.recvDontWait();
-                    if (event == null) {
-                        continue;
-                    }
-                    eventType = MonitorEventType.valueOf(event.event());
-                    if (eventType == MonitorEventType.CONNECTION_READY
-                            && (event.flags() & MonitorEventFlags.CONNECTION_READY_EDGE.mask())
-                                    == 0) {
-                        continue;
-                    }
-                } catch (RuntimeException failure) {
-                    if (!closed.get() && !eventMonitor.isClosed()) {
-                        ZLinkTelemetryOwner.log(
-                                telemetryHost,
-                                LOGGER,
-                                Level.WARNING,
-                                () -> "STREAM monitor receive failed",
-                                failure);
-                    }
-                    return;
-                }
-                if (event.routingId().isEmpty()) {
-                    continue;
-                }
-                RoutingId routingId = event.routingId().get();
-                RuntimeException routeFailure =
-                        eventType == MonitorEventType.CONNECTION_READY
-                                ? setRoute(routingId, event.localAddress())
-                                : null;
-                ZLinkBackendSocketMonitorEvent delivering = event;
-                MonitorEventType deliveringType = eventType;
-                try {
-                    Runnable work =
-                            () ->
-                                    deliverMonitorEvent(
-                                            handler,
-                                            routingId,
-                                            deliveringType,
-                                            delivering,
-                                            routeFailure);
-                    // A full queue stops the reader; a handler thread that died (an Error from
-                    // a handler) must not leave the reader waiting for it.
-                    while (!queue.offer(work, 100, java.util.concurrent.TimeUnit.MILLISECONDS)) {
-                        if (!deliverer.isAlive()) {
-                            return;
-                        }
-                    }
-                } catch (InterruptedException interrupted) {
-                    Thread.currentThread().interrupt();
-                    return;
-                }
-            }
-        } finally {
-            // The handler thread must always be told to stop, also when the reader leaves by
-            // interrupt: clear the flag for the hand-over and restore it afterwards.
-            boolean interrupted = Thread.interrupted();
-            try {
-                while (deliverer.isAlive()
-                        && !queue.offer(stop, 100, java.util.concurrent.TimeUnit.MILLISECONDS)) {
-                    // the queue is full: the handler thread is still draining it
-                }
-                deliverer.join();
-            } catch (InterruptedException again) {
-                interrupted = true;
-                deliverer.interrupt();
-            }
-            if (interrupted) {
-                Thread.currentThread().interrupt();
-            }
+    private CompletableFuture<Void> detachRoute(RoutingId routingId) {
+        synchronized (routeWaiters) {
+            routes.remove(routingId);
+            return routeWaiters.remove(routingId);
         }
     }
 
-    // Back pressure is the purpose of the bound, not throughput: it only has to absorb a burst of
-    // events (a listener accepting many connections at once) while one handler is busy. No other
-    // STREAM queue limit applies to monitor events, so this value is owned here.
-    private static final int MONITOR_EVENT_QUEUE_CAPACITY = 1024;
+    private static IllegalStateException routeDisconnected(RoutingId routingId) {
+        return new IllegalStateException(
+                "STREAM connection " + routingId + " disconnected before route readiness");
+    }
+
+    /**
+     * Publishes routes on the native monitor reader and delivers callbacks in FIFO order per
+     * connection. Core emits the Ready edge and disconnect for each physical connection. A blocked
+     * Session factory only keeps that connection's callbacks pending.
+     */
+    CompletionStage<Void> receiveMonitorEvents(
+            ZLinkBackendSocketMonitor eventMonitor, ZLinkBackendStreamErrorHandler handler) {
+        var deliveries = new ConcurrentHashMap<RoutingId, CompletableFuture<Void>>();
+        while (!Thread.currentThread().isInterrupted()
+                && !closed.get()
+                && !eventMonitor.isClosed()) {
+            ZLinkBackendSocketMonitorEvent event;
+            MonitorEventType eventType;
+            try {
+                if (!eventMonitor.waitForReadable(ZLinkBackendSocketMonitor.WAIT_UNTIL_EVENT)) {
+                    continue;
+                }
+                event = eventMonitor.recvDontWait();
+                if (event == null) continue;
+                eventType = MonitorEventType.valueOf(event.event());
+                if (eventType == MonitorEventType.CONNECTION_READY
+                        && (event.flags() & MonitorEventFlags.CONNECTION_READY_EDGE.mask()) == 0) {
+                    continue;
+                }
+            } catch (RuntimeException failure) {
+                if (!closed.get() && !eventMonitor.isClosed()) {
+                    ZLinkTelemetryOwner.log(
+                            telemetryHost,
+                            LOGGER,
+                            Level.WARNING,
+                            () -> "STREAM monitor receive failed",
+                            failure);
+                }
+                break;
+            }
+            if (event.routingId().isEmpty()) continue;
+            RoutingId routingId = event.routingId().get();
+            RuntimeException routeFailure =
+                    eventType == MonitorEventType.CONNECTION_READY
+                            ? setRoute(routingId, event.localAddress())
+                            : null;
+            var executor = ZLinkExecutionSubmission.infrastructureExecutor();
+            var tail =
+                    deliveries.compute(
+                            routingId,
+                            (rid, previous) -> {
+                                Runnable deliver =
+                                        () ->
+                                                deliverMonitorEvent(
+                                                        handler,
+                                                        rid,
+                                                        eventType,
+                                                        event,
+                                                        routeFailure);
+                                return previous == null
+                                        ? CompletableFuture.runAsync(deliver, executor)
+                                        : previous.thenRunAsync(deliver, executor);
+                            });
+            tail.whenComplete((ignored, failure) -> deliveries.remove(routingId, tail));
+        }
+        return CompletableFuture.allOf(deliveries.values().toArray(CompletableFuture[]::new));
+    }
 
     private void deliverMonitorEvent(
             ZLinkBackendStreamErrorHandler handler,
@@ -527,10 +505,10 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
             MonitorEventType eventType,
             ZLinkBackendSocketMonitorEvent event,
             RuntimeException routeFailure) {
+        var waiting = eventType == MonitorEventType.DISCONNECTED ? detachRoute(routingId) : null;
         try {
             if (eventType == MonitorEventType.DISCONNECTED) {
                 retireBindingEgressLanes(routingId);
-                routes.remove(routingId);
             }
             handler.handle(routingId, eventType, (int) event.value(), event.event());
             // The session exists now; an unusable route closes it as a transport error through
@@ -564,6 +542,9 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                             disconnectFailure);
                 }
             }
+        } finally {
+            // Give the Session close path the first chance to release its own gate.
+            if (waiting != null) waiting.completeExceptionally(routeDisconnected(routingId));
         }
     }
 
@@ -1249,6 +1230,13 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
         // Binding close completes pending sends while their egress lanes are still draining.
         socket.close();
         closed.set(true);
+        Map<RoutingId, CompletableFuture<Void>> waiting;
+        synchronized (routeWaiters) {
+            routes.clear();
+            waiting = new HashMap<>(routeWaiters);
+            routeWaiters.clear();
+        }
+        waiting.forEach((rid, ready) -> ready.completeExceptionally(routeDisconnected(rid)));
         bindingEgressLanes.values().forEach(ZLinkStateLane::closeAsync);
         bindingEgressLanes.clear();
         receivePoller.close();
