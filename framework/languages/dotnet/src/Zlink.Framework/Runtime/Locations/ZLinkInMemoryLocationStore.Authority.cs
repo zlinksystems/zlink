@@ -1,6 +1,5 @@
 using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using System.Text;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Internal;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Configuration;
@@ -1739,7 +1738,7 @@ internal sealed partial class ZLinkInMemoryLocationStore
 
     private static void ValidateAuthorityPayload(ReadOnlyMemory<byte> payload)
     {
-        if (payload.Length > (int)ServiceWireConstants.AuthorityEnvelopeBytes)
+        if (payload.Length > ZLinkCanonicalRelocationAuthorityStateCodec.MaximumPayloadBytes)
             throw new ArgumentOutOfRangeException(nameof(payload));
     }
 
@@ -1754,7 +1753,8 @@ internal sealed partial class ZLinkInMemoryLocationStore
             || request.CreationIntentEncodedSize
                 is < 0
                     or > (int)ServiceWireValidator.BOUNDS.creationIntentBytes
-            || request.CreatingPayload.Length > (int)ServiceWireConstants.AuthorityEnvelopeBytes
+            || request.CreatingPayload.Length
+                > ZLinkCanonicalRelocationAuthorityStateCodec.MaximumPayloadBytes
             || !IsAllocationCapacityValid(request.ObjectKind, request.StableType, request.Capacity)
             || request.TargetNodeLifecycleGeneration == 0
             || request.TargetOwner.LeaseGeneration <= 0

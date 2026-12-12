@@ -1,6 +1,8 @@
 using System.Text.Json;
 using Google.Protobuf;
 using Systems.Zlink.Framework.Runtime.Protocol;
+using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
 using Zlink.Framework.Runtime.Service;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 
@@ -37,6 +39,7 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             ZLinkServiceWireCodec.EncodeRelocationPrepare(decoded)
         );
 
+        // The B vectors contain the historical authority slot bytes for the ZLAU layout.
         var records = root.GetProperty("B").GetProperty("records");
         Assert.Equal(2, records.GetArrayLength());
         ServiceWireCodec.AuthorityRelocationStateCase1? preparing = null;
@@ -353,15 +356,32 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
                 continue;
             }
 
-            // Keep the ZLAU authority payload vectors for Location Store compatibility (§3.4).
-            using var fixture = ReadJson(indexed.GetProperty("goldenFixture").GetString()!);
-            var fixtureRoot = fixture.RootElement.Clone();
-            var kind = indexed.GetProperty("kind").GetString()!;
+            var format = surface.GetProperty("format").GetString()!;
             foreach (var canonical in indexed.GetProperty("canonical").EnumerateArray())
             {
-                var vector = canonical.Clone();
-                var label = $"canonical:{surface.GetProperty("format").GetString()}:{vector.GetProperty("name").GetString()}";
-                cases.Add(() => AssertCanonical(kind, surface, fixtureRoot, vector, label));
+                if (format == "authority-payload-v1")
+                {
+                    // The Location Store still persists this ZLAU envelope (§3.4).
+                    using var fixture = ReadJson(indexed.GetProperty("goldenFixture").GetString()!);
+                    var bytes = Convert.FromHexString(
+                        Pointer(fixture.RootElement, canonical.GetProperty("pointers").GetProperty("encodedHex"))
+                            .GetString()!
+                    );
+                    cases.Add(() => Assert.Equal(
+                        bytes,
+                        ServiceWireCodec.EncodeDurableAuthorityPayloadV1(
+                            ServiceWireCodec.DecodeDurableAuthorityPayloadV1(bytes, Context),
+                            Context
+                        )
+                    ));
+                    continue;
+                }
+
+                var protobufFormat = format[..^2] + "v2";
+                if (format == "relocation-envelope-v1")
+                    cases.Add(AssertProtobufRelocationStreamRoundTrip);
+                else
+                    cases.Add(() => ServiceWireV1ProtoTests.AssertDurableGoldenEnvelope(protobufFormat));
             }
             Assert.Empty(indexed.GetProperty("malformed").EnumerateArray());
         }
@@ -370,13 +390,32 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             .EnumerateArray()
             .Where(item => item.GetProperty("surface").GetProperty("type").GetString() != "descriptor-extension")
             .ToArray();
+        using var protobufBoundaries = ReadJson("golden/protobuf-operation-boundaries-v2.json");
+        var protobufOperations = protobufBoundaries.RootElement
+            .GetProperty("canonical").EnumerateArray()
+            .Select(vector => (Vector: vector, Reject: false))
+            .Concat(protobufBoundaries.RootElement.GetProperty("reject").EnumerateArray()
+                .Select(vector => (Vector: vector, Reject: true)))
+            .ToDictionary(item => item.Vector.GetProperty("name").GetString()!, StringComparer.Ordinal);
         foreach (var operationCase in operationCases)
         {
-            var vector = operationCase.Clone();
-            var label =
-                $"operation:{vector.GetProperty("operation").GetString()}:"
-                + vector.GetProperty("name").GetString();
-            cases.Add(() => AssertOperationOutcome(label, vector));
+            var name = operationCase.GetProperty("name").GetString()!;
+            if (protobufOperations.TryGetValue(name, out var protobuf))
+            {
+                Assert.Equal(operationCase.GetProperty("expect").GetString() == "reject", protobuf.Reject);
+                // Canonical cases check both parse/validation and the emitted bytes.
+                // Both directions use the same generated validator for semantic rejection.
+                Assert.Equal($"operationCases.{name}", protobuf.Vector.GetProperty("legacy").GetString());
+                cases.Add(() => ServiceWireV1ProtoTests.AssertProtobufGoldenVector(
+                    protobuf.Vector, protobuf.Reject
+                ));
+                continue;
+            }
+
+            // Preserve operation-specific assertions for cases without a corresponding v2 vector.
+            // ZLAU operations continue to exercise the persisted envelope.
+            var label = $"operation:{operationCase.GetProperty("operation").GetString()}:{name}";
+            cases.Add(() => AssertOperationOutcome(label, operationCase));
         }
 
         Assert.Equal(123, cases.Count);
@@ -650,20 +689,26 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         return ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinHead(request.Request, payload);
     }
 
-    private static void AssertCanonical(
-        string kind,
-        JsonElement surface,
-        JsonElement fixture,
-        JsonElement vector,
-        string label
-    )
+    private static void AssertProtobufRelocationStreamRoundTrip()
     {
-        var property = kind == "logical" ? "logicalHex" : "encodedHex";
-        var bytes = Convert.FromHexString(
-            Pointer(fixture, vector.GetProperty("pointers").GetProperty(property)).GetString()!
+        using var fixture = ReadJson("golden/relocation-envelope-v2.json");
+        var vector = Assert.Single(fixture.RootElement.GetProperty("canonical").EnumerateArray());
+        var stream = Convert.FromHexString(vector.GetProperty("streamHex").GetString()!);
+        using var encoded = new MemoryStream();
+        var count = 0;
+        using var validator = new ServiceWireValidator.RelocationStreamValidator(
+            vector.GetProperty("streamLength").GetUInt64(),
+            vector.GetProperty("streamCrc32c").GetUInt64(),
+            onRecord: (header, payload, _) =>
+            {
+                ZLinkRelocationEnvelopeCodec.WriteStreamRecord(encoded, header, payload.ToArray());
+                count++;
+            }
         );
-        Assert.True(bytes.AsSpan().SequenceEqual(
-            GeneratedFormatRoundTrip(surface.GetProperty("format").GetString()!, bytes)), label);
+        Assert.Null(validator.Push(stream));
+        Assert.Null(validator.Finish());
+        Assert.Equal(vector.GetProperty("records").GetInt32(), count);
+        Assert.Equal(stream, encoded.ToArray());
     }
 
     private static void ExerciseOperation(JsonElement vector)
@@ -811,20 +856,6 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     private static void ExerciseDirection(JsonElement vector, string direction, object wire)
     {
         var name = vector.GetProperty("name").GetString()!;
-        if (vector.GetProperty("surface").GetProperty("format").GetString() == "semantic")
-        {
-            var input = vector.GetProperty("input");
-            ServiceWireCodec.ValidateTerminalFailure(
-                Enum.Parse<ServiceWireCodec.RequestTerminalResult>(
-                    Pascal(input.GetProperty("terminalResult").GetString()!)
-                ),
-                Enum.Parse<ServiceWireCodec.FrameworkErrorCode>(
-                    Pascal(input.GetProperty("failureCode").GetString()!)
-                )
-            );
-            return;
-        }
-
         var context = ContextFor(vector);
         var seedContext =
             vector.GetProperty("operation").GetString() == "negotiated-bound" ? Context : context;
@@ -930,11 +961,8 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     ) =>
         type switch
         {
-            "application-version" => ServiceWireCodec.DecodeApplicationVersion(bytes, context),
             "bool8" => ServiceWireCodec.DecodeBool8(bytes, context),
             "rid" => ServiceWireCodec.DecodeRid(bytes, context),
-            "text8" => ServiceWireCodec.DecodeText8(bytes, context),
-            "optional-actor-ref" => ServiceWireCodec.DecodeOptionalActorRef(bytes, context),
             "actor-ref" => ServiceWireCodec.DecodeActorRef(bytes, context),
             "sorted-text8-vector" => ServiceWireCodec.DecodeSortedText8Vector(bytes, context),
             "metadata-frame" => ServiceWireCodec.DecodeMetadataFrame(bytes, context),
@@ -953,10 +981,6 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
                 bytes,
                 context
             ),
-            "creation-operation-terminal-v1" => ServiceWireCodec.DecodeCreationOperationTerminalV1(
-                bytes,
-                context
-            ),
             _ => throw new ConformanceHarnessException($"operation type decode {type}"),
         };
 
@@ -967,23 +991,10 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     ) =>
         type switch
         {
-            "application-version" => ServiceWireCodec.EncodeApplicationVersion(
-                (ServiceWireCodec.ApplicationVersion)value,
-                context
-            ),
-            "bool8" => ServiceWireCodec.EncodeBool8((ServiceWireCodec.Bool8)value, context),
             "rid" => ServiceWireCodec.EncodeRid((ServiceWireCodec.Rid)value, context),
             "text8" => ServiceWireCodec.EncodeText8((ServiceWireCodec.Text8)value, context),
-            "optional-actor-ref" => ServiceWireCodec.EncodeOptionalActorRef(
-                (ServiceWireCodec.OptionalActorRef)value,
-                context
-            ),
             "actor-ref" => ServiceWireCodec.EncodeActorRef(
                 (ServiceWireCodec.ActorRef)value,
-                context
-            ),
-            "sorted-text8-vector" => ServiceWireCodec.EncodeSortedText8Vector(
-                (ServiceWireCodec.SortedText8Vector)value,
                 context
             ),
             "metadata-frame" => ServiceWireCodec.EncodeMetadataFrame(
@@ -1011,10 +1022,6 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
                 (ServiceWireCodec.ApplicationPayloadBytes)value,
                 context
             ),
-            "creation-operation-terminal-v1" => ServiceWireCodec.EncodeCreationOperationTerminalV1(
-                (ServiceWireCodec.CreationOperationTerminalV1)value,
-                context
-            ),
             _ => throw new ConformanceHarnessException($"operation type encode {type}"),
         };
 
@@ -1025,17 +1032,6 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         var type = vector.GetProperty("surface").GetProperty("type").GetString();
         if (name == "text-lone-surrogate")
             return new ServiceWireCodec.Text8("\ud800");
-        if (type == "optional-actor-ref")
-            return new ServiceWireCodec.OptionalActorRef(
-                new ServiceWireCodec.OptionalText8(
-                    input.GetProperty("actorId").ValueKind == JsonValueKind.Null
-                        ? null
-                        : input.GetProperty("actorId").GetString()
-                ),
-                input.GetProperty("generation").ValueKind == JsonValueKind.Null
-                    ? null
-                    : new ServiceWireCodec.NonzeroU64(input.GetProperty("generation").GetUInt64())
-            );
         if (type == "relocation-object-identity")
             return new ServiceWireCodec.RelocationObjectIdentityCase0(
                 Enum.Parse<ServiceWireCodec.StatefulObjectKind>(
@@ -1055,36 +1051,12 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             );
         if (type == "aggregate-participant-vector")
             return AggregateParticipants(input);
-        if (type == "sorted-text8-vector")
-            return new ServiceWireCodec.SortedText8Vector(
-                input
-                    .EnumerateArray()
-                    .Select(item => new ServiceWireCodec.Text8(item.GetString()!))
-                    .ToArray()
-            );
         if (type == "application-payload-bytes")
         {
             var bytes = GC.AllocateUninitializedArray<byte>(input.GetProperty("count").GetInt32());
             bytes.AsSpan().Fill((byte)input.GetProperty("repeatByte").GetInt32());
             return new ServiceWireCodec.ApplicationPayloadBytes(bytes);
         }
-        if (type == "creation-operation-terminal-v1")
-            return new ServiceWireCodec.CreationOperationTerminalV1(
-                Enum.Parse<ServiceWireCodec.RequestTerminalResult>(
-                    Pascal(input.GetProperty("terminalResult").GetString()!)
-                ),
-                Enum.Parse<ServiceWireCodec.FrameworkErrorCode>(
-                    Pascal(input.GetProperty("failureCode").GetString()!)
-                ),
-                Enum.Parse<ServiceWireCodec.Bool8>(
-                    Pascal(input.GetProperty("hasCreation").GetString()!)
-                ),
-                null,
-                Enum.Parse<ServiceWireCodec.Bool8>(
-                    Pascal(input.GetProperty("hasApplicationPayload").GetString()!)
-                ),
-                null
-            );
         throw new ConformanceHarnessException($"operation input {name}");
     }
 
@@ -1195,33 +1167,6 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         else
             throw new ConformanceHarnessException($"wire shape {name}");
     }
-
-    private static byte[] GeneratedFormatRoundTrip(string format, byte[] bytes) =>
-        format switch
-        {
-            "authority-payload-v1" => ServiceWireCodec.EncodeDurableAuthorityPayloadV1(
-                ServiceWireCodec.DecodeDurableAuthorityPayloadV1(bytes, Context),
-                Context
-            ),
-            "instance-activation-recovery-v1" =>
-                ServiceWireCodec.EncodeDurableInstanceActivationRecoveryV1(
-                    ServiceWireCodec.DecodeDurableInstanceActivationRecoveryV1(bytes, Context),
-                    Context
-                ),
-            "relocation-data-chunk-v1" => ServiceWireCodec.EncodeDurableRelocationDataChunkV1(
-                ServiceWireCodec.DecodeDurableRelocationDataChunkV1(bytes, Context),
-                Context
-            ),
-            "relocation-manifest-v1" => ServiceWireCodec.EncodeDurableRelocationManifestV1(
-                ServiceWireCodec.DecodeDurableRelocationManifestV1(bytes, Context),
-                Context
-            ),
-            "relocation-envelope-v1" => ServiceWireCodec.EncodeLogicalRelocationEnvelopeV1(
-                ServiceWireCodec.DecodeLogicalRelocationEnvelopeV1(bytes, Context),
-                Context
-            ),
-            _ => throw new InvalidDataException($"unhandled format {format}"),
-        };
 
     private static JsonElement Pointer(JsonElement root, JsonElement pointer)
     {

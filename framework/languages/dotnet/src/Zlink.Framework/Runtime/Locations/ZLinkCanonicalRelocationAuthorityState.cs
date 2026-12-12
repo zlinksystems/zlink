@@ -123,6 +123,7 @@ internal sealed record ZLinkCanonicalRelocationAuthorityProjection(
 
 internal static class ZLinkCanonicalRelocationAuthorityStateCodec
 {
+    // The Location Store retains the authority-payload-v1 (ZLAU) layout and bound.
     internal static ReadOnlySpan<byte> AuthorityMagic => "ZLAU"u8;
     internal const byte AuthorityVersion = 1;
     internal const int MaximumPayloadBytes = (int)ServiceWireConstants.AuthorityEnvelopeBytes;

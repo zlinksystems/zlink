@@ -1,6 +1,5 @@
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Configuration;
 using Zlink.Framework.Contracts.Errors;
 using Zlink.Framework.Contracts.Messaging;
@@ -122,24 +121,14 @@ public sealed partial class RelocationBehaviorConformanceTests
             fence = new ZLinkAggregateFence(transport.RelocationId, 1);
             Assert.Equal(fence.AggregateId, progress.RelocationId);
             var fixturePath = Common.FrameworkTestEnvironment.GetWirePath(
-                "golden/canonical-wire-regressions-v1.json"
+                "golden/canonical-wire-regressions-v2.json"
             );
             using var fixture = System.Text.Json.JsonDocument.Parse(File.ReadAllText(fixturePath));
-            var capturedBytes = Convert.FromHexString(
-                fixture
-                    .RootElement.GetProperty("B")
-                    .GetProperty("records")[1]
-                    .GetProperty("payloadHex")
-                    .GetString()!
-            );
-            var captured = Assert.IsType<ServiceWireCodec.AuthorityRelocationStateCase1>(
-                ServiceWireCodec.DecodeAuthorityRelocationState(
-                    capturedBytes,
-                    new ServiceWireCodec.DecodeContext(null, null, null, 4294966774L, uint.MaxValue)
-                )
-            );
-            Assert.Equal(ServiceWireCodec.RelocationPhase.Captured, captured.Phase);
-            Assert.Equal(captured.Phase, progress.Phase);
+            var captured = fixture.RootElement.GetProperty("canonical").EnumerateArray()
+                .Single(vector => vector.GetProperty("name").GetString() == "B.records.captured");
+            var capturedPhase = captured.GetProperty("value").GetProperty("phase").GetString();
+            Assert.Equal("captured", capturedPhase);
+            Assert.Equal(capturedPhase, progress.Phase.ToString(), ignoreCase: true);
             Assert.Null(progress.Target);
             Assert.Equal(initial.OwnerId, progress.Source.OwnerId);
             Assert.Equal((ulong)initial.OwnerLeaseGeneration, progress.Source.OwnerLeaseGeneration);
