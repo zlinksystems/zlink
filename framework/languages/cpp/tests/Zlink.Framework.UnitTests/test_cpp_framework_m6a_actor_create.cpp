@@ -115,7 +115,8 @@ void verify_actor_create_command_49_roundtrip ()
 
 void verify_actor_create_retries_until_route_is_admitted ()
 {
-    using completion_t = std::pair<foundation::operation_terminal_t, std::vector<std::uint8_t>>;
+    using completion_t =
+      std::pair<foundation::operation_terminal_t, std::optional<protocol::actor_create_reply_t>>;
     mesh::raw_mesh_node_owner_t source (mesh::raw_mesh_node_options_t{
       .descriptor = descriptor ("startup-source"),
       .runtime_failures =
@@ -133,13 +134,12 @@ void verify_actor_create_retries_until_route_is_admitted ()
     auto completion = completion_promise.get_future ();
     auto submitted = source.request_actor_create (
       target_descriptor.node_routing_id, std::move (request), 2s,
-      [&completion_promise] (
-        foundation::operation_terminal_t terminal,
-        ::zlink::framework::result_t<zlink::message_t> completion_payload) mutable {
-          auto native_payload = std::move (completion_payload.value ());
-          auto payload = native_payload.to_bytes ();
-          completion_promise.set_value ({terminal, std::move (payload)});
-      });
+      foundation::completion_sink_t::with_reply (
+        [&completion_promise] (foundation::operation_terminal_t terminal,
+                               foundation::completion_payload_t payload) {
+            const auto *reply = payload.typed_reply<protocol::actor_create_reply_t> ();
+            completion_promise.set_value ({terminal, reply ? std::optional{*reply} : std::nullopt});
+        }));
     assert (await_task (std::move (submitted)));
     assert (completion.wait_for (0ms) == std::future_status::timeout);
     admit_pair (source, target, target_descriptor);
@@ -175,7 +175,10 @@ void verify_actor_create_retries_until_route_is_admitted ()
         (void) await_task (source.pump_one (mesh::service_liveness_registry_t::clock_t::now ()));
     }
     assert (completion.wait_for (0ms) == std::future_status::ready);
-    assert (completion.get ().first == foundation::operation_terminal_t::completed);
+    const auto [terminal, reply] = completion.get ();
+    assert (terminal == foundation::operation_terminal_t::completed);
+    assert (reply && reply->result == protocol::actor_create_result_t::created);
+    assert (reply->actor_id == decoded.actor_id && reply->object_generation == 1);
     source.close ();
     target.close ();
 }
