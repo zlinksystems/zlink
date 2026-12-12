@@ -23,13 +23,23 @@ public final class ZLinkServiceFrozenRecordCodec {
     private ZLinkServiceFrozenRecordCodec() {}
 
     /** Owns the raw payload array. Consumers must not modify it. */
-    public record WireRecord(ServiceWireV1.FrozenRecord header, byte[] payload) {
+    public record WireRecord(
+            ServiceWireV1.FrozenRecord header, byte[] payload, ByteString receivedHeader) {
+        public WireRecord(ServiceWireV1.FrozenRecord header, byte[] payload) {
+            this(header, payload, null);
+        }
+
         public WireRecord {
             Objects.requireNonNull(header, "header");
         }
 
+        public ByteString headerBytes() {
+            return receivedHeader == null ? header.toByteString() : receivedHeader;
+        }
+
         public int size() {
-            return Math.addExact(header.getSerializedSize(), payload == null ? 0 : payload.length);
+            int headerSize = receivedHeader == null ? header.getSerializedSize() : receivedHeader.size();
+            return Math.addExact(headerSize, payload == null ? 0 : payload.length);
         }
 
         @Override
@@ -312,7 +322,7 @@ public final class ZLinkServiceFrozenRecordCodec {
 
     private static void setMetadata(
             ServiceWireV1.FrozenRecord.Builder header, ServiceWireV1.MetadataFrame metadata) {
-        if (metadata == null || metadata.getItemsCount() == 0) header.clearMetadata();
+        if (metadata.getItemsCount() == 0) header.clearMetadata();
         else header.setMetadata(metadata);
     }
 

@@ -3045,7 +3045,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 operation.getLeastSignificantBits(),
                                 0,
                                 null,
-                                target), null), parts);
+                                target), MetadataFrame.getDefaultInstance()), parts);
         return port.send(requireStarted(), actor.nodeRid(), frames);
     }
 
@@ -3127,7 +3127,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 stale.messageFollowHopCount() + 1,
                                 stale.sourceActor(),
                                 target,
-                                stale.boundSession()), null), parts);
+                                stale.boundSession()), MetadataFrame.getDefaultInstance()), parts);
         CompletionStage<List<Message>> forwarded;
         if (stale.request()) {
             forwarded =
@@ -3315,7 +3315,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 new ZLinkServiceM6BWireCodec.BoundSessionTail(
                                         sourceSessionRid,
                                         sourceBindingGeneration,
-                                        sourceSessionSequence)), null), parts);
+                                        sourceSessionSequence)), MetadataFrame.getDefaultInstance()), parts);
         return port.send(requireStarted(), actor.nodeRid(), frames);
     }
 
@@ -3363,7 +3363,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 new ZLinkServiceM6BWireCodec.BoundSessionTail(
                                         sourceSessionRid,
                                         sourceBindingGeneration,
-                                        sourceSessionSequence)), null), parts);
+                                        sourceSessionSequence)), MetadataFrame.getDefaultInstance()), parts);
         return requestDurable(
                         actor.nodeRid(),
                         () -> frames,
@@ -3991,7 +3991,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 0,
                                 null,
                                 target),
-                        null),
+                        MetadataFrame.getDefaultInstance()),
                         parts);
         try {
             inSourceTurn(

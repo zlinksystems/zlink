@@ -9,6 +9,8 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.testsupport.ChildJvm;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.ByteBuffer;
@@ -40,7 +42,7 @@ public final class ZLinkServiceSendHeaderAllocationTest {
             return;
         }
         for (int i = 0; i < 200; i++) {
-            observed = ZLinkRouteMeshApplicationWire.node(null, null).toByteArray();
+            observed = ZLinkRouteMeshApplicationWire.node(null, MetadataFrame.getDefaultInstance()).toByteArray();
             observed = ZLinkRouteMeshApplicationWire.channel(com.google.protobuf.ByteString.copyFromUtf8("orders"), null).toByteArray();
         }
         long control =
@@ -53,7 +55,7 @@ public final class ZLinkServiceSendHeaderAllocationTest {
                 buffers(
                         () -> {
                             for (int i = 0; i < SENDS; i++)
-                                observed = ZLinkRouteMeshApplicationWire.node(null, null).toByteArray();
+                                observed = ZLinkRouteMeshApplicationWire.node(null, MetadataFrame.getDefaultInstance()).toByteArray();
                         });
         long channel =
                 buffers(
@@ -179,7 +181,7 @@ public final class ZLinkServiceSendHeaderAllocationTest {
         for (int i = 0; i < count; i++)
             observed =
                     path.equals("node")
-                            ? ZLinkRouteMeshApplicationWire.node(null, null).toByteArray()
+                            ? ZLinkRouteMeshApplicationWire.node(null, MetadataFrame.getDefaultInstance()).toByteArray()
                             : ZLinkRouteMeshApplicationWire.channel(com.google.protobuf.ByteString.copyFromUtf8("orders"), null).toByteArray();
         return new long[] {
             System.nanoTime() - time,

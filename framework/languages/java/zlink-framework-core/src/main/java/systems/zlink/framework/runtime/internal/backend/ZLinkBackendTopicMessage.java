@@ -6,6 +6,7 @@ import systems.zlink.contracts.messaging.Message;
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 public record ZLinkBackendTopicMessage(
@@ -17,7 +18,7 @@ public record ZLinkBackendTopicMessage(
         String contentType) {
     public ZLinkBackendTopicMessage {
         applicationMetadata =
-                applicationMetadata == null ? MetadataFrame.getDefaultInstance() : applicationMetadata;
+                Objects.requireNonNull(applicationMetadata, "applicationMetadata");
     }
 
     public int applicationMetadataSize() {

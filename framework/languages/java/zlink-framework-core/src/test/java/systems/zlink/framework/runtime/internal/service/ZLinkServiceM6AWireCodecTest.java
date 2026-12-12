@@ -20,6 +20,8 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -132,8 +134,8 @@ final class ZLinkServiceM6AWireCodecTest {
         String multipartDescriptor = "380a175a4c696e6b4672616d65776f726b4d756c746970617274"
                 + "121d6170706c69636174696f6e2f782d7a6c696e6b2d6d756c746970617274";
         var records = List.of(
-                ZLinkRouteMeshApplicationWire.node(null, null),
-                ZLinkRouteMeshApplicationWire.node(41L, null),
+                ZLinkRouteMeshApplicationWire.node(null, MetadataFrame.getDefaultInstance()),
+                ZLinkRouteMeshApplicationWire.node(41L, MetadataFrame.getDefaultInstance()),
                 ZLinkRouteMeshApplicationWire.channel(com.google.protobuf.ByteString.copyFromUtf8("orders"), null),
                 ZLinkRouteMeshApplicationWire.channel(com.google.protobuf.ByteString.copyFromUtf8("orders"), 42L));
         var prefixes = List.of("82013a12", "8a013c08291a", "9201420a066f726465727312",
@@ -149,7 +151,7 @@ final class ZLinkServiceM6AWireCodecTest {
         for (long invalid : new long[] {0, Long.MIN_VALUE}) {
             assertThrows(ZLinkServiceWireException.class,
                     () -> ZLinkServiceM6AWireCodec.validateRecord(
-                            ZLinkRouteMeshApplicationWire.node(invalid, null), 2, 1));
+                            ZLinkRouteMeshApplicationWire.node(invalid, MetadataFrame.getDefaultInstance()), 2, 1));
             assertThrows(ZLinkServiceWireException.class,
                     () -> ZLinkServiceM6AWireCodec.validateRecord(
                             ZLinkRouteMeshApplicationWire.channel(com.google.protobuf.ByteString.copyFromUtf8("orders"), invalid), 2, 1));

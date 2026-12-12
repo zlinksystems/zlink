@@ -125,7 +125,7 @@ public class ZLinkBackendReceived implements AutoCloseable {
         this.spotId = spotId == null ? Optional.empty() : spotId;
         this.requestSeq = requestSeq == null ? Optional.empty() : requestSeq;
         this.applicationMetadata =
-                applicationMetadata == null ? MetadataFrame.getDefaultInstance() : applicationMetadata;
+                Objects.requireNonNull(applicationMetadata, "applicationMetadata");
         this.acceptedJournalRecordSupplier = acceptedJournalRecordSupplier;
         this.acceptedJournalRecordSizeHint = Math.max(0, acceptedJournalRecordSizeHint);
         this.parts = Objects.requireNonNull(parts, "parts");

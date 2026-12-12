@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.actors;
 
+import com.google.protobuf.ByteString;
 import com.google.protobuf.InvalidProtocolBufferException;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -93,7 +94,7 @@ public final class ZLinkActorSpotRoutePackets {
 
     private static Message encodeAcceptedJournal(WireRecord accepted) {
         if (accepted == null) return Message.from(new byte[0]);
-        try (var head = Message.from(accepted.header().toByteArray());
+        try (var head = Message.from(accepted.headerBytes().asReadOnlyByteBuffer());
                 var body = Message.from(accepted.payload())) {
             return ZLinkActorEntryTransferEnvelope.encode(List.of(head, body));
         }
@@ -107,14 +108,15 @@ public final class ZLinkActorSpotRoutePackets {
                 throw new ZLinkFrameworkException(
                         ZLinkFrameworkErrorKind.PROTOCOL_ERROR, "invalid accepted Actor journal frames");
             }
-            var head = ServiceWireV1.FrozenRecord.parseFrom(frames.getFirst().dataBuffer());
+            var headBytes = ByteString.copyFrom(frames.getFirst().dataBuffer());
+            var head = ServiceWireV1.FrozenRecord.parseFrom(headBytes);
             var error = ServiceWireValidator.validate(head);
             if (error != null) {
                 throw new ZLinkFrameworkException(
                         ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
                         "invalid accepted Actor journal " + error.rule() + " at " + error.field());
             }
-            var accepted = new WireRecord(head, frames.get(1).toByteArray());
+            var accepted = new WireRecord(head, frames.get(1).toByteArray(), headBytes);
             if (!ZLinkServiceFrozenRecordCodec.isActorRecord(accepted)) {
                 throw new ZLinkFrameworkException(
                         ZLinkFrameworkErrorKind.PROTOCOL_ERROR, "invalid accepted Actor journal body");

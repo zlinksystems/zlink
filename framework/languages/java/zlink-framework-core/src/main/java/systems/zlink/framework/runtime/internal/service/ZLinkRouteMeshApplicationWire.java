@@ -302,7 +302,7 @@ public final class ZLinkRouteMeshApplicationWire {
     }
 
     private static boolean present(MetadataFrame metadata) {
-        return metadata != null && metadata.getItemsCount() != 0;
+        return metadata.getItemsCount() != 0;
     }
 
     public static ZLinkFrameworkMultipartView parts(PayloadDescriptor descriptor, ByteBuffer payload) {

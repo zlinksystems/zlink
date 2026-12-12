@@ -32,6 +32,8 @@ import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 import systems.zlink.framework.spots.ZLinkSpotRequestHandler;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -709,7 +711,7 @@ final class ZLinkLocalRequestAdmissionDeadlineTest {
                                         target.spotId(),
                                         target.lifecycleGeneration(),
                                         0L,
-                                        null,
+                                        MetadataFrame.getDefaultInstance(),
                                         java.util.List.of(part),
                                         operations,
                                         operation,

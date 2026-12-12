@@ -779,7 +779,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                                 peer,
                                 targetRid,
                                 ZLinkRouteMeshApplicationWire.bytes(
-                                        ZLinkRouteMeshApplicationWire.node(null, null),
+                                        ZLinkRouteMeshApplicationWire.node(null, MetadataFrame.getDefaultInstance()),
                                         List.of(packet, payload)))
                         .toCompletableFuture()
                         .get(2, TimeUnit.SECONDS);
@@ -814,7 +814,7 @@ final class ZLinkJavaRawMeshNodeM6ATest {
                                 peer,
                                 targetRid,
                                 ZLinkRouteMeshApplicationWire.bytes(
-                                        ZLinkRouteMeshApplicationWire.node(null, null),
+                                        ZLinkRouteMeshApplicationWire.node(null, MetadataFrame.getDefaultInstance()),
                                         List.of(packet, payload)))
                         .toCompletableFuture()
                         .get(2, TimeUnit.SECONDS);

@@ -57,7 +57,7 @@ public interface ZLinkBackendSpot extends ZLinkBackendObject {
             MetadataFrame metadata,
             List<Message> parts,
             SendFlags flags) {
-        if (metadata == null || metadata.getItemsCount() == 0) {
+        if (metadata.getItemsCount() == 0) {
             return publish(channelName, topic, parts, flags);
         }
         throw new UnsupportedOperationException("Spot publish metadata is unavailable");
@@ -69,7 +69,7 @@ public interface ZLinkBackendSpot extends ZLinkBackendObject {
             MetadataFrame metadata,
             List<Message> parts,
             SendFlags flags) {
-        if (metadata == null || metadata.getItemsCount() == 0) {
+        if (metadata.getItemsCount() == 0) {
             return publishAsync(channelName, topic, parts, flags);
         }
         throw new UnsupportedOperationException("Spot publish metadata is unavailable");
@@ -89,7 +89,7 @@ public interface ZLinkBackendSpot extends ZLinkBackendObject {
             long targetNodeGeneration,
             MetadataFrame metadata,
             List<Message> parts) {
-        if (metadata == null || metadata.getItemsCount() == 0) {
+        if (metadata.getItemsCount() == 0) {
             return sendToSpot(targetNodeRid, spotId, spotGeneration, targetNodeGeneration, parts);
         }
         throw new UnsupportedOperationException("Spot send metadata is unavailable");

@@ -22,6 +22,8 @@ import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import zlink.framework.service.v1.ServiceWireV1;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -146,6 +148,43 @@ final class ZLinkActorSpotRoutePacketsTest {
                 }
             } finally {
                 parts.forEach(Message::close);
+            }
+        }
+    }
+
+    @Test
+    void forwardsTheReceivedFrozenRecordFieldBytes() {
+        // Encoded with protoc, with the body field placed before source and operation ID.
+        byte[] receivedHeader = HexFormat.of().parseHex(
+                "324e4a4c0a200a076163746f722d3110091a0674617267657421010000000000000028013001"
+                + "12280a0c446566657272656453656e6412186170706c69636174696f6e2f6f637465742d73747265616d"
+                + "0a1c0a1a0a06736f757263651101000000000000001a056f776e657220011a0b0900000000000000001001");
+        byte[] journalPayload = {4, 3, 2, 1};
+        var actor = new ZLinkBackendActorRef(RoutingId.from("target"), "actor-1", 9);
+        var header = new ZLinkStreamHeader("DeferredSend", Map.of(), Optional.empty());
+        try (var payload = Message.from("payload");
+                var journalHead = Message.from(receivedHeader);
+                var journalBody = Message.from(journalPayload)) {
+            var incoming = new ArrayList<>(
+                    ZLinkActorSpotRoutePackets.createActorPacketParts(actor, header, payload, null));
+            incoming.removeLast().close();
+            incoming.add(ZLinkActorEntryTransferEnvelope.encode(List.of(journalHead, journalBody)));
+            try (var decoded = ZLinkActorSpotRoutePackets.decodeActorPacket(incoming)) {
+                var outgoing = ZLinkActorSpotRoutePackets.createActorPacketParts(
+                        actor, header, payload, null, null, decoded.acceptedJournalRecord());
+                try {
+                    var forwarded = ZLinkActorEntryTransferEnvelope.decode(outgoing.getLast());
+                    try {
+                        assertArrayEquals(receivedHeader, forwarded.getFirst().toByteArray());
+                        assertArrayEquals(journalPayload, forwarded.getLast().toByteArray());
+                    } finally {
+                        Message.closeAll(forwarded);
+                    }
+                } finally {
+                    Message.closeAll(outgoing);
+                }
+            } finally {
+                Message.closeAll(incoming);
             }
         }
     }

@@ -172,7 +172,7 @@ final class ZLinkCanonicalRelocationProtocol {
     static Data projectData(ServiceWireV1.RelocationData value, byte[] payload, ByteString frozenFieldBytes) {
         return new Data(projectId(value.getRelocation()), value.getTargetAttemptGeneration(),
                 projectCoordinator(value.getCoordinator()), SOURCE, projectObject(value.getObject()),
-                new ZLinkServiceFrozenRecordCodec.WireRecord(value.getRecord(), payload), frozenFieldBytes);
+                new ZLinkServiceFrozenRecordCodec.WireRecord(value.getRecord(), payload, frozenFieldBytes));
     }
 
     static ServiceWireV1.ServiceRecord buildCutover(Cutover value) {
@@ -361,14 +361,7 @@ final class ZLinkCanonicalRelocationProtocol {
             Coordinator coordinator,
             int senderRole,
             ObjectFence object,
-            ZLinkServiceFrozenRecordCodec.WireRecord frozen,
-            ByteString frozenFieldBytes) {
-        Data(UUID id, long targetAttemptGeneration, Coordinator coordinator, int senderRole,
-                ObjectFence object, ZLinkServiceFrozenRecordCodec.WireRecord frozen) {
-            this(id, targetAttemptGeneration, coordinator, senderRole, object, frozen, ByteString.EMPTY);
-        }
-
-    }
+            ZLinkServiceFrozenRecordCodec.WireRecord frozen) {}
 
     record Cutover(
             UUID id,

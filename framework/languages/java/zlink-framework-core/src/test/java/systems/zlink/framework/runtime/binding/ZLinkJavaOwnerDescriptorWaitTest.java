@@ -35,6 +35,8 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescript
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
@@ -311,7 +313,7 @@ final class ZLinkJavaOwnerDescriptorWaitTest {
                                                                     5,
                                                                     fixture.target
                                                                             .lifecycleGeneration(),
-                                                                    null,
+                                                                    MetadataFrame.getDefaultInstance(),
                                                                     List.of(payload),
                                                                     fixture.source
                                                                             .operationRegistry(),
@@ -387,7 +389,7 @@ final class ZLinkJavaOwnerDescriptorWaitTest {
                                                             "version"),
                                                     "instance",
                                                     "source-spot",
-                                                    null,
+                                                    MetadataFrame.getDefaultInstance(),
                                                     List.of(payload),
                                                     timeout,
                                                     null)
@@ -454,7 +456,7 @@ final class ZLinkJavaOwnerDescriptorWaitTest {
                                     "target-spot",
                                     5,
                                     fixture.target.lifecycleGeneration(),
-                                    null,
+                                    MetadataFrame.getDefaultInstance(),
                                     List.of(payload))
                             .toCompletableFuture();
             var failure =
@@ -530,7 +532,7 @@ final class ZLinkJavaOwnerDescriptorWaitTest {
                                     "target-spot",
                                     5,
                                     authorityGeneration,
-                                    null,
+                                    MetadataFrame.getDefaultInstance(),
                                     List.of(payload));
                         }
                         case "bound-actor" -> {

@@ -964,7 +964,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
             var header =
                     switch (command) {
                         case ServiceRecord.NODE_REQUEST_FIELD_NUMBER ->
-                                ZLinkRouteMeshApplicationWire.node(correlation, null);
+                                ZLinkRouteMeshApplicationWire.node(correlation, MetadataFrame.getDefaultInstance());
                         case ServiceRecord.CHANNEL_REQUEST_FIELD_NUMBER ->
                                 ZLinkRouteMeshApplicationWire.channel(com.google.protobuf.ByteString.copyFromUtf8("rotation"), correlation);
                         case ServiceRecord.SPOT_REQUEST_FIELD_NUMBER ->
@@ -981,7 +981,7 @@ final class ZLinkJavaRawMeshNodePumpTest {
                                                 new ZLinkServiceM6BWireCodec.ActorRouteFence(
                                                         new ZLinkBackendActorRef(targetRid, "actor", 1),
                                                         1, 1, 1)),
-                                        null);
+                                        MetadataFrame.getDefaultInstance());
                         default -> throw new IllegalArgumentException("not a request command");
                     };
             var admitted = new CompletableFuture<Void>();
