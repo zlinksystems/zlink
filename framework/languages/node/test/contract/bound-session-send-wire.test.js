@@ -389,7 +389,7 @@ test('a reliable STREAM submit that reaches Core does not fall back after NotFou
   });
   const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
   await assert.rejects(bound.send({}).packetName('Push').submit(), {
-    kind: ZLinkFrameworkErrorKind.InvalidOperation
+    kind: ZLinkFrameworkErrorKind.NotFound
   });
   assert.equal(write.mock.callCount(), 1);
   assert.equal(nativeSubmit.mock.callCount(), 0);

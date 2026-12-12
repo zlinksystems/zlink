@@ -2697,7 +2697,7 @@ test('local actor push preserves native target-not-found after its remote sessio
         .send({ stale: true })
         .packetName('Notify')
         .submit(),
-    (error) => error.kind === framework.ZLinkFrameworkErrorKind.InvalidOperation
+    (error) => error.kind === framework.ZLinkFrameworkErrorKind.NotFound
   );
   assert.equal(nativeAttempts, 1);
 });

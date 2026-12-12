@@ -98,11 +98,7 @@ class ZLinkNativeFallbackBoundSessionSendCall implements ZLinkBoundSessionSendCa
     );
     this.executed = true;
     const result = await this.execute(packetName);
-    requireOneWayCompletion(
-      result,
-      'Bound session send',
-      ZLinkFrameworkInternalErrorKind.ActorSessionNotBound
-    );
+    requireOneWayCompletion(result, 'Bound session send');
   }
 
   private execute(packetName: string): Promise<ZLinkSubmitResult> {
