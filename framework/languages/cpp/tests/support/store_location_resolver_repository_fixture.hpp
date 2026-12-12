@@ -290,7 +290,11 @@ class test_location_repository_t : public zlink::framework::location_repository_
     complete_creation_core (zlink::framework::object_complete_creation_request_t request,
                             std::stop_token cancellation = {}) override
     {
-        return _inner.complete_creation (std::move (request), cancellation);
+        const bool failed = std::holds_alternative<object_creation_failed_t> (request.completion);
+        auto completed = co_await _inner.complete_creation (std::move (request), cancellation);
+        if (failed && std::holds_alternative<object_creation_completed_result_t> (completed))
+            failed_creation_count.fetch_add (1, std::memory_order_relaxed);
+        co_return completed;
     }
 
     zlink::framework::task_t<zlink::framework::object_commit_result_t>
@@ -332,6 +336,7 @@ class test_location_repository_t : public zlink::framework::location_repository_
     }
 
     std::atomic_size_t abort_count{0};
+    std::atomic_size_t failed_creation_count{0};
     std::atomic_size_t resolve_spot_count{0};
     std::atomic_size_t resolve_actor_count{0};
     std::atomic_size_t authority_read_count{0};
@@ -339,17 +344,20 @@ class test_location_repository_t : public zlink::framework::location_repository_
     std::atomic_bool force_reserve_conflict{false};
 
   private:
-    // This fixture never stores creation request records (declared at location_repository.hpp:969).
-    zlink::framework::task_t<std::optional<std::vector<std::byte>>>
-    read_creation_request_bytes (std::string) override
+    class fixture_store_t : public in_memory_location_repository_t
     {
-        return zlink::framework::task_t<std::optional<std::vector<std::byte>>> (
-          zlink::framework::result_t<std::optional<std::vector<std::byte>>>::success (
-            std::nullopt));
+      public:
+        using in_memory_location_repository_t::read_creation_request_bytes;
+    };
+
+    zlink::framework::task_t<std::optional<std::vector<std::byte>>>
+    read_creation_request_bytes (std::string reservation_id) override
+    {
+        return _inner.read_creation_request_bytes (std::move (reservation_id));
     }
 
     std::map<std::string, zlink::framework::authority_snapshot_t> authorities;
-    in_memory_location_repository_t _inner;
+    fixture_store_t _inner;
 };
 
 template <typename Store>
