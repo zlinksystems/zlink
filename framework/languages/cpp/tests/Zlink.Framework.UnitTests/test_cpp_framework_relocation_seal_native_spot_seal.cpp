@@ -161,7 +161,7 @@ void verify_native_spot_seal (bool fail_second,
         EXPECT_EQ (operations_of (saved), (std::vector<std::uint64_t>{1, 2}));
         for (const auto &turn : saved) {
             ASSERT_TRUE (turn.frozen_record);
-            EXPECT_FALSE (turn.payload.empty ());
+            EXPECT_FALSE (protocol::message_bytes (turn.frozen_record->payload).empty ());
             EXPECT_EQ (protocol::project_saved_record (*turn.frozen_record).source, source);
         }
         EXPECT_EQ (protocol::project_saved_record (*saved.back ().frozen_record).reply_route_id, 77u);
