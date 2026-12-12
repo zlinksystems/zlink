@@ -9,6 +9,15 @@
 
 namespace zlink::framework::runtime::mesh_node_host_service_detail
 {
+namespace
+{
+terminal_codec::framework_error_code_t creation_failed_code (placement_object_kind_t kind)
+{
+    return kind == placement_object_kind_t::user_spot
+             ? terminal_codec::framework_error_code_t::spotCreateFailed
+             : terminal_codec::framework_error_code_t::actorCreateFailed;
+}
+} // namespace
 
 // One codec context for encoding and decoding the creation operation terminal in this file.
 const terminal_codec::codec_context_t creation_terminal_context{1024 * 1024, 1024 * 1024};
@@ -74,9 +83,7 @@ std::vector<std::byte> creation_failed_envelope (placement_object_kind_t kind)
 {
     return actor_terminal_envelope (
       terminal_codec::request_terminal_result_t::internalError,
-      kind == placement_object_kind_t::user_spot
-        ? terminal_codec::framework_error_code_t::spotCreateFailed
-        : terminal_codec::framework_error_code_t::actorCreateFailed,
+      creation_failed_code (kind),
       std::nullopt, std::nullopt, std::nullopt);
 }
 
@@ -123,7 +130,7 @@ decode_actor_creation_terminal_reply (const std::vector<std::byte> &envelope,
                            static_cast<std::uint32_t> (decoded->terminalResult),
                            static_cast<std::uint32_t> (decoded->failureCode)};
     if (decoded->terminalResult == terminal_codec::request_terminal_result_t::internalError
-        && decoded->failureCode == terminal_codec::framework_error_code_t::actorCreateFailed
+        && decoded->failureCode == creation_failed_code (placement_object_kind_t::actor)
         && !decoded->creation)
         return result;
     if (decoded->terminalResult != terminal_codec::request_terminal_result_t::ok
@@ -161,7 +168,7 @@ decode_user_spot_creation_terminal (const std::vector<std::byte> &envelope,
     result.reply.header = {request.correlation, static_cast<std::uint32_t> (decoded.terminalResult),
                            static_cast<std::uint32_t> (decoded.failureCode)};
     if (decoded.terminalResult == terminal_codec::request_terminal_result_t::internalError
-        && decoded.failureCode == terminal_codec::framework_error_code_t::spotCreateFailed
+        && decoded.failureCode == creation_failed_code (placement_object_kind_t::user_spot)
         && !decoded.creation)
         return result;
     if (decoded.terminalResult != terminal_codec::request_terminal_result_t::ok || !decoded.creation

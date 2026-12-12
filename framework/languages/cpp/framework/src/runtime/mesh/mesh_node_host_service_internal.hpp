@@ -75,9 +75,8 @@ std::optional<framework_error_kind_t>
 creation_interruption (std::chrono::system_clock::time_point deadline,
                        std::exception_ptr failure = {});
 
-// The one typed Failed terminal of a creation (01-location-runtime.ko.md §7 Exception row, error model 07
-// InternalFailure row): internalError with actorCreateFailed or spotCreateFailed by object kind.
-// PM 결정 12-11 #19-3.
+// The one typed Failed terminal of a creation (01-location-runtime.ko.md:1189, 07-framework-error-model.ko.md:72):
+// internalError with actorCreateFailed or spotCreateFailed by object kind.
 std::vector<std::byte> creation_failed_envelope (placement_object_kind_t kind);
 
 std::optional<host::actor_create_operation_result_t>
