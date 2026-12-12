@@ -283,33 +283,28 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     [Fact]
     public void Stateful_messages_use_shared_schema_bytes()
     {
-        using var fixture = ReadJson("golden/stateful-message-v1.json");
-        Assert.Equal(8, fixture.RootElement.GetProperty("valid").GetArrayLength());
-        Assert.Equal(4, fixture.RootElement.GetProperty("invalid").GetArrayLength());
-        foreach (var vector in fixture.RootElement.GetProperty("valid").EnumerateArray())
+        using var fixture = ReadJson("golden/stateful-message-v2.json");
+        var canonical = fixture.RootElement.GetProperty("canonical");
+        var reject = fixture.RootElement.GetProperty("reject");
+        Assert.Equal(7, canonical.GetArrayLength());
+        Assert.Equal(2, reject.GetArrayLength());
+        foreach (var vector in canonical.EnumerateArray())
+            AssertCanonicalCommand(ReadProtobufFrames(vector), vector.GetProperty("name").GetString()!);
+        foreach (var vector in reject.EnumerateArray())
+            AssertRejectedCommand(ReadProtobufFrames(vector));
+    }
+
+    [Fact]
+    public void Stateful_messages_reject_truncated_protobuf_heads_and_missing_payload_frames()
+    {
+        using var fixture = ReadJson("golden/stateful-message-v2.json");
+        foreach (var name in new[] { "spotRequest-plain", "actorRequest-plain" })
         {
-            var frames = vector
-                .GetProperty("framesHex")
-                .EnumerateArray()
-                .Select(value => Convert.FromHexString(value.GetString()!))
-                .ToArray();
-            Assert.Equal(
-                frames,
-                GeneratedCommandRoundTrip(vector.GetProperty("commandId").GetInt32(), frames)
-            );
-        }
-        foreach (var vector in fixture.RootElement.GetProperty("invalid").EnumerateArray())
-        {
-            var frames = vector
-                .GetProperty("framesHex")
-                .EnumerateArray()
-                .Select(value => Convert.FromHexString(value.GetString()!))
-                .ToArray();
-            Assert.NotNull(
-                Record.Exception(() =>
-                    GeneratedStatefulDecode(vector.GetProperty("commandId").GetInt32(), frames)
-                )
-            );
+            var vector = fixture.RootElement.GetProperty("canonical").EnumerateArray()
+                .Single(item => item.GetProperty("name").GetString() == name);
+            var frames = ReadProtobufFrames(vector);
+            AssertRejectedCommand([frames[0][..^1], frames[1]]);
+            AssertRejectedCommand([frames[0]]);
         }
     }
 
@@ -348,39 +343,27 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         Assert.Equal(4, index.RootElement.GetProperty("version").GetInt32());
         Assert.Equal(10, index.RootElement.GetProperty("fixtures").GetArrayLength());
 
-        var cases = new List<ConformanceCase>();
+        var cases = new List<Action>();
         foreach (var indexed in index.RootElement.GetProperty("fixtures").EnumerateArray())
         {
+            var surface = indexed.GetProperty("surface").Clone();
+            if (indexed.GetProperty("kind").GetString() == "command")
+            {
+                AddProtobufCommandCases(cases, surface.GetProperty("format").GetString()!);
+                continue;
+            }
+
+            // Keep the ZLAU authority payload vectors for Location Store compatibility (§3.4).
             using var fixture = ReadJson(indexed.GetProperty("goldenFixture").GetString()!);
             var fixtureRoot = fixture.RootElement.Clone();
-            var surface = indexed.GetProperty("surface").Clone();
             var kind = indexed.GetProperty("kind").GetString()!;
-
             foreach (var canonical in indexed.GetProperty("canonical").EnumerateArray())
             {
                 var vector = canonical.Clone();
-                var label =
-                    $"canonical:{surface.GetProperty("format").GetString()}:"
-                    + vector.GetProperty("name").GetString();
-                cases.Add(
-                    new(
-                        label,
-                        "accept",
-                        () => AssertCanonical(kind, surface, fixtureRoot, vector, label)
-                    )
-                );
+                var label = $"canonical:{surface.GetProperty("format").GetString()}:{vector.GetProperty("name").GetString()}";
+                cases.Add(() => AssertCanonical(kind, surface, fixtureRoot, vector, label));
             }
-
-            foreach (var malformed in indexed.GetProperty("malformed").EnumerateArray())
-            {
-                var vector = malformed.Clone();
-                var label =
-                    $"malformed:{surface.GetProperty("format").GetString()}:"
-                    + vector.GetProperty("name").GetString();
-                cases.Add(
-                    new(label, "reject", () => DecodeMalformed(surface, fixtureRoot, vector))
-                );
-            }
+            Assert.Empty(indexed.GetProperty("malformed").EnumerateArray());
         }
 
         var operationCases = index.RootElement.GetProperty("operationCases")
@@ -393,13 +376,7 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             var label =
                 $"operation:{vector.GetProperty("operation").GetString()}:"
                 + vector.GetProperty("name").GetString();
-            cases.Add(
-                new(
-                    label,
-                    vector.GetProperty("expect").GetString()!,
-                    () => ExerciseOperation(vector)
-                )
-            );
+            cases.Add(() => AssertOperationOutcome(label, vector));
         }
 
         Assert.Equal(123, cases.Count);
@@ -431,18 +408,17 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             Assert.Contains(boundary, item => item.GetProperty("expect").GetString() == "reject");
         }
         foreach (var testCase in cases)
-        {
-            Assert.True(testCase.Expect is "accept" or "reject", testCase.Label);
-            var exception = Record.Exception(testCase.Exercise);
-            Assert.False(
-                exception is ConformanceHarnessException,
-                $"{testCase.Label}: {exception}"
-            );
-            Assert.True(
-                testCase.Expect == "reject" ? exception is not null : exception is null,
-                $"{testCase.Label}: {exception}"
-            );
-        }
+            testCase();
+    }
+
+    private static void AssertOperationOutcome(string label, JsonElement vector)
+    {
+        var expect = vector.GetProperty("expect").GetString();
+        Assert.True(expect is "accept" or "reject", label);
+        var exception = Record.Exception(() => ExerciseOperation(vector));
+        Assert.False(exception is ConformanceHarnessException, $"{label}: {exception}");
+        Assert.True(expect == "reject" ? exception is not null : exception is null,
+            $"{label}: {exception}");
     }
 
     [Fact]
@@ -589,6 +565,91 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         }
     }
 
+    private static void AddProtobufCommandCases(List<Action> cases, string legacyFormat)
+    {
+        var format = legacyFormat.Replace("-v1", "-v2", StringComparison.Ordinal);
+        using var fixture = ReadJson($"golden/{format}.json");
+        var canonical = fixture.RootElement.GetProperty("canonical");
+        foreach (var vector in canonical.EnumerateArray())
+        {
+            var frames = ReadProtobufFrames(vector);
+            var label = $"{format}:{vector.GetProperty("name").GetString()}";
+            cases.Add(() => AssertCanonicalCommand(frames, label));
+        }
+
+        foreach (var vector in fixture.RootElement.GetProperty("reject").EnumerateArray())
+            AddReject(vector.GetProperty("name").GetString()!, ReadProtobufFrames(vector));
+
+        // Protobuf replaced the legacy flags and target-length prefix. Exercise
+        // malformed v2 framing for the command cases whose legacy fields were removed.
+        if (format == "bound-session-send-v2")
+        {
+            var reliable = ReadProtobufFrames(canonical[0]);
+            var unreliable = ReadProtobufFrames(canonical[1]);
+            AddReject("reliable-missing-payload", [reliable[0]]);
+            AddReject("unreliable-missing-payload", [unreliable[0]]);
+            AddReject("unreliable-extra-frame", [.. unreliable, [0]]);
+            AddReject("unreliable-truncated-head", [unreliable[0][..^1], unreliable[1]]);
+        }
+        if (format == "user-spot-close-v2")
+        {
+            var close = ReadProtobufFrames(canonical[0]);
+            AddReject("truncated-target-record", [close[0][..^1]]);
+        }
+
+        void AddReject(string label, byte[][] frames) =>
+            cases.Add(() =>
+                Assert.False(TryDecodeProtobufCommand(frames, out _), $"{format}:{label}"));
+    }
+
+    private static byte[][] ReadProtobufFrames(JsonElement vector) =>
+        vector.GetProperty("framesHex").EnumerateArray()
+            .Select(frame => Convert.FromHexString(frame.GetString()!)).ToArray();
+
+    private static bool TryDecodeProtobufCommand(byte[][] frames, out Pb.ServiceRecord wire)
+    {
+        var parts = frames.Select(frame => Message.From(frame)).ToArray();
+        try
+        {
+            return ZLinkManagedMeshNode.TryDecodeIngressRecord(parts, out wire);
+        }
+        finally
+        {
+            ZLinkMessageParts.DisposeAll(parts);
+        }
+    }
+
+    private static void AssertRejectedCommand(byte[][] frames) =>
+        Assert.False(TryDecodeProtobufCommand(frames, out _));
+
+    private static void AssertCanonicalCommand(byte[][] frames, string label)
+    {
+        Assert.True(TryDecodeProtobufCommand(frames, out var wire), label);
+        var encoded = wire.CommandCase switch
+        {
+            Pb.ServiceRecord.CommandOneofCase.ActorJoin => EncodeActorJoin(wire.ActorJoin, frames),
+            Pb.ServiceRecord.CommandOneofCase.UserSpotCreate => ZLinkServiceWireCodec.EncodeUserSpotCreate(
+                ZLinkServiceWireCodec.ProjectUserSpotOperation(wire).Create),
+            Pb.ServiceRecord.CommandOneofCase.UserSpotClose => ZLinkServiceWireCodec.EncodeUserSpotClose(
+                ZLinkServiceWireCodec.ProjectUserSpotOperation(wire).Close),
+            Pb.ServiceRecord.CommandOneofCase.ActorCreate => ZLinkServiceWireCodec.EncodeActorCreate(
+                ZLinkServiceWireCodec.ProjectActorCreateOperation(wire.ActorCreate).Operation),
+            _ => ZLinkServiceWireCodec.EncodeApplicationRecord(wire, frames[1].Length),
+        };
+        Assert.Equal(frames[0], encoded);
+    }
+
+    private static byte[] EncodeActorJoin(Pb.ActorJoin body, byte[][] frames)
+    {
+        Assert.True(ZLinkMeshRecordAdapters.TryProjectCanonicalActorJoin(body, "mesh", out var request));
+        ZLinkApplicationPayloadEnvelope? payload = body.PayloadDescriptor is { } descriptor
+            ? new(descriptor.PacketName, descriptor.ContentType, frames[1])
+            : null;
+        if (payload is { } application)
+            Assert.Equal(frames[1], application.Payload.ToArray());
+        return ZLinkMeshRecordAdapters.EncodeCanonicalActorJoinHead(request.Request, payload);
+    }
+
     private static void AssertCanonical(
         string kind,
         JsonElement surface,
@@ -597,49 +658,12 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         string label
     )
     {
-        if (kind == "command")
-        {
-            var frames = Frames(fixture, vector);
-            var commandId = surface.GetProperty("commandId").GetInt32();
-            if (commandId == 36)
-            {
-                var header = Assert.Single(frames);
-                Assert.Equal(
-                    header,
-                    ServiceWireCodec.EncodeBoundSessionSend36Header(
-                        ServiceWireCodec.DecodeBoundSessionSend36Header(header, Context),
-                        Context
-                    )
-                );
-                return;
-            }
-            Assert.Equal(frames, GeneratedCommandRoundTrip(commandId, frames));
-            return;
-        }
-
         var property = kind == "logical" ? "logicalHex" : "encodedHex";
         var bytes = Convert.FromHexString(
             Pointer(fixture, vector.GetProperty("pointers").GetProperty(property)).GetString()!
         );
         Assert.True(bytes.AsSpan().SequenceEqual(
             GeneratedFormatRoundTrip(surface.GetProperty("format").GetString()!, bytes)), label);
-    }
-
-    private static void DecodeMalformed(
-        JsonElement surface,
-        JsonElement fixture,
-        JsonElement vector
-    )
-    {
-        var commandId = surface.GetProperty("commandId").GetInt32();
-        var frames = Frames(fixture, vector);
-        if (commandId == 36)
-        {
-            var header = Assert.Single(frames);
-            _ = ServiceWireCodec.DecodeBoundSessionSend36Header(header, Context);
-            return;
-        }
-        _ = GeneratedCommandRoundTrip(commandId, frames);
     }
 
     private static void ExerciseOperation(JsonElement vector)
@@ -1172,54 +1196,6 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             throw new ConformanceHarnessException($"wire shape {name}");
     }
 
-    private static object GeneratedStatefulDecode(int commandId, byte[][] frames) =>
-        commandId switch
-        {
-            21 => ServiceWireCodec.DecodeSpotSend21(frames, Context),
-            22 => ServiceWireCodec.DecodeSpotRequest22(frames, Context),
-            24 => ServiceWireCodec.DecodeActorSend24(frames, Context),
-            25 => ServiceWireCodec.DecodeActorRequest25(frames, Context),
-            _ => throw new InvalidDataException($"unhandled stateful command {commandId}"),
-        };
-
-    private static byte[][] GeneratedCommandRoundTrip(int commandId, byte[][] frames) =>
-        commandId switch
-        {
-            21 => ServiceWireCodec.EncodeSpotSend21(
-                ServiceWireCodec.DecodeSpotSend21(frames, Context),
-                Context
-            ),
-            22 => ServiceWireCodec.EncodeSpotRequest22(
-                ServiceWireCodec.DecodeSpotRequest22(frames, Context),
-                Context
-            ),
-            24 => ServiceWireCodec.EncodeActorSend24(
-                ServiceWireCodec.DecodeActorSend24(frames, Context),
-                Context
-            ),
-            25 => ServiceWireCodec.EncodeActorRequest25(
-                ServiceWireCodec.DecodeActorRequest25(frames, Context),
-                Context
-            ),
-            28 => ServiceWireCodec.EncodeActorJoin28(
-                ServiceWireCodec.DecodeActorJoin28(frames, Context),
-                Context
-            ),
-            47 => ServiceWireCodec.EncodeUserSpotCreate47(
-                ServiceWireCodec.DecodeUserSpotCreate47(frames, Context),
-                Context
-            ),
-            48 => ServiceWireCodec.EncodeUserSpotClose48(
-                ServiceWireCodec.DecodeUserSpotClose48(frames, Context),
-                Context
-            ),
-            49 => ServiceWireCodec.EncodeActorCreate49(
-                ServiceWireCodec.DecodeActorCreate49(frames, Context),
-                Context
-            ),
-            _ => throw new InvalidDataException($"unhandled command {commandId}"),
-        };
-
     private static byte[] GeneratedFormatRoundTrip(string format, byte[] bytes) =>
         format switch
         {
@@ -1246,21 +1222,6 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             ),
             _ => throw new InvalidDataException($"unhandled format {format}"),
         };
-
-    private static byte[][] Frames(JsonElement fixture, JsonElement vector)
-    {
-        var pointers = vector.GetProperty("pointers");
-        var pointer = pointers.TryGetProperty("framesHex", out var framesHex)
-            ? framesHex
-            : pointers.GetProperty("hex");
-        var value = Pointer(fixture, pointer);
-        return value.ValueKind == JsonValueKind.Array
-            ? value
-                .EnumerateArray()
-                .Select(item => Convert.FromHexString(item.GetString()!))
-                .ToArray()
-            : [Convert.FromHexString(value.GetString()!)];
-    }
 
     private static JsonElement Pointer(JsonElement root, JsonElement pointer)
     {
@@ -1291,8 +1252,6 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         );
         return JsonDocument.Parse(File.ReadAllText(path));
     }
-
-    private sealed record ConformanceCase(string Label, string Expect, Action Exercise);
 
     private sealed class ConformanceHarnessException(string message) : Exception(message);
 }

@@ -3,7 +3,6 @@ using Google.Protobuf;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Locations;
@@ -196,64 +195,57 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
     }
 
     [Fact]
-    public void Decode_failure_recovery_requires_schema_command_and_complete_nonzero_correlation()
+    public async Task Decode_failure_recovery_requires_schema_command_and_complete_nonzero_correlation()
     {
-        WireCommand[] recoverable =
+        await using var fixture = await WireAdmissionFixture.CreateAsync();
+        // service-wire-v1.proto ServiceRecord oneof tags for v2, in protobuf hex.
+        // Each nested request contains only field 1 (correlation), so validation fails.
+        string[] requestTags =
         [
-            WireCommand.NodeRequest,
-            WireCommand.ChannelRequest,
-            WireCommand.SpotRequest,
-            WireCommand.ActorRequest,
-            WireCommand.ActorDestroy,
-            WireCommand.ActorJoin,
-            WireCommand.BoundSessionBind,
-            WireCommand.UserSpotCreate,
-            WireCommand.UserSpotClose,
-            WireCommand.ActorCreate,
-            WireCommand.BoundSessionClose,
+            "8a01", // NodeRequest
+            "9a01", // ChannelRequest
+            "b201", // SpotRequest
+            "ca01", // ActorRequest
+            "e201", // ActorJoin
+            "b202", // BoundSessionBind
+            "fa02", // UserSpotCreate
+            "8203", // UserSpotClose
+            "8a03", // ActorCreate
+            "b203", // BoundSessionClose
         ];
-        foreach (var command in recoverable)
+        foreach (var tag in requestTags)
         {
-            byte[] head =
-            [
-                0x5a,
-                0x4d,
-                1,
-                (byte)command,
-                0xff,
-                0xff,
-                0xff,
-                0xff,
-                0xff,
-                0xff,
-                0xff,
-                0xff,
-                0xff,
-            ];
-            Assert.True(
-                ServiceWireConstants.TryRecoverRequestCorrelation(head, out var correlation)
+            var head = Convert.FromHexString(tag + "0a08ffffffffffffffff7f");
+            var reply = await fixture.SendAsync(fixture.CreateRequest(), head);
+            AssertTerminal(
+                reply,
+                RequestResult.ProtocolError,
+                Pb.FrameworkErrorCode.RequestProtocolError,
+                expectedCorrelation: long.MaxValue
             );
-            Assert.Equal(ulong.MaxValue, correlation);
-            Assert.False(
-                ServiceWireConstants.TryRecoverRequestCorrelation(head.AsSpan(0, 12), out _)
-            );
-            head.AsSpan(5).Clear();
-            Assert.False(ServiceWireConstants.TryRecoverRequestCorrelation(head, out _));
+            await fixture.AssertNoTerminalAsync(head[..^1]);
+            await fixture.AssertNoTerminalAsync(Convert.FromHexString(tag + "020800"));
         }
-        var reservedCommands = Pb.ServiceRecord.Descriptor.ToProto().ReservedRange
-            .SelectMany(range => Enumerable.Range(range.Start, range.End - range.Start))
-            .Select(command => checked((byte)command));
-        foreach (var command in new byte[]
-            {
-                (byte)WireCommand.NodeSend,
-                (byte)WireCommand.ChannelSend,
-                (byte)WireCommand.Reply,
-                (byte)WireCommand.SpotSend,
-                (byte)WireCommand.ActorSend,
-            }.Concat(reservedCommands))
+
+        // ActorDestroy has a correlation field but uses one-way transfer in v2.
+        string[] nonRequestTags = ["8201", "9201", "a201", "aa01", "c201", "da01"];
+        foreach (var tag in nonRequestTags)
+            await fixture.AssertNoTerminalAsync(Convert.FromHexString(tag + "020801"));
+
+        foreach (var range in Pb.ServiceRecord.Descriptor.ToProto().ReservedRange)
         {
-            byte[] head = [0x5a, 0x4d, 1, command, 0, 0, 0, 0, 0, 0, 0, 0, 1];
-            Assert.False(ServiceWireConstants.TryRecoverRequestCorrelation(head, out _));
+            for (var command = range.Start; command < range.End; command++)
+            {
+                using var stream = new MemoryStream();
+                using var output = new CodedOutputStream(stream);
+                output.WriteTag(command, WireFormat.WireType.LengthDelimited);
+                output.WriteBytes(ByteString.CopyFrom(new byte[] { 8, 1 }));
+                output.Flush();
+                Assert.False(ZLinkServiceWireCodec.TryDecodeServiceRecord(
+                    stream.ToArray(), 1, out var record, out _
+                ));
+                Assert.Equal(WireCommand.None, record.CommandCase);
+            }
         }
     }
 
@@ -304,7 +296,8 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
         IReadOnlyList<Message> parts,
         RequestResult expectedResult,
         Pb.FrameworkErrorCode expectedCode,
-        ZLinkFrameworkErrorKind? expectedKind = null
+        ZLinkFrameworkErrorKind? expectedKind = null,
+        ulong? expectedCorrelation = null
     )
     {
         try
@@ -317,7 +310,10 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
             Assert.Equal(ZLinkServiceWireCodec.DecodeError.None, error);
             Assert.Equal((int)expectedResult, reply.TerminalResult);
             Assert.Equal((uint)expectedCode, reply.FailureCode);
-            Assert.NotNull(Pb.ServiceRecord.Parser.ParseFrom(parts[0].AsReadOnlySpan()).Reply.Tail.OtherwiseCase);
+            var terminal = Pb.ServiceRecord.Parser.ParseFrom(parts[0].AsReadOnlySpan()).Reply;
+            Assert.NotNull(terminal.Tail.OtherwiseCase);
+            if (expectedCorrelation is { } correlation)
+                Assert.Equal(correlation, terminal.Correlation);
             if (expectedKind is { } kind)
                 Assert.Equal(
                     kind,
@@ -635,6 +631,17 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
         {
             await using var monitor = Runtime.GetSpotNodeRuntime(MeshName).Node.OpenMeshMonitor();
             var errors = monitor.Status().ProtocolErrors;
+            await AssertNoTerminalAsync(head);
+            AssertTerminal(
+                await SendAsync(CreateRequest(), correlatedInvalid),
+                RequestResult.ProtocolError,
+                Pb.FrameworkErrorCode.RequestProtocolError
+            );
+            Assert.True(monitor.Status().ProtocolErrors >= errors + 2);
+        }
+
+        internal async Task AssertNoTerminalAsync(byte[] head)
+        {
             using var message = Message.From(head);
             var pending = _source
                 .Request()
@@ -645,12 +652,6 @@ public sealed class CanonicalActorJoinWireAdmissionNegativeTests
             Assert.Equal(1, _sourcePoller.Wait(_sourceEvents, TimeSpan.FromSeconds(2)));
             var failure = await Assert.ThrowsAsync<ZlinkRequestException>(() => pending);
             Assert.Equal(ZlinkRequestException.ErrorCode.TimedOut, failure.Result);
-            AssertTerminal(
-                await SendAsync(CreateRequest(), correlatedInvalid),
-                RequestResult.ProtocolError,
-                Pb.FrameworkErrorCode.RequestProtocolError
-            );
-            Assert.True(monitor.Status().ProtocolErrors >= errors + 2);
         }
 
         internal async Task AssertOneWayDiscardedAsync(byte[] head)
