@@ -140,6 +140,35 @@ TEST (ActorHeaderAllocations, MeshBoundSessionPushDoesNotCopyOrRetainSubmission)
     EXPECT_EQ (writes, 33u);
 }
 
+TEST (ActorHeaderAllocations, LocalBoundSessionFifoDoesNotCopyTheActorIdIntoItsWork)
+{
+    auto builder = fw::test::runtime_failure_builder ();
+    builder.stream ("allocation").bind ("tcp://127.0.0.1:0");
+    fw::serializer_registry_t serializers;
+    detail::bind_stream_serializers (builder, serializers);
+    auto streams = detail::stream_runtime_t::from (builder);
+    auto stream = streams.open_session ("allocation");
+    detail::actor_gateway_runtime_t gateway;
+    gateway.bind_serializers (serializers);
+    fw::dispatch_options_t options;
+    options.message_flow (fw::message_flow_log_mode_t::off);
+    gateway.set_dispatch (std::move (options));
+    const std::string actor_id (209, 'a');
+    const auto actor = detail::actor_ref_access_t::make (fw::node_rid_t::from_string ("node"),
+                                                         "player", actor_id, 1);
+    streams.attach_transport_writer (
+      stream, [] (const detail::stream_header_t &, const zlink::message_t &) {
+          return fw::task_t<void> (fw::result_t<void>::success ());
+      });
+    gateway.bind_session_stream (actor_id, stream, fw::stream_codec_t::json, stream.session_id (),
+                                 1, actor, 1);
+    auto call = gateway.actor_context (actor).bound_session ().send (std::string ("push"));
+    const auto allocations =
+      count_allocations ([&] { call.async ().result ().value (); }, actor_id.size () + 1);
+    std::cout << "local bound Session actor-ID-sized allocations: " << allocations << '\n';
+    EXPECT_LE (allocations, 6u);
+}
+
 TEST (ActorHeaderAllocations, BoundSessionFrameCodecsDoNotAllocateCppStorage)
 {
     namespace protocol = fw::runtime::protocol;
@@ -181,7 +210,7 @@ TEST (ActorHeaderAllocations, BoundSessionIngressKeepsSenderFlowWhenFlowTracingI
           {head.copy (), protocol::encode_application_payload_message (application)}, source,
           std::nullopt, 2);
         ASSERT_TRUE (record.decode_bound_session_push (2, capture_flow));
-        const auto &decoded = record.application.bound_session_push ()->frame.first;
+        const auto &decoded = record.application.bound_session_push ()->header;
         EXPECT_EQ (decoded.flow_id ().has_value (), capture_flow);
     }
 }

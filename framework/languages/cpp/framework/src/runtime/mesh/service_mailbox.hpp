@@ -80,7 +80,10 @@ class service_mailbox_application_t
     struct bound_session_push_t
     {
         protocol::bound_session_send_t head;
-        std::pair<detail::stream_header_t, zlink::message_t> frame;
+        detail::stream_header_t header;
+        // The offset survives moving a record whose wire message stores inline bytes.
+        std::size_t payload_offset;
+        std::size_t payload_size;
     };
 
     bound_session_push_t *bound_session_push () noexcept
@@ -263,6 +266,7 @@ struct service_mailbox_record_t
     const std::vector<zlink::message_t> &parts () const { return _received.parts (); }
     // capture_flow follows the dispatch flow-tracing setting so a sender's flow id is kept.
     bool decode_bound_session_push (std::uint64_t admitted_generation, bool capture_flow);
+    std::pair<detail::stream_header_t, zlink::message_t> take_bound_session_frame ();
     // The service prefix stays immutable between whole-parts replacements.
     std::span<zlink::message_t> body_parts ()
     {

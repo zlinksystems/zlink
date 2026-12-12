@@ -136,6 +136,7 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
     const bool compression = fixture_name == "compression";
     // LZ4 pickle stores the two-byte payload verbatim behind a zero header.
     const auto payload = compression ? bytes (std::string ("\0{}", 3)) : bytes ("{}");
+    const std::byte *wire_stream_payload = nullptr;
     std::optional<protocol::bound_session_send_t> delivered;
     std::size_t expected_frame_count = 1;
     bool reject_submission = false;
@@ -152,9 +153,11 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
               const stateful::stream_binding_t &matched,
               std::pair<detail::stream_header_t, zlink::message_t> frame,
               std::optional<message_flow_reason_t> *drop_reason) {
-             if (roundtrip)
+             if (roundtrip) {
+                 assert (frame.second.bytes ().data () == wire_stream_payload);
                  return detail::submit_bound_session_frame (session_gateway, record, matched,
                                                             std::move (frame), drop_reason);
+             }
              assert (frame.first.packet_name () == "push");
              assert (frame.second.to_bytes () == payload);
              if (compression)
@@ -302,6 +305,9 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
             const auto frame = protocol::decode_application_frame (
               protocol::message_bytes (record.parts ().back ()));
             assert (frame && std::as_bytes (*frame).data () == wire_parts.front ().data ());
+            wire_stream_payload = wire_parts.front ().data ()
+                                  + detail::stream_runtime_t::frame_prefix_size
+                                  + detail::stream_runtime_t::frame_header_length (*frame);
             assert (mailbox.try_enqueue (std::move (record)));
 
             std::promise<void> dispatched;

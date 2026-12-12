@@ -1782,6 +1782,13 @@ stream_runtime_t::decode_frame (const std::vector<zlink::message_t> &parts, bool
 std::pair<stream_header_t, zlink::message_t>
 stream_runtime_t::decode_frame (std::span<const std::uint8_t> bytes, bool capture_flow)
 {
+    auto [header, payload] = decode_frame_view (bytes, capture_flow);
+    return {std::move (header), zlink::message_t::from (payload)};
+}
+
+std::pair<stream_header_t, std::span<const std::uint8_t>>
+stream_runtime_t::decode_frame_view (std::span<const std::uint8_t> bytes, bool capture_flow)
+{
     if (bytes.size () < frame_prefix_size)
         throw framework_exception_t (framework_error_kind_t::protocol_error,
                                      "STREAM frame prefix is incomplete");
@@ -1798,8 +1805,7 @@ stream_runtime_t::decode_frame (std::span<const std::uint8_t> bytes, bool captur
         throw framework_exception_t (header.error_kind (), header.error ()
                                                              ? header.error ()->what ()
                                                              : "STREAM header decode failed");
-    return {std::move (header.value ()),
-            zlink::message_t::from (bytes.subspan (frame_prefix_size + header_size))};
+    return {std::move (header.value ()), bytes.subspan (frame_prefix_size + header_size)};
 }
 
 stream_header_t stream_runtime_t::make_terminal_header (stream_message_kind_t kind,

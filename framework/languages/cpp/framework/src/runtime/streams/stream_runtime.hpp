@@ -177,6 +177,8 @@ class stream_runtime_t
                                                             const zlink::message_t &payload);
     static std::pair<stream_header_t, zlink::message_t>
     decode_frame (std::span<const std::uint8_t> bytes, bool capture_flow);
+    static std::pair<stream_header_t, std::span<const std::uint8_t>>
+    decode_frame_view (std::span<const std::uint8_t> bytes, bool capture_flow);
     static std::function<task_t<void> (const stream_header_t &, const zlink::message_t &)>
     stream_submitter (std::shared_ptr<stream_state_t> state,
                       std::shared_ptr<stream_reply_submission_t> admission_reply = {});
