@@ -235,6 +235,8 @@ void verify_route_internal_packets_precede_application_dispatch ()
     const auto multicast_owner =
       runtime::mesh::service_mailbox_t::application_owner (host::owner_kind_t::node);
     const auto multicast_source = zlink::routing_id_t::from ("route-source").to_bytes ();
+    const std::map<std::string, std::string> multicast_metadata{
+      {"trace-key", "native-receive-snapshot"}};
     auto ingress_permit =
       std::make_shared<runtime::application_job_queue_t::permit_t> (std::move (*ingress_supply));
     ingress_supply.reset ();
@@ -251,13 +253,17 @@ void verify_route_internal_packets_precede_application_dispatch ()
       "work", "rel-358-topic", "source-spot",
       runtime::protocol::application_payload_t::from_parts ({make_route_multicast_frame (
         "Rel358MulticastPayload", "rel-358-topic", "multicast-through-host")}),
-      {{"trace-key", "native-receive-snapshot"}});
+      multicast_metadata);
     std::vector<zlink::message_t> multicast_parts{
       std::move (multicast_frames[0]), std::move (multicast_frames[1])};
     auto multicast_record = runtime::mesh::service_mailbox_record_t::from_parts (
       multicast_owner, runtime::mesh::service_mailbox_domain_t::application,
       std::move (multicast_parts), multicast_source, std::nullopt, 0, {}, {},
       std::move (before_multicast_handler));
+    multicast_record.service_channel = "work";
+    multicast_record.multicast_topic = "rel-358-topic";
+    multicast_record.service_metadata =
+      std::make_shared<const std::map<std::string, std::string>> (multicast_metadata);
     assert (
       node->native_node ().transport ().mailbox ().try_enqueue (std::move (multicast_record)));
     assert (multicast_future.wait_for (1s) == std::future_status::ready);
