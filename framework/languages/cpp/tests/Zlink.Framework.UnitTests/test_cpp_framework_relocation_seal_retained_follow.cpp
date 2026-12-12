@@ -190,7 +190,9 @@ TEST (FrameworkRelocationSealContract, native_follow_increments_wire_hop_and_sto
                          source_node.lifecycle_generation};
         record.operation = {33, sequence++};
         if (request) {
-            record.operation_kind = actor ? 4 : 3;
+            record.operation_kind =
+              actor ? ::zlink::framework::service::v1::MESH_OPERATION_KIND_ACTOR_REQUEST
+                    : ::zlink::framework::service::v1::MESH_OPERATION_KIND_SPOT_REQUEST;
             record.reply_route_id = 900 + sequence;
         }
         record.message_follow_hop_count = 7;
