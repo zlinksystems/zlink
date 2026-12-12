@@ -91,11 +91,9 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
     std::optional<std::uint64_t> reply_correlation;
     protocol::route_mesh_ingress_t service_ingress;
     const auto reject = [&] {
-        if (service_ingress.reply)
-            reply_correlation = service_ingress.reply->second;
-        if (reply_source && reply_token && reply_correlation && *reply_correlation != 0) {
+        if (reply_source && reply_token && service_ingress.reply) {
             const protocol::reply_header_t terminal{
-              *reply_correlation,
+              service_ingress.reply->second,
               static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR),
               static_cast<std::uint32_t> (
                 protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR)};
