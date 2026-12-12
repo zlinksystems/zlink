@@ -97,6 +97,7 @@ export class ZlinkStreamHeaderCodec {
         validateName(
           decoded.name,
           decoded.kind === ZlinkStreamMessageKind.Control ||
+            decoded.kind === ZlinkStreamMessageKind.Unreliable ||
             (decoded.kind === ZlinkStreamMessageKind.Send &&
               (decoded.name === ADMISSION_POSITION || decoded.name === ADMISSION_TICKET))
         );

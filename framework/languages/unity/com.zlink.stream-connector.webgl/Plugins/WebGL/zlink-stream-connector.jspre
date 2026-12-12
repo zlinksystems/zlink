@@ -2096,7 +2096,7 @@ var ZlinkStreamConnectorBundle = (() => {
         if (!isReplyKind2(decoded.kind)) {
           validateName(
             decoded.name,
-            decoded.kind === 5 /* Control */ || decoded.kind === 1 /* Send */ && (decoded.name === ADMISSION_POSITION || decoded.name === ADMISSION_TICKET)
+            decoded.kind === 5 /* Control */ || decoded.kind === 6 /* Unreliable */ || decoded.kind === 1 /* Send */ && (decoded.name === ADMISSION_POSITION || decoded.name === ADMISSION_TICKET)
           );
         }
         validateHeaderSemantics(decoded);
@@ -3509,7 +3509,6 @@ var ZlinkStreamConnectorBundle = (() => {
       this.actors = actors;
       this.serverClosing = serverClosing;
       __publicField(this, "unreliableDrops", {
-        admissionPush: 0,
         unknownActorSlot: 0,
         actorGenerationUnavailable: 0,
         bindingGenerationMismatch: 0
@@ -3656,10 +3655,6 @@ var ZlinkStreamConnectorBundle = (() => {
       }
     }
     dispatchUnreliable(header, payload, signal) {
-      if (header.name === ADMISSION_POSITION || header.name === ADMISSION_TICKET) {
-        this.unreliableDrops.admissionPush += 1;
-        return;
-      }
       let actor;
       let generation = 0;
       if (header.actorSlot !== void 0) {
