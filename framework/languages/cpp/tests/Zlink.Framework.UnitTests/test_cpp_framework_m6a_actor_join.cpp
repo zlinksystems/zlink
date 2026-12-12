@@ -191,7 +191,8 @@ void verify_actor_join_waits_for_admit_without_replay ()
         assert (!pending.await_ready ());
         assert (target.reply_actor_join (record, protocol::actor_join_result_t::accepted,
                                          protocol::actor_join_reply_spot_ref_t{"join-spot", 9}, 3,
-                                         8192, 0, 0, payload));
+                                         8192, wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                         wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED, payload));
         assert (target.mailbox ().release (*claim));
         while (!pending.await_ready () && std::chrono::steady_clock::now () < deadline)
             pump ();
