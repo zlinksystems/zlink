@@ -13,6 +13,7 @@ const zlink = require('@zlink-systems/zlink');
 const { encodeStreamWireFrame } = require('@zlink-systems/stream-wire');
 const { RequestResult } = zlink;
 const framework = require('../../packages/framework/dist/internal');
+const { ZLinkNodeBackendAdapterFactory } = require('../../packages/framework/dist/runtime/backend');
 const { goldenPath } = require('../../scripts/wire-paths');
 const { rawMeshFixture, serviceNodeDescriptor } = require('./fixtures/raw-mesh-binding');
 const { ApplicationJobQueue, resolveApplicationJobQueueConfiguration } =
@@ -300,15 +301,20 @@ test('record 36 rejects a reliable push with more than one STREAM frame', async 
   assert.equal(write.mock.callCount(), 0);
 });
 
-for (const exit of ['runtime close', 'STREAM close', 'unbind', 'binding replacement']) {
-  test(`a queued unreliable bound push settles on ${exit} while the active write is pending`, async t => {
+for (const exit of ['runtime close', 'STREAM close', 'unbind', 'binding replacement', 'peer disconnect']) {
+  const name = exit === 'peer disconnect'
+    ? 'a queued unreliable bound push reports Unavailable after the TCP peer disconnects'
+    : `a queued unreliable bound push settles on ${exit} while the active write is pending`;
+  test(name, { timeout: 5000 }, async t => {
     const session = receiver(t);
     const write = t.mock.fn(() => true);
-    const { context, bindingRuntime, service } = await boundReceiver(t, {
+    const peer = exit === 'peer disconnect' ? tcpBoundPushPeer(t, write) : undefined;
+    if (peer !== undefined) session.bindingRuntime = peer.bindingRuntime;
+    const { context, bindingRuntime, service } = await boundReceiver(t, peer?.socket ?? {
       async submit() {},
       sendUnreliable: write
-    }, session);
-    context.stream.updateAddresses('udp://127.0.0.1:1', 'peer');
+    }, session, undefined, peer?.createSession);
+    if (peer === undefined) context.stream.updateAddresses('udp://127.0.0.1:1', 'peer');
     const binding = context.stream.actorBinding(actor.actorId);
     const capture = session.stateful.captureSessionSubmission(binding);
     let release;
@@ -337,11 +343,16 @@ for (const exit of ['runtime close', 'STREAM close', 'unbind', 'binding replacem
     let timer;
     try {
       await queued;
+      assert.equal(settlements, 0);
       if (exit === 'runtime close') session.stateful.close();
       else if (exit === 'STREAM close') service.close();
       else if (exit === 'unbind') {
         const result = await session.stateful.unbindSession('session', actor, binding.bindingGeneration, 1000).promise;
         assert.equal(result.terminalResult, RequestResult.Ok);
+      } else if (peer !== undefined) {
+        await peer.disconnect();
+        assert.equal(context.stream.shutdownTransportClosed, true);
+        release();
       } else {
         const result = await session.stateful.bindSession(
           'replacement', actor, 1000, async () => SubmitResult.Ok
@@ -448,7 +459,63 @@ test('same-node native binding without a Session delivery reports Unavailable', 
   assert.equal(nativeSubmit.mock.callCount(), 1);
 });
 
-async function boundReceiver(t, socket, session = receiver(t), sessionRid = 'session') {
+function tcpBoundPushPeer(t, write) {
+  const factory = new ZLinkNodeBackendAdapterFactory();
+  const context = factory.createChannelAdapter().createContext();
+  const adapter = factory.createStreamAdapter();
+  const socket = adapter.createStreamSocket(context);
+  const monitor = factory.createMonitoringAdapter().openSocketMonitor(socket);
+  t.mock.method(socket, 'sendUnreliable', write);
+  socket.bind('tcp://127.0.0.1:*');
+
+  const connected = Promise.withResolvers();
+  const retired = Promise.withResolvers();
+  const bindingRuntime = new framework.ZLinkStreamBindingRuntime({
+    notifyDisconnected: () => retired.resolve()
+  });
+  let client;
+  let runtime;
+  t.after(async () => {
+    client?.destroy();
+    await runtime?.dispose();
+    await monitor.dispose();
+    await socket.dispose();
+    await context.dispose();
+  });
+
+  return {
+    socket,
+    bindingRuntime,
+    async createSession(service, completions) {
+      runtime = new framework.ZLinkStreamSessionNodeRuntime({
+        socket,
+        monitor,
+        readablePoller: adapter.createReadablePoller(socket),
+        createPacket: () => adapter.createStreamPacket(),
+        applicationJobQueue: new ApplicationJobQueue(resolveApplicationJobQueueConfiguration()),
+        nativeSessionService: service,
+        meshCompletions: completions,
+        bindingRuntime,
+        sessionFactory: (sessionContext) => ({
+          context: sessionContext,
+          onConnected: () => connected.resolve(sessionContext)
+        })
+      });
+      runtime.start();
+      const port = Number(socket.lastEndpoint.split(':').pop());
+      client = net.createConnection({ host: '127.0.0.1', port });
+      client.resume();
+      await once(client, 'connect');
+      return await connected.promise;
+    },
+    async disconnect() {
+      client.end();
+      await retired.promise;
+    }
+  };
+}
+
+async function boundReceiver(t, socket, session = receiver(t), sessionRid = 'session', createSession) {
   t.mock.method(session.runtime, 'requestService', async (_target, [request]) => {
     const bind = statefulWire.decodeStatefulHeader(request);
     const tail = bind.binding.state === 'tombstone' ? undefined : {
@@ -468,9 +535,13 @@ async function boundReceiver(t, socket, session = receiver(t), sessionRid = 'ses
   const service = mesh.createStreamSessionService(socket);
   service.start();
   t.after(() => { service.close(); completions.dispose(); });
-  const stream = new framework.ZLinkManagedStream(socket, sessionRid, undefined, service, completions);
   const bindingRuntime = session.bindingRuntime ?? new framework.ZLinkStreamBindingRuntime();
-  const context = bindingRuntime.createSessionContext(stream);
+  const context = createSession === undefined
+    ? bindingRuntime.createSessionContext(
+      new framework.ZLinkManagedStream(socket, sessionRid, undefined, service, completions)
+    )
+    : await createSession(service, completions);
+  const { stream } = context;
   const actorRef = { ...actor, meshName: 'mesh', objectGeneration: actor.generation };
   registerServiceSessionBindingIngressPort(service, actorSessionBindingRuntimeOwner(bindingRuntime));
   await stream.bindActor(actorRef, 1000);
@@ -480,7 +551,7 @@ async function boundReceiver(t, socket, session = receiver(t), sessionRid = 'ses
     ownershipGeneration: 3n,
     ownerLeaseGeneration: 4n
   }, 'token');
-  await bindingRuntime.routes.bind(context, sessionActor, 'token', undefined, sessionRid);
+  await bindingRuntime.routes.bind(context, sessionActor, 'token', undefined, stream.actorBindingRoutingId);
   return { context, bindingRuntime, service };
 }
 

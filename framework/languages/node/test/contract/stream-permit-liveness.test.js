@@ -144,8 +144,9 @@ for (const transport of transports) {
         captures.push({ rid: rid.toHex(), name: header.name, at, reason: frame.payload[1] });
       });
       if (transport === 'inproc') {
-        // Core also reports extra monitor RIDs for this PAIR fixture. The test above covers Ready.
-        // Exercise liveness only for RIDs that can receive STREAM frames.
+        // Core counts one INPROC peer twice: a generic pipe RID and the STREAM RID.
+        // Use packet RIDs here until Core reports one Ready edge per STREAM peer.
+        // The real monitor test above verifies Ready for the packet RID.
         const recvPacket = socket.recvPacket.bind(socket);
         t.mock.method(socket, 'recvPacket', (packet, flags) => {
           const received = recvPacket(packet, flags);
