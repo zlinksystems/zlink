@@ -6,7 +6,7 @@ vcpkg_check_linkage(ONLY_STATIC_LIBRARY)
 vcpkg_download_distfile(ARCHIVE
     URLS "https://github.com/zlinksystems/zlink/releases/download/framework-cpp/v${VERSION}/zlink-framework-cpp-${VERSION}.tar.gz"
     FILENAME "zlink-framework-cpp-${VERSION}.tar.gz"
-    SHA512 26dd7879412eb09226504883bcb7c3fe1fd1667484466e8ea69f30b3a42e6295e12432af62db5c720051c08f7a8cc858b6ac8a31f6082f7b932df2c916242c15
+    SHA512 0e538c34b7d0985214b3b99d1e2cd8b2c6d0231481a1fc98b7141b816ed20ce0645e3e665a6f1fca5120aead00a6c432d747ff8e89105a2f33ecfa12898b8091
 )
 vcpkg_extract_source_archive(SOURCE_PATH ARCHIVE "${ARCHIVE}")
 if(NOT EXISTS "${SOURCE_PATH}/runtime/wire/generated/cpp/service_wire_constants.hpp")
