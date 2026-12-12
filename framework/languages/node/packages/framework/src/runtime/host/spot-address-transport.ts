@@ -44,7 +44,8 @@ import { resolveFrameworkPacketName } from '../messaging/packet-name';
 import {
   ZLinkSubmitStatus,
   classifySubmitResult,
-  type ZLinkSubmitResult
+  type ZLinkSubmitResult,
+  submitResultReason
 } from '../messaging/submission-result';
 import type {
   ZLinkSpotAddressCallOptions,
@@ -899,21 +900,6 @@ function isPreAdmissionStaleRoute(error: unknown): boolean {
       internalFrameworkErrorKind(error) === ZLinkFrameworkInternalErrorKind.ActorLocationStale ||
       internalFrameworkErrorKind(error) === ZLinkFrameworkInternalErrorKind.SpotGenerationStale)
   );
-}
-
-function submitResultReason(status: ZLinkSubmitStatus): ZLinkDispatchErrorReason {
-  switch (status) {
-    case ZLinkSubmitStatus.Backpressured:
-    case ZLinkSubmitStatus.TimedOut:
-      return ZLinkDispatchErrorReason.Backpressure;
-    case ZLinkSubmitStatus.Shutdown:
-      return ZLinkDispatchErrorReason.Shutdown;
-    case ZLinkSubmitStatus.TargetNotFound:
-    case ZLinkSubmitStatus.RouteNotConnected:
-      return ZLinkDispatchErrorReason.StaleTarget;
-    case ZLinkSubmitStatus.Submitted:
-      return ZLinkDispatchErrorReason.HandlerException;
-  }
 }
 
 function submitResultFlowOutcome(status: ZLinkSubmitStatus): ZLinkMessageFlowOutcome {

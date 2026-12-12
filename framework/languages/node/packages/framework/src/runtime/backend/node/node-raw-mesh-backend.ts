@@ -7,18 +7,11 @@ import { routingIdsEqual } from '../../routing-id';
 import { requestDurableService } from '../../foundation/durable-service-request';
 import { encodeRoutingIdStorageHex, toBackendRoutingId } from '../../routing-id';
 import {
-  decodeStreamWireFrame,
-  decodeStreamWireHeader,
-  encodeStreamWireFrame,
-  encodeStreamWireHeader
-} from '@zlink-systems/stream-wire';
-import {
   RoutingId as BindingRoutingId,
   ConfigError,
   ConfigResult,
   Message,
   RequestResult,
-  SubmitError,
   SubmitResult,
   type RequestResult as RequestResultValue,
   type StreamSocket,
@@ -67,6 +60,11 @@ import type {
 } from '../../foundation/service-mailbox';
 import { encodeServiceMetadataFrame } from '../../foundation/service-metadata-codec';
 import {
+  decodeStreamFrame,
+  decodeStreamHeader,
+  ZLinkStreamHeaderFlags
+} from '../../streams/protocol';
+import {
   type MeshOperationId,
   type MeshPeerEntry,
   type MeshPublisher,
@@ -87,7 +85,10 @@ import {
   StreamSessionRuntimeState
 } from '../../foundation/service-runtime-contracts';
 
-import { serviceSessionBindingIngressPortIfRegistered } from '../../foundation/service-session-binding-ingress-port';
+import {
+  serviceSessionBindingIngressPortIfRegistered,
+  streamFrameWithActorSlot
+} from '../../foundation/service-session-binding-ingress-port';
 import type {
   ServiceActorRef,
   ServiceSessionBinding,
@@ -131,7 +132,6 @@ import {
   ServiceWireFrameworkErrorCode
 } from '../../foundation/service-wire-constants.generated';
 import {
-  decodeApplicationPayloadView,
   decodeMultipartApplicationPayloadView,
   decodeMultipartApplicationParts,
   decodeMultipartParts,
@@ -153,9 +153,9 @@ import type { ZLinkRawBindingPort } from '../raw-binding-port';
 import { ZLinkBufferMessage } from '../runtime-message';
 import {
   isZLinkBackendResultError,
-  ZLinkBackendResultError,
   type ZLinkBackendMessageLike as MessageLike
 } from '../runtime-values';
+import { ZLinkSubmitStatus } from '../../messaging/submission-result';
 import { translateBindingResultError, toNativeRoutingId } from './node-backend-adapter-support';
 import { disconnectSocketPeer } from './node-socket-backend-adapter';
 const DEFAULT_NATIVE_ACTIVE_CAPACITY = 10_000;
@@ -1802,17 +1802,19 @@ export class ZLinkNodeRawMeshBackend implements ZLinkBackendMeshNode {
     );
   }
 
-  async sendActorBoundSession(
+  sendActorBoundSession(
     actor: ZLinkBackendActorRef,
     expectedBindingGeneration: bigint,
     parts: MessageLike | readonly MessageLike[],
-    _flags?: number
+    _flags?: number,
+    unreliableChannel?: number
   ): Promise<SubmitResultValue> {
-    return (await this.requireStateful().sendBoundSession(
+    return this.requireStateful().sendBoundSession(
       actor,
       expectedBindingGeneration,
-      encodeMultipart(parts)
-    )) as SubmitResultValue;
+      encodeMultipart(parts),
+      unreliableChannel
+    ) as Promise<SubmitResultValue>;
   }
 
   closeActorBoundSession(
@@ -2476,7 +2478,7 @@ function requireDirectSpotRouteFence(
 
 class RawStreamSessionService implements StreamSessionService {
   private state: StreamSessionRuntimeState = StreamSessionRuntimeState.Created;
-  private closed = false;
+  private readonly egressLifetime = new AbortController();
   private readonly sessionTargets = new Map<string, RoutingId>();
 
   constructor(
@@ -2489,7 +2491,7 @@ class RawStreamSessionService implements StreamSessionService {
   ) {}
 
   start(): void {
-    if (this.closed) throw new Error('STREAM session service is closed.');
+    if (this.egressLifetime.signal.aborted) throw new Error('STREAM session service is closed.');
     this.state = StreamSessionRuntimeState.Started;
   }
 
@@ -2499,9 +2501,10 @@ class RawStreamSessionService implements StreamSessionService {
   }
 
   close(): void {
-    if (this.closed) return;
-    this.closed = true;
+    if (this.egressLifetime.signal.aborted) return;
+    this.egressLifetime.abort();
     this.state = StreamSessionRuntimeState.Closed;
+    this.stateful.closeSessionEgress(this.egressLifetime.signal);
     this.sessionTargets.clear();
   }
 
@@ -2541,10 +2544,12 @@ class RawStreamSessionService implements StreamSessionService {
         sessionRid,
         actor,
         timeoutMs,
-        (_targetSessionRid, payloadFrame) => this.deliver(sessionKey, actor.actorId, payloadFrame),
+        (_targetSessionRid, payload, channel) =>
+          this.deliver(sessionKey, actor.actorId, payload, channel),
         onBindingReplaced,
         actorAuthority,
-        close
+        close,
+        this.egressLifetime.signal
       )
     );
   }
@@ -2586,66 +2591,65 @@ class RawStreamSessionService implements StreamSessionService {
   private async deliver(
     sessionRid: string,
     actorId: string,
-    payload: Uint8Array
-  ): Promise<boolean> {
+    payload: Uint8Array,
+    unreliableChannel?: number
+  ): Promise<SubmitResultValue | undefined> {
     const target = this.sessionTargets.get(sessionRid);
-    if (target === undefined) return false;
-    const operation = this.stream.send(target as unknown as BindingRoutingId);
-    const parts = decodeMultipartParts(
-      decodeApplicationPayloadView(payload).payload,
-      borrowMultipartPart
-    );
-    if (parts.length === 0) return false;
-    const actorSlot = await serviceSessionBindingIngressPortIfRegistered(this)?.actorSlot(
-      actorId,
-      target
-    );
-    if (actorSlot === undefined) return false;
-    parts[0] = Buffer.from(streamFrameWithActorSlot(parts[0]!, actorSlot));
-    let submit = operation.message(parts[0]!);
-    for (let index = 1; index < parts.length; index++) {
-      submit = submit.message(parts[index]!);
-    }
+    if (target === undefined) return undefined;
+    const parts = decodeMultipartParts(payload, borrowMultipartPart);
+    if (parts.length !== 1)
+      throw new ServiceWireProtocolError('A bound Session push requires one STREAM frame.');
+    const frame = parts[0]!;
+    const ingress = serviceSessionBindingIngressPortIfRegistered(this);
     try {
-      await submit.submit().admitted;
-      return true;
+      if (unreliableChannel !== undefined) {
+        // Session–Actor binding §5 prohibits compression for an unreliable push.
+        let flags: ZLinkStreamHeaderFlags;
+        try {
+          flags = decodeStreamHeader(decodeStreamFrame(frame).header).flags;
+        } catch {
+          throw new ServiceWireProtocolError('Invalid unreliable STREAM push frame.');
+        }
+        if ((flags & ZLinkStreamHeaderFlags.PayloadCompressed) !== 0) {
+          throw new ServiceWireProtocolError('Invalid unreliable STREAM push frame.');
+        }
+        const result = await ingress?.submitUnreliableInTurn?.(
+          actorId, target, frame, unreliableChannel
+        );
+        switch (result) {
+          case ZLinkSubmitStatus.Submitted:
+            return SubmitResult.Ok;
+          case ZLinkSubmitStatus.Shutdown:
+            return SubmitResult.Terminated;
+          case undefined:
+          case ZLinkSubmitStatus.RouteNotConnected:
+            return undefined;
+        }
+      }
+      const actorSlot = await ingress?.actorSlot(actorId, target);
+      if (actorSlot === undefined) return undefined;
+      const operation = this.stream.send(target as unknown as BindingRoutingId);
+      await operation.message(streamFrameWithActorSlot(frame, actorSlot)).submit().admitted;
+      return SubmitResult.Ok;
     } catch (error) {
-      if (!(error instanceof SubmitError)) throw error;
-      switch (error.result) {
+      const failure = translateBindingResultError(error);
+      if (!isZLinkBackendResultError(failure) || failure.operation !== 'submit') throw failure;
+      switch (failure.result) {
         case SubmitResult.NotConnected:
         case SubmitResult.NotFound:
         case SubmitResult.Terminated:
-          // Let the socket monitor drive the existing STREAM close/unbind
-          // lifecycle instead of maintaining a second session-close state.
           disconnectSocketPeer(this.stream, toNativeRoutingId(target));
-          throw new ZLinkBackendResultError('submit', error.result, error.nativeErrno, {
-            cause: error
-          });
-        case SubmitResult.Backpressured:
-        case SubmitResult.NotAdmitted:
-          throw new ZLinkBackendResultError('submit', error.result, error.nativeErrno, {
-            cause: error
-          });
-        default:
-          throw error;
+          break;
       }
+      throw failure;
     }
   }
 
   private requireStarted(): void {
-    if (this.state !== StreamSessionRuntimeState.Started || this.closed) {
+    if (this.state !== StreamSessionRuntimeState.Started) {
       throw new Error('STREAM session service is not started.');
     }
   }
-}
-
-function streamFrameWithActorSlot(frame: Uint8Array, actorSlot: number): Uint8Array {
-  const decodedFrame = decodeStreamWireFrame(frame);
-  const decodedHeader = decodeStreamWireHeader(decodedFrame.header);
-  return encodeStreamWireFrame(
-    encodeStreamWireHeader({ ...decodedHeader, actorSlot }),
-    decodedFrame.payload
-  );
 }
 
 class RawReadyBatch implements ReadyBatch {

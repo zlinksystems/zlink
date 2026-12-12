@@ -2,6 +2,10 @@ import { FrameworkContextField } from '../framework-context';
 const UNKNOWN_DIAGNOSTIC_CALLER = '<unknown caller>';
 
 type ZLinkStateLaneWork<T> = () => Promise<T> | T;
+type ZLinkStateLaneEntry = (() => Promise<void>) & {
+  reject?: (reason: unknown) => void;
+  releaseOnDiscard?: () => void;
+};
 
 interface ZLinkStateLaneTurn {
   readonly lane: ZLinkStateLane;
@@ -38,10 +42,10 @@ const diagnosticTurnStorage =
  * Actor serial executors, which also own lifecycle and relocation concerns.
  */
 export class ZLinkStateLane {
-  private readonly mailbox: Array<() => Promise<void>> = [];
+  private readonly mailbox: ZLinkStateLaneEntry[] = [];
   private draining = false;
   private drainPromise: Promise<void> | undefined;
-  private closed = false;
+  private closeReason?: () => unknown;
 
   static get current(): ZLinkStateLane | undefined {
     return currentLaneStorage.getStore();
@@ -54,9 +58,7 @@ export class ZLinkStateLane {
   /** Runs work on the lane and resolves with its result. */
   run<T>(work: ZLinkStateLaneWork<T>): Promise<T> {
     this.throwIfReentrant();
-    if (this.closed) {
-      throw new Error('ZLink state lane is closed.');
-    }
+    if (this.closeReason !== undefined) throw this.closeReason();
 
     let resolve!: (value: T) => void;
     let reject!: (reason: unknown) => void;
@@ -64,26 +66,42 @@ export class ZLinkStateLane {
       resolve = complete;
       reject = fail;
     });
-    this.mailbox.push(async () => {
+    const entry: ZLinkStateLaneEntry = async () => {
       try {
         resolve(await work());
       } catch (error) {
         reject(error);
       }
-    });
+    };
+    entry.reject = reject;
+    this.mailbox.push(entry);
     this.scheduleDrain();
     return completion;
   }
 
-  /** Queues work without waiting for its result. */
+  /** Queues work without waiting for its completion. */
   tryPost(work: ZLinkStateLaneWork<void>): boolean {
-    if (this.closed) {
-      return false;
+    if (this.closeReason !== undefined) return false;
+    let entry: ZLinkStateLaneEntry;
+    if (diagnosticPending === undefined) {
+      entry = async () => {
+        await work();
+      };
+    } else {
+      const release = registerDiagnosticWork(
+        `${diagnosticLaneName(this)} post ${diagnosticWorkName(work)}`
+      );
+      entry = async () => {
+        try {
+          const result = runDiagnosticTurn(this, work, release.description);
+          if (result instanceof Promise) await result;
+        } finally {
+          release();
+        }
+      };
+      entry.releaseOnDiscard = release;
     }
-
-    this.mailbox.push(async () => {
-      await work();
-    });
+    this.mailbox.push(entry);
     this.scheduleDrain();
     return true;
   }
@@ -100,13 +118,21 @@ export class ZLinkStateLane {
 
   /** Closes admission and waits for work already in the mailbox. */
   async dispose(): Promise<void> {
-    if (this.closed) {
-      return;
+    if (this.closeReason === undefined) {
+      this.closeReason = () => new Error('ZLink state lane is closed.');
+      this.scheduleDrain();
     }
-
-    this.closed = true;
-    this.scheduleDrain();
     await this.drainPromise;
+  }
+
+  /** Closes admission and settles queued work with a fresh reason for each caller. */
+  discardPending(createReason: () => unknown): void {
+    if (this.closeReason !== undefined) return;
+    this.closeReason = createReason;
+    for (const entry of this.mailbox.splice(0)) {
+      entry.reject?.(createReason());
+      entry.releaseOnDiscard?.();
+    }
   }
 
   private scheduleDrain(): void {
@@ -175,29 +201,6 @@ if (isStructuralGuardEnabled()) {
       `another state lane completion [${release.description}]`,
       this
     );
-  };
-
-  const tryPost = ZLinkStateLane.prototype.tryPost;
-  ZLinkStateLane.prototype.tryPost = function (
-    this: ZLinkStateLane,
-    work: ZLinkStateLaneWork<void>
-  ): boolean {
-    const release = registerDiagnosticWork(
-      `${diagnosticLaneName(this)} post ${diagnosticWorkName(work)}`
-    );
-    const accepted = tryPost.call(this, () => {
-      try {
-        const result = runDiagnosticTurn(this, work, release.description);
-        if (result instanceof Promise) return result.finally(release);
-        release();
-        return result;
-      } catch (error) {
-        release();
-        throw error;
-      }
-    });
-    if (!accepted) release();
-    return accepted;
   };
 }
 

@@ -4,6 +4,7 @@ import {
   requestResultToPublicErrorKind
 } from '../framework-errors-internal';
 import { ZLinkFrameworkException } from '../../contracts';
+import { ZLinkRuntimeDispatchErrorReason as ZLinkDispatchErrorReason } from '../../contracts/Dispatch/ZLinkDispatchOptions';
 import { RequestResult, SubmitResult } from '../backend/runtime-values';
 export enum ZLinkSubmitStatus {
   Submitted = 'submitted',
@@ -74,6 +75,26 @@ export function classifySubmitResult(
         `${operation} failed with submit result ${result}.`,
         cause
       );
+  }
+}
+
+export function submitResultReason(status: ZLinkSubmitStatus | number): ZLinkDispatchErrorReason {
+  switch (status) {
+    case SubmitResult.Backpressured:
+    case SubmitResult.NotAdmitted:
+    case ZLinkSubmitStatus.Backpressured:
+    case ZLinkSubmitStatus.TimedOut:
+      return ZLinkDispatchErrorReason.Backpressure;
+    case SubmitResult.Terminated:
+    case ZLinkSubmitStatus.Shutdown:
+      return ZLinkDispatchErrorReason.Shutdown;
+    case SubmitResult.NotFound:
+    case SubmitResult.NotConnected:
+    case ZLinkSubmitStatus.TargetNotFound:
+    case ZLinkSubmitStatus.RouteNotConnected:
+      return ZLinkDispatchErrorReason.StaleTarget;
+    default:
+      return ZLinkDispatchErrorReason.HandlerException;
   }
 }
 

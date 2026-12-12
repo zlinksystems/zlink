@@ -133,9 +133,6 @@ export class ZLinkSpotActorJoinDispatch {
                 sourceNodeRid,
                 sourceSessionRid
               ),
-      routedBoundSessionReceiver: options.boundSessionRuntime?.receiveRoutedBoundSession.bind(
-        options.boundSessionRuntime
-      ),
       routedBoundSessionResponseReceiver:
         options.boundSessionRuntime?.receiveRoutedBoundSessionResponse.bind(
           options.boundSessionRuntime

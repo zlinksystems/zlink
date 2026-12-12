@@ -60,6 +60,7 @@ export interface ZLinkSessionContextStream extends ZLinkStream {
   isShutdownForced?(): boolean;
   captureBoundSessionSubmission?: ZLinkManagedStream['captureBoundSessionSubmission'];
   captureBoundActorSubmission?: ZLinkManagedStream['captureBoundActorSubmission'];
+  submitBoundSessionInTurn: ZLinkManagedStream['submitBoundSessionInTurn'];
   writeRaw(payload: Message, flags?: number): boolean;
   submitRaw(payload: Message): Promise<ZLinkSubmitResult>;
   submitUnreliableFrame: ZLinkManagedStream['submitUnreliableFrame'];

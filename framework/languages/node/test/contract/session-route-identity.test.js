@@ -2,7 +2,7 @@ const { createRelayHost } = require('./fixtures/relay-host');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const framework = require('../../packages/framework/dist/internal');
-const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
+const { RequestResult, SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const {
   ServiceStatefulRuntime
 } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
@@ -45,7 +45,7 @@ test('command 44 cross-node route preserves the binding for the next Actor Join 
         sessionRid,
         actor,
         timeoutMs,
-        () => true,
+        () => SubmitResult.Ok,
         onReplaced,
         authority
       );

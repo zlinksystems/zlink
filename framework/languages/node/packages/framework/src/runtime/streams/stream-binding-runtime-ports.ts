@@ -90,12 +90,6 @@ export interface ZLinkRemoteBoundSessionPort extends ZLinkStreamActorLifecyclePo
     expected: ZLinkSessionBindingIdentity,
     signal?: AbortSignal
   ): Promise<void>;
-  sendLocalBoundSession(
-    actorId: string,
-    message: unknown,
-    packetName: string | undefined,
-    metadata: ReadonlyMap<string, string>
-  ): Promise<boolean>;
   sendLocalBoundSessionResponse(
     actorId: string,
     packetName: string,
@@ -140,12 +134,6 @@ export interface ZLinkNativeFallbackBoundSessionPort {
     signal?: AbortSignal
   ): Promise<void>;
   disconnectBoundSession(actorId: string, signal?: AbortSignal): Promise<void>;
-  sendLocalBoundSession(
-    actorId: string,
-    message: unknown,
-    packetName: string | undefined,
-    metadata: ReadonlyMap<string, string>
-  ): Promise<boolean>;
   submitLocalBoundSession(
     actorId: string,
     message: unknown,
@@ -153,14 +141,15 @@ export interface ZLinkNativeFallbackBoundSessionPort {
     metadata: ReadonlyMap<string, string>,
     signal?: AbortSignal,
     unreliableChannel?: number
-  ): Promise<ZLinkSubmitResult>;
+  ): Promise<ZLinkSubmitResult | undefined>;
   sendNativeBoundSession(
     node: ZLinkBackendActorSessionNode,
     actorRef: ActorRef,
     message: unknown,
     packetName: string | undefined,
     metadata: ReadonlyMap<string, string>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    unreliableChannel?: number
   ): Promise<ZLinkSubmitResult>;
   sendBoundSession(
     actorId: string,

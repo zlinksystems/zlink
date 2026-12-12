@@ -271,9 +271,13 @@ test('raw router receive retains binding payload storage and replies on the deli
     const endpoint = 'inproc://raw-receive-retention';
     router.bind(endpoint);
     dealer.connect(endpoint);
-    const reply = dealer.request([Buffer.from('header'), payload], 5000);
+    const requestTimeoutMs = 5000;
+    const reply = dealer.request([Buffer.from('header'), payload], requestTimeoutMs);
+    // Poll until the request arrives or its own timeout passes; an attempt count
+    // finishes in a few ms when the io thread is slow under load.
+    const receiveDeadline = Date.now() + requestTimeoutMs;
     let record;
-    for (let attempt = 0; attempt < 200 && record === undefined; attempt++) {
+    while (record === undefined && Date.now() < receiveDeadline) {
       Buffer.from = function (...args) {
         const result = originalFrom.apply(this, args);
         if (result.length === payload.length) payloadCopies++;

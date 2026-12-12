@@ -17,7 +17,6 @@ import {
   type ZLinkActorManagerOptions
 } from '../actors';
 import type { ZLinkActorHandoffCoordinator } from '../actors';
-import { type ZLinkActorRoutedJoinTransport } from '../actors';
 import type { ZLinkLocationLifecycle, ZLinkStoreLocationResolvers } from '../locations';
 import type {
   ZLinkNativeFallbackBoundSessionPort,
@@ -26,7 +25,7 @@ import type {
 import { ZLinkNativeFallbackBoundSession } from '../streams/native-fallback-bound-session';
 import type { ZLinkActorTransferRuntime } from './actor-transfer-runtime';
 import type { ZLinkRuntimeAdmissionGate } from '../admission';
-import type { ZLinkRemoteActorPacketTarget, ZLinkRemoteBoundSessionTarget } from '../actors';
+import type { ZLinkRemoteBoundSessionTarget } from '../actors';
 import type { ServiceSessionBinding } from '../foundation/service-stateful-registry';
 import type { ZLinkActorJoinRelocation } from '../actors/actor-join-relocation';
 
@@ -43,7 +42,6 @@ export interface ZLinkActorRuntimeOptionsFactoryOptions {
   /** Message flow tracer, so a failed deferred Join records its cause on the flow. */
   readonly messageFlow?: () =>
     import('../diagnostics/message-flow').ZLinkMessageFlowTracer | undefined;
-  readonly routeTransport: ZLinkActorRoutedJoinTransport;
   readonly streamBindingRuntime: ZLinkStreamActorLifecyclePort &
     ZLinkNativeFallbackBoundSessionPort;
   readonly spotManager: () => DefaultZLinkSpotManager | undefined;
@@ -91,7 +89,6 @@ export interface ZLinkActorRuntimeOptionsFactoryOptions {
   readonly traceBoundSessionSend?: (actorId: string, packetName: string) => void;
   readonly flowCreationEnabled?: () => boolean;
   readonly admission: ZLinkRuntimeAdmissionGate;
-  readonly actorPacketTargetForState: (actorId: string) => ZLinkRemoteActorPacketTarget | undefined;
 }
 
 export class ZLinkActorRuntimeOptionsFactory {
@@ -227,7 +224,6 @@ export class ZLinkActorRuntimeOptionsFactory {
       boundSessionFactory: (actorId) =>
         new ZLinkNativeFallbackBoundSession({
           runtime: this.options.streamBindingRuntime,
-          routedTransport: this.options.routeTransport,
           targetProvider: () => {
             const state = this.options.actorManager()?.getState(actorId);
             const actorRef = state?.nativeActorRef;
@@ -277,7 +273,6 @@ export class ZLinkActorRuntimeOptionsFactory {
           },
           localActorProvider: () =>
             this.options.actorManager()?.getState(actorId)?.actor !== undefined,
-          remoteActorPacketTargetProvider: () => this.options.actorPacketTargetForState(actorId),
           requestTimeoutMs: this.options.registration.requestTimeoutMs,
           actorId,
           onSend: this.options.traceBoundSessionSend,

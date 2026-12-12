@@ -36,15 +36,6 @@ interface ZLinkSpotRoutedFrameDispatchOptions {
   readonly getTarget: () => ZLinkRoutedFrameAdmissionTarget & ZLinkSpot;
   readonly defaultAccept: boolean;
   readonly actorPacketHandler?: (delivery: ZLinkActorPacketDelivery) => Promise<unknown>;
-  readonly routedBoundSessionReceiver?: (
-    actorId: string,
-    message: unknown,
-    packetName: string | undefined,
-    metadata: ReadonlyMap<string, string>,
-    actorRef?: ActorRef,
-    actorPacketTarget?: unknown,
-    signal?: AbortSignal
-  ) => Promise<void>;
   readonly routedBoundSessionResponseReceiver?: (
     actorId: string,
     packetName: string,
@@ -88,7 +79,6 @@ export class ZLinkSpotRoutedFrameDispatch {
   constructor(private readonly options: ZLinkSpotRoutedFrameDispatchOptions) {
     this.routedBoundSessionDispatch = new ZLinkSpotRoutedBoundSessionDispatch({
       channelCodecs: () => this.channelCodecs(),
-      routedBoundSessionReceiver: options.routedBoundSessionReceiver,
       routedBoundSessionResponseReceiver: options.routedBoundSessionResponseReceiver,
       routedBoundSessionErrorReceiver: options.routedBoundSessionErrorReceiver,
       dispatchErrors: options.dispatchErrors

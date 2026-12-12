@@ -10,7 +10,7 @@ const { wrapSocket, disconnectSocketPeer } = require('../../packages/framework/d
 const { ServiceStatefulRuntime } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
 const { ZLinkMeshCompletionTable } = require('../../packages/framework/dist/runtime/backend/mesh-completion-table');
 const wire = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
-const { encodeMultipartApplicationPayload } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const { encodeMultipartPayload } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
 const {
   registerServiceSessionBindingIngressPort
 } = require('../../packages/framework/dist/runtime/foundation/service-session-binding-ingress-port');
@@ -132,8 +132,11 @@ function sessionFixture(disconnectFailure, nativeSocket, routingId = zlink.Routi
       return ingress({
         command: wire.M6bServiceWireCommand.boundSessionSend, flags: 0,
         sourceRoutingId: actor.nodeRid, sourceNodeGeneration: fence.targetNodeGeneration,
-        parts: [wire.encodeBoundSessionSendHeader({ ...fence, actor: targetActor }, 11n),
-          encodeMultipartApplicationPayload([frame], 'notice', 'application/octet-stream')]
+        parts: wire.encodeBoundSessionSendRecord({ ...fence, actor: targetActor }, 11n, {
+          packetName: 'notice',
+          contentType: 'application/octet-stream',
+          payload: encodeMultipartPayload([frame])
+        }).map(Buffer.from)
       });
     },
     async dispose() {
@@ -163,7 +166,7 @@ for (const absent of [false, true]) {
       await fixture.bindNext();
       assert.equal(await fixture.deliver(), 'application');
       fixture.drop();
-      assert.equal(await fixture.deliver(), 'application', 'remote command 36 must not throw out of ingress');
+      assert.equal(await fixture.deliver(), 'dropped', 'remote command 36 must not throw out of ingress');
       assert.equal(await fixture.deliver(fixture.nextActor), 'application', 'the same ingress must process the next bound session');
       const written = fixture.delivered.map((bytes) => {
         const frame = streamProtocol.decodeStreamFrame(bytes);
@@ -249,7 +252,7 @@ test('raw bound delivery survives a RID already removed by installed Core', { ti
     await disconnected;
     assert.throws(() => socket.disconnectRid(routingId), error =>
       error instanceof zlink.ConnectError && error.result === zlink.ConnectResult.NotFound && error.nativeErrno === 2);
-    assert.equal(await fixture.deliver(), 'application');
+    assert.equal(await fixture.deliver(), 'dropped');
     fixture.session.enqueueDisconnected();
     fixture.session.enqueueDisconnected();
     await fixture.removal;

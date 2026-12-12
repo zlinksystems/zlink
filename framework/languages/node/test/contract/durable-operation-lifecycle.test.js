@@ -108,7 +108,7 @@ function fixture(request, disconnectOnFailure = true) {
         target: { spotId: 'spot', objectGeneration: 3n, targetNodeRid: 'target-node',
           targetNodeGeneration: 7n, authorityOwnerGeneration: 5n, expectedStoreVersion: 'version' }
       }, timeoutMs);
-      if (kind === 'streamBind') return runtime.bindSession('session', actor, timeoutMs, async () => true).promise;
+      if (kind === 'streamBind') return runtime.bindSession('session', actor, timeoutMs, async () => SubmitResult.Ok).promise;
       return runtime.joinActor(actor, 'target-node', spot, spot.generation, undefined, timeoutMs).promise;
     },
     terminal(attempt) {

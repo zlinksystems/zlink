@@ -499,7 +499,8 @@ export interface ZLinkBackendMeshNode {
     actor: ZLinkBackendActorRef,
     expectedBindingGeneration: bigint,
     parts: MessageLike | readonly MessageLike[],
-    flags?: number
+    flags?: number,
+    unreliableChannel?: number
   ): Promise<SubmitResult>;
   closeActorBoundSession(
     actor: ZLinkBackendActorRef,
@@ -549,7 +550,8 @@ export interface ZLinkBackendActorSessionNode {
     actor: ZLinkBackendActorRef,
     expectedBindingGeneration: bigint,
     parts: readonly Message[],
-    flags: number
+    flags: number,
+    unreliableChannel?: number
   ): Promise<ZLinkSubmitResult>;
   closeActorBoundSession(
     actor: ZLinkBackendActorRef,

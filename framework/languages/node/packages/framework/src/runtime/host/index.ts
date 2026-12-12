@@ -209,7 +209,6 @@ import {
   DefaultZLinkBoundSessionFactory,
   ZLinkStreamBindingRuntime,
   ZLinkStreamRuntimeManager,
-  type DefaultZLinkBoundSession,
   type ZLinkStreamPayloadCodec
 } from '../streams';
 import { ZLinkActorPlacementCoordinator } from './actor-placement-coordinator';
@@ -807,14 +806,7 @@ export class ZLinkFrameworkRuntimeHost
       authorityStore: () => this.locationOwner.currentStores?.locationStore,
       flowCreationEnabled: () => this.flowCreationEnabled(),
       destroyedActorRefs: this.destroyedActorRefs,
-      errorSink: () => this.errorSink ?? this.preStartErrorSink,
-      boundSessionFactory: (actorId) => {
-        const factory = this.createActorManagerOptions().boundSessionFactory;
-        if (factory === undefined) {
-          throw new Error('Bound session factory is not configured.');
-        }
-        return factory(actorId) as DefaultZLinkBoundSession;
-      }
+      errorSink: () => this.errorSink ?? this.preStartErrorSink
     });
     this.entryActorRuntime = new ZLinkEntryActorRuntimeService({
       actorManager: () => this.actorManager,
@@ -3074,7 +3066,6 @@ export class ZLinkFrameworkRuntimeHost
       },
       registration: this.options.registration,
       messageFlow: () => this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink).flow,
-      routeTransport: this.routeTransport,
       streamBindingRuntime: this.streamBindingRuntime,
       spotManager: () => this.spotManager,
       actorManager: () => this.actorManager,
@@ -3162,8 +3153,6 @@ export class ZLinkFrameworkRuntimeHost
       shutdownSignal: () => this.executionState?.abortController.signal,
       metrics: this.metrics,
       admission: this.admission,
-      actorPacketTargetForState: (actorId) =>
-        this.boundSessionRelay.actorPackets.actorPacketTargetForState(actorId),
       flowCreationEnabled: () => this.flowCreationEnabled(),
       traceBoundSessionSend: (actorId, packetName) => {
         const flow = this.createDispatchErrorReporter(this.runtimeOrPreStartErrorSink).flow;

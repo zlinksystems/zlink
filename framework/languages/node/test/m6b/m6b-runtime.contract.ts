@@ -291,7 +291,7 @@ test('unbound native fallback does not attempt a native bound-session send', asy
   const session = new ZLinkNativeFallbackBoundSession({
     runtime: {
       async submitLocalBoundSession() {
-        return { status: ZLinkSubmitStatus.TargetNotFound };
+        return undefined;
       },
       async sendNativeBoundSession() {
         nativeSubmits += 1;
@@ -301,7 +301,6 @@ test('unbound native fallback does not attempt a native bound-session send', asy
         return { status: ZLinkSubmitStatus.TargetNotFound };
       }
     } as never,
-    routedTransport: {} as never,
     targetProvider: () => ({
       actorRef: {
         actorId: 'actor-unbound',
@@ -314,7 +313,6 @@ test('unbound native fallback does not attempt a native bound-session send', asy
     }),
     nativeActorNodeProvider: () => ({}) as never,
     localActorProvider: () => true,
-    remoteActorPacketTargetProvider: () => undefined,
     actorId: 'actor-unbound',
     reportError: () => undefined
   });
@@ -352,7 +350,6 @@ test('unbound native fallback disconnect reports session-not-bound without nativ
         return { status: ZLinkSubmitStatus.TargetNotFound };
       }
     } as never,
-    routedTransport: {} as never,
     targetProvider: () => ({
       actorRef: {
         actorId: 'actor-unbound',
@@ -365,7 +362,6 @@ test('unbound native fallback disconnect reports session-not-bound without nativ
     }),
     nativeActorNodeProvider: () => ({}) as never,
     localActorProvider: () => true,
-    remoteActorPacketTargetProvider: () => undefined,
     actorId: 'actor-unbound',
     reportError: () => undefined
   });
@@ -378,61 +374,6 @@ test('unbound native fallback disconnect reports session-not-bound without nativ
   );
   assert.equal(nativeDisconnects, 0);
   assert.equal(routedDisconnects, 1);
-});
-
-test('routed bound-session sends use infrastructure node routing after native binding becomes stale', async () => {
-  let directSubmits = 0;
-  let infrastructureSubmits = 0;
-  let spotRoute: unknown;
-  const session = new ZLinkNativeFallbackBoundSession({
-    runtime: {
-      async submitLocalBoundSession() {
-        return { status: ZLinkSubmitStatus.TargetNotFound };
-      },
-      async sendNativeBoundSession() {
-        return { status: ZLinkSubmitStatus.TargetNotFound };
-      }
-    } as never,
-    routedTransport: {
-      async submit() {
-        directSubmits += 1;
-        return { status: ZLinkSubmitStatus.TargetNotFound };
-      },
-      async submitInfrastructure() {
-        infrastructureSubmits += 1;
-        return { status: ZLinkSubmitStatus.Submitted };
-      },
-      async sendToSpot(route: unknown) {
-        spotRoute = route;
-        return { status: ZLinkSubmitStatus.Submitted };
-      }
-    } as never,
-    targetProvider: () => ({
-      actorRef: {
-        actorId: 'actor-a',
-        objectGeneration: 7n,
-        meshName: 'mesh',
-        nodeRid: 'node-a',
-        bindingGeneration: 3n
-      },
-      remoteTarget: {
-        routerChannelId: 'mesh',
-        targetNodeRid: 'gateway',
-        spotId: 'gateway'
-      }
-    }),
-    nativeActorNodeProvider: () => ({}) as never,
-    localActorProvider: () => true,
-    remoteActorPacketTargetProvider: () => undefined,
-    actorId: 'actor-a',
-    reportError: () => undefined
-  });
-
-  class SessionNotice {}
-  await session.send(new SessionNotice()).submit();
-  assert.equal(directSubmits, 0);
-  assert.equal(infrastructureSubmits, 1);
-  assert.equal(spotRoute, undefined);
 });
 
 test('Message Follow command preserves route fences and rejects mismatched objects', async () => {
@@ -5392,7 +5333,7 @@ test('a Node Actor owner stores the Session owner descriptor identity at bind an
       'session-a',
       actor,
       1_000,
-      async () => true,
+      async () => SubmitResult.Ok,
       (_actorId, retired) =>
         replaced.push({
           ownerId: retired.sessionOwnerId,
@@ -5467,7 +5408,7 @@ test('a Node Actor owner stores the Session owner descriptor identity at bind an
       'session-b',
       actor,
       1_000,
-      async () => true
+      async () => SubmitResult.Ok
     ).promise;
     assert.equal(rebound.terminalResult, RequestResult.Ok);
     for (let turn = 0; turn < 10 && replaced.length === 0; turn += 1) {
@@ -5598,7 +5539,7 @@ test('bound-session replacement is one-way, does not retry admission, and fences
       'old-rid',
       actor,
       1_000,
-      async () => true,
+      async () => SubmitResult.Ok,
       (actorId, retiredSession) => {
         replacementNotices.push({
           actorId,
@@ -5621,7 +5562,7 @@ test('bound-session replacement is one-way, does not retry admission, and fences
       'old-rid',
       actor,
       1_000,
-      async () => true,
+      async () => SubmitResult.Ok,
       (actorId, retiredSession) => {
         replacementNotices.push({
           actorId,
@@ -5639,7 +5580,7 @@ test('bound-session replacement is one-way, does not retry admission, and fences
     // deleting it after the new request has been admitted locally.
     rejectRequestOnce.add('session-old->actor-node');
     await assert.rejects(
-      oldSessionRuntime.bindSession('failed-rid', actor, 1_000, async () => true).promise,
+      oldSessionRuntime.bindSession('failed-rid', actor, 1_000, async () => SubmitResult.Ok).promise,
       /Rejected test request/
     );
     assert.deepEqual(
@@ -5653,7 +5594,7 @@ test('bound-session replacement is one-way, does not retry admission, and fences
       'new-rid',
       actor,
       1_000,
-      async () => true
+      async () => SubmitResult.Ok
     ).promise;
     const newBind = await newBindPromise;
     assert.equal(newBind.terminalResult, RequestResult.Ok);
@@ -6106,8 +6047,8 @@ test('concurrent remote bind completions publish the newest Session-owner genera
     ownerLeaseGeneration: 10n
   });
   try {
-    const first = runtime.bindSession('session-a', actor, 1_000, async () => true).promise;
-    const second = runtime.bindSession('session-b', actor, 1_000, async () => true).promise;
+    const first = runtime.bindSession('session-a', actor, 1_000, async () => SubmitResult.Ok).promise;
+    const second = runtime.bindSession('session-b', actor, 1_000, async () => SubmitResult.Ok).promise;
     assert.equal(requests.length, 2);
     assert.equal(runtime.allSessionBindings().length, 0);
 
@@ -6199,7 +6140,7 @@ test('remote Session bind publishes its exact Location fence for the first Actor
       'session',
       actor,
       1_000,
-      async () => true,
+      async () => SubmitResult.Ok,
       undefined,
       exactAuthority
     ).promise;
@@ -8769,7 +8710,7 @@ for (const remote of [false, true]) {
       'session-rid',
       actor,
       1_000,
-      async () => true,
+      async () => SubmitResult.Ok,
       undefined,
       undefined,
       async () => {
@@ -8952,7 +8893,7 @@ for (const remote of [false, true]) {
       'replacement-rid',
       actor,
       1_000,
-      async () => true,
+      async () => SubmitResult.Ok,
       undefined,
       undefined,
       async () => {
