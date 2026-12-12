@@ -154,8 +154,10 @@ void check_codec (test_context_t &test, bool request)
         typed.reply_route_id = decoded.reply_route_id;
         typed.body = wire::frozen_instance_spot_application_body_t{*decoded.instance_route, request,
                                                                    *decoded.application};
-        test.require (::zlink::framework::tests::make_saved_application_fixture (typed) == decoded,
-                      "typed kind 14 writer must reproduce the protobuf fixture bytes");
+        test.require (::zlink::framework::tests::encode_saved_turn_fixture (typed) == bytes,
+                      "typed kind 14 writer must reproduce the Java saved-work frame");
+        test.require (wire::summarize_frozen_application_record (typed) == decoded,
+                      "typed kind 14 execution fields must match the Java fixture");
 
         const auto require_writer_rejected = [&] (auto invalid, const char *description) {
             try {

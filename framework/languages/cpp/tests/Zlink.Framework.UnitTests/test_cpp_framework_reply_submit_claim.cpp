@@ -550,7 +550,8 @@ void verify_record_payload_is_exclusive ()
         rejected = true;
     }
     assert (rejected); // Retaining only the header still validates the trailing body frame.
-    const auto original = zlink::framework::tests::make_saved_application_fixture (accepted);
+    const auto original_bytes = zlink::framework::tests::encode_saved_turn_fixture (accepted);
+    const auto original = protocol::summarize_frozen_application_record (accepted);
     runtime::serial_application_record_t record;
     record.payload ().emplace ();
     record.payload ()->sequence = 19;
@@ -571,8 +572,10 @@ void verify_record_payload_is_exclusive ()
     auto &frozen = record.payload ();
     assert (!record.invocation () && frozen && frozen->sequence == 19);
     const auto roundtrip =
-      zlink::framework::tests::make_saved_application_fixture (*frozen->application_record);
+      protocol::summarize_frozen_application_record (*frozen->application_record);
     assert (roundtrip == original && terminals == 0);
+    assert (zlink::framework::tests::encode_saved_turn_fixture (*frozen->application_record)
+            == original_bytes);
     assert (record.complete_native (std::nullopt));
     assert (!record.complete_native (std::nullopt) && terminals == 1);
 }
