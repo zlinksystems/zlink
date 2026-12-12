@@ -410,7 +410,8 @@ bool spot_context_state_t::idle_quiescent () const
       owner->lane
         .run ([this] {
             return snapshot_t{actor_count == 0 && !relocation_boundary_active
-                                && !relocation_ready_deferred && queued_routed_packets.empty (),
+                                && relocation_ready.phase == relocation_ready_phase_t::unregistered
+                                && queued_routed_packets.empty (),
                               serial_queue, timers};
         })
         .get ();

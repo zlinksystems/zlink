@@ -19,6 +19,11 @@ public interface IZLinkActorCreateCall
     IZLinkActorCreateCall Request<TRequest>(TRequest request);
     IZLinkActorCreateCall Timeout(TimeSpan timeout);
     ValueTask<ZLinkActorCreateResult> Async(CancellationToken cancellationToken = default);
+    ZLinkActorCreateResult Submit(CancellationToken cancellationToken = default)
+    {
+        Zlink.Framework.Runtime.Execution.ZLinkApplicationExecutionContext.EnsureBlockingSubmitAllowed();
+        return Async(cancellationToken).AsTask().GetAwaiter().GetResult();
+    }
     ValueTask<ZLinkActorCreateResult> Yield(CancellationToken cancellationToken = default);
 }
 
@@ -29,6 +34,11 @@ public interface IZLinkActorGetOrCreateCall
     IZLinkActorGetOrCreateCall Request<TRequest>(TRequest request);
     IZLinkActorGetOrCreateCall Timeout(TimeSpan timeout);
     ValueTask<ZLinkActorCreateResult> Async(CancellationToken cancellationToken = default);
+    ZLinkActorCreateResult Submit(CancellationToken cancellationToken = default)
+    {
+        Zlink.Framework.Runtime.Execution.ZLinkApplicationExecutionContext.EnsureBlockingSubmitAllowed();
+        return Async(cancellationToken).AsTask().GetAwaiter().GetResult();
+    }
     ValueTask<ZLinkActorCreateResult> Yield(CancellationToken cancellationToken = default);
 }
 

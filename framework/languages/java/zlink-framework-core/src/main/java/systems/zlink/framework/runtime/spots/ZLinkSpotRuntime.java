@@ -7126,7 +7126,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
     CompletionStage<Void> enqueueActorDispatch(
             ZLinkActorDispatchTarget target,
             String actorId,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable release,
             CompletableFuture<Void> admission,
@@ -7135,14 +7134,7 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return actorSessions
                 .runtime()
                 .submitActorDispatch(
-                        target,
-                        actorId,
-                        payloadBytes,
-                        operation,
-                        release,
-                        admission,
-                        header,
-                        payload);
+                        target, actorId, operation, release, admission, header, payload);
     }
 
     @Override
@@ -7514,7 +7506,6 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                     relocationReply == null
                             ? dispatchLine.enqueueActorDispatch(
                                     actor.context().actorId(),
-                                    payloadCopy.size(),
                                     ownedOperation,
                                     release,
                                     requestAdmission,

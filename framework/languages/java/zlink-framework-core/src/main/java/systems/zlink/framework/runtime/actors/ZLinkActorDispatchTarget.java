@@ -27,7 +27,6 @@ public interface ZLinkActorDispatchTarget {
 
     CompletionStage<Void> executeActor(
             ZLinkActorSerialExecutor activation,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable release,
             CompletableFuture<Void> admission);
@@ -52,12 +51,6 @@ public interface ZLinkActorDispatchTarget {
 
     CompletionStage<Void> executeActor(
             String actorId,
-            Supplier<CompletionStage<Void>> operation,
-            CompletableFuture<Void> admission);
-
-    CompletionStage<Void> executeActor(
-            String actorId,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             CompletableFuture<Void> admission);
 

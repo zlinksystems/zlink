@@ -439,6 +439,7 @@
         <Compile Include="Runtime/UserSpotExecutionSchedulerTests.cs"/>
         <Compile Include="Runtime/SharedSerialGateTests.cs"/>
         <Compile Include="Runtime/WorkerPoolTests.cs"/>
+        <Compile Include="Runtime/BlockingSubmitContractTests.cs"/>
         <Compile Include="Runtime/WeightContractTests.cs"/>
         <Compile Include="../Common/FrameworkGlobalUsings.cs" Link="GlobalUsings.cs"/>
         <Compile Include="../Common/FrameworkTestEnvironment.cs" Link="Common/FrameworkTestEnvironment.cs"/>

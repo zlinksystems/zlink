@@ -497,6 +497,38 @@ void test_application_user_spot_aggregate_remote_production_path (test_context_t
                         == expected_actor.authority_owner_generation;
         });
     };
+    // The Spot is application-signaled, so its capture needs the registration the host waits
+    // for: open the readiness boundary and register through the application path.
+    source_spots.begin_relocation_readiness ();
+    std::shared_ptr<detail::spot_context_state_t> source_spot_context;
+    source_state->spot_state->lane
+      .run_checked ([&] {
+          const auto found =
+            source_state->spot_state->spot_contexts_by_id.find ("production-aggregate-spot");
+          if (found != source_state->spot_state->spot_contexts_by_id.end ())
+              source_spot_context = detail::spot_context_access_t::state (found->second);
+      })
+      .get ();
+    test.require (source_spot_context && source_spot_context->serial_queue,
+                  "production aggregate source Spot context must resolve");
+    if (source_spot_context && source_spot_context->serial_queue) {
+        std::promise<void> registered;
+        source_spot_context->serial_queue->post ("aggregate-relocation-ready", [&] {
+            try {
+                source_spot_context->defer_relocation_ready ();
+                registered.set_value ();
+            }
+            catch (...) {
+                registered.set_exception (std::current_exception ());
+            }
+        });
+        try {
+            registered.get_future ().get ();
+        }
+        catch (const std::exception &error) {
+            test.require (false, "production aggregate source Spot must register readiness");
+        }
+    }
     try {
         const auto source_spot_state =
           source_spots.capture_relocation_state (*spot, "production.aggregate.spot", {})
@@ -672,6 +704,9 @@ void test_application_user_spot_aggregate_remote_production_path (test_context_t
         && saved_claim->sequence == 201 && saved_completed,
       "host relocation must restore Spot then Actor without join or leave callbacks, publish "
       "membership and target-only CAS before ready completion, and open saved ingress last");
+    // Release the registration the way the host does when the attempt ends. Its Continued
+    // callback shares the static readiness flags, so it runs after they were checked above.
+    source_spots.end_relocation_readiness ({});
     aggregate_materialized_spot_t::membership_visible = {};
     aggregate_materialized_spot_t::authority_commit_count = {};
     aggregate_materialized_spot_t::target_objects = nullptr;

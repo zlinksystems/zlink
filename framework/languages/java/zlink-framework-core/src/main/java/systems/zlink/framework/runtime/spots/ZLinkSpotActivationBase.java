@@ -175,17 +175,9 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
 
     CompletionStage<Void> appendSpotHandler(
             CompletionStage<Void> tail,
-            long payloadBytes,
-            Supplier<CompletionStage<Void>> operation) {
-        return appendSpotHandler(tail, operation);
-    }
-
-    CompletionStage<Void> appendSpotHandler(
-            CompletionStage<Void> tail,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             CompletableFuture<Void> admission) {
-        CompletionStage<Void> submitted = appendSpotHandler(tail, payloadBytes, operation);
+        CompletionStage<Void> submitted = appendSpotHandler(tail, operation);
         if (admission != null) admission.complete(null);
         return submitted;
     }
@@ -438,7 +430,6 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                                         context.spotId());
                                 return appendSpotHandler(
                                         CompletableFuture.completedFuture(null),
-                                        payloadCopy.size(),
                                         () -> {
                                             try {
                                                 host.traceSpotRouteFlow(
@@ -520,7 +511,6 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                                     context.spotId());
                             return appendSpotHandler(
                                     CompletableFuture.completedFuture(null),
-                                    payloadCopy.size(),
                                     () -> {
                                         host.traceSpotRouteFlow(
                                                 ZLinkMessageFlowOutcome.DISPATCHED,
@@ -794,7 +784,6 @@ abstract class SpotActivationBase<C extends SpotDispatchLine> {
                             () ->
                                     appendSpotHandler(
                                             prior,
-                                            packet.payload().size(),
                                             () -> {
                                                 startSpotHandler();
                                                 return host.runWithOutbound(

@@ -39,10 +39,25 @@ typedef bool (*pipe_write_observer_fn) (pipe_t *pipe_,
                                         pipe_write_observer_phase_t phase_,
                                         command_t *command_);
 #ifdef ZLINK_BUILD_TESTS
+enum pipe_decoder_credit_test_point_t
+{
+    pipe_decoder_before_waiter,
+    pipe_decoder_after_waiter,
+    pipe_decoder_read_ledger_published,
+    pipe_decoder_before_activate_write
+};
+typedef void (*pipe_decoder_credit_test_hook_fn) (
+  pipe_t *, pipe_decoder_credit_test_point_t, void *);
+void test_set_pipe_decoder_credit_hook (pipe_decoder_credit_test_hook_fn hook_,
+                                        void *userdata_);
+
 typedef void (*pipe_write_commit_test_hook_fn) (pipe_t *pipe_, bool more_,
                                                 void *userdata_);
 void test_set_pipe_write_commit_hook (pipe_write_commit_test_hook_fn hook_,
                                       void *userdata_);
+typedef void (*pipe_credit_wait_test_hook_fn) (void *userdata_);
+void test_set_pipe_credit_wait_hook (pipe_credit_wait_test_hook_fn hook_,
+                                     void *userdata_);
 #endif
 
 //  Sentinel for the deferred absolute peer-weight slot. It lives here so the
@@ -360,10 +375,10 @@ class pipe_t ZLINK_FINAL : public object_t,
 
     //  Consumes the HWM-credit wake marker. Transport-pair activation also
     //  produces write activation, but must not be reported as credit recovery.
-    bool take_hwm_credit_recovery ();
     //  Consumes the request-correlation wake marker. Correlation capacity can
     //  return after an unrelated ordinary send cleared the socket-wide send
     //  recovery flag, so the pipe republishes that distinct cause.
+    bool take_hwm_credit_recovery ();
     bool take_request_correlation_recovery ();
 
     // Paired transports expose the Application route before both physical
@@ -683,7 +698,15 @@ class pipe_t ZLINK_FINAL : public object_t,
       pipe_message_admission_t *admission_out_);
     bool hwm_credit_ready_unlocked (
       pipe_message_admission_t *admission_out_);
-    void arm_hwm_credit_wait_unlocked ();
+    void arm_hwm_credit_wait_unlocked (uint64_t record_bytes_ = 0,
+                                       bool allow_empty_pipe_exception_ = false);
+    bool wait_for_record_credit_unlocked (uint64_t record_bytes_,
+                                          bool allow_empty_pipe_exception_);
+    void publish_credit_wait_unlocked ();
+    void discard_credit_wait_unlocked ();
+    bool credit_wait_ready_unlocked () const;
+    void set_out_hwm_unlocked (uint64_t hwm_);
+    void recheck_record_credit_wait_unlocked ();
     void clear_hwm_credit_wait_unlocked ();
     void rollback_unlocked (bool publish_peer_control_ = true);
     void flush_unlocked (pipe_write_observer_fn observer_ = NULL, void *observer_userdata_ = NULL);
@@ -704,6 +727,9 @@ class pipe_t ZLINK_FINAL : public object_t,
     bool flush_pending_peer_controls_unlocked ();
     bool pending_peer_controls_unlocked () const;
     void discard_pending_peer_controls_unlocked ();
+    bool record_credit_requirement_unlocked (
+      uint64_t record_bytes_, bool allow_empty_pipe_exception_,
+      uint64_t &required_credit_) const;
     bool can_commit_bytes_unlocked (uint64_t message_bytes_,
                                     uint64_t payload_bytes_,
                                     bool allow_empty_pipe_exception_,
@@ -715,6 +741,8 @@ class pipe_t ZLINK_FINAL : public object_t,
       const uint64_t *max_message_bytes_snapshot_ = NULL);
     bool check_hwm_with_peer_snapshot_unlocked ();
     void refresh_peer_credit_snapshot_unlocked ();
+    void apply_peer_credit_unlocked (uint64_t msgs_read_,
+                                     uint64_t bytes_read_);
     pipe_t *retain_peer_snapshot_unlocked () const;
     void account_inbound_frame (const msg_t *msg_,
                                 bool prefetched_batch_exhausted_);
@@ -832,7 +860,29 @@ class pipe_t ZLINK_FINAL : public object_t,
     //  See set_remote_flow_pause_started_ms(); only touched from the
     //  socket-owning thread, never under _out_sync.
     uint64_t _remote_flow_pause_started_ms;
-    std::atomic<bool> _waiting_for_byte_credit;
+    // Positive inbound credit starts at one frame charge. Reserve two values
+    // below that charge for the wait modes and keep zero as a valid threshold
+    // when an HWM increase makes the record admissible without another read.
+    enum : uint64_t
+    {
+        credit_wait_none = 1,
+        credit_wait_batched = 2
+    };
+    struct byte_credit_wait_t
+    {
+        byte_credit_wait_t () :
+            required (credit_wait_none), record_bytes (0),
+            allow_empty_pipe_exception (false)
+        {
+        }
+
+        // Only the threshold is shared with the reader. The writer uses the
+        // accounted charge and admission mode to recalculate it on replan.
+        std::atomic<uint64_t> required;
+        uint64_t record_bytes;
+        bool allow_empty_pipe_exception;
+    };
+    byte_credit_wait_t _byte_credit_wait;
     std::atomic<bool> _request_correlation_recovery;
     mutable std::atomic<bool> _waiting_for_flow_resume;
 
@@ -1119,38 +1169,45 @@ inline bool pipe_t::append_outbound_frame_bytes_unlocked (const msg_t *msg_)
     return true;
 }
 
-inline bool
-pipe_t::can_commit_bytes_unlocked (uint64_t message_bytes_,
-                                   uint64_t payload_bytes_,
-                                   bool allow_empty_pipe_exception_,
-                                   const uint64_t *max_message_bytes_snapshot_) const
+inline bool pipe_t::record_credit_requirement_unlocked (
+  uint64_t record_bytes_, bool allow_empty_pipe_exception_,
+  uint64_t &required_credit_) const
+{
+    const uint64_t hwm = _hwm.load (std::memory_order_acquire);
+    required_credit_ = 0;
+    if (hwm == 0)
+        return true;
+    if (record_bytes_ > hwm && !allow_empty_pipe_exception_)
+        return false;
+
+    // An empty pipe can admit one eligible oversize record. Its retained
+    // budget is zero, so it needs credit for every byte already written.
+    const uint64_t retained_budget =
+      record_bytes_ < hwm ? hwm - record_bytes_ : 0;
+    const uint64_t written = _bytes_written.load (std::memory_order_acquire);
+    if (written > retained_budget) {
+        const uint64_t deficit = written - retained_budget;
+        required_credit_ = deficit < sizeof (msg_t) ? sizeof (msg_t) : deficit;
+    }
+    return true;
+}
+
+inline bool pipe_t::can_commit_bytes_unlocked (
+  uint64_t message_bytes_, uint64_t payload_bytes_,
+  bool allow_empty_pipe_exception_,
+  const uint64_t *max_message_bytes_snapshot_) const
 {
     const uint64_t max_message_bytes = max_message_bytes_snapshot_
                                          ? *max_message_bytes_snapshot_
                                          : _max_message_bytes.load (
                                              std::memory_order_acquire);
-    if (max_message_bytes != 0 && payload_bytes_ > max_message_bytes)
-        return false;
-    const uint64_t hwm = _hwm.load (std::memory_order_acquire);
-    if (hwm == 0)
-        return true;
-
-    const uint64_t bytes_written =
-      _bytes_written.load (std::memory_order_acquire);
-    const uint64_t peers_bytes_read =
-      _peers_bytes_read.load (std::memory_order_acquire);
-    const uint64_t in_flight =
-      bytes_written > peers_bytes_read ? bytes_written - peers_bytes_read : 0;
-    if (allow_empty_pipe_exception_ && in_flight == 0) {
-        //  An empty pipe admits one message larger than the HWM so that a
-        //  complete message is not rejected for a small HWM alone. Its
-        //  MORE frames may use it only when the writer holds the complete
-        //  record (pipe_write_complete_record).
-        return true;
-    }
-    if (UINT64_MAX - in_flight < message_bytes_)
-        return false;
-    return in_flight + message_bytes_ <= hwm;
+    uint64_t required_credit;
+    return (max_message_bytes == 0 || payload_bytes_ <= max_message_bytes)
+           && record_credit_requirement_unlocked (
+             message_bytes_, allow_empty_pipe_exception_, required_credit)
+           && (required_credit == 0
+               || _peers_bytes_read.load (std::memory_order_acquire)
+                    >= required_credit);
 }
 
 inline bool pipe_t::can_commit_bytes_with_peer_snapshot_unlocked (

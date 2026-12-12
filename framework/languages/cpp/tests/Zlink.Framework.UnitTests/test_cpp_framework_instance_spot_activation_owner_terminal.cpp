@@ -9,6 +9,7 @@
 #include "runtime/channels/channel_reply_writer.hpp"
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
+#include "runtime/execution/actor_execution_context.hpp"
 #include "runtime/locations/spot_address_resolvers.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
@@ -181,6 +182,61 @@ TEST (ZLinkFrameworkInstanceSpotActivation,
       client.send_to_spot ("missing", event_t{1}).instance_spot ("quest").async ().result ());
 
     EXPECT_EQ (2, resolver.reads.load ());
+    EXPECT_EQ (2, activations.load ());
+}
+
+TEST (ZLinkFrameworkInstanceSpotActivation, SendSubmitMatchesAsyncAfterRuntimeRejection)
+{
+    using namespace zlink::framework;
+
+    serializer_registry_t serializers;
+    auto builder = test::runtime_failure_builder ();
+    auto channels = detail::channel_runtime_t::from (builder.message_bus ());
+    channels.bind_serializers (serializers);
+    const auto resolver = std::make_shared<resolver_t> ();
+    channels.bind_spot_address_resolver (resolver);
+
+    std::atomic_int activations{0};
+    channels.bind_instance_spot_activator (
+      [&] (const spot_id_t &id, const detail::spot_activation_intent_t &intent,
+           const std::optional<runtime::spot_address_t> &cached_route, const std::string &packet,
+           auto, auto, const auto &,
+           std::chrono::system_clock::time_point) -> task_t<result_t<void>> {
+          EXPECT_EQ ("cart-17", std::string (id));
+          EXPECT_EQ ("commerce", intent.mesh_name);
+          EXPECT_EQ ("shopping-cart", intent.stable_type);
+          EXPECT_EQ (event_t::packet_name, packet);
+          EXPECT_FALSE (cached_route);
+          ++activations;
+          co_return result_t<void>::success ();
+      },
+      [] (const auto &, const auto &, const auto &, auto, auto, const auto &, auto) {
+          return request_task_t<zlink::message_t> (result_t<zlink::message_t>::failure (
+            framework_error_kind_t::internal_failure, "unexpected request"));
+      });
+
+    auto client = builder.route_client (serializers);
+    const auto send = [&] {
+        auto call = client.send_to_spot ("cart-17", event_t{61});
+        call.instance_spot ("shopping-cart").in_mesh ("commerce");
+        return call;
+    };
+    auto call = send ();
+    {
+        runtime::actor_execution_scope_t scope ("actor", "spot");
+        try {
+            call.submit ();
+            FAIL () << "blocking submit must reject the runtime context";
+        }
+        catch (const framework_exception_t &error) {
+            EXPECT_EQ (framework_error_kind_t::invalid_operation, error.kind ());
+        }
+    }
+    EXPECT_EQ (0, resolver->reads.load ());
+    EXPECT_EQ (0, activations.load ());
+    EXPECT_NO_THROW (call.submit ());
+    ASSERT_TRUE (send ().async ().result ());
+    EXPECT_EQ (2, resolver->reads.load ());
     EXPECT_EQ (2, activations.load ());
 }
 

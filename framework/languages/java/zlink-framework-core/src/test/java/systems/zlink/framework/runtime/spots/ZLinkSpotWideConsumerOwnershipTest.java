@@ -138,7 +138,6 @@ final class ZLinkSpotWideConsumerOwnershipTest {
                                     stages[index] =
                                             serials.executeActor(
                                                     actor,
-                                                    0,
                                                     () -> {
                                                         calls.incrementAndGet();
                                                         return CompletableFuture.completedFuture(
@@ -153,7 +152,6 @@ final class ZLinkSpotWideConsumerOwnershipTest {
                                 for (int index = 200; index < 400; index++) {
                                     stages[index] =
                                             serials.executeSpot(
-                                                    0,
                                                     () -> {
                                                         calls.incrementAndGet();
                                                         return CompletableFuture.completedFuture(
@@ -193,7 +191,7 @@ final class ZLinkSpotWideConsumerOwnershipTest {
         var admission = new CompletableFuture<Void>();
         var settled =
                 serials.executeActor(
-                        actor, 0, () -> CompletableFuture.completedFuture(null), admission);
+                        actor, () -> CompletableFuture.completedFuture(null), admission);
         try {
             admission.get(5, TimeUnit.SECONDS);
             rejectAfterAdmission.complete(null);
@@ -237,7 +235,6 @@ final class ZLinkSpotWideConsumerOwnershipTest {
                 terminals.add(
                         serials.executeActor(
                                         actor,
-                                        0,
                                         () -> {
                                             synchronized (actor.relocationLane()) {
                                                 assertTrue(
