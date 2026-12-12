@@ -45,6 +45,13 @@
 #include <tuple>
 #include <utility>
 
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+namespace zlink::framework::detail
+{
+extern thread_local runtime::offload_executor_t *blocking_call_executor_for_tests;
+}
+#endif
+
 namespace
 {
 using namespace zlink::framework;
@@ -2489,6 +2496,33 @@ TEST (RoutePayloadOwnership, BoundSessionPushWithoutBindingIsInvalidOperation)
     EXPECT_EQ (session.send (42).unreliable (3).async ().result ().error_kind (),
                framework_error_kind_t::invalid_operation);
 }
+
+#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
+TEST (RoutePayloadOwnership, ReliableBoundSessionPushRejectsStoppedExecutorAsShuttingDown)
+{
+    serializer_registry_t serializers;
+    detail::actor_gateway_runtime_t gateway;
+    gateway.bind_serializers (serializers);
+    const auto actor = detail::actor_ref_access_t::make (
+      node_rid_t::from_string ("actor-node"), "player", "stopped-executor", 1);
+    gateway.on_bound_session_send (
+      [] (const actor_ref_t &, std::uint64_t, const detail::stream_header_t &,
+          const zlink::message_t &, std::optional<std::uint8_t>) -> task_t<result_t<void>> {
+          ADD_FAILURE () << "stopped executor invoked the sender";
+          co_return result_t<void>::success ();
+      });
+    ASSERT_TRUE (gateway.record_bound_session_route (
+      actor, zlink::routing_id_t::from ("owner-node"), zlink::routing_id_t::from ("session"),
+      1, 1, 1, 1));
+    runtime::offload_executor_t executor;
+    executor.drain ();
+    auto *previous = std::exchange (detail::blocking_call_executor_for_tests, &executor);
+    test::scope_exit_t reset ([&] { detail::blocking_call_executor_for_tests = previous; });
+    const auto submitted = gateway.actor_context (actor).bound_session ().send (42).async ().result ();
+    ASSERT_FALSE (submitted);
+    EXPECT_EQ (submitted.error_kind (), framework_error_kind_t::shutting_down);
+}
+#endif
 
 namespace
 {
