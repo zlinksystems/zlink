@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service_wire_validator.generated.hpp"
 #include "runtime/mesh/mesh_node_runtime_internal.hpp"
 #include "runtime/locations/actor_authority_payload.hpp"
 #include "runtime/locations/authority_aggregate_relocation.hpp"
@@ -8,6 +9,7 @@
 #include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/messaging/request_deadline.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
+#include "runtime/protocol/actor_join_recovery_record.hpp"
 #include "runtime/spots/spot_route_packets.hpp"
 
 #include <algorithm>
@@ -15,12 +17,14 @@
 #include <limits>
 #include <utility>
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 namespace zlink::framework::detail
 {
 using mesh_node_runtime_internal::send_relocation_data_task;
 
 framework_error_kind_t classify_remote_actor_join_target_failure (
-  const std::optional<runtime::protocol::framework_error_code> &failure_code) noexcept
+  const std::optional<runtime::protocol::pb::FrameworkErrorCode> &failure_code) noexcept
 {
     return failure_code ? runtime::host::classify_relocation_failure_code (
                             static_cast<std::uint32_t> (*failure_code))
@@ -88,6 +92,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::fail_remote_actor_join (
     const auto failed = detail::propagate_failure<actor_join_reply_t> (r, std::move (m));
     if (s.route_resolver)
         runtime::invalidate_stale_spot_route (*s.route_resolver, s.target.spot_id, failed.error ());
+    if (!s.completion_requested)
+        co_return failed;
     const auto delivered = co_await deliver_actor_join (s.actor, s.completion_operation_id_high,
                                                         s.completion_operation_id_low, failed);
     co_return delivered ? failed
@@ -205,6 +211,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
     if (!reply.value ().accepted) {
         const auto rejected = result_t<actor_join_reply_t>::success (
           actor_join_reply_t{1, s->actor, zlink::message_t::from (reply.value ().payload)});
+        if (!s->completion_requested)
+            co_return rejected;
         const auto delivered = co_await deliver_actor_join (
           s->actor, s->completion_operation_id_high, s->completion_operation_id_low, rejected);
         co_return delivered ? rejected
@@ -439,7 +447,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
         }
     }
     const auto &tail = *outcome.reply;
-    if (tail.header.terminal_result != 0) {
+    if (tail.header.terminal_result != wire_pb::REQUEST_TERMINAL_RESULT_OK) {
         const runtime::messaging::request_failure_mapper_t failure_mapper;
         const auto failure = failure_mapper.reply_header_exception (
           tail.header.terminal_result, tail.header.failure_code, "wire Actor join admission");
@@ -489,6 +497,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
     if (tail.join_result == runtime::protocol::actor_join_result_t::rejected) {
         const auto rejected = result_t<actor_join_reply_t>::success (
           actor_join_reply_t{1, s->actor, application_reply});
+        if (!s->completion_requested)
+            co_return rejected;
         const auto delivered = co_await deliver_actor_join (
           s->actor, s->completion_operation_id_high, s->completion_operation_id_low, rejected);
         co_return delivered ? rejected
@@ -498,7 +508,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
     if (outcome.application_reply)
         s->admission_payload = std::move (application_reply_payload);
     s->admission_reply_content_type =
-      outcome.application_reply ? std::string (runtime::protocol::framework_multipart_content_type)
+      outcome.application_reply ? std::string (runtime::protocol::framework_multipart_content_type_text ())
                                 : std::string{};
     co_return co_await seal_remote_application_actor_join (std::move (s));
 }
@@ -571,9 +581,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::seal_remote_application_actor_jo
               "source Actor authority changed during Join admission");
         }
         const auto projection = runtime::decode_actor_authority_payload (
-          authority->payload, authority->object_generation);
-        if (!projection || projection->spot_id.empty () || projection->spot_generation == 0
-            || projection->actor.actor_id ().value () != s->actor.actor_id ().value ()) {
+          authority->payload, authority->object_generation, s->actor.actor_id ().value ());
+        if (!projection || projection->spot_id.empty () || projection->spot_generation == 0) {
             co_return co_await fail_remote_actor_join (
               *s,
               result_t<actor_join_reply_t>::failure (
@@ -723,40 +732,46 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
             "canonical Actor Join relocation runtime is unavailable"),
           "canonical Actor Join relocation runtime is unavailable");
     }
-    runtime::protocol::actor_join_recovery_t recovery{
-      .actor_id = std::string (s->actor.actor_id ().value ()),
-      .actor_type =
-        std::string (::zlink::framework::detail::actor_ref_access_t::actor_type (s->actor)),
-      .handoff_id = s->transfer_id,
-      .source_spot_id = std::string (*s->source_spot),
-      .source_node_routing_id = s->source_node_rid,
-      .actor_generation = s->actor.object_generation (),
-      .actor_authority_owner_generation = s->actor_authority_owner_generation,
-      .actor_node_generation = s->source_node_generation,
-      .expected_owner_lease_generation = s->source_owner_lease_generation,
-      .relocation = s->relocation,
-      .relocation_content_type = s->relocation_content_type,
-      .request_content_type = s->application_content_type.empty ()
-                                ? std::string (stream_content_type (stream_codec_t::raw))
-                                : s->application_content_type,
-      .request = s->request.to_bytes (),
-      .reservation_token = s->transfer_id,
-      .reserved_payload_bytes = runtime::protocol::actor_join_reserved_payload_bytes (
-        s->request.size (), s->relocation_content_type),
-      .target_spot_id = s->target.spot_id,
-      .target_node_routing_id = s->target.node_rid.to_bytes (),
-      .target_node_generation = s->target.node_generation,
-      .target_spot_generation = s->target.object_generation,
-      .target_authority_owner_generation = s->actor_authority_owner_generation,
-      .target_spot_authority_owner_generation = s->target.authority_owner_generation,
-      .coordinator = s->relocation_coordinator,
-      .operation = {s->completion_operation_id_high, s->completion_operation_id_low},
-      .reply_content_type = s->admission_reply_content_type,
-      .reply = s->admission_payload};
+    auto recovery = runtime::protocol::make_actor_join_recovery_record (
+      s->relocation, runtime::protocol::actor_join_relocation_id (s->transfer_id),
+      {s->completion_operation_id_high, s->completion_operation_id_low}, s->completion_requested,
+      {s->relocation_coordinator.owner_id, s->relocation_coordinator.lease_generation,
+       s->source_node_rid, s->source_node_generation},
+      s->relocation_coordinator);
+    auto &metadata = *recovery.payload.mutable_metadata ();
+    metadata.set_actor_id (s->actor.actor_id ().value ());
+    metadata.set_actor_type (::zlink::framework::detail::actor_ref_access_t::actor_type (s->actor));
+    metadata.set_source_spot_id (std::string (*s->source_spot));
+    metadata.set_actor_generation (s->actor.object_generation ());
+    metadata.set_actor_authority_owner_generation (s->actor_authority_owner_generation);
+    metadata.set_actor_node_generation (s->source_node_generation);
+    metadata.set_expected_owner_lease_generation (s->source_owner_lease_generation);
+    metadata.set_relocation_content_type (s->relocation_content_type);
+    metadata.set_request_content_type (
+      s->application_content_type.empty () ? std::string (stream_content_type (stream_codec_t::raw))
+                                           : s->application_content_type);
+    metadata.set_reservation_token (s->transfer_id);
+    metadata.set_reserved_payload_bytes (runtime::protocol::actor_join_reserved_payload_bytes (
+      s->request.size (), s->relocation_content_type));
+    metadata.set_target_spot_id (s->target.spot_id);
+    const auto target_rid = s->target.node_rid.to_bytes ();
+    metadata.set_target_node_rid (target_rid.data (), target_rid.size ());
+    metadata.set_target_node_generation (s->target.node_generation);
+    metadata.set_target_spot_generation (s->target.object_generation);
+    metadata.set_target_authority_owner_generation (s->actor_authority_owner_generation);
+    metadata.set_target_spot_authority_owner_generation (s->target.authority_owner_generation);
+    recovery.payload.set_request (s->request.data (), s->request.size ());
+    if (!s->admission_reply_content_type.empty ())
+        recovery.payload.set_reply_content_type (s->admission_reply_content_type);
+    if (!s->admission_payload.empty ())
+        recovery.payload.set_reply (s->admission_payload.data (), s->admission_payload.size ());
+    const runtime::protocol::relocation_object_t object{
+      runtime::protocol::relocation_object_kind_t::actor, metadata.actor_type (),
+      metadata.actor_id (), metadata.actor_generation (), metadata.actor_authority_owner_generation ()};
     runtime::protocol::frozen_record_t recovery_frozen;
     std::string recovery_encode_error;
     try {
-        recovery_frozen = runtime::protocol::encode_actor_join_recovery_saved_work (recovery);
+        recovery_frozen = runtime::protocol::encode_actor_join_recovery_saved_work (std::move (recovery));
     }
     catch (const std::exception &error) {
         recovery_encode_error = error.what ();
@@ -775,9 +790,6 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
     session_bindings.reserve (s->session_seal.checkpoints.size ());
     for (const auto &checkpoint : s->session_seal.checkpoints)
         session_bindings.push_back (make_session_binding (checkpoint));
-    const runtime::protocol::relocation_object_t object{
-      runtime::protocol::relocation_object_kind_t::actor, recovery.actor_type, recovery.actor_id,
-      recovery.actor_generation, recovery.actor_authority_owner_generation};
     runtime::stateful::eligible_relocation_unit_t::canonical_wire_context_t wire{
       .relocation = s->relocation,
       .target_attempt_generation = runtime::stateful::first_target_attempt_generation,
@@ -792,15 +804,15 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
                                                      : runtime::actor_authority_spot_kind_t::user},
       .session_bindings = std::move (session_bindings),
       .augment_frozen =
-        [recovery,
-         recovery_frozen] (std::vector<runtime::stateful::frozen_object_state_t> &participants) {
+        [object, recovery_frozen = std::move (recovery_frozen)] (
+          std::vector<runtime::stateful::frozen_object_state_t> &participants) {
             const auto actor = std::find_if (
-              participants.begin (), participants.end (), [&recovery] (const auto &candidate) {
+              participants.begin (), participants.end (), [&object] (const auto &candidate) {
                   return candidate.owner.kind == runtime::stateful::object_kind_t::actor
-                         && candidate.owner.key == recovery.actor_id
-                         && candidate.owner.object_generation == recovery.actor_generation
+                         && candidate.owner.key == object.object_id
+                         && candidate.owner.object_generation == object.object_generation
                          && candidate.owner.authority_owner_generation
-                              == recovery.actor_authority_owner_generation;
+                              == object.expected_authority_owner_generation;
               });
             if (actor == participants.end ())
                 return false;
@@ -810,8 +822,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
             if (sequence == 0)
                 return false;
             actor->pending_application.push_back (
-              runtime::stateful::turn_record_t{sequence, recovery_frozen.canonical_bytes,
-                                               std::nullopt, std::nullopt, recovery_frozen});
+              runtime::stateful::turn_record_t{sequence, {}, std::nullopt, std::nullopt,
+                                               runtime::protocol::freeze_saved_record (recovery_frozen)});
             return true;
         },
       .abort_session_routes = [this, s] () -> task_t<void> {
@@ -829,7 +841,7 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
               s->relocation_coordinator,
               {s->target.node_rid.to_bytes (), s->target.node_generation, s->target.owner.owner_id,
                static_cast<std::uint64_t> (s->target.owner.lease_generation)},
-              runtime::protocol::relocation_role_t::source,
+              runtime::protocol::pb::RELOCATION_ROLE_SOURCE,
               object,
               s->source_node_rid,
               s->source_node_generation,
@@ -870,13 +882,13 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
                                                    s->target.node_generation);
         },
       .abort_target_before_cutover = [] { return true; }};
-    configure_relocation_metric_context (wire, s->source_actor.kind, recovery.actor_type);
+    configure_relocation_metric_context (wire, s->source_actor.kind, object.stable_type);
     const auto inventory_digest =
       runtime::stateful::maintenance_runtime_t::compute_inventory_digest ({s->source_actor});
     auto preparation = co_await maintenance->relocate_to_ready (
       s->source_actor, s->target.node_rid.to_string (),
-      {s->target.owner.owner_id, s->target.owner.lease_generation}, 256u * 1024u * 1024u,
-      inventory_digest, wire, {},
+      {s->target.owner.owner_id, s->target.owner.lease_generation},
+      runtime::protocol::service_wire::BOUNDS.relocationEnvelopeBytes, inventory_digest, wire, {},
       negotiated_receive_chunk_limit_bytes (s->actor).value_or (
         detail::spot_actor_join_advertised_receive_chunk_limit_bytes));
     const auto target_actor = ::zlink::framework::detail::actor_ref_access_t::make (
@@ -921,19 +933,20 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
                   }
                   // Host relocation §14: complete the waiting Join and leave authority sealed.
                   spot_node_runtime_t spot (self->_state->spot_state);
-                  const actor_join_failed_t completion{source->completion_operation_id_high,
-                                                       source->completion_operation_id_low,
-                                                       unsettled_error};
                   co_await spot.discard_source_actor_leaves (source->actor);
-                  auto delivery = spot.deliver_actor_join_completion (source->actor, completion,
-                                                                      unsettled_message);
-                  detail::observe_task_terminal (
-                    delivery, [failures] (const result_t<result_t<void>> &result) {
-                        // Delivery failure can fail app.run(). The Spot drain warning only logs diagnostics.
-                        if (auto failure =
-                              result ? result.value ().exception () : result.exception ())
-                            failures->report (std::move (failure));
-                    });
+                  if (source->completion_requested) {
+                      const actor_join_failed_t completion{source->completion_operation_id_high,
+                                                           source->completion_operation_id_low,
+                                                           unsettled_error};
+                      auto delivery = spot.deliver_actor_join_completion (
+                        source->actor, completion, unsettled_message);
+                      detail::observe_task_terminal (
+                        delivery, [failures] (const result_t<result_t<void>> &result) {
+                            if (auto failure =
+                                  result ? result.value ().exception () : result.exception ())
+                                failures->report (std::move (failure));
+                        });
+                  }
               }
               catch (...) {
                   failures->report (std::current_exception ());
@@ -1046,7 +1059,7 @@ result_t<actor_join_reply_t> mesh_node_runtime_t::actor_join_reply_from_completi
     if (record.join_completion && !*record.join_completion)
         return detail::propagate_failure<actor_join_reply_t> (*record.join_completion,
                                                               "Local Actor join failed");
-    if (record.terminal_result != 0) {
+    if (record.terminal_result != wire_pb::REQUEST_TERMINAL_RESULT_OK) {
         //  Spec 32-framework-error-model:119-136 — a Framework failure carried
         //  on the completion (prerequisite or post-accept commit failure) is
         //  not an application rejection; classify it via the shared wire

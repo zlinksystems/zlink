@@ -26,8 +26,6 @@
 #include <limits>
 #include <memory>
 #include <runtime/locations/location_repository.hpp>
-#include <service_wire_constants.hpp>
-#include <service_wire_pilot_codec.hpp>
 #include <stdexcept>
 #include <string_view>
 #include <type_traits>
@@ -75,8 +73,8 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
                                                        staging->targets.front ().mesh_name,
                                                        staging->targets.front ().node_id};
         auto restored_state = staging->frozen;
-        std::vector<std::tuple<stateful::object_ref_t, protocol::relocation_data_t, std::uint64_t>>
-          saved_application;
+        std::vector<std::tuple<stateful::object_ref_t, protocol::relocation_data_t,
+                               std::uint64_t, std::optional<std::size_t>>> saved_application;
         for (std::size_t index = 0; index < restored_state.size (); ++index) {
             const auto &target = staging->targets[index];
             if (!_stateful_dispatch && target.kind != stateful::object_kind_t::actor)
@@ -84,39 +82,42 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
             auto &work = restored_state[index].pending_application;
             std::vector<stateful::turn_record_t> other;
             for (auto &turn : work) {
-                if (!turn.frozen_record || !turn.frozen_record->application) {
+                if (!turn.frozen_record
+                    || !protocol::saved_application_descriptor (turn.frozen_record->record)) {
                     other.push_back (std::move (turn));
                     continue;
                 }
                 if (target.kind == stateful::object_kind_t::instance_spot
                     && !stateful::frozen_matches_relocation_participant (
-                      *turn.frozen_record, staging->wire_objects[index]))
+                      turn.frozen_record->record,
+                      staging->wire_objects[index]))
                     throw framework_exception_t (framework_error_kind_t::protocol_error,
                                                  "Saved Instance Spot participant is stale");
                 saved_application.emplace_back (
                   target,
                   protocol::relocation_data_t{
                     pending->prepare.relocation, pending->prepare.target_attempt_generation,
-                    pending->prepare.coordinator, protocol::relocation_role_t::source,
-                    staging->wire_objects[index], std::move (turn.frozen_record.value ())},
-                  index + 1);
+                    pending->prepare.coordinator, protocol::pb::RELOCATION_ROLE_SOURCE,
+                    staging->wire_objects[index], std::move (*turn.frozen_record)},
+                  index + 1, turn.application_payload_bytes);
             }
             work = std::move (other);
         }
-        restored = co_await (
-          staging->targets.size () == 1
-            ? _objects.restore_relocation (
-                restored_state.front (), staging->targets.front (), staging->restore_identity,
-                pending->cancellation->get_token (), std::move (actor_target_spot))
-            : _objects.restore_relocation_aggregate (restored_state, staging->targets,
-                                                     staging->restore_identity,
-                                                     pending->cancellation->get_token ()));
+        if (staging->targets.size () == 1) {
+            restored = co_await _objects.restore_relocation (
+              std::move (restored_state.front ()), staging->targets.front (), staging->restore_identity,
+              pending->cancellation->get_token (), std::move (actor_target_spot));
+        } else {
+            restored = co_await _objects.restore_relocation_aggregate (
+              std::move (restored_state), staging->targets, staging->restore_identity,
+              pending->cancellation->get_token ());
+        }
         // The Kernel restores object state; canonical raw intake installs each
         // saved payload together with its original terminal, before Ready.
         if (restored == stateful::stateful_error_t::none)
-            for (const auto &[target, data, participant_id] : saved_application)
-                if (!co_await stage_relocation_record (target, data, participant_id, writer,
-                                                       *staging->replies))
+            for (auto &[target, data, participant_id, payload_bytes] : saved_application)
+                if (!co_await stage_relocation_record (
+                      target, data, participant_id, writer, *staging->replies, payload_bytes))
                     throw framework_exception_t (framework_error_kind_t::internal_failure,
                                                  "Restored application intake failed");
         if (restored == stateful::stateful_error_t::none
@@ -161,7 +162,7 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
         failure = mapper.reply_header_exception (terminal, code, "Relocation restore");
     }
     reply_relocation_assembly_failure (
-      *pending, static_cast<protocol::framework_error_code> (
+      *pending, static_cast<protocol::pb::FrameworkErrorCode> (
                   mapper.target_failure_code (failure->kind (), detail::failure_code (*failure))));
     co_return false;
 }

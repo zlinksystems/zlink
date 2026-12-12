@@ -9,6 +9,8 @@
 #include "runtime/spots/spot_runtime.hpp"
 #include <zlink/framework.hpp>
 #include <gtest/gtest.h>
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -98,6 +100,8 @@ class stale_entry_descriptor_store_t final : public fw::location_store_t
 
     fw::task_t<fw::store_read_result_t> read (fw::store_key_t key) override
     {
+        if (on_read)
+            on_read (key);
         auto result = co_await _inner->read (std::move (key));
         if (_missing_owner) {
             if (const auto *found = std::get_if<fw::store_found_t> (&result)) {
@@ -117,6 +121,8 @@ class stale_entry_descriptor_store_t final : public fw::location_store_t
 
     fw::task_t<fw::store_write_result_t> write (fw::store_write_request_t request) override
     {
+        if (on_write)
+            on_write (request);
         return _inner->write (std::move (request));
     }
 
@@ -143,6 +149,9 @@ class stale_entry_descriptor_store_t final : public fw::location_store_t
         }
         co_return scanned;
     }
+
+    std::function<void (const fw::store_key_t &)> on_read;
+    std::function<void (const fw::store_write_request_t &)> on_write;
 
   private:
     static constexpr std::size_t owner_lease_field_count = 3;
@@ -313,6 +322,65 @@ INSTANTIATE_TEST_SUITE_P (LocalAndRemoteTarget,
                           testing::Values (placement_requester_t::accepting,
                                            placement_requester_t::entryless,
                                            placement_requester_t::third_node));
+
+TEST (ActorEntryPlacementAbortFailure, RequesterDoesNotReselectAfterUnavailableAbort)
+{
+    auto evidence = std::make_shared<observations_t> ();
+    auto store = std::make_shared<fw::runtime::in_memory_location_store_t> ();
+    auto requester_store = std::make_shared<stale_entry_descriptor_store_t> (store);
+    auto target_store = std::make_shared<stale_entry_descriptor_store_t> (store);
+    auto relocations = std::make_shared<fw::runtime::in_memory_relocation_store_t> ();
+    const auto id = entryless_target_id (actor_id);
+    const auto authority_key = std::string ("authority\0actor\0", 16) + id;
+    std::atomic_int failed_aborts{0};
+    std::atomic_int authority_reads_after_abort{0};
+    target_store->on_write = [&] (const fw::store_write_request_t &request) {
+        if (std::ranges::any_of (request.mutations, [&] (const auto &mutation) {
+                const auto *deleted = std::get_if<fw::store_delete_t> (&mutation);
+                return deleted && deleted->key.value == authority_key;
+            })) {
+            ++failed_aborts;
+            throw fw::framework_exception_t (fw::framework_error_kind_t::unavailable,
+                                              "Actor reservation abort write unavailable");
+        }
+    };
+    requester_store->on_read = [&] (const fw::store_key_t &key) {
+        if (key.value == authority_key && failed_aborts.load () != 0)
+            ++authority_reads_after_abort;
+    };
+
+    host_t accepting, entryless;
+    configure (accepting, evidence, first_rid, requester_store, relocations, default_follow_duration,
+               0, false, entry_kind_t::member, entry_weight);
+    accepting.start ();
+    ASSERT_TRUE (ready (accepting));
+    configure (entryless, evidence, second_rid, target_store, relocations, default_follow_duration,
+               0, false, entry_kind_t::none, entryless_weight);
+    entryless.start ();
+    ASSERT_TRUE (ready (entryless));
+
+    auto services = accepting.app.advanced ().services ().build_provider ();
+    ASSERT_TRUE (peer_ready (services.get_required<fw::route_mesh_runtime_t> ()));
+    const auto result = services.get_required<fw::actor_manager_t> ()
+                          .get_or_create (fw::actor_id_t (id), actor_type)
+                          .async ()
+                          .result ();
+    ASSERT_GT (failed_aborts.load (), 0);
+    EXPECT_EQ (authority_reads_after_abort.load (), 0)
+      << "The requester must not attempt another reservation";
+    ASSERT_FALSE (result);
+    EXPECT_EQ (result.error_kind (), fw::framework_error_kind_t::internal_failure);
+    EXPECT_TRUE (factory_nodes (*evidence).empty ());
+
+    const auto current = services.get_required<fw::location_repository_t> ()
+                           .read_authority (fw::runtime::actor_authority_key (id))
+                           .result ();
+    ASSERT_TRUE (current);
+    const auto *snapshot = std::get_if<fw::authority_snapshot_t> (&current.value ());
+    ASSERT_NE (snapshot, nullptr);
+    EXPECT_TRUE (snapshot->pending_creation);
+    EXPECT_EQ (snapshot->allocation.target.node_rid.value (), second_rid);
+}
 
 TEST (ActorEntryPlacementExisting, RequiresLiveOwnerWithoutNewCreationCandidates)
 {

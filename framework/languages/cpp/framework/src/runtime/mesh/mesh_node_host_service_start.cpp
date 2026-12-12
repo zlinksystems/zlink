@@ -16,7 +16,6 @@
 #include "runtime/locations/location_runtime.hpp"
 #include "runtime/locations/spot_address_resolvers.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
-#include "runtime/mesh/mesh_metadata_codec.hpp"
 #include "runtime/mesh/mesh_record_dispatcher.hpp"
 #include "runtime/mesh/receive_management_test_probe.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
@@ -58,10 +57,10 @@ bool requires_location_owner_state (const mesh::service_mailbox_record_t &record
         return true;
     const auto header = record.service_header ();
     switch (header.kind) {
-        case protocol::command::nodeSend:
-        case protocol::command::nodeRequest:
-        case protocol::command::channelSend:
-        case protocol::command::channelRequest:
+        case protocol::service_command_t::kNodeSend:
+        case protocol::service_command_t::kNodeRequest:
+        case protocol::service_command_t::kChannelSend:
+        case protocol::service_command_t::kChannelRequest:
             return false;
         default:
             return true;
@@ -379,14 +378,11 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                           request.request ? messaging::message_kind_t::request
                                           : messaging::message_kind_t::command,
                           detail::message_flow_tracer_t (_dispatch_options).flow_tracing ());
-                        std::map<std::string, std::string> decoded;
-                        if (!decoded_application
-                            || (metadata
-                                && !detail::mesh_metadata_codec_t::decode (*metadata, decoded))) {
+                        if (!decoded_application) {
                             done ({static_cast<std::uint32_t> (
-                                     protocol::request_terminal_result::protocolError),
+                                     protocol::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR),
                                    static_cast<std::uint32_t> (
-                                     protocol::framework_error_code::requestProtocolError),
+                                     protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR),
                                    std::nullopt});
                             return output;
                         }
@@ -412,7 +408,8 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                               spot_id_t (request.target.spot_id),
                               std::string (decoded_header.message_name),
                               std::string (decoded_header.content_type),
-                              std::move (decoded_application.value ().body), std::move (decoded),
+                              std::move (decoded_application.value ().body),
+                              metadata.value_or (std::map<std::string, std::string>{}),
                               request, services, *_serializers, std::move (accept_activation),
                               std::move (flow_id), decoded_header.flow_origin, terminal.get (),
                               original, decoded_header.flow_id ? nullptr : &terminal_flow));
@@ -427,8 +424,9 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                                       reply.exception ());
                                   const auto wire =
                                     failure.value_or (messaging::request_wire_failure_t{
-                                      105, static_cast<std::uint32_t> (
-                                             protocol::framework_error_code::requestFailed)});
+                                      protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+                                      static_cast<std::uint32_t> (
+                                        protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED)});
                                   const auto *error = reply.error ();
                                   auto handler_error =
                                     error
@@ -451,7 +449,9 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                                   response = messaging::encode_instance_spot_application (
                                     reply_header, reply.value ().copy ());
                               }
-                              done ({0, 0, std::move (response), std::move (*terminal)});
+                              done ({protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+                                     protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
+                                     std::move (response), std::move (*terminal)});
                           });
                         return output;
                     },

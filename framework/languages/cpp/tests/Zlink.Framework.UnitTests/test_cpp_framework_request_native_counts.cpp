@@ -2,6 +2,7 @@
 #include <gtest/gtest.h>
 #include "native_call_counter.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/channels/channel_runtime.hpp"
 #include <zlink/framework.hpp>
 #include "runtime/mesh/mesh_node_runtime.hpp"
@@ -39,15 +40,11 @@ using fw::tests::native_call_scope_t;
 bool service_control_message (const void *data, std::size_t size) noexcept
 {
     const auto bytes = std::span (static_cast<const std::uint8_t *> (data), size);
-    if (bytes.size () < wire::prefix_size
-        || !std::equal (std::begin (wire::magic), std::end (wire::magic), bytes.begin ())
-        || bytes[sizeof (wire::magic)] != wire::wire_major)
+    fw::service::v1::ServiceRecord record;
+    if (!wire::parse_service_record_head (bytes, record))
         return false;
-    const auto header = wire::decode_header (bytes);
-    return header.kind == wire::command::hello || header.kind == wire::command::admit
-           || header.kind == wire::command::reject || header.kind == wire::command::update
-           || header.kind == wire::command::livenessProbe
-           || header.kind == wire::command::livenessAck;
+    return record.has_hello () || record.has_admit () || record.has_reject ()
+           || record.has_update () || record.has_liveness_probe () || record.has_liveness_ack ();
 }
 
 TEST (RequestNativeCounts, BorrowedCodecViewDoesNotInitializeAnUnusedNativeMessage)
@@ -105,10 +102,11 @@ TEST (RequestNativeCounts, PackedReplyViewsStayUnderTheirParentWithoutNativeSlic
     std::vector<zlink::message_t> parts;
     parts.push_back (zlink::message_t::from (std::string (128, 'h')));
     parts.push_back (zlink::message_t::from (std::string (256, 'b')));
-    auto packed = zlink::message_t::from (wire::encode_application_payload (
-      wire::application_payload_t::from_parts (std::move (parts))));
+    auto packed = wire::encode_service_payload_frame (
+      wire::application_payload_t::from_parts (std::move (parts)));
     native_call_scope_t calls;
-    auto views = wire::decode_application_part_views (wire::message_bytes (packed), false);
+    auto views = wire::decode_service_multipart_views (wire::message_bytes (packed),
+                                                       std::pmr::get_default_resource ());
     ASSERT_EQ (views.size (), 2u);
     EXPECT_EQ (views[0].size (), 128u);
     EXPECT_EQ (views[1].size (), 256u);
@@ -117,7 +115,7 @@ TEST (RequestNativeCounts, PackedReplyViewsStayUnderTheirParentWithoutNativeSlic
     EXPECT_EQ (calls[0] + calls[1] + calls[2] + calls[3] + calls[4], 0u);
     auto malformed = packed.to_bytes ();
     malformed.pop_back ();
-    EXPECT_THROW ((void) wire::decode_application_part_views (malformed, false),
+    EXPECT_THROW ((void) wire::decode_service_multipart_views (malformed, std::pmr::get_default_resource ()),
                   wire::service_wire_error_t);
     auto borrowed = fw::runtime::messaging::message_parts_t::borrow (views);
     auto owned = borrowed;
@@ -467,7 +465,7 @@ TEST (RequestNativeCounts, NativeCountersDetectAnInjectedCopyAndItsLifecycle)
         EXPECT_EQ (injected.size (), 128u);
     }
     std::size_t index = 0;
-    for (const auto command : {wire::command::livenessProbe, wire::command::livenessAck}) {
+    for (const auto command : {wire::service_command_t::kLivenessProbe, wire::service_command_t::kLivenessAck}) {
         auto bytes = wire::encode_liveness (command, 1);
         zlink_msg_t control, borrowed;
         EXPECT_EQ (0, zlink_msg_init_data (

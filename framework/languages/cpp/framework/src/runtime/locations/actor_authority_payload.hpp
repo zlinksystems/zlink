@@ -158,7 +158,6 @@ inline constexpr std::size_t canonical_envelope_header_bytes =
 inline constexpr std::size_t canonical_envelope_checksum_bytes = sizeof (std::uint32_t);
 inline constexpr std::size_t canonical_envelope_overhead =
   canonical_envelope_header_bytes + canonical_envelope_checksum_bytes;
-inline constexpr std::string_view instance_closing_prefix = "zlink:instance-spot:closing:v1\n";
 
 inline void append_u8 (std::vector<std::byte> &bytes, std::uint8_t value)
 {
@@ -470,7 +469,7 @@ decode_canonical_authority_payload (std::span<const std::byte> encoded)
             return std::nullopt;
         return canonical_authority_payload_t{std::vector<std::byte> (body.begin (), body.end ())};
     }
-    catch (...) {
+    catch (const std::invalid_argument &) {
         return std::nullopt;
     }
 }
@@ -878,7 +877,8 @@ inline std::vector<std::byte> encode_actor_authority_payload (const actor_ref_t 
 
 inline std::optional<actor_authority_payload_t> decode_direct_actor_authority_payload (
   std::span<const std::byte> encoded,
-  actor_authority_detail::relocation_capture_identity_t *capture_identity = nullptr)
+  actor_authority_detail::relocation_capture_identity_t *capture_identity = nullptr,
+  std::optional<std::string_view> expected_actor = std::nullopt)
 {
     try {
         const auto canonical = decode_canonical_authority_payload (encoded);
@@ -895,7 +895,8 @@ inline std::optional<actor_authority_payload_t> decode_direct_actor_authority_pa
         const auto spot_id = actor_reader.text8 ();
         const auto spot_generation = actor_reader.u64be ();
         const auto spot_kind = static_cast<actor_authority_spot_kind_t> (actor_reader.u8 ());
-        if (!actor_reader.done () || spot_generation == 0
+        if (!actor_reader.done () || (expected_actor && actor_id != *expected_actor)
+            || spot_generation == 0
             || actor_authority_operation (state) != operation
             || (spot_kind != actor_authority_spot_kind_t::entry
                 && spot_kind != actor_authority_spot_kind_t::user))
@@ -937,30 +938,59 @@ inline std::optional<actor_authority_payload_t> decode_direct_actor_authority_pa
                                          relocation_phase,
                                          std::move (relocation_expected_store_version)};
     }
-    catch (...) {
+    catch (const std::invalid_argument &) {
         return std::nullopt;
     }
 }
 
+[[noreturn]] void unreadable_actor_authority (std::string_view actor_id);
+
+inline actor_authority_payload_t
+read_actor_authority_payload (std::span<const std::byte> bytes, std::string_view actor_id)
+{
+    auto payload = decode_direct_actor_authority_payload (bytes, nullptr, actor_id);
+    if (!payload)
+        unreadable_actor_authority (actor_id);
+    return std::move (*payload);
+}
+
 inline std::optional<actor_authority_projection_t>
-decode_actor_authority_payload (const std::vector<std::byte> &bytes,
-                                std::uint64_t object_generation)
+project_actor_authority_payload (const actor_authority_payload_t &payload,
+                                 std::uint64_t object_generation)
+{
+    if (payload.state == actor_authority_state_t::closing)
+        return std::nullopt;
+    return actor_authority_projection_t{::zlink::framework::detail::actor_ref_access_t::make (
+                                          payload.node_rid, payload.stable_type, payload.actor_id,
+                                          object_generation, payload.mesh_name),
+                                        spot_id_t{payload.current_spot_id},
+                                        payload.current_spot_generation,
+                                        payload.state,
+                                        payload.current_spot_kind,
+                                        payload.owner_id,
+                                        payload.owner_lease_generation,
+                                        payload.node_generation};
+}
+
+inline std::optional<actor_authority_projection_t>
+decode_actor_authority_payload (std::span<const std::byte> bytes, std::uint64_t object_generation)
 {
     if (object_generation == 0)
         return std::nullopt;
     const auto payload = decode_direct_actor_authority_payload (bytes);
-    if (!payload || payload->state == actor_authority_state_t::closing)
-        return std::nullopt;
-    return actor_authority_projection_t{::zlink::framework::detail::actor_ref_access_t::make (
-                                          payload->node_rid, payload->stable_type,
-                                          payload->actor_id, object_generation, payload->mesh_name),
-                                        spot_id_t{payload->current_spot_id},
-                                        payload->current_spot_generation,
-                                        payload->state,
-                                        payload->current_spot_kind,
-                                        payload->owner_id,
-                                        payload->owner_lease_generation,
-                                        payload->node_generation};
+    return payload ? project_actor_authority_payload (*payload, object_generation) : std::nullopt;
+}
+
+inline std::optional<actor_authority_projection_t>
+decode_actor_authority_payload (std::span<const std::byte> bytes,
+                                std::uint64_t object_generation,
+                                std::string_view expected_actor)
+{
+    if (object_generation == 0
+        || object_generation > std::uint64_t{std::numeric_limits<std::int64_t>::max ()})
+        unreadable_actor_authority (expected_actor);
+    return project_actor_authority_payload (read_actor_authority_payload (bytes, expected_actor),
+                                            object_generation);
 }
 
 // Payload of an Instance Spot authority whose Close committed Closing (§7 step 1).
@@ -971,52 +1001,5 @@ struct instance_closing_state_t
     std::uint64_t object_generation = 0;
     std::uint64_t authority_owner_generation = 0;
 };
-
-inline std::vector<std::byte> encode_instance_closing_state (const instance_closing_state_t &state)
-{
-    const std::string value = std::string (actor_authority_detail::instance_closing_prefix)
-                              + state.stable_type + "\n" + state.spot_id + "\n"
-                              + std::to_string (state.object_generation) + "\n"
-                              + std::to_string (state.authority_owner_generation);
-    std::vector<std::byte> result;
-    result.reserve (value.size ());
-    for (const auto character : value)
-        result.push_back (static_cast<std::byte> (static_cast<unsigned char> (character)));
-    return result;
-}
-
-inline std::optional<instance_closing_state_t>
-decode_instance_closing_state (const std::vector<std::byte> &payload)
-{
-    std::string value;
-    value.reserve (payload.size ());
-    for (const auto character : payload)
-        value.push_back (static_cast<char> (std::to_integer<unsigned char> (character)));
-    constexpr auto prefix = actor_authority_detail::instance_closing_prefix;
-    if (value.rfind (prefix, 0) != 0)
-        return std::nullopt;
-    std::vector<std::string> fields;
-    std::size_t begin = prefix.size ();
-    while (begin <= value.size ()) {
-        const auto end = value.find ('\n', begin);
-        fields.push_back (
-          value.substr (begin, end == std::string::npos ? std::string::npos : end - begin));
-        if (end == std::string::npos)
-            break;
-        begin = end + 1;
-    }
-    if (fields.size () != 4 || fields[0].empty () || fields[1].empty ())
-        return std::nullopt;
-    try {
-        const auto object_generation = std::stoull (fields[2]);
-        const auto owner_generation = std::stoull (fields[3]);
-        if (object_generation == 0 || owner_generation == 0)
-            return std::nullopt;
-        return instance_closing_state_t{fields[0], fields[1], object_generation, owner_generation};
-    }
-    catch (...) {
-        return std::nullopt;
-    }
-}
 
 } // namespace zlink::framework::runtime

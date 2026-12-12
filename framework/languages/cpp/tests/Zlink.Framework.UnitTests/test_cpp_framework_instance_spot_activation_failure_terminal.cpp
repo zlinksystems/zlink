@@ -21,6 +21,7 @@
 #include "runtime/messaging/failure_origin_wire.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/messaging/request_deadline.hpp"
+#include "runtime/spots/instance_spot_application.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include <gtest/gtest.h>
 #include "runtime/mesh/mesh_node_host_service.hpp"
@@ -65,6 +66,108 @@ struct public_host_runtime_test_access_t
     }
 };
 } // namespace zlink::framework::runtime::host
+
+namespace zlink::framework::runtime
+{
+struct in_memory_location_repository_test_access_t
+{
+    static void seed (in_memory_location_repository_t &store, const authority_key_t &key,
+                      const authority_snapshot_t &record)
+    {
+        store._lane.run_sync ([&] { store._authorities.insert_or_assign (key.value, record); });
+    }
+};
+} // namespace zlink::framework::runtime
+
+TEST (InstanceSpotActivationFailureTerminal, UnreadableActiveAuthorityIsDataLost)
+{
+    using namespace std::chrono_literals;
+    namespace fw = zlink::framework;
+    namespace rt = fw::runtime;
+    namespace host = rt::host;
+    const auto rid = zlink::routing_id_t::from ("data-lost-target");
+    auto store = std::make_shared<rt::in_memory_location_repository_t> ();
+    const auto owner = std::get<fw::owner_lease_claimed_t> (
+      store->claim_owner_lease ("data-lost-owner", 60s).result ().value ()).token;
+    rt::in_memory_relocation_store_t blob_store;
+    auto blobs = std::make_shared<rt::provider_relocation_repository_t> (blob_store);
+    auto relocations = std::make_shared<rt::stateful::public_relocation_store_adapter_t> (blobs);
+    auto target = std::make_shared<host::public_host_runtime_t> (host::host_options_t{
+      .mesh = {.descriptor = {.mesh_name = "data-lost",
+                              .node_routing_id = rid.to_bytes (),
+                              .lifecycle_generation = 1,
+                              .descriptor_revision = 1,
+                              .advertised_endpoint = "tcp://127.0.0.1:0"},
+               .runtime_failures = std::make_shared<rt::runtime_failure_collector_t> ()}});
+    int materializations = 0;
+    target->configure_instance_spot_operations (
+      store, relocations, [owner] { return owner; },
+      {.prepare = [&] (const auto &, const auto &, auto &) -> fw::task_t<bool> {
+           ++materializations;
+           co_return false;
+       },
+       .dispatch = [&] (auto, auto, auto) -> fw::task_t<host::instance_spot_activation_result_t> {
+           ++materializations;
+           co_return host::instance_spot_activation_result_t{};
+       }});
+    target->start ();
+    const auto key = rt::spot_authority_key ("room");
+    constexpr std::string_view legacy = "zlink:instance-spot:closing:v1\nroom-type\nroom\n1\n2";
+    const auto legacy_bytes = std::as_bytes (std::span (legacy));
+    auto corrupt = rt::encode_instance_spot_authority_payload (
+      {rt::instance_spot_authority_state_t::ready, "room-type", "room", owner.owner_id,
+       static_cast<std::uint64_t> (owner.lease_generation), "data-lost",
+       fw::node_rid_t::from_string (rid.to_string ()), 1});
+    corrupt.back () ^= std::byte{1};
+    const auto payloads = std::array{
+      std::vector<std::byte> (legacy_bytes.begin (), legacy_bytes.end ()), std::move (corrupt)};
+    for (const auto &payload : payloads) {
+        const fw::authority_snapshot_t stored{
+          .store_version = "unreadable-v1",
+          .payload = payload,
+          .object_generation = 1,
+          .authority_owner_generation = 2,
+          .owner = owner,
+          .allocation = {.state = fw::placement_allocation_state_t::active,
+                         .object_kind = fw::placement_object_kind_t::instance_spot,
+                         .stable_type = "room-type",
+                         .target = {"data-lost", fw::node_rid_t::from_string (rid.to_string ()), 1,
+                                    owner}}};
+        rt::in_memory_location_repository_test_access_t::seed (*store, key, stored);
+        rt::protocol::instance_spot_activation_header_t request{
+          .target = {.target_node_routing_id = rid.to_bytes (),
+                     .target_node_generation = 1,
+                     .spot_id = "room",
+                     .mesh_name = "data-lost",
+                     .stable_type = "room-type",
+                     .object_generation = 1,
+                     .authority_owner_generation = 2,
+                     .owner_id = owner.owner_id,
+                     .owner_lease_generation = static_cast<std::uint64_t> (owner.lease_generation),
+                     .store_version = stored.store_version,
+                     .instance_intent = true},
+          .source_node_generation = 1,
+          .source_node_routing_id = rid.to_bytes (),
+          .request = true};
+        std::optional<host::instance_spot_activation_result_t> terminal;
+        ASSERT_TRUE (host::public_host_runtime_test_access_t::activate (
+                       *target, {request, {}, {"probe", "application/json", {1}}},
+                       [&] (auto result) { terminal = std::move (result); })
+                       .result ());
+        ASSERT_TRUE (terminal);
+        const auto error = rt::messaging::request_failure_mapper_t{}.reply_header_exception (
+          terminal->terminal_result, terminal->failure_code, "Instance Spot activation");
+        EXPECT_EQ (error.kind (), fw::framework_error_kind_t::data_lost);
+        EXPECT_FALSE (terminal->application_reply);
+        const auto after = store->read_authority (key).result ().value ();
+        const auto *record = std::get_if<fw::authority_snapshot_t> (&after);
+        ASSERT_NE (record, nullptr);
+        EXPECT_EQ (record->payload, payload);
+        EXPECT_EQ (record->store_version, stored.store_version);
+    }
+    EXPECT_EQ (materializations, 0);
+    target->close ();
+}
 
 enum class activation_failure_t
 {
@@ -199,8 +302,8 @@ static void verify_activation_failure_terminal (bool local,
             accept_activation ();
             ++dispatches;
             co_return host::instance_spot_activation_result_t{
-              static_cast<std::uint32_t> (rt::protocol::request_terminal_result::internalError),
-              static_cast<std::uint32_t> (rt::protocol::framework_error_code::requestFailed),
+              static_cast<std::uint32_t> (rt::protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR),
+              static_cast<std::uint32_t> (rt::protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED),
               std::nullopt, [] {}};
         },
         {},
@@ -338,8 +441,15 @@ static void verify_activation_failure_terminal (bool local,
         EXPECT_EQ (failure == activation_failure_t::accepted_handler ? 1 : 0, *accepted_terminals);
         observation_deadline = std::chrono::steady_clock::now () + 3s;
     } else {
+        const auto wire_payload = rt::messaging::encode_instance_spot_application (
+          {.kind = rt::messaging::message_kind_t::command,
+           .message_name = "probe",
+           .content_type = "application/json",
+           .flow_id = flow_id,
+           .flow_origin = fw::flow_origin_t::application},
+          zlink::message_t::from (payload.payload_view ()));
         ASSERT_TRUE (
-          target->send_instance_spot_activation_remote (descriptor.rid, header, {}, payload)
+          target->send_instance_spot_activation_remote (descriptor.rid, header, {}, wire_payload)
             .result ()
             .value ());
         observation_deadline = std::chrono::steady_clock::now () + 3s;

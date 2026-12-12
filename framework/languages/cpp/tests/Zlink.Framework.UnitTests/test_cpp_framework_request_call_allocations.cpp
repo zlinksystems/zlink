@@ -616,7 +616,7 @@ TEST (RequestCallAllocations, NodeReplyConstructsOnlyFinalPublicAndPhysicalResul
     std::printf ("node request stage objects=%zu injected=%zu allocations=%zu\n",
                  created.shared_states, with_conversion.shared_states, sample.total);
     fw::runtime::host::operation_completion_t reply;
-    reply.record.terminal_result = static_cast<int> (zlink::request_result_t::ok);
+    reply.record.terminal_result = fw::service::v1::REQUEST_TERMINAL_RESULT_OK;
     reply.parts = std::move (reply_parts (41)).take_items ();
 #if defined(ZLINK_TEST_COUNT_REPLY_NOTIFICATIONS)
     std::size_t notifications = 0;
@@ -1559,7 +1559,7 @@ TEST (RequestCallAllocations, CsitesRequestCompletionKeepsStorageUntilEveryTermi
                 capture_released.set_value ();
             });
             lifetime = marker;
-            auto wire = fw::runtime::protocol::encode_application_payload_message (
+            auto wire = fw::runtime::protocol::encode_service_payload_frame (
               fw::runtime::protocol::application_payload_t::from_parts (
                 std::vector<zlink::message_t>{zlink::message_t::from ("header"),
                                               zlink::message_t::from (std::string (1024, 'x'))}));
@@ -1574,8 +1574,8 @@ TEST (RequestCallAllocations, CsitesRequestCompletionKeepsStorageUntilEveryTermi
                                                : mode == 2 ? terminal_t::cancelled
                                                : mode == 3 ? terminal_t::shutdown
                                                            : terminal_t::completed);
-                          auto descriptors = fw::runtime::protocol::decode_application_part_views (
-                            fw::runtime::protocol::message_bytes (wire), false,
+                          auto descriptors = fw::runtime::protocol::decode_service_multipart_views (
+                            fw::runtime::protocol::message_bytes (wire),
                             complete.resource ());
                           EXPECT_EQ (descriptors.size (), 2u);
                           EXPECT_EQ (descriptors.at (1).size (), 1024u);
@@ -1631,12 +1631,12 @@ TEST (RequestCallAllocations, CsitesReplyDescriptorsUseRequestStorageUntilProjec
     std::vector<zlink::message_t> parts;
     parts.push_back (zlink::message_t::from ("header"));
     parts.push_back (zlink::message_t::from (std::string (1024, 'x')));
-    auto encoded = protocol::encode_application_payload_message (
+    auto encoded = protocol::encode_service_payload_frame (
       protocol::application_payload_t::from_parts (std::move (parts)));
     auto pending = fw::detail::request_task_access_t::receive_public<int> ([&] (auto receiver) {
         const auto before = sample_allocations ([&] {
-            auto descriptors = protocol::decode_application_part_views (
-              protocol::message_bytes (encoded), false, receiver.complete.resource ());
+            auto descriptors = protocol::decode_service_multipart_views (
+              protocol::message_bytes (encoded), receiver.complete.resource ());
             ASSERT_EQ (descriptors.size (), 2u);
             EXPECT_EQ (descriptors[1].size (), 1024u);
             EXPECT_EQ (static_cast<char> (descriptors[1].front ()), 'x');
@@ -1649,7 +1649,8 @@ TEST (RequestCallAllocations, CsitesReplyDescriptorsUseRequestStorageUntilProjec
         EXPECT_EQ (before.total, 0u) << before.diagnostics;
         const auto ordinary = fw::tests::count_allocations ([&] {
             auto descriptors =
-              protocol::decode_application_part_views (protocol::message_bytes (encoded), false);
+              protocol::decode_service_multipart_views (protocol::message_bytes (encoded),
+                                                        std::pmr::get_default_resource ());
             EXPECT_EQ (descriptors.size (), 2u);
         });
         EXPECT_EQ (ordinary, 1u);

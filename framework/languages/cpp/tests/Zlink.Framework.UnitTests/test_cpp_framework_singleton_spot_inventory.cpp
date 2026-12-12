@@ -82,7 +82,7 @@ class SingletonSpotInventory : public ::testing::Test
                    1,
                    {source_owner.owner_id, 1, {'s', 'o', 'u', 'r', 'c', 'e'}, 1, "1"},
                    {{'t', 'a', 'r', 'g', 'e', 't'}, 3, target_owner.owner_id, 2},
-                   protocol::relocation_role_t::source,
+                   protocol::pb::RELOCATION_ROLE_SOURCE,
                    {protocol::relocation_object_kind_t::instance_spot, "Room", "room", 7, 8},
                    {'s', 'o', 'u', 'r', 'c', 'e'},
                    1,
@@ -208,7 +208,7 @@ TEST_F (SingletonSpotInventory, CancelResumesSourceBeforeStoreCleanupAndKeepsShu
       .prepare_target = [&] (const auto &, const auto &) -> task_t<relocation_prepare_result_t> {
           digest = inventory_digest ();
           co_return relocation_prepare_result_t{stateful::relocation_reason_t::restore_failed,
-                                                protocol::framework_error_code::requestFailed};
+                                                protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED};
       },
       .send_state_chunk = [] (const auto &) -> task_t<bool> { co_return true; },
       .send_relocation_data = [] (const auto &, const auto &) -> task_t<bool> { co_return true; },

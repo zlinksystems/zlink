@@ -23,6 +23,8 @@
 #include <thread>
 #include <nlohmann/json.hpp>
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 namespace zlink::framework::runtime::mesh
 {
 namespace
@@ -85,14 +87,16 @@ struct raw_mesh_node_owner_test_access_t
         expected.advertised_endpoint = "tcp://127.0.0.1:1";
         owner.expect_peer (std::move (expected));
         const std::array<std::uint8_t, 1> target{'n'};
+        const protocol::application_payload_t application{
+          "request", "application/json", {123, 125}};
         return owner.request_with_header (
           target,
-          [] (std::uint64_t correlation) {
-              return protocol::encode_actor_message_header_message (
-                protocol::command::actorRequest, {}, {"actor", 3, {'n'}, 5, 7, 11},
-                {1, correlation}, correlation);
+          [application] (std::uint64_t correlation, std::size_t payload_size) {
+              return protocol::encode_route_mesh_actor (
+                {{1, correlation}, 0, correlation, {}, {"actor", 3, {'n'}, 5, 7, 11}}, application,
+                payload_size);
           },
-          {"request", "application/json", {123, 125}},
+          protocol::service_command_t::kActorRequest, application,
           foundation::operation_registry_t::clock_t::now ()
             + (expired_deadline ? -std::chrono::hours (1) : std::chrono::hours (1)),
           std::move (callback), 17, true, {}, {}, {}, std::move (receiver));
@@ -119,7 +123,8 @@ struct raw_mesh_node_owner_test_access_t
                          raw_mesh_node_owner_t::physical_receiver_t receiver)
     {
         raw_mesh_node_owner_t::observe_request (std::move (registry), operation, 17,
-                                                std::move (result), std::move (receiver));
+                                                std::move (result), protocol::service_command_t::kActorRequest,
+                                                std::move (receiver));
     }
 };
 }
@@ -131,10 +136,10 @@ struct public_host_runtime_test_access_t
     static void complete (public_host_runtime_t &host,
                           const pending_operation_t &operation,
                           foundation::operation_terminal_t terminal,
-                          result_t<zlink::message_t> payload)
+                          foundation::completion_payload_t payload)
     {
         auto record = host.decode_operation_record (operation.id, operation_kind_t::none, terminal,
-                                                    payload.value ());
+                                                    payload.reply_status ());
         operation.completion->complete (
           record ? result_t<operation_completion_t>::success ({record.value (), {}})
                  : detail::result_access_t::failure<operation_completion_t> (record.exception ()));
@@ -142,11 +147,11 @@ struct public_host_runtime_test_access_t
     static void receive (public_host_runtime_t &host,
                          const pending_operation_t &operation,
                          foundation::operation_terminal_t terminal,
-                         result_t<zlink::message_t> payload,
+                         foundation::completion_payload_t payload,
                          bool claimed)
     {
         operation.receive (host.decode_operation_completion (operation, operation_kind_t::none,
-                                                             terminal, payload.value ()),
+                                                             terminal, std::move (payload)),
                            claimed);
     }
 };
@@ -210,7 +215,7 @@ class submitted_actor_receiver_t : public testing::Test
         descriptor.advertised_endpoint = "tcp://127.0.0.1:1";
         EXPECT_EQ (raw.topology ().admit (descriptor, descriptor.node_routing_id,
                                           std::chrono::steady_clock::now (),
-                                          ready ? wire::command::admit : wire::command::hello),
+                                          ready ? wire::service_command_t::kAdmit : wire::service_command_t::kHello),
                    rt::mesh::peer_admission_result_t::admitted);
         if (!ready)
             raw.expect_peer (descriptor);
@@ -411,15 +416,16 @@ class late_actor_fixture_t : public testing::Test
             });
         auto public_operation = operation;
         public_operation.receiver = {};
-        auto complete = [this, host = host, operation = std::move (public_operation),
-                         released] (auto terminal, auto payload) {
-            if (released.valid ()) {
-                public_callback_entered.set_value ();
-                released.wait ();
-            }
-            rt::host::public_host_runtime_test_access_t::complete (*host, operation, terminal,
-                                                                   std::move (payload));
-        };
+        auto complete = fd::completion_sink_t::with_reply (
+          [this, host = host, operation = std::move (public_operation), released] (auto terminal,
+                                                                                   auto payload) {
+              if (released.valid ()) {
+                  public_callback_entered.set_value ();
+                  released.wait ();
+              }
+              rt::host::public_host_runtime_test_access_t::complete (*host, operation, terminal,
+                                                                     std::move (payload));
+          });
         if (unadmitted) {
             auto submitting = rt::mesh::raw_mesh_node_owner_test_access_t::submit_unadmitted (
               *unadmitted, registry, std::move (complete), std::move (binding_receiver),
@@ -508,9 +514,10 @@ class late_actor_fixture_t : public testing::Test
             ~payload_t () { ++released; }
         };
         auto payload = new payload_t{
-          wire::encode_reply_header (
-            17, static_cast<std::uint32_t> (wire::request_terminal_result::conflict),
-            static_cast<std::uint32_t> (wire::framework_error_code::actorLocationStale)),
+          wire::encode_route_mesh_reply (
+            wire::service_command_t::kActorRequest,
+            {17, static_cast<std::uint32_t> (wire::pb::REQUEST_TERMINAL_RESULT_CONFLICT),
+             static_cast<std::uint32_t> (wire::pb::FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE)}),
           payload_releases};
         auto header = zlink::advanced::external_message_t::from (
           std::span<std::uint8_t> (payload->bytes),
@@ -1076,11 +1083,14 @@ TEST_F (late_actor_fixture_t, LateSuccessDecodesWithOwnedCodecAfterPublicTimeout
     header.content_type = "application/json";
     auto parts =
       fw::detail::encode_actor_reply (header, zlink::message_t::from (std::string ("\"late\"")));
-    auto payload =
-      wire::encode_application_payload (wire::application_payload_t::from_parts (parts.items ()));
+    const auto application = wire::application_payload_t::from_parts (parts.items ());
+    auto payload = wire::encode_service_payload_frame (application);
     fw::detail::backend::raw_request_completion_t completion{zlink::request_result_t::ok, {}};
-    completion.parts.push_back (zlink::message_t::from (wire::encode_reply_header (17, 0, 0)));
-    completion.parts.push_back (zlink::message_t::from (payload));
+    completion.parts.push_back (zlink::message_t::from (wire::encode_route_mesh_reply (
+      wire::service_command_t::kActorRequest,
+      {17, wire_pb::REQUEST_TERMINAL_RESULT_OK, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+      &application, payload.size ())));
+    completion.parts.push_back (std::move (payload));
     rt::mesh::raw_mesh_node_owner_test_access_t::deliver (
       registry, operation.id,
       fw::result_t<fw::detail::backend::raw_request_completion_t>::success (std::move (completion)),
@@ -1435,10 +1445,11 @@ TEST (ActorRequestOperationOwner, CanonicalReplyKeepsTheOriginalRegistryAcrossPh
     const auto deadline = fd::operation_registry_t::clock_t::now () + 30s;
     ASSERT_TRUE (original.register_prepared_local_operation (
       *reservation, deadline,
-      [terminal, calls] (auto ended, auto) {
-          ++*calls;
-          terminal->set_value (ended);
-      },
+      fd::completion_sink_t::with_reply (
+        [terminal, calls] (auto ended, fd::completion_payload_t) {
+            ++*calls;
+            terminal->set_value (ended);
+        }),
       rt::mesh_request_surface_t::actor));
     const auto id = reservation->first;
     const wire::wire_operation_id_t wire_id{id.high, id.low};

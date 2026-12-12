@@ -45,6 +45,8 @@
 #endif
 #include "../support/mesh_node_vertical_transport_fixture.hpp"
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 using namespace framework_mesh_node_vertical_fixture;
 
 using namespace std::chrono_literals;
@@ -198,7 +200,8 @@ bool receive_completion (zlink::framework::detail::mesh_node_runtime_t &node,
     if (!completion.await_ready () || !completion.result ())
         return false;
     const auto &settled = completion.result ().value ();
-    return settled.record.operation_id == operation_id.id && settled.record.terminal_result == 0
+    return settled.record.operation_id == operation_id.id
+           && settled.record.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK
            && !settled.parts.empty () && settled.parts.front ().to_string () == expected_text;
 }
 } // namespace

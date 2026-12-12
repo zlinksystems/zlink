@@ -5,8 +5,6 @@
 namespace zlink::framework::detail
 {
 
-namespace service = runtime::host;
-
 task_t<zlink::message_t>
 spot_node_runtime_t::notify_actor_disconnected_erased (void *instance,
                                                        std::type_index actor_type,
@@ -294,7 +292,7 @@ spot_node_runtime_t::dispatch_subscription (const spot_context_t &context,
                                             runtime::handler_entry_t before_application_handler,
                                             std::function<void ()> transfer_owner_reservation,
                                             std::size_t transferred_owner_byte_cost,
-                                            const service::receive_record_t *multicast) const
+                                            const runtime::host::receive_record_t *multicast) const
 {
     using submission_t = std::optional<task_t<zlink::message_t>>;
     if (!context._state || !context._state->spot_instance) {
@@ -408,10 +406,8 @@ spot_node_runtime_t::dispatch_subscription (const spot_context_t &context,
                                                     : std::chrono::system_clock::now ()};
     inbound.content_type = std::move (content_type);
     inbound.channel_name = std::move (channel_name);
-    if (multicast && multicast->metadata
-        && !detail::mesh_metadata_codec_t::decode (*multicast->metadata, inbound.values))
-        return result_t<submission_t>::failure (framework_error_kind_t::protocol_error,
-                                                "logical multicast metadata is invalid");
+    if (multicast && multicast->metadata)
+        inbound.values = *multicast->metadata;
     return result_t<submission_t>::success (registry.invoke_erased (
       std::move (before_application_handler), spot_handler_kind_t::subscription, *packet_name,
       topic, std::type_index (typeid (void)), context._state->spot_instance.get (), nullptr,

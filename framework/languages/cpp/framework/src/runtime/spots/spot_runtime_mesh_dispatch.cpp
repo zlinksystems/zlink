@@ -5,8 +5,6 @@
 namespace zlink::framework
 {
 
-namespace service = runtime::host;
-
 namespace detail
 {
 
@@ -15,7 +13,7 @@ task_t<void> spot_node_runtime_t::run_actor_join_admission_task (
   spot_node_runtime_t runtime,
   std::shared_ptr<TJoinResult> join_result,
   actor_ref_t actor,
-  service::actor_control_t control,
+  runtime::host::actor_control_t control,
   std::string join_spot_id,
   std::vector<zlink::message_t> parts,
   bool remote_transfer,
@@ -32,8 +30,8 @@ task_t<void> spot_node_runtime_t::run_actor_join_admission_task (
 }
 
 bool spot_node_runtime_t::dispatch_mesh_record (
-  const service::ready_record_t &owner,
-  const service::receive_record_t &record,
+  const runtime::host::ready_record_t &owner,
+  const runtime::host::receive_record_t &record,
   std::vector<zlink::message_t> &parts,
   const std::optional<runtime::messaging::envelope_header_t> &decoded_header,
   service_provider_t &services,
@@ -55,8 +53,8 @@ bool spot_node_runtime_t::dispatch_mesh_record (
     };
     if (terminal_deferred)
         *terminal_deferred = false;
-    if (owner.owner_kind == service::owner_kind_t::spot
-        && record.kind == service::record_kind_t::spot_multicast) {
+    if (owner.owner_kind == runtime::host::owner_kind_t::spot
+        && record.kind == runtime::host::record_kind_t::spot_multicast) {
         const auto binding =
           _state->lane
             .run ([&] {
@@ -69,7 +67,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                     }
                 }
                 auto native = context ? context->_state->native_spot.lock ()
-                                      : std::shared_ptr<service::spot_t>{};
+                                      : std::shared_ptr<runtime::host::spot_t>{};
                 if (context && record.spot_route
                     && (!native || native->spot_id () != record.spot_route->spot_id
                         || native->status ().lifecycle_generation ()
@@ -115,18 +113,18 @@ bool spot_node_runtime_t::dispatch_mesh_record (
           });
         return true;
     }
-    const bool route_send = record.kind == service::record_kind_t::spot_send
-                            || record.kind == service::record_kind_t::node_send
-                            || record.kind == service::record_kind_t::channel_send;
-    const bool route_request = record.kind == service::record_kind_t::spot_request
-                               || record.kind == service::record_kind_t::node_request
-                               || record.kind == service::record_kind_t::channel_request;
-    const bool spot_record = owner.owner_kind == service::owner_kind_t::spot
-                             && (record.kind == service::record_kind_t::spot_send
-                                 || record.kind == service::record_kind_t::spot_request);
-    const bool node_record = owner.owner_kind == service::owner_kind_t::node
-                             && (record.kind == service::record_kind_t::node_send
-                                 || record.kind == service::record_kind_t::node_request);
+    const bool route_send = record.kind == runtime::host::record_kind_t::spot_send
+                            || record.kind == runtime::host::record_kind_t::node_send
+                            || record.kind == runtime::host::record_kind_t::channel_send;
+    const bool route_request = record.kind == runtime::host::record_kind_t::spot_request
+                               || record.kind == runtime::host::record_kind_t::node_request
+                               || record.kind == runtime::host::record_kind_t::channel_request;
+    const bool spot_record = owner.owner_kind == runtime::host::owner_kind_t::spot
+                             && (record.kind == runtime::host::record_kind_t::spot_send
+                                 || record.kind == runtime::host::record_kind_t::spot_request);
+    const bool node_record = owner.owner_kind == runtime::host::owner_kind_t::node
+                             && (record.kind == runtime::host::record_kind_t::node_send
+                                 || record.kind == runtime::host::record_kind_t::node_request);
     if (route_send || route_request) {
         const auto route_client =
           std::atomic_load_explicit (&_state->route_client, std::memory_order_acquire);
@@ -138,7 +136,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
             return false;
         }
 
-        if (node_record && record.kind == service::record_kind_t::node_send
+        if (node_record && record.kind == runtime::host::record_kind_t::node_send
             && header.message_name == actor_handoff_terminal_packet) {
             const auto terminal_route = handoff_terminal_route (header.metadata.values ());
             const auto success =
@@ -312,7 +310,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                                              response.error () ? response.error ()->what ()
                                                                : "SPOT route request failed")),
                                          zlink::message_t::from (""));
-                          (void) service::reply (reply_token, reply_parts.items ());
+                          (void) runtime::host::reply (reply_token, reply_parts.items ());
                       }
                       catch (...) {
                       }
@@ -343,19 +341,19 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                         response.error_kind (), response.error () ? response.error ()->what ()
                                                                   : "SPOT route request failed")),
                     zlink::message_t::from (""));
-            (void) service::reply (record.reply_token, reply_parts.items ());
+            (void) runtime::host::reply (record.reply_token, reply_parts.items ());
             return true;
         }
         if (spot_record) {
             detail::channel_reply_writer_t replies;
             auto reply_error = [&] (const framework_exception_t &error) {
-                if (record.kind != service::record_kind_t::spot_request) {
+                if (record.kind != runtime::host::record_kind_t::spot_request) {
                     return;
                 }
                 auto reply = replies.reply_raw_envelope (
                   replies.create_error_header (header.channel_name, header, error),
                   zlink::message_t::from (""));
-                (void) service::reply (record.reply_token, reply.items ());
+                (void) runtime::host::reply (record.reply_token, reply.items ());
             };
             auto target = record.application_record ? record.application_record->target : nullptr;
             if (!target) {
@@ -397,8 +395,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                        && identity->application_record->kind
                             == frozen_kind_t::instance_spot_activation)
                       || (identity->frozen_record
-                          && identity->frozen_record->kind
-                               == frozen_kind_t::instance_spot_activation));
+                          && identity->frozen_record->record.body ().has_case_14 ()));
                 if (instance_activation) {
                     inbound.mesh_name = context_state->mesh_name;
                     inbound.source = record.source_node_rid.to_string ();
@@ -406,7 +403,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                         inbound.correlation_id = std::to_string (record.operation_id.high) + ":"
                                                  + std::to_string (record.operation_id.low);
                 }
-                const bool request = record.kind == service::record_kind_t::spot_request;
+                const bool request = record.kind == runtime::host::record_kind_t::spot_request;
                 const auto message_kind =
                   request ? dispatch_message_kind_t::request : dispatch_message_kind_t::send;
                 report_spot_dispatch_trace (
@@ -440,7 +437,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                                                          framework_error_kind_t::internal_failure,
                                                          "Spot handler failed")),
                                                  zlink::message_t::from (""));
-                              if (service::reply (reply_token, reply.items ())
+                              if (runtime::host::reply (reply_token, reply.items ())
                                   == zlink::submit_result_t::ok)
                                   action = dispatch_error_action_t::reply_error;
                           } else if (const auto application = accepted.lock ()) {
@@ -527,9 +524,9 @@ bool spot_node_runtime_t::dispatch_mesh_record (
         parts = std::move (encoded).take_items ();
         return false;
     }
-    if (owner.owner_kind == service::owner_kind_t::actor
-        && (record.kind == service::record_kind_t::actor_send
-            || record.kind == service::record_kind_t::actor_request)) {
+    if (owner.owner_kind == runtime::host::owner_kind_t::actor
+        && (record.kind == runtime::host::record_kind_t::actor_send
+            || record.kind == runtime::host::record_kind_t::actor_request)) {
         const auto actor_id = std::string (owner.actor->actor_id ().value ());
         const bool has_bound_session_source = record.source_session_rid.has_value ()
                                               || record.source_binding_generation != 0
@@ -542,7 +539,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
         {
             std::string actor_type;
             std::string actor_key;
-            std::shared_ptr<service::mesh_node_t> native_node;
+            std::shared_ptr<runtime::host::mesh_node_t> native_node;
             std::shared_ptr<runtime::stateful::authority_relocation_port_t> relocation_authority;
             actor_route_admission_t actor_route_admission;
             actor_message_follow_relay_t actor_message_follow_relay;
@@ -612,12 +609,12 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                 : std::nullopt));
         detail::channel_reply_writer_t replies;
         auto reply_error = [&] (const framework_exception_t &error) {
-            if (record.kind != service::record_kind_t::actor_request)
+            if (record.kind != runtime::host::record_kind_t::actor_request)
                 return;
             auto reply = detail::encode_actor_reply (
               replies.create_error_header (header.channel_name, header, error),
               zlink::message_t::from (""));
-            (void) service::reply (record.reply_token, reply.items ());
+            (void) runtime::host::reply (record.reply_token, reply.items ());
         };
         if (actor_type.empty ()) {
             reply_error (framework_exception_t (framework_error_kind_t::not_found,
@@ -627,7 +624,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
         const actor_ref_t actor = ::zlink::framework::detail::actor_ref_access_t::make (
           node_rid_t::from_string (std::string (owner.actor->node_rid ().value ())), actor_type,
           std::string (owner.actor->actor_id ().value ()), owner.actor->object_generation ());
-        const auto actor_dispatch_kind = record.kind == service::record_kind_t::actor_send
+        const auto actor_dispatch_kind = record.kind == runtime::host::record_kind_t::actor_send
                                            ? dispatch_message_kind_t::actor_send
                                            : dispatch_message_kind_t::actor_request;
         auto &actor_gateway = services.get_required<actor_gateway_runtime_t> ();
@@ -638,6 +635,8 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                                                 "Bound Session relay source fence is incomplete"));
             return true;
         }
+        const auto *direct_source_node_rid =
+          record.message_follow_hop_count == 0 ? &record.source_node_rid : nullptr;
         std::optional<result_t<actor_context_t>> session_relay_admission;
         bool targets_current_authority = false;
         bool admitted_message_follow_route = false;
@@ -672,7 +671,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
               || header.message_name == actor_bound_session_route_request_t::packet_name;
             if (has_bound_session_source && targets_exact_incarnation) {
                 session_relay_admission.emplace (actor_gateway.admit_session_relay_context (
-                  actor, record.source_node_rid, *record.source_session_rid,
+                  actor, direct_source_node_rid, *record.source_session_rid,
                   record.source_binding_generation, record.source_session_sequence, &route));
             }
             // Binding admission owns its terminal error. Its result on the exact
@@ -753,7 +752,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
         if (has_bound_session_source) {
             if (!session_relay_admission) {
                 session_relay_admission.emplace (actor_gateway.admit_session_relay_context (
-                  actor, record.source_node_rid, *record.source_session_rid,
+                  actor, direct_source_node_rid, *record.source_session_rid,
                   record.source_binding_generation, record.source_session_sequence));
             }
             if (_state
@@ -777,7 +776,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                                          session_relay_admission->error ()
                                            ? session_relay_admission->error ()->what ()
                                            : "Bound Session relay source fence was rejected");
-                if (record.kind == service::record_kind_t::actor_request) {
+                if (record.kind == runtime::host::record_kind_t::actor_request) {
                     detail::dispatch_error_reporter_t (_state->dispatch).report_lazy ([&] {
                         return message_dispatch_error_event_t{
                           .surface = dispatch_error_surface_t::stream_session,
@@ -854,7 +853,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                                                       ? response.error ()->what ()
                                                       : "Remote Actor session binding failed")),
                            zlink::message_t::from (""));
-            (void) service::reply (record.reply_token, reply_parts.items ());
+            (void) runtime::host::reply (record.reply_token, reply_parts.items ());
             return true;
         }
         auto actor_context =
@@ -884,7 +883,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
          * a local requester on the current owner) parks and replays exactly
          * like a fenced one; requiring the fence here silently orphaned its
          * terminal, leaving the requester waiting forever. */
-        if (record.kind == service::record_kind_t::actor_request
+        if (record.kind == runtime::host::record_kind_t::actor_request
             && (!record.application_record || !record.application_record->native_reply)
             && (record.operation_id.high != 0 || record.operation_id.low != 0)
             && !header.metadata.contains (std::string (detail::actor_handoff_source_node_key))) {
@@ -919,7 +918,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
         auto terminal_claimed = std::make_shared<std::atomic_bool> (false);
         auto terminal_owner = std::make_shared<std::function<void ()>> (defer_terminal ());
         std::function<void ()> after_application_admission;
-        if (record.kind == service::record_kind_t::actor_send && *terminal_owner) {
+        if (record.kind == runtime::host::record_kind_t::actor_send && *terminal_owner) {
             // Spec 05 section 4.3 defines one-way acceptance at the target
             // mailbox/relay queue. Do not retain the source Session ingress
             // until application-handler completion: relocation sealing may be
@@ -933,14 +932,14 @@ bool spot_node_runtime_t::dispatch_mesh_record (
             auto relay_metadata = spot_inbound_message_t{.content_type = header.content_type,
                                                          .values = header.metadata.values (),
                                                          .received_at = record.received_at};
-            if (record.kind == service::record_kind_t::actor_request
+            if (record.kind == runtime::host::record_kind_t::actor_request
                 && !header.correlation_id.empty ()) {
                 // Application correlation remains distinct from the service
                 // OperationId used for terminal deduplication.
                 relay_metadata.values.insert_or_assign (detail::actor_request_id_key,
                                                         header.correlation_id);
             }
-            if (record.kind == service::record_kind_t::actor_request
+            if (record.kind == runtime::host::record_kind_t::actor_request
                 && (record.operation_id.high != 0 || record.operation_id.low != 0)) {
                 relay_metadata.values[std::string (detail::actor_handoff_source_node_key)] =
                   record.source_node_rid.to_hex ();
@@ -959,7 +958,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
             }
             return relay_actor_packet (
               actor, std::move (actor_context),
-              record.kind == service::record_kind_t::actor_send ? stream_message_kind_t::send
+              record.kind == runtime::host::record_kind_t::actor_send ? stream_message_kind_t::send
                                                                 : stream_message_kind_t::request,
               header.message_name, body.value (), services, serializers, std::move (relay_metadata),
               admitted_message_follow_route && record.actor_route ? &*record.actor_route : nullptr,
@@ -970,7 +969,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
               application_completed ? spot_handler_registry_t::actor_queue_dispatch_t::current_turn
                                     : spot_handler_registry_t::actor_queue_dispatch_t::acquire);
         }();
-        if (!*terminal_owner && record.kind != service::record_kind_t::actor_request) {
+        if (!*terminal_owner && record.kind != runtime::host::record_kind_t::actor_request) {
             parts = std::move (encoded).take_items ();
             return false;
         }
@@ -1015,7 +1014,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                   finish_application ();
                   return;
               }
-              if (!parked && record_kind == service::record_kind_t::actor_request) {
+              if (!parked && record_kind == runtime::host::record_kind_t::actor_request) {
                   try {
                       detail::channel_reply_writer_t writer;
                       const auto reply =
@@ -1032,7 +1031,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                                                        result.error () ? result.error ()->what ()
                                                                        : "Actor handler failed")),
                               zlink::message_t{});
-                      (void) service::reply (reply_token, reply.items ());
+                      (void) runtime::host::reply (reply_token, reply.items ());
                   }
                   catch (...) {
                   }
@@ -1045,15 +1044,15 @@ bool spot_node_runtime_t::dispatch_mesh_record (
             *terminal_deferred = true;
         return true;
     }
-    if (owner.owner_kind != service::owner_kind_t::spot
-        || record.kind != service::record_kind_t::spot_control || !record.actor_control) {
+    if (owner.owner_kind != runtime::host::owner_kind_t::spot
+        || record.kind != runtime::host::record_kind_t::spot_control || !record.actor_control) {
         return false;
     }
     const auto &control = *record.actor_control;
-    if (control.kind != service::lifecycle_kind_t::joined) {
+    if (control.kind != runtime::host::lifecycle_kind_t::joined) {
         return true;
     }
-    if (record.operation_kind != service::operation_kind_t::actor_join) {
+    if (record.operation_kind != runtime::host::operation_kind_t::actor_join) {
         // The remote source emits a post-commit JOINED lifecycle notification
         // after the target has already admitted and materialized the actor.
         // It has no admission payload or reply token and must not re-enter the
@@ -1098,17 +1097,17 @@ bool spot_node_runtime_t::dispatch_mesh_record (
         }
     }
     catch (...) {
-        (void) service::actor_join_reply (
+        (void) runtime::host::actor_join_reply (
           record.reply_token,
-          detail::result_access_t::failure<service::actor_join_result_t> (
+          detail::result_access_t::failure<runtime::host::actor_join_result_t> (
             std::current_exception ()),
           {});
         return true;
     }
     if (actor_type.empty ()) {
-        (void) service::actor_join_reply (
+        (void) runtime::host::actor_join_reply (
           record.reply_token,
-          result_t<service::actor_join_result_t>::failure (
+          result_t<runtime::host::actor_join_result_t>::failure (
             framework_error_kind_t::not_found, "Actor Join target Actor type was not found"),
           {});
         return true;
@@ -1125,9 +1124,9 @@ bool spot_node_runtime_t::dispatch_mesh_record (
       [reply_token = record.reply_token,
        deferred_terminal = defer_terminal ()] (result_t<actor_join_reply_t> joined) {
           if (!joined) {
-              (void) service::actor_join_reply (
+              (void) runtime::host::actor_join_reply (
                 reply_token,
-                detail::propagate_failure<service::actor_join_result_t> (
+                detail::propagate_failure<runtime::host::actor_join_result_t> (
                   joined, "target Actor Join failed"),
                 {});
           } else {
@@ -1135,11 +1134,11 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                 joined.value ().reply.to_string ().empty ()
                   ? std::vector<zlink::message_t>{}
                   : std::vector<zlink::message_t>{joined.value ().reply};
-              (void) service::actor_join_reply (reply_token,
-                                                result_t<service::actor_join_result_t>::success (
+              (void) runtime::host::actor_join_reply (reply_token,
+                                                result_t<runtime::host::actor_join_result_t>::success (
                                                   joined.value ().result_code == 0
-                                                    ? service::actor_join_result_t::accepted
-                                                    : service::actor_join_result_t::rejected),
+                                                    ? runtime::host::actor_join_result_t::accepted
+                                                    : runtime::host::actor_join_result_t::rejected),
                                                 reply_parts);
           }
           if (deferred_terminal)

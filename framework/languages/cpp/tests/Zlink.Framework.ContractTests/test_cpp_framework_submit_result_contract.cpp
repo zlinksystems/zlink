@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/reply_failure_fixture.hpp"
+#include "service_wire_validator.generated.hpp"
 #include "runtime/backend/raw_dealer_port.hpp"
 #include "runtime/messaging/submit_result_mapper.hpp"
 #include "runtime/mesh/user_spot_terminal_mapping.hpp"
@@ -93,9 +95,9 @@ int main ()
     const auto user_spot_kind =
       zlink::framework::runtime::user_spot_terminal::map_user_spot_operation_failure (
         zlink::framework::runtime::foundation::operation_terminal_t::completed,
-        {1, static_cast<std::uint32_t> (invalid_completion.terminal),
+        {1, messaging::wire_terminal_result (invalid_completion.terminal),
          static_cast<std::uint32_t> (
-           zlink::framework::runtime::protocol::framework_error_code::none)},
+           zlink::framework::runtime::protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)},
         true);
     // A closed socket refuses new submits as TERMINATED (binding README
     // "close 된 후"); the Framework reports that as ShuttingDown.
@@ -128,30 +130,35 @@ int main ()
     namespace protocol = zlink::framework::runtime::protocol;
     const messaging::request_failure_mapper_t request_mapper;
     for (const auto &[terminal, expected_code] :
-         {std::pair{zlink::request_result_t::not_found,
-                    protocol::framework_error_code::requestTargetNotFound},
-          std::pair{zlink::request_result_t::protocol_error,
-                    protocol::framework_error_code::requestProtocolError},
-          std::pair{zlink::request_result_t::internal_error,
-                    protocol::framework_error_code::requestFailed},
-          std::pair{zlink::request_result_t::rejected,
-                    protocol::framework_error_code::requestRejected},
-          std::pair{zlink::request_result_t::invalid_argument,
-                    protocol::framework_error_code::none}}) {
-        const auto code = request_mapper.reply_failure_code (static_cast<std::uint32_t> (terminal));
+         {std::tuple{zlink::request_result_t::not_found,
+                     protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_TARGET_NOT_FOUND},
+          std::tuple{zlink::request_result_t::protocol_error,
+                     protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR},
+          std::tuple{zlink::request_result_t::internal_error,
+                     protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED},
+          std::tuple{zlink::request_result_t::rejected,
+                     protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED},
+          std::tuple{zlink::request_result_t::invalid_argument,
+                     protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED}}) {
+        const auto wire_terminal = messaging::wire_terminal_result (terminal);
+        const auto code = request_mapper.reply_failure_code (wire_terminal);
         if (request_mapper.transport_terminal (terminal)) {
             std::cerr << "typed failure was collapsed into a transport terminal\n";
             return 1;
         }
-        if (expected_code != protocol::framework_error_code::none
-            && protocol::valid_terminal_failure (static_cast<std::uint32_t> (terminal),
-                                                 protocol::framework_error_code::none)) {
+        if (expected_code != protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED
+            && (protocol::service_wire::valid_terminal_failure (wire_terminal, std::nullopt)
+                || zlink::framework::test::valid_service_reply_failure (
+                  static_cast<protocol::pb::RequestTerminalResult> (wire_terminal)))) {
             std::cerr << "schema accepted a typed terminal without its required failure code\n";
             return 1;
         }
         if (code != static_cast<std::uint32_t> (expected_code)
-            || !protocol::valid_terminal_failure (static_cast<std::uint32_t> (terminal),
-                                                  expected_code)) {
+            || !protocol::service_wire::valid_terminal_failure (
+              wire_terminal, expected_code == protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED
+                               ? std::nullopt : std::optional<int>{expected_code})
+            || !zlink::framework::test::valid_service_reply_failure (
+              static_cast<protocol::pb::RequestTerminalResult> (wire_terminal), expected_code)) {
             std::cerr << "typed terminal lost its schema failure code\n";
             return 1;
         }

@@ -4,6 +4,7 @@
 #include "allocation_counter.hpp"
 #include "scope_exit.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
+#include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 
 #include <algorithm>
@@ -25,6 +26,7 @@
 namespace mesh = zlink::framework::runtime::mesh;
 namespace foundation = zlink::framework::runtime::foundation;
 namespace protocol = zlink::framework::runtime::protocol;
+namespace messaging = zlink::framework::runtime::messaging;
 using namespace std::chrono_literals;
 
 namespace
@@ -58,7 +60,16 @@ std::vector<std::uint8_t> json_bytes ()
 
 struct fixture_t
 {
-    const protocol::application_payload_t reply_payload{"Reply", "application/json", json_bytes ()};
+    const protocol::application_payload_t reply_payload = [] {
+        const messaging::envelope_header_t header{.kind = messaging::message_kind_t::response,
+                                                 .channel_name = "requests",
+                                                 .message_name = "Reply",
+                                                 .content_type = "application/json",
+                                                 .correlation_id = "1"};
+        auto parts = messaging::envelope_codec_t{}.encode_raw_body_parts (
+          header, zlink::message_t::from (json_bytes ()));
+        return std::move (parts).take_application_payload ();
+    } ();
     std::shared_ptr<zlink::context_t> context = std::make_shared<zlink::context_t> ();
     mesh::raw_mesh_node_owner_t requester{
       zlink::framework::test::runtime_failure_options (
@@ -226,11 +237,13 @@ measurement_t verify_pending_reply_after_submission_task_destruction (std::size_
                           || !reply.value ().valid ())
                           callback_failed.store (true, std::memory_order_release);
                       else {
-                          const auto decoded = protocol::decode_application_payload (
-                            protocol::message_bytes (reply.value ()), false);
-                          if (decoded.packet_name () != "Reply"
-                              || decoded.content_type () != "application/json"
-                              || decoded.payload_bytes () != payload.payload_bytes ())
+                          messaging::message_parts_t parts (
+                            protocol::decode_service_multipart (std::move (reply.value ())));
+                          const auto header = messaging::envelope_codec_t{}.decode_header (parts, false);
+                          if (!header || header.value ().message_name != "Reply"
+                              || header.value ().content_type != "application/json"
+                              || !std::ranges::equal (parts.part_bytes (1),
+                                                     std::as_bytes (payload.payload_view ())))
                               callback_failed.store (true, std::memory_order_release);
                       }
                   }
@@ -330,7 +343,7 @@ measurement_t verify_ready_native_failure (std::size_t iterations = 1, bool trac
     // no physical route. The binding must return its initial rejection.
     (void) requester.topology ().admit (missing, bytes ("logical-admission"),
                                         std::chrono::steady_clock::now (),
-                                        protocol::command::admit);
+                                        protocol::service_command_t::kAdmit);
     const auto peer = requester.topology ().peer (missing.node_routing_id);
     require (peer && peer->ready, "logical admission fixture failed");
     std::atomic_size_t completed{0};

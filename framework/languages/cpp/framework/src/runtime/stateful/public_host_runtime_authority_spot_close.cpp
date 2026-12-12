@@ -28,8 +28,6 @@
 #include <iomanip>
 #include <limits>
 #include <runtime/locations/location_repository.hpp>
-#include <service_wire_constants.hpp>
-#include <service_wire_pilot_codec.hpp>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -100,7 +98,9 @@ void complete_close_step (const close_completion_t &completion, spot_close_commi
 }
 
 spot_close_commit_t
-close_step_failure (framework_error_kind_t kind, const char *message, std::uint32_t cause_code = 0)
+close_step_failure (framework_error_kind_t kind,
+                    const char *message,
+                    std::uint32_t cause_code = protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)
 {
     return {detail::result_access_t::failure<bool> (
               detail::with_failure_code (framework_exception_t (kind, message), cause_code)),
@@ -243,7 +243,7 @@ public_host_runtime_t::begin_instance_spot_close (const std::string &stable_type
                   completion,
                   close_step_failure (
                     framework_error_kind_t::unavailable, "Instance Spot owner is moving",
-                    static_cast<std::uint32_t> (protocol::framework_error_code::spotMoving)));
+                    static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING)));
                 return true;
             };
           if (finish_if_moved (snapshot))
@@ -267,7 +267,7 @@ public_host_runtime_t::begin_instance_spot_close (const std::string &stable_type
 
           // A Close that committed Closing for this owner and generation
           // resumes from its remaining steps (Spot address messaging §7).
-          if (const auto closing = decode_instance_closing_state (snapshot->payload);
+          if (const auto closing = decode_instance_closing_state (*snapshot);
               closing && closing->stable_type == stable_type && closing->spot_id == spot_id
               && closing->object_generation == object_generation
               && closing->authority_owner_generation == authority_owner_generation) {
@@ -287,10 +287,14 @@ public_host_runtime_t::begin_instance_spot_close (const std::string &stable_type
               return;
           }
 
-          auto application = *snapshot;
-          stateful::authority_relocation_payload_codec_t::project_application_payload (application);
-          const auto ready = decode_instance_spot_authority_payload (application.payload);
-          if (!ready || ready->state != instance_spot_authority_state_t::ready
+          const auto ready = decode_instance_spot_authority_payload (snapshot->payload);
+          if (!ready) {
+              complete_close_step (
+                completion, {result_t<bool>::failure (framework_error_kind_t::data_lost,
+                                                       "Unreadable Instance Spot authority"), {}});
+              return;
+          }
+          if (ready->state != instance_spot_authority_state_t::ready
               || ready->stable_type != stable_type || ready->spot_id != spot_id
               || ready->owner_id != instance_owner.owner_id
               || ready->owner_lease_generation
@@ -302,13 +306,14 @@ public_host_runtime_t::begin_instance_spot_close (const std::string &stable_type
               complete_close_step (completion, {});
               return;
           }
+          auto closing_payload = *ready;
+          closing_payload.state = instance_spot_authority_state_t::closing;
           after_close_step (
             store->compare_exchange_authority (
               authority_key, snapshot->store_version,
-              authority_put_t{encode_instance_closing_state (instance_closing_state_t{
-                stable_type, spot_id, object_generation, authority_owner_generation})}),
+              authority_put_t{encode_instance_spot_authority_payload (closing_payload)}),
             {},
-            [self, completion, store, spot_id, ready_payload = std::move (application.payload),
+            [self, completion, store, spot_id, ready_payload = snapshot->payload,
              authority_key,
              finish_if_moved] (result_t<authority_compare_exchange_result_t> sealed) {
                 if (!sealed) {
@@ -374,7 +379,7 @@ public_host_runtime_t::begin_user_spot_close (protocol::user_spot_close_fence_t 
     const auto moving = [] {
         return close_step_failure (
           framework_error_kind_t::unavailable, "User Spot owner is moving",
-          static_cast<std::uint32_t> (protocol::framework_error_code::spotMoving));
+          static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING));
     };
     if (!read) {
         co_return spot_close_commit_t{close_store_failure (read), {}};
@@ -386,7 +391,7 @@ public_host_runtime_t::begin_user_spot_close (protocol::user_spot_close_fence_t 
     if (snapshot->object_generation != target.object_generation) {
         co_return close_step_failure (
           framework_error_kind_t::invalid_operation, "User Spot generation is stale",
-          static_cast<std::uint32_t> (protocol::framework_error_code::spotGenerationStale));
+          static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE));
     }
     // The one classification of a Close request (§7.1, §9): another
     // ObjectGeneration is InvalidOperation; any other owner fence field,
@@ -453,7 +458,7 @@ public_host_runtime_t::begin_user_spot_close (protocol::user_spot_close_fence_t 
     if (close_error == stateful::stateful_error_t::generation_stale) {
         co_return close_step_failure (
           framework_error_kind_t::invalid_operation, "User Spot generation is stale",
-          static_cast<std::uint32_t> (protocol::framework_error_code::spotGenerationStale));
+          static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE));
     }
     if (close_error != stateful::stateful_error_t::none) {
         co_return moving ();

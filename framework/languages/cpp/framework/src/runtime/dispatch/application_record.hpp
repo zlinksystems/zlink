@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include "service-wire-v1.pb.h"
+#include <map>
+
 #include "runtime/operations/call_id.hpp"
 #include "runtime/dispatch/application_job_queue.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
@@ -229,9 +232,9 @@ struct receive_record_t
     std::uint64_t reply_route_id = 0;
     std::string channel_name;
     std::string topic;
-    std::shared_ptr<const std::vector<std::uint8_t>> metadata;
-    int terminal_result = 0;
-    int failure_errno = 0;
+    std::shared_ptr<const std::map<std::string, std::string>> metadata;
+    int terminal_result = service::v1::REQUEST_TERMINAL_RESULT_OK;
+    int failure_errno = service::v1::FRAMEWORK_ERROR_CODE_UNSPECIFIED;
     reply_token_t reply_token;
     std::optional<result_t<actor_join_completion_t>> join_completion;
     std::optional<actor_control_t> actor_control;

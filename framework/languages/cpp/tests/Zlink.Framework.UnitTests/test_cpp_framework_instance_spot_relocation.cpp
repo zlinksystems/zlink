@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/spot_authority_fixture.hpp"
+#include "../support/frozen_record_fixture.hpp"
 #include "../support/actor_authority_fixture.hpp"
 #include "../support/m6c_task.hpp"
 #include "../support/manual_internal_scheduler.hpp"
@@ -16,15 +18,16 @@
 #include "runtime/execution/serial_execution_queue.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/spots/spot_runtime_internal.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/stateful/public_host_runtime.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
 #include "runtime/stateful/relocation_transfer.hpp"
 
-#include <service_wire_pilot_codec.hpp>
-
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdlib>
 #include <iostream>
 #include <limits>
@@ -58,65 +61,62 @@ struct test_context_t
     }
 };
 
-// The Ready route, metadata and application bytes in ZLinkInstanceSpotFrozenRecordTest.
-std::vector<std::uint8_t> java_record (bool request, std::string_view source_rid = "source")
+// The Java Ready route fixture encoded independently with the v2 schema's field tags.
+constexpr std::array<std::string_view, 2> saved_turn_hex{
+  "c201080322bd01080110011ab6010a30122e0a06736f757263651107000000000000001a0c736f757263"
+  "652d6f776e6572200b2a0b736f757263652d726f6f6d12080a060a016b120176327872760a400a3e0a06"
+  "746172676574110d000000000000001a04726f6f6d22230811120c7461726765742d6f776e6572181320"
+  "172a0d73746f72652d76657273696f6e2801110700000000000000180222270a0b726f6f6d2d7061636b"
+  "657412186170706c69636174696f6e2f6f637465742d73747265616d030508",
+  "d701080322d201080110011acb010a30122e0a06736f757263651107000000000000001a0c736f757263"
+  "652d6f776e6572200b2a0b736f757263652d726f6f6d12080a060a016b1201761a0b0900000000000000"
+  "801025200d2a042a020829327872760a400a3e0a06746172676574110d000000000000001a04726f6f6d"
+  "22230811120c7461726765742d6f776e6572181320172a0d73746f72652d76657273696f6e2801110700"
+  "000000000000180322270a0b726f6f6d2d7061636b657412186170706c69636174696f6e2f6f63746574"
+  "2d73747265616d030508"};
+
+constexpr std::array<std::string_view, 2> relay_head_hex{
+  "fa0190020a1209010000000000000011020000000000000010011a2b0a0c736f757263652d6f776e6572"
+  "100b1a01732107000000000000002a0d73746f72652d76657273696f6e20022a101a0e0a04526f6f6d12"
+  "04726f6f6d181132b6010a30122e0a06736f757263651107000000000000001a0c736f757263652d6f77"
+  "6e6572200b2a0b736f757263652d726f6f6d12080a060a016b120176327872760a400a3e0a0674617267"
+  "6574110d000000000000001a04726f6f6d22230811120c7461726765742d6f776e6572181320172a0d73"
+  "746f72652d76657273696f6e2801110700000000000000180222270a0b726f6f6d2d7061636b65741218"
+  "6170706c69636174696f6e2f6f637465742d73747265616d",
+  "fa01a5020a1209010000000000000011020000000000000010011a2b0a0c736f757263652d6f776e6572"
+  "100b1a01732107000000000000002a0d73746f72652d76657273696f6e20022a101a0e0a04526f6f6d12"
+  "04726f6f6d181132cb010a30122e0a06736f757263651107000000000000001a0c736f757263652d6f77"
+  "6e6572200b2a0b736f757263652d726f6f6d12080a060a016b1201761a0b090000000000000080102520"
+  "0d2a042a020829327872760a400a3e0a06746172676574110d000000000000001a04726f6f6d22230811"
+  "120c7461726765742d6f776e6572181320172a0d73746f72652d76657273696f6e280111070000000000"
+  "0000180322270a0b726f6f6d2d7061636b657412186170706c69636174696f6e2f6f637465742d737472"
+  "65616d"};
+
+constexpr std::array<std::uint8_t, 3> instance_payload{3, 5, 8};
+
+std::vector<std::uint8_t> bytes_from_hex (std::string_view value)
 {
-    const std::string source =
-      "0e02003006736f7572636500000000000000070c736f757263652d6f776e6572000000000000000b"
-      "0b736f757263652d726f6f6d010101016b000176";
-    const std::string route =
-      "01004906746172676574000000000000000d04726f6f6d00000000000000110c7461726765742d"
-      "6f776e657200000000000000130000000000000017000d73746f72652d76657273696f6e01"
-      "0000000000000007";
-    const std::string application =
-      "010000002c0b726f6f6d2d7061636b6574186170706c69636174696f6e2f6f637465742d73747265616d"
-      "00000003030508";
-    const auto bytes = fw::tests::from_hex (
-      source
-      + (request ? "800000000000000000000000000000250000000c00080000000000000029"
-                 : "00000000000000000000000000000000000000000000")
-      + route + (request ? "02" : "01") + application);
+    const auto bytes = fw::tests::from_hex (value);
     std::vector<std::uint8_t> result;
+    result.reserve (bytes.size ());
     for (auto byte : bytes)
         result.push_back (std::to_integer<std::uint8_t> (byte));
-    if (source_rid != "source") {
-        if (source_rid.size () != 6)
-            throw std::invalid_argument ("fixture source must have six bytes");
-        std::copy (source_rid.begin (), source_rid.end (), result.begin () + 5);
-    }
     return result;
 }
 
-// Builds source wire bytes independently of the local typed relay encoder.
-std::vector<std::uint8_t> relay_bytes (const wire::relocation_data_t &data)
+std::vector<std::uint8_t> instance_saved_turn (bool request)
 {
-    auto bytes = wire::b3_header (31);
-    const auto &coordinator = data.coordinator;
-    wire::b3_source_base (
-      bytes, {data.relocation.high, data.relocation.low}, data.target_attempt_generation,
-      {coordinator.owner_id, coordinator.lease_generation, coordinator.node_routing_id,
-       coordinator.node_generation, coordinator.expected_authority_store_version},
-      wire::service_wire_pilot_relocation_role::source,
-      {wire::service_wire_pilot_relocation_object_kind::instance_spot, data.object.stable_type,
-       data.object.object_id, data.object.object_generation, 0});
-    if (data.sender_role != wire::relocation_role_t::source) {
-        // The role precedes the Instance object selector, body length and body.
-        const auto object_size =
-          3 + 1 + data.object.stable_type.size () + 1 + data.object.object_id.size () + 8;
-        bytes[bytes.size () - object_size - 1] = static_cast<std::uint8_t> (data.sender_role);
-    }
-    bytes.insert (bytes.end (), data.record.canonical_bytes.begin (),
-                  data.record.canonical_bytes.end ());
-    return bytes;
+    return bytes_from_hex (saved_turn_hex[request]);
 }
 
 void check_codec (test_context_t &test, bool request)
 {
-    const auto bytes = java_record (request);
+    const auto bytes = instance_saved_turn (request);
     const auto decoded = wire::decode_frozen_record (bytes);
     const wire::wire_operation_id_t operation =
       request ? wire::wire_operation_id_t{0x8000000000000000ULL, 37} : wire::wire_operation_id_t{};
-    test.require (decoded.operation == operation && decoded.operation_kind == (request ? 12 : 0)
+    test.require (decoded.operation == operation && decoded.operation_kind == (request ? ::zlink::framework::service::v1::MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST
+                                               : ::zlink::framework::service::v1::MESH_OPERATION_KIND_UNSPECIFIED)
                     && decoded.reply_route_id
                          == (request ? std::optional<std::uint64_t>{41} : std::nullopt),
                   "kind 14 codec must retain the Java operation and reply route");
@@ -130,8 +130,8 @@ void check_codec (test_context_t &test, bool request)
     test.require (decoded.application && decoded.application->packet_name () == "room-packet"
                     && decoded.application->payload_bytes () == std::vector<std::uint8_t>{3, 5, 8},
                   "kind 14 codec must project the Java application envelope");
-    test.require (wire::encode_frozen_record (decoded) == bytes,
-                  "kind 14 canonical encode must preserve the Java bytes");
+    test.require (::zlink::framework::tests::encode_saved_turn_fixture (decoded) == bytes,
+                  "kind 14 canonical encode must preserve the protobuf fixture bytes");
     test.require (decoded.instance_route && decoded.instance_route->source_node_generation == 7
                     && decoded.instance_route->target.target_node_routing_id
                          == std::vector<std::uint8_t>{'t', 'a', 'r', 'g', 'e', 't'}
@@ -149,16 +149,19 @@ void check_codec (test_context_t &test, bool request)
         typed.source_spot_id = decoded.source_spot_id;
         typed.metadata = decoded.instance_metadata;
         typed.operation = operation;
-        typed.operation_kind = request ? 12 : 0;
+        typed.operation_kind = request ? ::zlink::framework::service::v1::MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST
+                                               : ::zlink::framework::service::v1::MESH_OPERATION_KIND_UNSPECIFIED;
         typed.reply_route_id = decoded.reply_route_id;
         typed.body = wire::frozen_instance_spot_application_body_t{*decoded.instance_route, request,
                                                                    *decoded.application};
-        test.require (wire::encode_frozen_application_record (typed) == decoded,
-                      "typed kind 14 writer must reproduce the Java bytes");
+        test.require (::zlink::framework::tests::encode_saved_turn_fixture (typed) == bytes,
+                      "typed kind 14 writer must reproduce the Java saved-work frame");
+        test.require (wire::summarize_frozen_application_record (typed) == decoded,
+                      "typed kind 14 execution fields must match the Java fixture");
 
         const auto require_writer_rejected = [&] (auto invalid, const char *description) {
             try {
-                (void) wire::encode_frozen_application_record (std::move (invalid));
+                (void) ::zlink::framework::tests::make_saved_application_fixture (std::move (invalid));
                 test.require (false, description);
             }
             catch (const wire::service_wire_error_t &) {
@@ -171,7 +174,7 @@ void check_codec (test_context_t &test, bool request)
                                  "typed kind 14 writer must reject the reversed operation ID");
         if (request) {
             auto wrong_kind = typed;
-            wrong_kind.operation_kind = 0;
+            wrong_kind.operation_kind = ::zlink::framework::service::v1::MESH_OPERATION_KIND_UNSPECIFIED;
             require_writer_rejected (
               std::move (wrong_kind),
               "typed kind 14 writer must reject request with none operation");
@@ -194,50 +197,58 @@ void check_codec (test_context_t &test, bool request)
         catch (const wire::service_wire_error_t &) {
         }
     };
-    auto invalid = bytes;
-    constexpr std::size_t operation_offset = 60;
-    std::fill_n (invalid.begin () + operation_offset, 16, std::uint8_t{0});
-    if (!request)
-        invalid[operation_offset + 15] = 1;
-    require_rejected (invalid, "kind 14 codec must reject the reversed operation ID");
-
+    const auto header = fw::tests::saved_turn_header (bytes);
+    constexpr std::array<std::uint8_t, 3> payload{3, 5, 8};
+    auto invalid = header;
+    if (request)
+        invalid.clear_operation_id ();
+    else
+        invalid.mutable_operation_id ()->set_low (1);
+    require_rejected (fw::tests::frame_saved_turn (invalid, payload),
+                      "kind 14 codec must reject the reversed operation ID");
     if (request) {
-        constexpr auto operation_kind_offset = operation_offset + 16;
-        constexpr auto reply_length_offset = operation_kind_offset + 4;
-        auto no_operation = bytes;
-        no_operation[operation_kind_offset + 3] = 0;
-        require_rejected (no_operation,
+        invalid = header;
+        invalid.clear_operation_kind ();
+        require_rejected (fw::tests::frame_saved_turn (invalid, payload),
                           "kind 14 request must reject none operation with nonzero ID");
-        auto no_route = bytes;
-        no_route[reply_length_offset + 1] = 0;
-        const auto reply_start = no_route.begin () + reply_length_offset + 2;
-        no_route.erase (reply_start, reply_start + 8);
-        require_rejected (no_route, "kind 14 request must reject missing reply route");
+        invalid = header;
+        invalid.clear_reply_route ();
+        require_rejected (fw::tests::frame_saved_turn (invalid, payload),
+                          "kind 14 request must reject missing reply route");
     }
-
     constexpr std::string_view store_version{"store-version"};
-    auto empty_store_version = bytes;
-    const auto field = std::search (empty_store_version.begin (), empty_store_version.end (),
-                                    store_version.begin (), store_version.end ());
-    test.require (field != empty_store_version.end (),
+    test.require (header.body ().case_14 ().route ().case_1 ().authority ().store_version ()
+                    == store_version,
                   "encoded kind 14 record must contain the StoreVersion field");
-    if (field != empty_store_version.end ()) {
-        const auto length = static_cast<std::size_t> (field - empty_store_version.begin ());
-        empty_store_version[length - 2] = 0;
-        empty_store_version[length - 1] = 0;
-        empty_store_version.erase (field, field + store_version.size ());
-        require_rejected (empty_store_version,
-                          "kind 14 decoder must reject empty authority StoreVersion");
-    }
+    invalid = header;
+    invalid.mutable_body ()->mutable_case_14 ()->mutable_route ()->mutable_case_1 ()
+      ->mutable_authority ()->clear_store_version ();
+    require_rejected (fw::tests::frame_saved_turn (invalid, payload),
+                      "kind 14 decoder must reject empty authority StoreVersion");
+    invalid = header;
+    invalid.mutable_body ()->mutable_case_14 ()->mutable_route ()->mutable_case_1 ()
+      ->clear_instance_intent ();
+    require_rejected (fw::tests::frame_saved_turn (invalid, payload),
+                      "kind 14 decoder must reject a missing Instance intent");
+    invalid = header;
+    invalid.mutable_body ()->clear_selected_case ();
+    invalid.mutable_body ()->GetReflection ()->MutableUnknownFields (invalid.mutable_body ())
+      ->AddLengthDelimited (16, "");
+    require_rejected (fw::tests::frame_saved_turn (invalid, payload),
+                      "kind 14 decoder must reject an unknown tag in place of the body");
+    auto truncated = bytes;
+    truncated.pop_back ();
+    require_rejected (truncated, "kind 14 decoder must reject a truncated saved payload");
+    std::uint32_t expected_checksum = 0;
     const auto envelope = wire::encode_relocation_envelope (
       {{1, 2},
        {wire::relocation_object_kind_t::instance_spot, "Room", "room", 17, 0},
        1,
        {{1, false, {}}},
-       {{1, 1, wire::decode_frozen_record (bytes)}},
+       {{1, 1, wire::decode_saved_record (bytes)}},
        {},
        {},
-       {}});
+       {}}, &expected_checksum);
     auto invalid_intent = envelope;
     const auto intent_field = std::search (invalid_intent.begin (), invalid_intent.end (),
                                            store_version.begin (), store_version.end ());
@@ -246,10 +257,15 @@ void check_codec (test_context_t &test, bool request)
     if (intent_field != invalid_intent.end ()) {
         const auto intent_offset =
           static_cast<std::size_t> (intent_field - invalid_intent.begin ()) + store_version.size ();
-        invalid_intent[intent_offset] = 2;
+        test.require (intent_offset + 1 < invalid_intent.size ()
+                        && invalid_intent[intent_offset] == 0x28,
+                      "Ready route must encode the instance_intent field after authority");
+        invalid_intent.at (intent_offset + 1) = 0x80;
         try {
-            (void) wire::decode_relocation_envelope (invalid_intent);
-            test.require (false, "relocation decoder must reject invalid Instance intent bool8");
+            wire::relocation_stream_reader_t reader (envelope.size (), expected_checksum);
+            reader.push (invalid_intent);
+            (void) reader.finish ();
+            test.require (false, "relocation decoder must reject a truncated Instance intent varint");
         }
         catch (const wire::service_wire_error_t &) {
         }
@@ -258,11 +274,16 @@ void check_codec (test_context_t &test, bool request)
 
 void check_boundary_values (test_context_t &test)
 {
-    wire::relocation_data_t boundary_record;
-    boundary_record.record = wire::decode_frozen_record (java_record (false));
+    const auto relay_head = bytes_from_hex (relay_head_hex[0]);
+    const auto relay = fw::tests::fixture_message_field (
+      fw::tests::fixture_byte_view (relay_head), fw::service::v1::ServiceRecord::kRelocationDataFieldNumber);
+    const auto frozen = fw::tests::fixture_message_field (
+      relay, fw::service::v1::RelocationData::kRecordFieldNumber);
     stateful::relocation_boundary_checksum_t boundary_checksum;
-    boundary_checksum.add (boundary_record);
-    test.require (boundary_checksum.value () == 0x302d112b,
+    boundary_checksum.add ({reinterpret_cast<const std::uint8_t *> (frozen.data ()), frozen.size ()});
+    const auto expected = fw::tests::reference_boundary_crc32c (
+      fw::tests::saved_turn_record_bytes (instance_saved_turn (false)));
+    test.require (boundary_checksum.value () == expected,
                   "cutover checksum must cover only the frozen record bytes");
     test.require (stateful::first_target_attempt_generation == 1,
                   "the first target attempt must use generation one");
@@ -302,7 +323,7 @@ void test_instance_spot_relocation (test_context_t &test)
     const wire::relocation_id_t relocation{1, 2};
     const wire::relocation_coordinator_fence_t fence{"source-owner", 11, sender, 7,
                                                      "store-version"};
-    std::vector<wire::frozen_record_t> staged;
+    std::vector<wire::stored_frozen_record_t> staged;
     auto participant = object;
     participant.expected_authority_owner_generation = target.authority_owner_generation;
     test.require (coordinator.register_target ({relocation,
@@ -318,50 +339,102 @@ void test_instance_spot_relocation (test_context_t &test)
                                                 {}}),
                   "Command 31 must register the Instance Spot participant");
     const auto receive = [&] (const wire::relocation_data_t &data, std::uint64_t generation = 7) {
+        auto frames = fw::tests::relocation_frame_bytes (data);
+        fw::service::v1::ServiceRecord header;
+        if (!wire::parse_service_record_head (frames.front (), header))
+            throw std::runtime_error ("cannot parse Instance Spot relay");
+        wire::validate_service_record (header, frames.size (), frames.at (1).size ());
         auto mailbox = mesh::service_mailbox_record_t::from_parts (
           "target", mesh::service_mailbox_domain_t::infrastructure,
-          fw::detail::backend::materialize_binding_parts ({relay_bytes (data)}), sender,
+          fw::detail::backend::materialize_binding_parts (std::move (frames)), sender,
           std::nullopt, generation);
+        auto control = wire::relocation_service_record (
+          header, wire::message_bytes (mailbox.parts ().front ()), &mailbox.parts ().at (1));
+        const auto &data_record = std::get<wire::relocation_data_t> (control);
+        test.require (data_record.object.expected_authority_owner_generation == 0,
+                      "wire Instance identity leaves authority generation to the Store");
+        test.require (wire::message_bytes (data_record.record.payload).data ()
+                        == wire::message_bytes (mailbox.parts ().at (1)).data (),
+                      "Command 31 must retain the received payload frame");
+        mailbox.classify ({wire::service_command_t::kRelocationData, 0});
+        mailbox.relocation_control =
+          std::make_unique<wire::relocation_control_t> (std::move (control));
         return await_task (coordinator.process (mailbox));
     };
-    const auto send = wire::decode_frozen_record (java_record (false));
-    const auto request = wire::decode_frozen_record (java_record (true));
+    const auto send = wire::decode_saved_record (instance_saved_turn (false));
+    const auto request = wire::decode_saved_record (instance_saved_turn (true));
     auto data =
-      wire::relocation_data_t{relocation, 1, fence, wire::relocation_role_t::source, object, send};
-    test.require (wire::encode_relocation_control (data) == relay_bytes (data),
-                  "Command 31 writer must preserve the canonical zero-ID send");
+      wire::relocation_data_t{relocation, 1, fence, wire::pb::RELOCATION_ROLE_SOURCE, object, send};
+    const auto send_frames = fw::tests::relocation_frame_bytes (data);
+    const std::vector<std::uint8_t> expected_payload (instance_payload.begin (),
+                                                       instance_payload.end ());
+    test.require (send_frames == std::vector{bytes_from_hex (relay_head_hex[0]), expected_payload},
+                  "Command 31 send must match the v2 fixture and separate raw payload");
     test.require (receive (data) == replay_result::applied,
                   "Command 31 must accept the zero-ID Instance Spot send");
     data.record = request;
-    test.require (wire::encode_relocation_control (data) == relay_bytes (data),
-                  "Command 31 writer must preserve the canonical request");
+    const auto request_frames = fw::tests::relocation_frame_bytes (data);
+    test.require (request_frames
+                    == std::vector{bytes_from_hex (relay_head_hex[1]), expected_payload},
+                  "Command 31 request must match the v2 fixture and separate raw payload");
     test.require (receive (data) == replay_result::applied,
                   "Command 31 must accept the nonzero Instance Spot request");
     test.require (receive (data, 8) == replay_result::stale_fence,
                   "Command 31 must reject a different sender incarnation");
-    data.sender_role = wire::relocation_role_t::target;
-    test.require (receive (data) == replay_result::invalid,
-                  "Command 31 must reject the target sender role");
-    data.sender_role = wire::relocation_role_t::source;
+    fw::tests::frozen_pb::ServiceRecord target_sender;
+    const auto request_head = bytes_from_hex (relay_head_hex[1]);
+    test.require (target_sender.ParseFromArray (request_head.data (),
+                                                 static_cast<int> (request_head.size ())),
+                  "Command 31 sender-role fixture must parse");
+    target_sender.mutable_relocation_data ()->set_sender_role (
+      fw::tests::frozen_pb::RELOCATION_ROLE_TARGET);
+    bool rejected_target_sender = false;
+    try {
+        wire::validate_service_record (target_sender, 2, expected_payload.size ());
+    }
+    catch (const wire::service_wire_validation_error_t &error) {
+        rejected_target_sender = error.rule == "relocation-source-sender";
+    }
+    test.require (rejected_target_sender, "Command 31 must reject the target sender role");
     ++data.target_attempt_generation;
     test.require (receive (data) == replay_result::not_registered,
                   "Command 31 must reject a different target attempt");
     --data.target_attempt_generation;
-    auto other_generation = java_record (true);
-    other_generation[120] = 18;
-    data.record = wire::decode_frozen_record (other_generation);
-    test.require (data.record.target && data.record.target->object_generation == 18,
+    auto other_generation = fw::tests::saved_turn_header (instance_saved_turn (true));
+    other_generation.mutable_body ()->mutable_case_14 ()->mutable_route ()->mutable_case_1 ()
+      ->mutable_authority ()->set_object_generation (18);
+    data.record = wire::decode_saved_record (
+      fw::tests::frame_saved_turn (other_generation, instance_payload));
+    const auto projected = wire::project_saved_record_header (data.record.record);
+    test.require (projected.target && projected.target->object_generation == 18,
                   "the mismatched record must target a different Spot generation");
     test.require (receive (data) == replay_result::stale_fence,
                   "Command 31 must reject a different Spot incarnation");
-    test.require (staged == std::vector{send, request},
+    test.require (staged.size () == 2
+                    && ::zlink::framework::tests::encode_saved_turn_fixture (staged[0]) == instance_saved_turn (false)
+                    && ::zlink::framework::tests::encode_saved_turn_fixture (staged[1]) == instance_saved_turn (true),
                   "only the ordered pair of matching records may enter the boundary batch");
+
+    auto fixture = wire::project_saved_record (send);
+    wire::frozen_application_record_t follow;
+    follow.kind = wire::frozen_record_kind_t::instance_spot_activation;
+    follow.source_kind = fixture.source_kind;
+    follow.source = fixture.source;
+    follow.source_spot_id = fixture.source_spot_id;
+    follow.body = wire::frozen_instance_spot_application_body_t{
+      *fixture.instance_route, false, *fixture.application};
+    auto invalid_follow = follow;
+    invalid_follow.source.owner_id.clear ();
+    test.require (await_task (dispatch.stage_relocated (
+                    target, {.application_record = std::move (invalid_follow)}, {}, &identity))
+                    == stateful::stateful_error_t::invalid,
+                  "live Instance Spot Follow with an invalid source must stay out of staging");
 
     unsigned replies = 0;
     const wire::application_payload_t reply{"room-reply", "application/octet-stream", {9}};
     for (const auto &record : {send, request}) {
         test.require (await_task (dispatch.stage_relocated (
-                        target, {0, record.canonical_bytes},
+                        target, {.frozen_record = record},
                         [&] (const auto &response) {
                             if (response) {
                                 ++replies;
@@ -373,6 +446,10 @@ void test_instance_spot_relocation (test_context_t &test)
                         == stateful::stateful_error_t::none,
                       "Instance Spot replay must stage each accepted application payload");
     }
+    test.require (await_task (dispatch.stage_relocated (
+                    target, {.application_record = std::move (follow)}, {}, &identity))
+                    == stateful::stateful_error_t::none,
+                  "a valid live Instance Spot Follow must enter staging");
     test.require (objects.try_claim (target, stateful::turn_domain_t::application).first
                     == stateful::stateful_error_t::moving,
                   "Instance Spot replay must wait for publication");
@@ -380,25 +457,35 @@ void test_instance_spot_relocation (test_context_t &test)
                     == stateful::stateful_error_t::none,
                   "Instance Spot publication must open the replay queue");
     for (const auto &record : {send, request}) {
+        const auto projection = wire::project_saved_record (record);
         const auto claimed = await_task (dispatch.try_claim_async (target));
-        test.require (claimed.delivery && claimed.delivery->frozen.operation == record.operation,
+        test.require (claimed.delivery && claimed.delivery->frozen.operation == projection.operation,
                       "Instance Spot replay must claim the accepted records in order");
         if (claimed.delivery)
             test.require (
               await_task (dispatch.complete_async (
-                *claimed.delivery, record.reply_route_id ? std::optional{reply} : std::nullopt))
+                *claimed.delivery, projection.reply_route_id ? std::optional{reply} : std::nullopt))
                 == stateful::stateful_error_t::none,
               "Instance Spot replay must settle each claim");
     }
+    const auto live = await_task (dispatch.try_claim_async (target));
+    test.require (live.delivery && !live.delivery->frozen.reply_route_id,
+                  "publication must expose the live Instance Spot Follow");
+    if (live.delivery)
+        test.require (await_task (dispatch.complete_async (*live.delivery, std::nullopt))
+                        == stateful::stateful_error_t::none,
+                      "the live Instance Spot Follow must settle once");
     test.require (replies == 1 && !await_task (dispatch.try_claim_async (target)).delivery,
                   "Instance Spot replay must execute one turn per acceptance and reply once");
 }
 
 void test_handoff_native_reply (test_context_t &test)
 {
-    const auto canonical = java_record (true, "client");
+    auto saved_header = fw::tests::saved_turn_header (instance_saved_turn (true));
+    saved_header.mutable_source ()->mutable_case_2 ()->set_source_node_rid ("client");
+    const auto canonical = fw::tests::frame_saved_turn (saved_header, instance_payload);
     stateful::turn_record_t turn;
-    turn.frozen_record = wire::decode_frozen_record (canonical);
+    turn.frozen_record = wire::decode_saved_record (canonical);
     auto record = std::make_shared<fw::runtime::serial_application_record_t> ();
     // Supply the Actor STREAM header expected by the handoff terminal consumer.
     const auto actor_parts =
@@ -432,7 +519,7 @@ void test_handoff_native_reply (test_context_t &test)
     }
     const auto &restored = record->payload ();
     test.require (restored && restored->frozen_record
-                    && wire::encode_frozen_record (*restored->frozen_record) == canonical,
+                    && ::zlink::framework::tests::encode_saved_turn_fixture (*restored->frozen_record) == canonical,
                   "preparing a dispatch invocation must preserve the accepted wire record");
 }
 
@@ -576,8 +663,7 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
             test.require (
               record.kind == host::record_kind_t::spot_request && identity
                 && identity->frozen_record
-                && identity->frozen_record->kind
-                     == wire::frozen_record_kind_t::instance_spot_activation
+                && identity->frozen_record->record.body ().has_case_14 ()
                 && record.application_record->native_reply,
               "Spot ingress must receive the accepted kind 14 request and its terminal");
             auto header = runtime::decode_mesh_record_header (record, parts, false);
@@ -692,6 +778,7 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
     creation.intent.stable_type = "Room";
     creation.target = {from.mesh_name, fw::node_rid_t::from_string (source_rid),
                        from.lifecycle_generation, source_lease};
+    creation.creating_payload = zlink::framework::test::spot_authority_fixture (creation, true);
     creation.capacity_bundle = {0, 1, fw::spot_type_capacity_delta_t{spot_kind, "Room", 1}};
     const auto reserved =
       std::get<fw::object_reserved_t> (await_task (locations.reserve (creation)));
@@ -723,14 +810,14 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
                                                    coordinator.lease_generation,
                                                    from.node_routing_id, from.lifecycle_generation};
     const auto frozen_record = [&] (bool is_request, const wire::request_source_fence_t &sender) {
-        const auto golden = wire::decode_frozen_record (java_record (is_request));
+        const auto golden = wire::decode_frozen_record (instance_saved_turn (is_request));
         auto route = golden.instance_route.value ();
         route.target.object_generation = source_spot.object_generation;
         route.target.authority_owner_generation = source_spot.authority_owner_generation;
         route.target.owner_lease_generation =
           static_cast<std::uint64_t> (target_lease.lease_generation);
         route.target.store_version = original.ready.store_version;
-        return wire::encode_frozen_application_record (
+        return ::zlink::framework::tests::make_saved_application_fixture (
           {.kind = golden.kind,
            .source_kind = golden.source_kind,
            .source = sender,
@@ -744,31 +831,52 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
     };
     const auto send = frozen_record (false, send_source);
     const auto request = frozen_record (true, request_source);
-    auto payload =
-      wire::encode_relocation_envelope ({relocation, object, 1, {{1, false, {}}}, {}, {}, {}, {}});
+    wire::relocation_envelope_t envelope{relocation, object, 1, {{1, false, {}}}, {}, {}, {}, {}};
+    if (!use_spot_ingress)
+        envelope.saved_work.push_back ({1, 1, wire::freeze_saved_record (send)});
+    std::uint32_t checksum = 0;
+    const auto payload = wire::encode_relocation_envelope (envelope, &checksum);
     if (!use_spot_ingress) {
-        // The saved-work vector comes before the three empty timer and binding vectors.
-        auto saved_work_count = payload.end () - 16;
-        saved_work_count[3] = 1;
-        std::vector<std::uint8_t> saved_work;
-        wire::pilot_u64 (saved_work, 1);
-        wire::pilot_u64 (saved_work, 1);
-        saved_work.insert (saved_work.end (), send.canonical_bytes.begin (),
-                           send.canonical_bytes.end ());
-        payload.insert (saved_work_count + 4, saved_work.begin (), saved_work.end ());
-        test.require (wire::encode_relocation_envelope (
-                        {relocation, object, 1, {{1, false, {}}}, {{1, 1, send}}, {}, {}, {}})
-                        == payload,
-                      "saved-work writer must preserve the canonical kind 14 bytes");
+        fw::tests::frozen_pb::RelocationRecordHeader header;
+        auto &root = *header.mutable_root ();
+        root.mutable_relocation ()->set_high (relocation.high);
+        root.mutable_relocation ()->set_low (relocation.low);
+        auto &identity = *root.mutable_object ()->mutable_case_3 ();
+        identity.set_instance_type (object.stable_type);
+        identity.set_spot_id (object.object_id);
+        identity.set_object_generation (object.object_generation);
+        root.set_application_version (1);
+        auto expected = fw::tests::frame_relocation_record (header);
+
+        header.Clear ();
+        header.mutable_application_state ()->set_participant_id (1);
+        const auto participant = fw::tests::frame_relocation_record (header);
+        expected.insert (expected.end (), participant.begin (), participant.end ());
+        auto turn = fw::tests::saved_turn_header (instance_saved_turn (false));
+        auto &sender = *turn.mutable_source ()->mutable_case_2 ();
+        sender.set_source_node_rid (send_source.node_routing_id.data (),
+                                    send_source.node_routing_id.size ());
+        sender.set_source_node_generation (send_source.node_generation);
+        sender.set_source_owner_id (send_source.owner_id);
+        sender.set_source_owner_lease_generation (send_source.lease_generation);
+        auto &authority = *turn.mutable_body ()->mutable_case_14 ()->mutable_route ()
+                             ->mutable_case_1 ()->mutable_authority ();
+        authority.set_object_generation (source_spot.object_generation);
+        authority.set_authority_owner_generation (source_spot.authority_owner_generation);
+        authority.set_lease_generation (target_lease.lease_generation);
+        authority.set_store_version (original.ready.store_version);
+        const auto saved = fw::tests::frame_saved_turn (turn, instance_payload);
+        expected.insert (expected.end (), saved.begin (), saved.end ());
+        test.require (payload == expected, "saved-work stream must match independently framed bytes");
     }
-    const auto manifest = stateful::plan_relocation_payload (payload, 1024);
+    const auto manifest = stateful::plan_relocation_payload (payload.size (), 1024, checksum);
     const wire::relocation_prepare_t prepare{
       relocation,
       stateful::first_target_attempt_generation,
       coordinator,
       {to.node_routing_id, to.lifecycle_generation, target_lease.owner_id,
        static_cast<std::uint64_t> (target_lease.lease_generation)},
-      wire::relocation_role_t::source,
+      wire::pb::RELOCATION_ROLE_SOURCE,
       object,
       from.node_routing_id,
       from.lifecycle_generation,
@@ -833,45 +941,47 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
     test.require (
       requester.operation_registry ()->register_operation (
         slot, std::chrono::steady_clock::now () + relocation_wait_budget,
-        [&] (runtime::foundation::operation_terminal_t terminal,
-             fw::result_t<zlink::message_t> reply) {
+        runtime::foundation::completion_sink_t::with_reply ([&] (runtime::foundation::operation_terminal_t terminal,
+             runtime::foundation::completion_payload_t reply) {
             ++replies;
-            test.require (terminal == runtime::foundation::operation_terminal_t::completed && reply,
+            test.require (terminal == runtime::foundation::operation_terminal_t::completed && reply.frame () && reply.application (),
                           "host must deliver a successful terminal with an application reply");
-            if (reply) {
-                const auto response = wire::decode_application_parts (
-                  wire::decode_application_payload (reply.value ().to_bytes ()));
+            if (reply.application ()) {
+                const auto response = wire::decode_application_parts (*reply.application ());
                 test.require (response.size () == 2 && response.back ().to_string () == "one reply",
                               "host must deliver the original request's application reply");
             }
-        },
+        }),
         {}, {},
         runtime::foundation::operation_registry_t::request_identity_t{
           {request.operation.high, request.operation.low}, requester_lease}),
       "requester must register its original reply route");
     const fw::test::scope_exit_t release_request (
       [&] { (void) requester.unregister_local_operation (slot); });
-    const wire::relocation_data_t data{relocation,  stateful::first_target_attempt_generation,
-                                       coordinator, wire::relocation_role_t::source,
-                                       object,      request};
-    stateful::relocation_boundary_checksum_t checksum;
-    checksum.add (data);
-    const wire::relocation_cutover_t cutover{
-      relocation,       stateful::first_target_attempt_generation,
-      coordinator,      wire::relocation_role_t::source,
-      object,           1,
-      checksum.value ()};
-    const wire::relocation_data_t duplicate_send{
-      relocation,  stateful::first_target_attempt_generation,
-      coordinator, wire::relocation_role_t::source,
-      object,      send};
+    wire::relocation_data_t data{relocation,  stateful::first_target_attempt_generation,
+                                 coordinator, wire::pb::RELOCATION_ROLE_SOURCE,
+                                 object,      wire::freeze_saved_record (request)};
+    stateful::relocation_boundary_checksum_t cutover_checksum;
+    wire::prepare_relocation_data (data);
+    cutover_checksum.add (data.frozen_wire_bytes);
+    const wire::relocation_cutover_t cutover{relocation,
+                                             stateful::first_target_attempt_generation,
+                                             coordinator,
+                                             wire::pb::RELOCATION_ROLE_SOURCE,
+                                             object,
+                                             1,
+                                             cutover_checksum.value ()};
+    wire::relocation_data_t duplicate_send{relocation,  stateful::first_target_attempt_generation,
+                                           coordinator, wire::pb::RELOCATION_ROLE_SOURCE,
+                                           object,      wire::freeze_saved_record (send)};
     stateful::relocation_boundary_checksum_t duplicate_checksum;
-    duplicate_checksum.add (duplicate_send);
-    duplicate_checksum.add (data);
+    wire::prepare_relocation_data (duplicate_send);
+    duplicate_checksum.add (duplicate_send.frozen_wire_bytes);
+    duplicate_checksum.add (data.frozen_wire_bytes);
     const wire::relocation_cutover_t duplicate_cutover{relocation,
                                                        stateful::first_target_attempt_generation,
                                                        coordinator,
-                                                       wire::relocation_role_t::source,
+                                                       wire::pb::RELOCATION_ROLE_SOURCE,
                                                        object,
                                                        2,
                                                        duplicate_checksum.value ()};

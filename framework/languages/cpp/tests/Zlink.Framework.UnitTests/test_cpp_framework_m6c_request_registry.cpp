@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service-wire-v1.pb.h"
+
 #include "../support/m6c_relocation_store_fixture.hpp"
 #include "../support/m6c_runtime_cases.hpp"
 #include "../support/m6c_stateful_fixture.hpp"
@@ -70,7 +72,7 @@ void test_relocation_request_source_registration (test_context_t &test,
     request.source = {"source-owner", 1, {'s'}, 1};
     request.operation = boundary ? protocol::wire_operation_id_t{0x1786, 0}
                                  : protocol::wire_operation_id_t{0x1786, 0x1771};
-    request.operation_kind = 4;
+    request.operation_kind = ::zlink::framework::service::v1::MESH_OPERATION_KIND_ACTOR_REQUEST;
     request.reply_route_id = 77;
     request.body = protocol::frozen_actor_application_body_t{
       {actor.key, actor.object_generation, {'s'}, 1, actor.authority_owner_generation, 1},
@@ -105,7 +107,7 @@ void test_relocation_request_source_registration (test_context_t &test,
           for (const auto &participant : frozen)
               for (const auto &turn : participant.pending_application) {
                   if (turn.frozen_record)
-                      accepted.push_back (turn.frozen_record->operation);
+                      accepted.push_back (protocol::project_saved_record (*turn.frozen_record).operation);
                   else if (turn.application_record)
                       accepted.push_back (turn.application_record->operation);
               }
@@ -115,7 +117,7 @@ void test_relocation_request_source_registration (test_context_t &test,
       .send_relocation_data = [&] (const std::vector<protocol::relocation_data_t> &records,
                                    const auto &) -> framework::task_t<bool> {
           for (const auto &data : records)
-              accepted.push_back (data.record.operation);
+              accepted.push_back (protocol::project_saved_record_header (data.record.record).operation);
           co_return true;
       },
       .send_cutover = [&] (const protocol::relocation_cutover_t &) -> framework::task_t<bool> {

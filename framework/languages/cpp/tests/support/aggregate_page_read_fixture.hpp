@@ -2,12 +2,14 @@
 #pragma once
 
 #include "scope_exit.hpp"
+#include "spot_authority_fixture.hpp"
 #include "runtime/locations/provider_location_repository.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <string>
 #include <utility>
@@ -23,6 +25,8 @@ class paused_aggregate_commit_store_t final : public location_store_t
     explicit paused_aggregate_commit_store_t (location_store_t &store) : inner (store) {}
     task_t<store_read_result_t> read (store_key_t key) override
     {
+        if (key.value.starts_with ("zlink:v11:aggregate:"))
+            ++aggregate_reads;
         return inner.read (std::move (key));
     }
     task_t<store_scan_result_t> scan (store_scan_request_t request) override
@@ -67,6 +71,7 @@ class paused_aggregate_commit_store_t final : public location_store_t
     task_completion_source_t<std::optional<store_key_t>> commit_waiting;
     task_completion_source_t<void> release;
     task_completion_source_t<bool> commit_applied;
+    std::atomic_size_t aggregate_reads{0};
     bool interrupt_abort_reply = false;
     bool abort_reply_lost = false;
 };
@@ -127,14 +132,16 @@ void aggregate_read_keeps_source_version_until_commit (
     request.key = {placement_object_kind_t::user_spot, "page-spot"};
     request.intent.stable_type = "room";
     request.target = source;
-    request.creating_payload = bytes ("creating");
+    request.creating_payload = spot_authority_fixture (request, true);
     request.capacity_bundle.spot_slots = 1;
     request.capacity_bundle.spot_type =
       spot_type_capacity_delta_t{placement_object_kind_t::user_spot, "room", 1};
     const auto reserved = repository.reserve (request).result ().value ();
     const auto reservation = std::get<object_reserved_t> (reserved);
     const auto committed =
-      repository.commit ({request.key, reservation.fence, bytes ("before")}).result ().value ();
+      repository.commit ({request.key, reservation.fence, spot_authority_fixture (request, false)})
+        .result ()
+        .value ();
     auto before = std::get<object_committed_t> (committed).ready;
     object_reserve_request_t actor_request;
     actor_request.key = {placement_object_kind_t::actor, "page-actor"};
@@ -144,8 +151,21 @@ void aggregate_read_keeps_source_version_until_commit (
     actor_request.capacity_bundle.actor_slots = 1;
     const auto actor_reserved = repository.reserve (actor_request).result ().value ();
     const auto actor_reservation = std::get<object_reserved_t> (actor_reserved);
+    const auto actor_payload = [&] (const object_creation_target_t &placement) {
+        return encode_actor_authority_payload ({
+          .stable_type = actor_request.intent.stable_type,
+          .actor_id = actor_request.key.global_id,
+          .current_spot_id = request.key.global_id,
+          .current_spot_generation = before.object_generation,
+          .current_spot_kind = actor_authority_spot_kind_t::user,
+          .owner_id = placement.owner.owner_id,
+          .owner_lease_generation = static_cast<std::uint64_t> (placement.owner.lease_generation),
+          .mesh_name = placement.mesh_name,
+          .node_rid = placement.node_rid,
+          .node_generation = placement.node_lifecycle_generation});
+    };
     const auto actor_committed =
-      repository.commit ({actor_request.key, actor_reservation.fence, bytes ("actor-before")})
+      repository.commit ({actor_request.key, actor_reservation.fence, actor_payload (source)})
         .result ()
         .value ();
     const auto actor_before = std::get<object_committed_t> (actor_committed).ready;
@@ -203,12 +223,13 @@ void aggregate_read_keeps_source_version_until_commit (
     aggregate.participants = {{actor_authority_key (actor_request.key.global_id),
                                actor_before.store_version,
                                authority_generation_transition_t::new_owner,
-                               bytes ("actor-after"),
+                               actor_payload (target),
                                {}},
                               {key,
                                before.store_version,
                                authority_generation_transition_t::new_owner,
-                               bytes ("after"),
+                               spot_authority_fixture (
+                                 request.key, request.intent.stable_type, target, false),
                                {}}};
     aggregate.target_descriptor = {
       target.mesh_name, zlink::routing_id_t::from (std::string (target.node_rid.value ()))};
@@ -229,6 +250,22 @@ void aggregate_read_keeps_source_version_until_commit (
     ASSERT_TRUE (provider.commit_waiting.task ().result ().value ());
     EXPECT_FALSE (pending.await_ready ());
     if (interrupt_abort) {
+        const auto reads_before = provider.aggregate_reads.load ();
+        const auto stale_cas = repository
+                                 .compare_exchange_authority (key, "stale-version",
+                                                              authority_put_t{before.payload})
+                                 .result ()
+                                 .value ();
+        ASSERT_TRUE (std::holds_alternative<authority_conflict_t> (stale_cas));
+        const auto &stale_conflict = std::get<authority_conflict_t> (stale_cas);
+        ASSERT_TRUE (std::holds_alternative<authority_snapshot_t> (stale_conflict.current));
+        const auto &stale_current = std::get<authority_snapshot_t> (stale_conflict.current);
+        EXPECT_EQ (stale_current.store_version, before.store_version);
+        EXPECT_EQ (stale_current.payload, before.payload);
+        EXPECT_EQ (stale_conflict.membership_failure, framework_error_kind_t::unavailable);
+        EXPECT_EQ (provider.aggregate_reads.load () - reads_before, 1u)
+          << "The conflict must reuse the already resolved authority";
+
         provider.interrupt_abort_reply = true;
         EXPECT_EQ (repository.abort_aggregate (fence).result ().value (),
                    aggregate_abort_result_t::aborted);

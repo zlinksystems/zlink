@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/frozen_record_fixture.hpp"
 #include "mailbox_claim_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "../support/scope_exit.hpp"
@@ -23,7 +24,6 @@
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/timers/timer_runtime.hpp"
 #include <gtest/gtest.h>
-#include <service_wire_pilot_codec.hpp>
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -112,7 +112,7 @@ TEST (FrameworkRelocationSealContract, relocated_stage_returns_before_owner_lane
     auto release = stateful::stateful_object_runtime_test_access_t::hold_lane (objects);
     auto returned = std::async (std::launch::async, [&] {
         return as_task (dispatch.stage_relocated (
-          spot, {0, protocol::encode_frozen_application_record (accepted).canonical_bytes},
+          spot, {0, ::zlink::framework::tests::encode_saved_turn_fixture (accepted)},
           [] (const auto &) { return true; }));
     });
     EXPECT_EQ (returned.wait_for (100ms), std::future_status::ready);
@@ -150,10 +150,9 @@ TEST (FrameworkRelocationSealContract, raw_dispatch_waits_for_state_lane_outside
             const protocol::actor_route_fence_t route{object.key, 1, {1}, 1, 1, 3};
             auto record = mesh::service_mailbox_record_t::from_parts (
               {}, mesh::service_mailbox_domain_t::application,
-              detail::backend::materialize_binding_parts (
-                {protocol::encode_actor_message_header (protocol::command::actorSend, std::nullopt,
-                                                        route, {1, 1}),
-                 protocol::encode_application_payload ({"Probe", "application/json", {'{', '}'}})}),
+              zlink::framework::test::stateful_route_frames (
+                protocol::actor_message_header_t{{1, 1}, 0, std::nullopt, {}, route},
+                {"Probe", "application/json", {'{', '}'}}),
               {2}, std::nullopt, 1);
             slot = zlink::framework::test::publish_stateful_claim (host->transport (), object,
                                                                    std::move (record));

@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/stateful_ingress_fixture.hpp"
 #include "allocation_counter.hpp"
 #include "runtime/dispatch/dispatch_limits.hpp"
 #include "runtime/mesh/application_dispatch_terminal_owner.hpp"
@@ -6,7 +7,6 @@
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime_failure_fixture.hpp"
-#include <service_wire_codec.hpp>
 #include <zlink/framework/contracts/detail/handler_invocation.hpp>
 #include <future>
 
@@ -97,19 +97,25 @@ void enqueue (mesh::service_mailbox_t &mailbox,
     std::vector<std::uint8_t> source;
     std::optional<std::uint64_t> correlation;
     if (raw_request) {
-        parts.push_back (zlink::message_t::from (
-          channel ? protocol::encode_channel_request_header (request_correlation, "c")
-                  : protocol::encode_node_request_header (request_correlation)));
         protocol::application_payload_t::multipart_t payload_parts;
         payload_parts.push_back (zlink::message_t::from (std::vector<std::uint8_t>{'o', 'k'}));
-        parts.push_back (zlink::message_t::from (protocol::encode_application_payload (
-          protocol::application_payload_t::from_parts (std::move (payload_parts)))));
+        const auto payload = protocol::application_payload_t::from_parts (std::move (payload_parts));
+        auto frame = protocol::encode_service_payload_frame (payload);
+        parts.push_back (protocol::encode_route_mesh_send (
+          channel ? std::optional<std::string_view>{"c"} : std::nullopt, payload, frame.size (),
+          request_correlation));
+        parts.push_back (std::move (frame));
         source = request_source;
         correlation = request_correlation;
     }
     auto record = mesh::service_mailbox_record_t::from_parts (
       claim_owner (channel), domain, std::move (parts), std::move (source), correlation, 0, {}, {},
       std::move (before));
+    if (raw_request) {
+        record.classify ({channel ? protocol::service_command_t::kChannelRequest : protocol::service_command_t::kNodeRequest, 0});
+        if (channel)
+            record.service_channel = "c";
+    }
     if (!raw_request) {
         record.application.emplace ();
         record.application->owner.owner_kind =
@@ -713,20 +719,14 @@ void verify_multicast_admission (bool has_target)
         target->get_or_create_spot ("multicast-target").set_subscription ("c", "topic");
     auto permit = jobs->try_reserve_supply ();
     require (permit.has_value (), "multicast fixture admission failed");
-    namespace wire = runtime::protocol::generated::detail;
-    wire::logicalMulticast_23_t header;
-    header.channelName.value = "c";
-    header.topic.value = "topic";
-    header.sourceSpotId.value = "source";
-    wire::writer_t writer;
-    require (wire::encode_head_logicalMulticast_23 (writer, header) == wire::error_code::ok,
-             "multicast fixture header failed");
-    std::vector<zlink::message_t> parts;
-    parts.push_back (zlink::message_t::from (std::move (writer.data)));
-    parts.push_back (zlink::message_t::from (protocol::encode_application_payload (
-      protocol::application_payload_t::from_parts ({zlink::message_t::from ("payload")}))));
+    auto frames = mesh::raw_mesh_node_owner_t::prepare_logical_multicast (
+      "c", "topic", "source",
+      protocol::application_payload_t::from_parts ({zlink::message_t::from ("payload")}), {});
+    std::vector<zlink::message_t> parts{std::move (frames[0]), std::move (frames[1])};
     auto original =
       mesh::service_mailbox_record_t::from_parts (owner, domain, std::move (parts), request_source);
+    original.service_channel = "c";
+    original.multicast_topic = "topic";
     original.application_permit.emplace (std::move (*permit));
     original.application_permit->mark_queued ();
     auto &mailbox = target->transport ().mailbox ();
@@ -1048,10 +1048,9 @@ void verify_suspended_actor (bool local)
     } else {
         protocol::application_payload_t::multipart_t parts;
         parts.push_back (zlink::message_t::from (std::string ("ok")));
-        first.replace_parts ({zlink::message_t::from (protocol::encode_actor_message_header (
-                                protocol::command::actorSend, std::nullopt, fence, {1, 1})),
-                              zlink::message_t::from (protocol::encode_application_payload (
-                                protocol::application_payload_t::from_parts (std::move (parts))))});
+        first.replace_parts (zlink::framework::test::stateful_route_frames (
+          protocol::actor_message_header_t{{1, 1}, 0, std::nullopt, {}, fence},
+          protocol::application_payload_t::from_parts (std::move (parts))));
     }
     require (mailbox.try_enqueue (std::move (first)), "suspended Actor enqueue failed");
     mesh::service_mailbox_record_t suffix;

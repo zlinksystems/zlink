@@ -29,11 +29,11 @@
 namespace zlink::framework::runtime::stateful
 {
 
-bool frozen_matches_relocation_participant (const protocol::frozen_record_t &frozen,
+bool frozen_matches_relocation_participant (const service::v1::FrozenRecord &frozen,
                                             const protocol::relocation_object_t &participant);
 void report_instance_spot_follow_drop (mesh::raw_mesh_node_owner_t &transport,
                                        const protocol::instance_spot_activation_header_t &header,
-                                       const zlink::message_t &payload);
+                                       const protocol::application_payload_t &payload);
 
 struct accepted_record_authority_query_t
 {
@@ -74,12 +74,12 @@ make_location_store_authority_resolver (zlink::framework::location_repository_t 
 using accepted_mailbox_reservation_t = mesh::service_mailbox_settlement_t;
 
 // Immutable values of a claimed original that survive the authority suspension.
-// Header and body frames are shared; the original stays in the canonical slot until take.
+// The route and body are shared; the original stays in the canonical slot until take.
 struct claimed_ingress_t
 {
-    std::optional<zlink::message_t> header;
     std::optional<protocol::service_wire_header_t> service_header;
     std::optional<zlink::message_t> body;
+    std::shared_ptr<const mesh::service_application_route_t> application_route;
     std::vector<std::uint8_t> source_routing_id;
     std::uint64_t source_node_generation = 0;
     std::optional<mesh::request_source_t> source_original;
@@ -332,7 +332,8 @@ struct raw_relocation_target_registration_t
     std::vector<std::uint8_t> relocation_source_node_routing_id;
     std::uint64_t relocation_source_node_generation = 0;
     protocol::relocation_object_t object;
-    std::function<bool (const protocol::relocation_data_t &)> stage;
+    // Stage may consume the data only on success. Rollback receives it after failure or throw.
+    std::function<bool (protocol::relocation_data_t &)> stage;
     std::function<void (const protocol::relocation_data_t &)> rollback;
 };
 
@@ -351,8 +352,9 @@ struct raw_relocation_terminal_target_registration_t
     std::optional<protocol::application_payload_t> application_reply;
     std::function<bool (protocol::reply_relay_ack_status_t)> persist_ack;
     std::function<bool ()> persist_source_lease_expiry;
-    std::function<raw_relocation_delivery_t (protocol::reply_relay_t &,
-                                             std::optional<protocol::application_payload_t> &)>
+    std::function<raw_relocation_delivery_t (
+      const protocol::reply_relay_t &, const std::optional<protocol::application_payload_t> &,
+      std::shared_ptr<const std::vector<std::vector<std::uint8_t>>> &)>
       prepare_delivery;
 };
 
@@ -445,7 +447,7 @@ class raw_relocation_replay_coordinator_t
     void release_target_activity (const key_t &target) noexcept;
     static std::string mailbox_owner (const std::vector<std::uint8_t> &rid);
     raw_relocation_replay_result_t process_data (const mesh::service_mailbox_record_t &record,
-                                                 const protocol::relocation_data_t &data);
+                                                 protocol::relocation_data_t &data);
     task_t<raw_relocation_replay_result_t>
     process_reply_relay (const mesh::service_mailbox_record_t &record,
                          const protocol::reply_relay_t &relay);

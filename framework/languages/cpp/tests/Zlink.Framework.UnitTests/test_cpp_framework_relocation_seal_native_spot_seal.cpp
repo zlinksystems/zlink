@@ -21,7 +21,6 @@
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/timers/timer_runtime.hpp"
 #include <gtest/gtest.h>
-#include <service_wire_pilot_codec.hpp>
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -102,9 +101,10 @@ void verify_native_spot_seal (bool fail_second,
               owner->admission.retain_initial (
                 runtime::handler_entry_t (record.before_application_handler, std::move (permit)));
           if (fail_second && record.operation_id.low == 2) {
-              auto invalid = protocol::decode_spot_message_header (
-                protocol::message_bytes (native_wire (2, 77).parts ().front ()),
-                protocol::command::spotRequest);
+              const auto wire = native_wire (2, 77);
+              ASSERT_EQ (wire.service_header ().kind, protocol::service_command_t::kSpotRequest);
+              auto invalid =
+                std::get<protocol::spot_message_header_t> (wire.application_route->route);
               invalid.correlation = 0;
               owner->set_spot_identity ({std::move (invalid), source}, parts.front ().copy ());
           }
@@ -161,10 +161,10 @@ void verify_native_spot_seal (bool fail_second,
         EXPECT_EQ (operations_of (saved), (std::vector<std::uint64_t>{1, 2}));
         for (const auto &turn : saved) {
             ASSERT_TRUE (turn.frozen_record);
-            EXPECT_FALSE (turn.payload.empty ());
-            EXPECT_EQ (turn.frozen_record->source, source);
+            EXPECT_FALSE (protocol::message_bytes (turn.frozen_record->payload).empty ());
+            EXPECT_EQ (protocol::project_saved_record (*turn.frozen_record).source, source);
         }
-        EXPECT_EQ (saved.back ().frozen_record->reply_route_id, 77u);
+        EXPECT_EQ (protocol::project_saved_record (*saved.back ().frozen_record).reply_route_id, 77u);
         std::vector<std::uint64_t> forwarded;
         if (detached) {
             const protocol::request_source_fence_t retained{"source-owner", 3, {1}, 1};
@@ -334,8 +334,7 @@ TEST (FrameworkRelocationSealContract, native_spot_fallback_rereads_remote_and_l
                 application->record.spot_route =
                   protocol::spot_route_fence_t{spot.key, 1, {1}, 1, 1, 3};
                 application->parts =
-                  protocol::decode_application_parts (protocol::decode_application_payload (
-                    protocol::message_bytes (original.parts ().back ())));
+                  protocol::decode_service_multipart (std::move (original.body_parts ().back ()));
                 original.application.emplace (std::move (*application));
                 original.replace_parts ({});
             }

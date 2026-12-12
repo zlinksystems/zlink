@@ -32,7 +32,6 @@
 #include "runtime/client_server/weighted_selector.hpp"
 #include "runtime/protocol/service_wire_codec.hpp"
 
-#include <service_wire_pilot_codec.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -55,6 +54,8 @@
 #include <thread>
 #include <type_traits>
 #include <vector>
+
+namespace wire_pb = ::zlink::framework::service::v1;
 
 namespace zlink::framework::test::m6a
 {
@@ -166,7 +167,8 @@ void verify_actor_join_waits_for_admit_without_replay ()
             const auto failure = terminal.value ().failure;
             (void) target.reply_actor_join (*first, protocol::actor_join_result_t::accepted,
                                             protocol::actor_join_reply_spot_ref_t{"join-spot", 9},
-                                            3, 8192, 0, 0, payload);
+                                            3, 8192, wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                            wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED, payload);
             for (int turn = 0; turn < 32; ++turn) {
                 pump ();
                 assert (!target.mailbox ().try_claim (
@@ -181,16 +183,16 @@ void verify_actor_join_waits_for_admit_without_replay ()
         }
         auto claim = receive ();
         const auto &record = (*claim->records.front ());
-        const auto decoded = protocol::decode_actor_join_28 (
-          zlink::framework::detail::backend::copy_binding_parts (record.parts ()));
-        assert (decoded.correlation == request.correlation);
+        assert (record.actor_join);
+        assert (record.actor_join->request.correlation == request.correlation);
         if (first)
             assert (zlink::framework::detail::backend::copy_binding_parts (record.parts ())
                     == zlink::framework::detail::backend::copy_binding_parts (first_parts));
         assert (!pending.await_ready ());
         assert (target.reply_actor_join (record, protocol::actor_join_result_t::accepted,
                                          protocol::actor_join_reply_spot_ref_t{"join-spot", 9}, 3,
-                                         8192, 0, 0, payload));
+                                         8192, wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                         wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED, payload));
         assert (target.mailbox ().release (*claim));
         while (!pending.await_ready () && std::chrono::steady_clock::now () < deadline)
             pump ();
@@ -354,27 +356,9 @@ void verify_actor_join_accepted_reply_threads_chunk_limit_and_epoch ()
     const auto claim = claim_actor_join (target);
     assert (claim && claim->records.size () == 1);
     const auto &record = (*claim->records.front ());
-    const auto decoded = protocol::decode_actor_join_28 (
-      zlink::framework::detail::backend::copy_binding_parts (record.parts ()));
-    assert (decoded.correlation == request.correlation);
-    assert (decoded.actor.id == request.actor.actor_id);
-    assert (decoded.actor.generation == request.actor.object_generation);
-    assert (decoded.actor.target_node_rid == request.actor.target_node_routing_id);
-    assert (decoded.actor.target_node_generation == request.actor.target_node_generation);
-    assert (decoded.actor.expected_authority_owner_generation
-            == request.actor.authority_owner_generation);
-    assert (decoded.actor.expected_owner_lease_generation == request.actor.owner_lease_generation);
-    assert (decoded.entry == request.entry);
-    assert (decoded.target_spot.id == request.target_spot.spot_id);
-    assert (decoded.target_spot.generation == request.target_spot.object_generation);
-    assert (decoded.target_spot.target_node_rid == request.target_spot.target_node_routing_id);
-    assert (decoded.target_spot.target_node_generation
-            == request.target_spot.target_node_generation);
-    assert (decoded.target_spot.expected_authority_owner_generation
-            == request.target_spot.authority_owner_generation);
-    assert (decoded.target_spot.expected_owner_lease_generation
-            == request.target_spot.owner_lease_generation);
-    assert (!decoded.payload);
+    assert (record.actor_join);
+    assert (record.actor_join->request == request);
+    assert (!record.actor_join->payload);
     assert (record.correlation && *record.correlation == request.correlation);
 
     assert (target.reply_actor_join (record, protocol::actor_join_result_t::accepted,
@@ -438,15 +422,18 @@ void verify_actor_join_rejected_reply_completes_typed_failure ()
       "actor-join-rejected", "application/octet-stream", bytes ("not-approved")};
     bool terminal_payload_rejected = false;
     try {
-        (void) target.reply_actor_join (record, protocol::actor_join_result_t::rejected,
-                                        std::nullopt, 0, 0, 105, 17, application_reply);
+        (void) target.reply_actor_join (
+          record, protocol::actor_join_result_t::rejected, std::nullopt, 0, 0,
+          wire_pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+          wire_pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED, application_reply);
     }
     catch (const std::invalid_argument &) {
         terminal_payload_rejected = true;
     }
     assert (terminal_payload_rejected);
     assert (target.reply_actor_join (record, protocol::actor_join_result_t::rejected, std::nullopt,
-                                     0, 0, 0, 0, application_reply));
+                                     0, 0, wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                     wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED, application_reply));
     assert (target.mailbox ().release (*claim));
 
     const auto settle_deadline = std::chrono::steady_clock::now () + 2s;
@@ -528,9 +515,10 @@ void verify_actor_join_wrong_source_generation_is_fenced ()
     assert (outcome.reply);
     assert (outcome.reply->header.correlation == request.correlation);
     assert (outcome.reply->header.terminal_result
-            == static_cast<std::uint32_t> (protocol::request_terminal_result::protocolError));
-    assert (outcome.reply->header.failure_code
-            == static_cast<std::uint32_t> (protocol::framework_error_code::requestProtocolError));
+            == static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR));
+    assert (
+      outcome.reply->header.failure_code
+      == static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR));
     assert (!outcome.reply->spot);
     assert (!outcome.application_reply);
 
@@ -655,9 +643,9 @@ void verify_actor_join_target_fence_reaches_admission ()
     assert (claim && claim->records.size () == 1);
     assert (claim->records.front ()->correlation
             && *claim->records.front ()->correlation == request.correlation);
-    const auto incoming = protocol::decode_actor_join_28 (
-      zlink::framework::detail::backend::copy_binding_parts (claim->records.front ()->parts ()));
-    assert (incoming.target_spot.target_node_rid == target_descriptor.node_routing_id);
+    assert (claim->records.front ()->actor_join);
+    const auto &incoming = claim->records.front ()->actor_join->request;
+    assert (incoming.target_spot.target_node_routing_id == target_descriptor.node_routing_id);
     assert (incoming.target_spot.target_node_generation == target_descriptor.lifecycle_generation);
     // The receiving admission owner's Store holds a newer target authority than the request.
     const auto target_rid = zlink::routing_id_t::from (target_descriptor.node_routing_id);
@@ -694,15 +682,15 @@ void verify_actor_join_target_fence_reaches_admission ()
     const protocol::actor_join_request_t received{
       incoming.correlation,
       protocol::actor_route_fence_t{
-        incoming.actor.id, incoming.actor.generation, incoming.actor.target_node_rid,
-        incoming.actor.target_node_generation, incoming.actor.expected_authority_owner_generation,
-        incoming.actor.expected_owner_lease_generation},
+        incoming.actor.actor_id, incoming.actor.object_generation, incoming.actor.target_node_routing_id,
+        incoming.actor.target_node_generation, incoming.actor.authority_owner_generation,
+        incoming.actor.owner_lease_generation},
       incoming.entry,
-      protocol::spot_route_fence_t{incoming.target_spot.id, incoming.target_spot.generation,
-                                   incoming.target_spot.target_node_rid,
+      protocol::spot_route_fence_t{incoming.target_spot.spot_id, incoming.target_spot.object_generation,
+                                   incoming.target_spot.target_node_routing_id,
                                    incoming.target_spot.target_node_generation,
-                                   incoming.target_spot.expected_authority_owner_generation,
-                                   incoming.target_spot.expected_owner_lease_generation}};
+                                   incoming.target_spot.authority_owner_generation,
+                                   incoming.target_spot.owner_lease_generation}};
     const auto admitted = zlink::framework::detail::admit_wire_actor_join (
                             spot_state, target_rid, received, std::nullopt, nullptr)
                             .result ()
@@ -710,9 +698,10 @@ void verify_actor_join_target_fence_reaches_admission ()
     assert (admitted.join_result != protocol::actor_join_result_t::accepted);
     assert (!admitted.spot);
     assert (admitted.terminal_result
-            == static_cast<std::uint32_t> (protocol::request_terminal_result::protocolError));
-    assert (admitted.failure_code
-            == static_cast<std::uint32_t> (protocol::framework_error_code::requestProtocolError));
+            == static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR));
+    assert (
+      admitted.failure_code
+      == static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR));
     assert (target.reply_actor_join ((*claim->records.front ()), admitted.join_result,
                                      admitted.spot, admitted.membership_epoch,
                                      admitted.receive_chunk_limit_bytes, admitted.terminal_result,

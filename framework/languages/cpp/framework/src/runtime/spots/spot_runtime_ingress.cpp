@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service_wire_validator.generated.hpp"
+
 #include "spot_runtime_ingress_internal.hpp"
 
 namespace zlink::framework
 {
-
-namespace service = runtime::host;
 
 namespace
 {
@@ -138,7 +138,7 @@ void settle_pending_handoff_request (
   const result_t<zlink::message_t> &completed)
 {
     auto terminal = handoff_reply_envelope (pending.request_header, completed);
-    (void) service::reply (*pending.reply_token, terminal.items ());
+    (void) runtime::host::reply (*pending.reply_token, terminal.items ());
 }
 
 task_t<bool> send_handoff_terminal (std::shared_ptr<detail::spot_node_builder_state_t> state,
@@ -226,13 +226,13 @@ task_t<void> fail_handoff_backlog (std::shared_ptr<detail::spot_node_builder_sta
                   else if (const auto *record = packet.application_record
                                                   ? packet.application_record->identity ()
                                                   : nullptr) {
-                      const auto *source = record->application_record
-                                             ? &record->application_record->source
-                                           : record->frozen_record ? &record->frozen_record->source
-                                                                   : nullptr;
-                      if (source && !source->node_routing_id.empty ())
-                          event.source_rid =
-                            zlink::routing_id_t::from (source->node_routing_id).to_hex ();
+                      std::span<const std::uint8_t> rid;
+                      if (record->application_record)
+                          rid = record->application_record->source.node_routing_id;
+                      else if (record->frozen_record)
+                          rid = runtime::protocol::frozen_source_node_rid (record->frozen_record->record);
+                      if (!rid.empty ())
+                          event.source_rid = zlink::routing_id_t::from (rid.data (), rid.size ()).to_hex ();
                   }
                   if (const auto corr = packet.metadata.find (actor_request_id_key);
                       corr != packet.metadata.end ())
@@ -620,7 +620,7 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
         if (const auto hop = packet.metadata.find ("__zlink.messageFollowHopCount");
             hop != packet.metadata.end ()) {
             const auto parsed = std::stoul (hop->second);
-            if (parsed > runtime::protocol::messageFollowHopCount)
+            if (parsed > runtime::protocol::service_wire::BOUNDS.messageFollowHopCount)
                 co_return result_t<std::optional<zlink::message_t>>::failure (
                   framework_error_kind_t::protocol_error,
                   "Actor Message Follow hop count is invalid");

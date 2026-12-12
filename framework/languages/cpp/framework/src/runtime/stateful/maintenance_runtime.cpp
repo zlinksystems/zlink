@@ -11,6 +11,7 @@
 #include "runtime/diagnostics/runtime_metrics.hpp"
 #include "runtime/diagnostics/flow_context.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
+#include "service_wire_validator.generated.hpp"
 
 #include <algorithm>
 #include <cassert>
@@ -50,8 +51,8 @@ canonical_participants (const std::vector<frozen_object_state_t> &participants)
 }
 
 constexpr std::array<std::uint8_t, 4> session_journal_magic{'Z', 'L', 'S', 'J'};
-constexpr std::size_t max_envelope_bytes = 256u * 1024u * 1024u;
-constexpr std::size_t max_application_state_bytes = 64u * 1024u * 1024u;
+constexpr auto max_envelope_bytes = protocol::service_wire::BOUNDS.relocationEnvelopeBytes;
+
 constexpr std::uint32_t max_pending_records = 4096;
 constexpr std::uint32_t max_logical_timers = 4096;
 
@@ -140,7 +141,7 @@ class reader_t
 
     std::optional<std::string> text ()
     {
-        const auto value = bytes (255);
+        const auto value = bytes (protocol::service_wire::BOUNDS.ridBytes);
         return value ? std::make_optional (std::string (value->begin (), value->end ()))
                      : std::nullopt;
     }
@@ -500,10 +501,11 @@ maintenance_runtime_t::build_boundary_records (
             for (const auto &turn : batch_participant.records) {
                 if (!turn.application_record)
                     return std::nullopt;
-                auto record = protocol::encode_frozen_application_record (*turn.application_record);
+                auto record = protocol::freeze_saved_record (*turn.application_record);
                 records.push_back ({context.relocation, context.target_attempt_generation,
-                                    context.coordinator, protocol::relocation_role_t::source,
+                                    context.coordinator, protocol::pb::RELOCATION_ROLE_SOURCE,
                                     object, std::move (record)});
+                protocol::prepare_relocation_data (records.back ());
             }
         }
     }
@@ -518,17 +520,16 @@ protocol::reply_relay_t maintenance_runtime_t::terminal_identity (
   std::uint64_t target_attempt_generation,
   const protocol::relocation_coordinator_fence_t &coordinator,
   std::uint64_t participant_id,
-  const protocol::frozen_record_t &record)
+  const protocol::wire_operation_id_t &operation,
+  std::uint64_t reply_route_id)
 {
-    return {record.operation,
-            record.reply_route_id.value (),
-            relocation,
-            target_attempt_generation,
-            coordinator,
-            participant_id,
-            record.operation.low != 0 ? record.operation.low : record.operation.high,
-            0,
-            protocol::framework_error_code::none};
+    return {.operation = operation,
+            .reply_route_id = reply_route_id,
+            .relocation = relocation,
+            .target_attempt_generation = target_attempt_generation,
+            .coordinator = coordinator,
+            .participant_id = participant_id,
+            .sequence = operation.low != 0 ? operation.low : operation.high};
 }
 
 task_t<stateful_error_t> maintenance_runtime_t::abort_relocation_before_cutover (
@@ -976,10 +977,10 @@ maintenance_runtime_t::relocate_prepare_ready (std::shared_ptr<relocation_termin
      * seal so a unit waiting on the budget keeps serving messages. Chunk
      * sends are awaited one at a time, so one reservation of the effective
      * chunk size bounds this unit's in-flight bytes. */
-    state->effective_chunk_limit =
-      std::min<std::uint64_t> (_limits.payload_chunk_limit_bytes ? _limits.payload_chunk_limit_bytes
-                                                                 : protocol::relocationChunkBytes,
-                               protocol::relocationChunkBytes);
+    state->effective_chunk_limit = std::min<std::uint64_t> (
+      _limits.payload_chunk_limit_bytes ? _limits.payload_chunk_limit_bytes
+                                        : protocol::service_wire::BOUNDS.relocationChunkBytes,
+      protocol::service_wire::BOUNDS.relocationChunkBytes);
     state->effective_chunk_limit = apply_advertised_receive_chunk_limit (
       state->effective_chunk_limit, state->advertised_receive_chunk_limit_bytes);
     state->budget_reserved = std::min (state->effective_chunk_limit, effective_in_flight_budget ());
@@ -1099,18 +1100,29 @@ maintenance_runtime_t::relocate_encode (std::shared_ptr<relocation_terminal_stat
      * the wire and retained until authority settles. Nothing is
      * written to the Relocation Store on this path. */
     std::optional<std::pair<relocation_terminal_t, relocation_reason_t>> failed;
-    try {
-        if (state->context.augment_frozen
-            && !state->context.augment_frozen (state->seal_attempt.seal.participants)) {
-            failed.emplace (relocation_terminal_t::blocked, relocation_reason_t::restore_failed);
-        } else {
-            state->payload =
-              encode_envelope (state->seal_attempt.seal.participants, state->context.relocation,
-                               state->context.application_version, state->context.session_bindings);
-            if (!state->payload.empty () && state->payload.size () <= state->encoded_upper_bound)
-                state->manifest =
-                  plan_relocation_payload (state->payload, state->effective_chunk_limit);
+    std::uint32_t checksum = 0;
+    const auto encode = [&] () -> std::vector<std::uint8_t> {
+        try {
+            if (state->context.augment_frozen
+                && !state->context.augment_frozen (state->seal_attempt.seal.participants)) {
+                failed.emplace (relocation_terminal_t::blocked, relocation_reason_t::restore_failed);
+                return {};
+            }
         }
+        catch (const protocol::service_wire_error_t &) {
+            // Augmentation freezes additional saved work for this envelope.
+            return {};
+        }
+        return encode_envelope (state->seal_attempt.seal.participants, state->context.relocation,
+                                state->context.application_version, state->context.session_bindings,
+                                &checksum);
+    };
+    try {
+        state->payload = encode ();
+        if (!state->payload.empty () && state->payload.size () <= state->encoded_upper_bound)
+            state->manifest =
+              plan_relocation_payload (state->payload.size (), state->effective_chunk_limit,
+                                       checksum);
     }
     catch (...) {
         failed.emplace (relocation_terminal_t::store_failed,
@@ -1118,8 +1130,7 @@ maintenance_runtime_t::relocate_encode (std::shared_ptr<relocation_terminal_stat
     }
     if (!failed
         && (state->payload.empty () || state->payload.size () > state->encoded_upper_bound
-            || state->manifest.chunk_count > protocol::relocationChunkCount
-            || state->manifest.total_length > protocol::relocationLogicalBytes))
+            || state->manifest.chunk_count > protocol::service_wire::BOUNDS.relocationChunkCount))
         failed.emplace (relocation_terminal_t::blocked,
                         relocation_reason_t::payload_bound_exceeded);
     if (!failed) {
@@ -1213,9 +1224,10 @@ maintenance_runtime_t::relocate_cutover (std::shared_ptr<relocation_terminal_sta
       state->source.object_generation, state->source.authority_owner_generation};
     auto cutover = protocol::relocation_cutover_t{
       state->context.relocation, state->context.target_attempt_generation,
-      state->context.coordinator, protocol::relocation_role_t::source, object};
+      state->context.coordinator, protocol::pb::RELOCATION_ROLE_SOURCE, object};
     cutover.boundary_record_count = state->records->size ();
-    cutover.boundary_checksum_crc32c = compute_relocation_boundary_checksum (*state->records);
+    cutover.boundary_checksum_crc32c = compute_relocation_boundary_checksum (
+      *state->records, &protocol::relocation_data_t::frozen_wire_bytes);
     const auto cutover_result = co_await await_result (submit_cutover (state->context, cutover));
     const auto terminal_now = std::chrono::steady_clock::now ();
     state->cutover_terminal_at = terminal_now;
@@ -1353,10 +1365,10 @@ task_t<aggregate_relocation_result_t> maintenance_runtime_t::relocate_aggregate 
     state->cancellation = cancellation;
     state->metric.emplace (state->context, state->source.kind, state->source.key);
     state->advertised_receive_chunk_limit_bytes = advertised_receive_chunk_limit_bytes;
-    state->effective_chunk_limit =
-      std::min<std::uint64_t> (_limits.payload_chunk_limit_bytes ? _limits.payload_chunk_limit_bytes
-                                                                 : protocol::relocationChunkBytes,
-                               protocol::relocationChunkBytes);
+    state->effective_chunk_limit = std::min<std::uint64_t> (
+      _limits.payload_chunk_limit_bytes ? _limits.payload_chunk_limit_bytes
+                                        : protocol::service_wire::BOUNDS.relocationChunkBytes,
+      protocol::service_wire::BOUNDS.relocationChunkBytes);
     state->effective_chunk_limit = apply_advertised_receive_chunk_limit (
       state->effective_chunk_limit, state->advertised_receive_chunk_limit_bytes);
     if (!co_await relocate_capture (state, sources))
@@ -1449,11 +1461,12 @@ task_t<aggregate_relocation_result_t> maintenance_runtime_t::relocate_aggregate 
       state->context.relocation,
       state->context.target_attempt_generation,
       state->context.coordinator,
-      protocol::relocation_role_t::source,
+      protocol::pb::RELOCATION_ROLE_SOURCE,
       {to_wire_object_kind (root.owner.kind), root.stable_type, root.owner.key,
        root.owner.object_generation, root.owner.authority_owner_generation}};
     cutover.boundary_record_count = records->size ();
-    cutover.boundary_checksum_crc32c = compute_relocation_boundary_checksum (*records);
+    cutover.boundary_checksum_crc32c = compute_relocation_boundary_checksum (
+      *records, &protocol::relocation_data_t::frozen_wire_bytes);
     const auto cutover_result = co_await await_result (submit_cutover (state->context, cutover));
     state->cutover_terminal_at = std::chrono::steady_clock::now ();
     if (_metrics)
@@ -1545,7 +1558,8 @@ std::vector<std::uint8_t> maintenance_runtime_t::encode_envelope (
   const std::vector<frozen_object_state_t> &participants,
   const protocol::relocation_id_t &relocation,
   std::uint64_t application_version,
-  const std::vector<relocation_session_binding_t> &session_bindings)
+  const std::vector<relocation_session_binding_t> &session_bindings,
+  std::uint32_t *checksum)
 {
     if (participants.empty () || (relocation.high == 0 && relocation.low == 0))
         return {};
@@ -1554,7 +1568,6 @@ std::vector<std::uint8_t> maintenance_runtime_t::encode_envelope (
         const auto &frozen = *ordered[index];
         if (frozen.owner.key.empty () || frozen.stable_type.empty ()
             || frozen.owner.object_generation == 0 || frozen.owner.authority_owner_generation == 0
-            || frozen.application_state.size () > max_application_state_bytes
             || frozen.pending_application.size () > max_pending_records
             || frozen.timers.size () > max_logical_timers)
             return {};
@@ -1608,24 +1621,18 @@ std::vector<std::uint8_t> maintenance_runtime_t::encode_envelope (
                 if (record.sequence == 0 || record.sequence <= boundary)
                     return {};
                 boundary = record.sequence;
-                protocol::frozen_record_t canonical;
-                try {
-                    if (record.frozen_record)
-                        canonical = *record.frozen_record;
-                    else if (record.application_record)
-                        canonical =
-                          protocol::encode_frozen_application_record (*record.application_record);
-                    else
-                        canonical = protocol::decode_frozen_record (record.payload);
-                }
-                catch (const protocol::service_wire_error_t &) {
-                    /* Only canonical service-wire-v1 frozen records exist as
-                     * schema saved work. A non-canonical retained payload is
-                     * not encodable; its accepted boundary still counts. */
+                if (!record.frozen_record && !record.application_record && record.payload.empty ())
                     continue;
-                }
-                envelope.saved_work.push_back (
-                  {participant_id, record.sequence, std::move (canonical)});
+                if (record.frozen_record)
+                    envelope.saved_work.push_back (
+                      {participant_id, record.sequence, *record.frozen_record});
+                else if (record.application_record)
+                    envelope.saved_work.push_back (
+                      {participant_id, record.sequence,
+                       protocol::freeze_saved_record (*record.application_record)});
+                else
+                    envelope.saved_work.push_back (
+                      {participant_id, record.sequence, record.payload});
             }
 
             std::vector<std::pair<std::string, const logical_timer_t *>> timers;
@@ -1685,29 +1692,15 @@ std::vector<std::uint8_t> maintenance_runtime_t::encode_envelope (
                 }
             }
         }
-        auto encoded = protocol::encode_relocation_envelope (envelope);
-        if (encoded.size () > max_envelope_bytes)
-            return {};
-        return encoded;
+        return protocol::encode_relocation_envelope (envelope, checksum);
     }
     catch (...) {
         return {};
     }
 }
 
-std::optional<protocol::relocation_envelope_t>
-maintenance_runtime_t::decode_envelope (const std::vector<std::uint8_t> &payload) noexcept
-try {
-    if (payload.empty () || payload.size () > max_envelope_bytes)
-        return std::nullopt;
-    return protocol::decode_relocation_envelope (payload);
-}
-catch (...) {
-    return std::nullopt;
-}
-
 std::optional<std::vector<frozen_object_state_t>> maintenance_runtime_t::materialize_envelope (
-  const protocol::relocation_envelope_t &envelope,
+  protocol::relocation_envelope_t envelope,
   std::vector<relocation_participant_identity_t> inventory) noexcept
 try {
     if (inventory.empty () || inventory.size () != envelope.application_states.size ())
@@ -1736,25 +1729,23 @@ try {
     participants.reserve (inventory.size ());
     for (std::size_t index = 0; index != inventory.size (); ++index) {
         const auto &identity = inventory[index];
-        const auto &state = envelope.application_states[index];
+        auto &state = envelope.application_states[index];
         participants.push_back (frozen_object_state_t{.owner = identity.owner,
                                                       .stable_type = identity.stable_type,
-                                                      .application_state = state.state,
+                                                      .application_state = std::move (state.state),
                                                       .pending_application = {},
                                                       .timers = {}});
     }
 
-    for (const auto &entry : envelope.saved_work) {
+    for (auto &entry : envelope.saved_work) {
         if (entry.participant_id == 0 || entry.participant_id > participants.size ())
             return std::nullopt;
         auto &participant = participants[static_cast<std::size_t> (entry.participant_id) - 1];
-        std::optional<std::size_t> application_payload_bytes;
-        if (entry.record.application)
-            application_payload_bytes =
-              protocol::application_payload_hwm_bytes (*entry.record.application);
+        auto &record = std::get<protocol::stored_frozen_record_t> (entry.record);
+        const auto application_payload_bytes = protocol::saved_application_payload_bytes (record);
         participant.pending_application.push_back (
-          turn_record_t{entry.order, entry.record.canonical_bytes, application_payload_bytes,
-                        std::nullopt, entry.record});
+          turn_record_t{entry.order, {}, application_payload_bytes, std::nullopt,
+                        std::move (record)});
     }
 
     /* Rebuild the runtime timer model. A schema registration whose handler

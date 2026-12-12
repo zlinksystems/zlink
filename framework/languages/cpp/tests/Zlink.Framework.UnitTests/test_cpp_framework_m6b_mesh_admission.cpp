@@ -1,5 +1,8 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/service_control_fixture.hpp"
+
+#include "runtime/protocol/service_record_codec.hpp"
 #include "runtime/mesh/route_mesh_connection_policy.hpp"
 #include "metric_test_reader.hpp"
 #include "mailbox_claim_fixture.hpp"
@@ -26,6 +29,8 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+namespace wire_pb = ::zlink::framework::service::v1;
 
 namespace foundation = zlink::framework::runtime::foundation;
 namespace mesh = zlink::framework::runtime::mesh;
@@ -165,8 +170,7 @@ void verify_mesh_stop_drains_admitted_request_completion ()
     assert (completion.wait_for (0ms) == std::future_status::ready);
     const auto settled = completion.get ();
     assert (settled);
-    assert (settled.value ().record.terminal_result
-            == static_cast<int> (zlink::request_result_t::ok));
+    assert (settled.value ().record.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK);
     assert (settled.value ().parts.size () == 1);
     assert (settled.value ().parts.front ().to_string () == "settled");
     stopped.get ();
@@ -241,12 +245,9 @@ void verify_node_request_requires_remote_admission ()
     }
     assert (claim && claim->records.size () == 1);
     const auto &request = (*claim->records.front ());
-    assert (protocol::decode_header (protocol::message_bytes (request.parts ().front ())).kind
-            == protocol::command::nodeRequest);
+    assert (request.service_header ().kind == protocol::service_command_t::kNodeRequest);
     assert (request.correlation && *request.correlation == 4242);
-    assert (protocol::decode_application_payload (protocol::message_bytes (request.parts ().at (1)))
-              .payload_bytes ()
-            == bytes ("request"));
+    assert (request.parts ().at (1).to_bytes () == bytes ("request"));
     assert (target.reply (request, {"DeferredReply", "application/json", bytes ("reply")}));
     assert (target.mailbox ().release (*claim));
 
@@ -260,8 +261,7 @@ void verify_node_request_requires_remote_admission ()
     assert (future.wait_for (0ms) == std::future_status::ready);
     const auto result = future.get ();
     assert (result.first == foundation::operation_terminal_t::completed);
-    assert (protocol::decode_application_payload (result.second).payload_bytes ()
-            == bytes ("reply"));
+    assert (result.second == bytes ("reply"));
     source.close ();
     target.close ();
 }
@@ -280,10 +280,10 @@ void verify_unadmitted_request_is_dropped_without_framework_queue ()
     source.set_routing_id (zlink::routing_id_t::from ("overflow-source"));
     source.connect (target.endpoint ());
 
-    const auto payload = protocol::encode_application_payload (
-      {"DeferredRequest", "application/json", bytes ("request")});
-    auto header = zlink::message_t::from (protocol::encode_node_request_header (1));
-    auto body = zlink::message_t::from (payload);
+    const protocol::application_payload_t payload{"DeferredRequest", "application/json",
+                                                   bytes ("request")};
+    auto body = protocol::encode_service_payload_frame (payload);
+    auto header = protocol::encode_route_mesh_send ({}, payload, body.size (), 1);
     auto request =
       std::move (source.request ().message (header).message (body)).timeout (5s).async ().reply;
 
@@ -301,8 +301,10 @@ void verify_unadmitted_request_is_dropped_without_framework_queue ()
     zlink::received_t hello;
     assert (source.recv (hello) == 0);
     assert (hello.parts ().size () == 1);
-    assert (protocol::decode_header (hello.parts ().front ().to_bytes ()).kind
-            == protocol::command::hello);
+    service::v1::ServiceRecord record;
+    assert (protocol::parse_service_record_head (protocol::message_bytes (hello.parts ().front ()),
+                                                 record));
+    assert (record.has_hello ());
 
     // MeshNode §7.1: admission rejection is silent; only the original native deadline ends it.
     assert (await_native_request_terminal (std::move (request)).result ().value ()
@@ -404,8 +406,7 @@ void verify_queued_owner_accepts_request_without_blocking_other_owner ()
     assert (accepted.wait_for (0ms) == std::future_status::ready);
     auto [accepted_terminal, accepted_payload] = accepted.get ();
     assert (accepted_terminal == foundation::operation_terminal_t::completed);
-    assert (protocol::decode_application_payload (accepted_payload).payload_bytes ()
-            == bytes ("reply"));
+    assert (accepted_payload == bytes ("reply"));
 
     // Queued requests remain observable as ordinary deliveries, never drops.
     for (auto fields : metric_provider.collect_fields ()) {
@@ -465,7 +466,7 @@ void verify_local_control_admission ()
     protocol::session_relocation_route_t route{
       {11, 12},
       coordinator,
-      protocol::relocation_role_t::source,
+      protocol::pb::RELOCATION_ROLE_SOURCE,
       {"actor", 1},
       local.node_routing_id,
       local.lifecycle_generation,
@@ -504,7 +505,7 @@ void verify_local_control_admission ()
       {13, 14},
       15,
       {"request-owner", 1, local.node_routing_id, local.lifecycle_generation},
-      protocol::reply_relay_ack_status_t::terminal_received};
+      ::zlink::framework::service::v1::REPLY_RELAY_ACK_STATUS_TERMINAL_RECEIVED};
     auto invalid_ack = ack;
     ++invalid_ack.request_source.node_generation;
     assert (!await_task (node.send_reply_relay_ack (local.node_routing_id, invalid_ack)));
@@ -515,7 +516,7 @@ void verify_local_control_admission ()
     assert (await_task (node.send_reply_relay_ack (local.node_routing_id, ack)));
     claim = node.mailbox ().try_claim (mesh::service_mailbox_domain_t::infrastructure, 8, 65536);
     assert (claim && claim->records.size () == 1);
-    assert (protocol::decode_reply_relay_ack (
+    assert (::zlink::framework::test::decode_reply_relay_ack (
               protocol::message_bytes (claim->records.front ()->parts ().front ()))
             == ack);
     assert (node.mailbox ().release (*claim));

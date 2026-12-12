@@ -353,7 +353,8 @@ class provider_location_repository_t final : public location_repository_t
     task_t<std::optional<resolved_authority_t>> resolve_authority_async (const store_key_t &key,
                                                                          store_read_result_t &read);
 
-    task_t<std::optional<resolved_authority_t>> project_authority_async (const store_found_t &row);
+    task_t<std::optional<resolved_authority_t>> project_authority_async (const store_key_t &key,
+                                                                        const store_found_t &row);
 
     task_t<store_write_result_t>
     write_async (store_write_request_t request,
@@ -590,9 +591,11 @@ class provider_location_repository_t final : public location_repository_t
                                                   std::string provider_version,
                                                   std::chrono::system_clock::time_point store_now);
 
-    static authority_snapshot_t decode_authority (const std::vector<std::byte> &bytes,
-                                                  const store_version_t &provider_version,
-                                                  std::chrono::system_clock::time_point store_now);
+    static framework_exception_t authority_data_loss (const store_key_t &key,
+                                                       const char *reason);
+    static std::pair<json_t, authority_snapshot_t>
+    decode_authority_row (const store_key_t &key, const store_found_t &row,
+                          std::optional<actor_authority_payload_t> *actor = nullptr);
 
     static bool same_fence (const object_reservation_fence_t &left,
                             const object_reservation_fence_t &right);

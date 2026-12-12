@@ -23,7 +23,6 @@
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/locations/sha256.hpp"
 #include "runtime/mesh/mesh_node_runtime.hpp"
-#include "runtime/mesh/mesh_metadata_codec.hpp"
 #include "runtime/configuration/request_defaults.hpp"
 #include "runtime/messaging/client_call_codec.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
@@ -67,8 +66,6 @@
 
 namespace zlink::framework
 {
-
-namespace service = runtime::host;
 
 namespace
 {
@@ -633,11 +630,10 @@ publish_call_t spot_publisher_client_t::publish_raw (std::string channel_name,
             flow_origin_t::application, diagnostics_mode);
           std::vector<zlink::message_t> parts{frame};
           auto publisher = native_node->entry_spot ();
-          auto encoded_metadata = detail::mesh_metadata_codec_t::encode (metadata);
           if (capture) {
               const auto mesh_name = state->lane.run_sync ([&] { return state->snapshot.name; });
               co_await publisher.publish (
-                channel_name, topic, std::move (parts), std::move (encoded_metadata),
+                channel_name, topic, std::move (parts), std::move (metadata),
                 [state, channel_name, mesh_name, topic] (const zlink::routing_id_t &target,
                                                          zlink::submit_result_t submitted) {
                     detail::report_logical_multicast_failure (
@@ -646,7 +642,7 @@ publish_call_t spot_publisher_client_t::publish_raw (std::string channel_name,
                 });
           } else {
               co_await publisher.publish (channel_name, topic, std::move (parts),
-                                          std::move (encoded_metadata));
+                                          std::move (metadata));
           }
           co_return;
       });

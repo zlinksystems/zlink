@@ -2,6 +2,31 @@
 
 #include "runtime/locations/location_runtime.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
+#include <service_wire_validator.generated.hpp>
+
+namespace zlink::framework::detail
+{
+
+using runtime::protocol::service_wire::CONSTANTS;
+
+std::chrono::milliseconds default_owner_lease_renew_interval () noexcept
+{
+    return std::chrono::milliseconds{CONSTANTS.owner_lease_renew_interval_ms};
+}
+std::chrono::milliseconds default_owner_lease_ttl () noexcept
+{
+    return std::chrono::milliseconds{CONSTANTS.owner_lease_ttl_ms};
+}
+std::chrono::milliseconds default_owner_lease_renew_timeout () noexcept
+{
+    return std::chrono::milliseconds{CONSTANTS.owner_lease_renew_timeout_ms};
+}
+std::chrono::milliseconds default_owner_lease_fencing_margin () noexcept
+{
+    return std::chrono::milliseconds{CONSTANTS.owner_lease_fencing_margin_ms};
+}
+
+} // namespace zlink::framework::detail
 
 namespace zlink::framework::runtime
 {

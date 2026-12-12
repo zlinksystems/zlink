@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service_wire_validator.generated.hpp"
+
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
@@ -15,6 +17,8 @@
 #include <set>
 #include <string_view>
 #include <utility>
+
+namespace wire_pb = ::zlink::framework::service::v1;
 
 namespace zlink::framework::detail
 {
@@ -86,7 +90,7 @@ advance_message_follow_path (const std::map<std::string, std::string> &metadata,
             }
         }
     }
-    if (path.visited.size () >= runtime::protocol::messageFollowHopCount
+    if (path.visited.size () >= runtime::protocol::service_wire::BOUNDS.messageFollowHopCount
         || path.visited.contains (local_node)) {
         return result_t<message_follow_path_t>::failure (
           framework_error_kind_t::unavailable,
@@ -506,7 +510,7 @@ mesh_node_runtime_t::bind_application_actor_session (const actor_ref_t &actor,
                 terminal_reply = runtime::protocol::stream_bind_reply_t{
                   {0,
                    accepted.terminal_result.value_or (static_cast<std::uint32_t> (
-                     runtime::protocol::request_terminal_result::internalError)),
+                     runtime::protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR)),
                    accepted.failure_code},
                   accepted.reply_tail};
             }
@@ -520,32 +524,25 @@ mesh_node_runtime_t::bind_application_actor_session (const actor_ref_t &actor,
         } else {
             const auto submitted = co_await _node->transport ().request_bound_session_bind (
               actor_fence.target_node_routing_id, bind, timeout,
-              [completion] (runtime::foundation::operation_terminal_t terminal,
-                            ::zlink::framework::result_t<zlink::message_t> completion_payload) {
-                  auto payload = std::move (completion_payload.value ());
-                  if (terminal != runtime::foundation::operation_terminal_t::completed) {
-                      const auto kind =
-                        terminal == runtime::foundation::operation_terminal_t::timed_out
-                          ? framework_error_kind_t::deadline_exceeded
-                          : framework_error_kind_t::unavailable;
-                      completion->complete (
-                        result_t<runtime::protocol::stream_bind_reply_t>::failure (
-                          kind, "Remote Actor session binding did not complete successfully"));
-                      return;
-                  }
-                  try {
-                      completion->complete (
-                        result_t<runtime::protocol::stream_bind_reply_t>::success (
-                          runtime::protocol::decode_stream_bind_reply (
-                            runtime::protocol::message_bytes (payload))));
-                  }
-                  catch (const runtime::protocol::service_wire_error_t &) {
-                      completion->complete (
-                        result_t<runtime::protocol::stream_bind_reply_t>::failure (
-                          framework_error_kind_t::protocol_error,
-                          "Remote Actor session binding reply decode failed"));
-                  }
-              },
+              runtime::foundation::completion_sink_t::with_reply (
+                [completion] (runtime::foundation::operation_terminal_t terminal,
+                              runtime::foundation::completion_payload_t payload) {
+                    using terminal_t = runtime::foundation::operation_terminal_t;
+                    if (terminal != terminal_t::completed) {
+                        const auto kind = terminal == terminal_t::protocol_error
+                                            ? framework_error_kind_t::protocol_error
+                                          : terminal == terminal_t::timed_out
+                                            ? framework_error_kind_t::deadline_exceeded
+                                            : framework_error_kind_t::unavailable;
+                        completion->complete (
+                          result_t<runtime::protocol::stream_bind_reply_t>::failure (
+                            kind, "Remote Actor session binding did not complete successfully"));
+                        return;
+                    }
+                    completion->complete (
+                      result_t<runtime::protocol::stream_bind_reply_t>::success (
+                        payload.take_typed_reply<runtime::protocol::stream_bind_reply_t> ()));
+                }),
               admitted);
             if (!submitted) {
                 co_return result_t<runtime::protocol::stream_bind_reply_tail_t>::failure (
@@ -554,29 +551,31 @@ mesh_node_runtime_t::bind_application_actor_session (const actor_ref_t &actor,
             }
         }
         const auto reply = co_await output;
-        if (reply.header.terminal_result == 0) {
+        if (reply.header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK) {
             co_return result_t<runtime::protocol::stream_bind_reply_tail_t>::success (
               *reply.binding);
         }
         if (reply.header.terminal_result
-            == static_cast<std::uint32_t> (runtime::protocol::request_terminal_result::rejected)) {
+            == static_cast<std::uint32_t> (
+              runtime::protocol::pb::REQUEST_TERMINAL_RESULT_REJECTED)) {
             co_return result_t<runtime::protocol::stream_bind_reply_tail_t>::failure (
               framework_error_kind_t::rejected, reply.binding && reply.binding->rejection_message
                                                   ? *reply.binding->rejection_message
                                                   : "Remote Actor rejected the Session binding");
         }
         if (reply.header.terminal_result
-            == static_cast<std::uint32_t> (runtime::protocol::request_terminal_result::timedOut)) {
+            == static_cast<std::uint32_t> (
+              runtime::protocol::pb::REQUEST_TERMINAL_RESULT_TIMED_OUT)) {
             co_return result_t<runtime::protocol::stream_bind_reply_tail_t>::failure (
               framework_error_kind_t::deadline_exceeded,
               "Remote Actor duplicate-bind callback timed out");
         }
         const auto stale_route =
           reply.header.terminal_result
-            == static_cast<std::uint32_t> (runtime::protocol::request_terminal_result::conflict)
+            == static_cast<std::uint32_t> (runtime::protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT)
           && reply.header.failure_code
                == static_cast<std::uint32_t> (
-                 runtime::protocol::framework_error_code::actorLocationStale);
+                 runtime::protocol::pb::FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE);
         if (stale_route) {
             if (_actor_route_invalidator)
                 _actor_route_invalidator (actor_fence);
@@ -623,32 +622,26 @@ mesh_node_runtime_t::retire_application_actor_session (runtime::stateful::stream
         session_rid.to_bytes (),
         {runtime::protocol::bound_session_binding_state_t::tombstone, binding.binding_generation}},
       timeout,
-      [completion] (runtime::foundation::operation_terminal_t terminal,
-                    ::zlink::framework::result_t<zlink::message_t> completion_payload) {
-          auto payload = std::move (completion_payload.value ());
-          if (terminal != runtime::foundation::operation_terminal_t::completed) {
-              completion->complete (result_t<runtime::protocol::reply_header_t>::failure (
-                framework_error_kind_t::unavailable,
-                "retired Actor session binding did not complete"));
-              return;
-          }
-          try {
-              completion->complete (result_t<runtime::protocol::reply_header_t>::success (
-                runtime::protocol::decode_reply_header (
-                  runtime::protocol::message_bytes (payload))));
-          }
-          catch (const runtime::protocol::service_wire_error_t &) {
-              completion->complete (result_t<runtime::protocol::reply_header_t>::failure (
-                framework_error_kind_t::protocol_error,
-                "retired Actor session binding reply decode failed"));
-          }
-      });
+      runtime::foundation::completion_sink_t::with_reply (
+        [completion] (runtime::foundation::operation_terminal_t terminal,
+                      runtime::foundation::completion_payload_t payload) {
+            using terminal_t = runtime::foundation::operation_terminal_t;
+            if (terminal != terminal_t::completed) {
+                completion->complete (result_t<runtime::protocol::reply_header_t>::failure (
+                  terminal == terminal_t::protocol_error ? framework_error_kind_t::protocol_error
+                                                         : framework_error_kind_t::unavailable,
+                  "retired Actor session binding did not complete"));
+                return;
+            }
+            completion->complete (
+              result_t<runtime::protocol::reply_header_t>::success (*payload.reply_status ()));
+        }));
     if (!submitted) {
         throw framework_exception_t (framework_error_kind_t::not_configured,
                                      "retired Actor session binding was not accepted");
     }
     const auto reply = co_await output;
-    if (reply.terminal_result != 0) {
+    if (reply.terminal_result != wire_pb::REQUEST_TERMINAL_RESULT_OK) {
         throw framework_exception_t (framework_error_kind_t::invalid_operation,
                                      "retired Actor session binding was rejected");
     }

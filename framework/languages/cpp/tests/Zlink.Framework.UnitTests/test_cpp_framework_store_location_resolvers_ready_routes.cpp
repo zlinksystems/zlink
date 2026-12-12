@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/spot_authority_fixture.hpp"
 #include <zlink/json.hpp>
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/host_readiness.hpp"
@@ -220,6 +221,53 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ResolvesSpotAddressFromStore)
     EXPECT_EQ ("mesh-a", address->mesh_name);
     EXPECT_EQ ("node-a", address->node_rid.to_string ());
     EXPECT_EQ ("spot-a", address->spot_id);
+}
+
+TEST (ZLinkFrameworkStoreLocationResolvers, CorruptActiveSpotAuthorityIsDataLost)
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::runtime;
+    for (const auto kind : {placement_object_kind_t::user_spot,
+                            placement_object_kind_t::instance_spot}) {
+        SCOPED_TRACE (static_cast<int> (kind));
+        test_location_repository_t store;
+        const auto owner = claim_test_owner (store, "owner-spot");
+        const auto node = node_rid_t::from_string ("node-spot");
+        const auto generation = static_cast<std::uint64_t> (owner.lease_generation);
+        auto payload =
+          kind == placement_object_kind_t::user_spot
+            ? encode_user_spot_authority_payload (
+                {user_spot_authority_state_t::ready, "room", "spot-a", owner.owner_id,
+                 generation, "mesh-a", node, 1})
+            : encode_instance_spot_authority_payload (
+                {instance_spot_authority_state_t::ready, "room", "spot-a", owner.owner_id,
+                 generation, "mesh-a", node, 1, std::nullopt});
+        const auto key = spot_authority_key ("spot-a");
+        authority_snapshot_t snapshot{
+          .store_version = "1",
+          .payload = std::move (payload),
+          .object_generation = 1,
+          .authority_owner_generation = 1,
+          .owner = owner,
+          .allocation = {.state = placement_allocation_state_t::active,
+                         .object_kind = kind,
+                         .stable_type = "room",
+                         .target = {"mesh-a", node, 1, owner}}};
+        store.set_authority (key.value, snapshot);
+        store_location_resolvers_t resolver (store);
+        ASSERT_TRUE (resolver.resolve_spot_address ({}, "spot-a").result ().value ());
+        snapshot.payload.back () ^= std::byte{1};
+        store.set_authority (key.value, snapshot);
+        resolver.invalidate_spot_address ("spot-a");
+        const auto projected = resolver.resolve_spot_address ({}, "spot-a").result ();
+        EXPECT_FALSE (projected) << "corrupt payload resolved to an ordinary successful result";
+        if (!projected)
+            EXPECT_EQ (framework_error_kind_t::data_lost, projected.error_kind ());
+        const auto observed = store.read_authority (key).result ().value ();
+        const auto &unchanged = std::get<authority_snapshot_t> (observed);
+        EXPECT_EQ (snapshot.payload, unchanged.payload);
+        EXPECT_EQ (snapshot.store_version, unchanged.store_version);
+    }
 }
 
 TEST (ZLinkFrameworkStoreLocationResolvers,
@@ -537,7 +585,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ReadySpotMissCountsRawProviderReadsB
     request.key = {fw::placement_object_kind_t::user_spot, "spot-raw"};
     request.intent.stable_type = "room";
     request.target = {"mesh-raw", fw::node_rid_t::from_string ("node-raw"), 1, claimed->token};
-    request.creating_payload = {std::byte{0}};
+    request.creating_payload = zlink::framework::test::spot_authority_fixture (request, true);
     request.capacity_bundle.spot_slots = 1;
     request.capacity_bundle.spot_type =
       fw::spot_type_capacity_delta_t{fw::placement_object_kind_t::user_spot, "room", 1};
@@ -546,7 +594,7 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ReadySpotMissCountsRawProviderReadsB
     ASSERT_NE (reservation, nullptr);
     ASSERT_TRUE (std::holds_alternative<fw::object_committed_t> (
       repository
-        .commit ({request.key, reservation->fence, user_spot_authority_payload ("spot-raw", 1)})
+        .commit ({request.key, reservation->fence, zlink::framework::test::spot_authority_fixture (request, false)})
         .result ()
         .value ()));
 
@@ -573,13 +621,14 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ReadySpotMissCountsRawProviderReadsB
       fw::location_write_status_t::stored);
     auto unrelated_request = request;
     unrelated_request.key.global_id = "spot-noise";
+    unrelated_request.creating_payload = zlink::framework::test::spot_authority_fixture (unrelated_request, true);
     const auto unrelated_reserved = repository.reserve (unrelated_request).result ().value ();
     const auto *unrelated_reservation = std::get_if<fw::object_reserved_t> (&unrelated_reserved);
     ASSERT_NE (unrelated_reservation, nullptr);
     ASSERT_TRUE (std::holds_alternative<fw::object_committed_t> (
       repository
         .commit ({unrelated_request.key, unrelated_reservation->fence,
-                  user_spot_authority_payload ("spot-noise", 1)})
+                  zlink::framework::test::spot_authority_fixture (unrelated_request, false)})
         .result ()
         .value ()));
 
@@ -730,9 +779,15 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ClosingRoutePreservesOwnerFencesWith
                .node_rid = authority.allocation.target.node_rid,
                .node_generation = authority.allocation.target.node_lifecycle_generation});
         else
-            authority.payload = encode_instance_closing_state (
-              {authority.allocation.stable_type, spot_id, authority.object_generation,
-               authority.authority_owner_generation});
+            authority.payload = encode_instance_spot_authority_payload (
+              {.state = instance_spot_authority_state_t::closing,
+               .stable_type = authority.allocation.stable_type,
+               .spot_id = spot_id,
+               .owner_id = owner.owner_id,
+               .owner_lease_generation = static_cast<std::uint64_t> (owner.lease_generation),
+               .mesh_name = authority.allocation.target.mesh_name,
+               .node_rid = authority.allocation.target.node_rid,
+               .node_generation = authority.allocation.target.node_lifecycle_generation});
         store.set_authority (key.value, authority);
         location_options_t options;
         options.route_cache_max_age = std::chrono::seconds (1);

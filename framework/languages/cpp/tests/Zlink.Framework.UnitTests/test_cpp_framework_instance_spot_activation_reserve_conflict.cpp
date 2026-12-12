@@ -61,7 +61,7 @@ class reserve_loser_repository_t final
         ++reserves;
         observed = std::move (request);
         captured = zlink::framework::runtime::protocol::decode_instance_activation_recovery (
-          relocations->get (observed->intent.request_content_reference).value (), false);
+          relocations->get (observed->intent.request_content_reference).value ());
         if (expire_deadline) {
             advance_activation_deadline (captured->activation.target.deadline_unix_ms).get ();
             throw zlink::framework::framework_exception_t (

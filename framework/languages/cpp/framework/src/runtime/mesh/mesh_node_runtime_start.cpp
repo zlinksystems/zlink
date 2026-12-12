@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service-wire-v1.pb.h"
+
 #include "runtime/mesh/mesh_node_runtime_internal.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/utils/weak_runtime_owner.hpp"
@@ -64,9 +66,42 @@ task_t<void> mesh_node_runtime_t::start (
         }
     }
 
-    const auto spot_snapshot = co_await spot_state->lane.run_task ([&] {
+    auto [spot_snapshot, stateful_capabilities] = co_await spot_state->lane.run_task ([&] {
         spot_state->instance_spot_idle_timeout = instance_idle_timeout;
-        return spot_state->snapshot;
+        const auto &snapshot = spot_state->snapshot;
+        std::vector<runtime::mesh::service_stateful_capability_t> capabilities;
+        const auto record = [&] (::zlink::framework::service::v1::StatefulObjectKind kind, const std::string &type,
+                                 factory_relocation_kind_t relocation) {
+            const auto policy =
+              relocation == factory_relocation_kind_t::preserve_state
+                ? maintenance_policy_kind_t::snapshot
+                : relocation == factory_relocation_kind_t::recreate
+                    ? maintenance_policy_kind_t::recreate
+                    : maintenance_policy_kind_t::disabled;
+            capabilities.push_back ({kind, type, policy});
+        };
+        for (const auto &type : snapshot.actor_types) {
+            const auto factory = spot_state->actor_factories.find (type);
+            record (::zlink::framework::service::v1::STATEFUL_OBJECT_KIND_ACTOR, type,
+                    factory == spot_state->actor_factories.end ()
+                      ? factory_relocation_kind_t::disabled
+                      : factory->second.relocation.kind);
+        }
+        for (const auto &type : snapshot.spot_names) {
+            if (snapshot.entry_spot_name == type)
+                continue;
+            const auto instance = std::ranges::find (snapshot.instance_spot_names, type)
+                                  != snapshot.instance_spot_names.end ();
+            const auto factory = spot_state->spot_factory_relocations.find (type);
+            record (instance ? ::zlink::framework::service::v1::STATEFUL_OBJECT_KIND_INSTANCE_SPOT
+                             : ::zlink::framework::service::v1::STATEFUL_OBJECT_KIND_USER_SPOT,
+                    type, factory == spot_state->spot_factory_relocations.end ()
+                            ? factory_relocation_kind_t::disabled : factory->second.kind);
+        }
+        std::ranges::sort (capabilities, [] (const auto &left, const auto &right) {
+            return std::tie (left.kind, left.type) < std::tie (right.kind, right.type);
+        });
+        return std::make_pair (snapshot, std::move (capabilities));
     });
     auto [node_options, mesh_name, routing_id] = co_await _state->lane.run_task ([&] {
         if (const auto options = _state->framework_options.lock ()) {
@@ -124,6 +159,8 @@ task_t<void> mesh_node_runtime_t::start (
                                : _state->mesh_name;
         const auto routing_id =
           _state->routing_id ? *_state->routing_id : new_automatic_routing_id (prefix);
+        std::set<std::string> spot_types (spot_snapshot.spot_names.begin (),
+                                          spot_snapshot.spot_names.end ());
         auto native_options = runtime::mesh::raw_mesh_node_options_t{
           runtime::mesh::service_node_descriptor_t{
             .mesh_name = _state->mesh_name,
@@ -133,6 +170,8 @@ task_t<void> mesh_node_runtime_t::start (
             .advertised_endpoint = _state->listen_endpoint,
             .channels = std::move (channels),
             .state = runtime::mesh::service_node_state_t::preparing,
+            .spot_types = {spot_types.begin (), spot_types.end ()},
+            .stateful_capabilities = std::move (stateful_capabilities),
             .object_role = _state->object_role == object_role_t::client
                              ? runtime::mesh::service_object_role_t::client
                            : _state->object_role == object_role_t::server
@@ -289,7 +328,8 @@ task_t<void> mesh_node_runtime_t::start (
             [completion] (result_t<void> rejected) {
                 completion (actor_join_typed_terminal (
                   rejected.error_kind (),
-                  rejected.error () ? detail::failure_code (*rejected.error ()) : 0));
+                  rejected.error () ? detail::failure_code (*rejected.error ())
+                                    : runtime::protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED));
             });
       });
     node->configure_actor_left ([spot_state] (runtime::protocol::actor_left_command_t command,

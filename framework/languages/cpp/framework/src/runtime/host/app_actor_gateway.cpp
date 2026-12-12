@@ -175,7 +175,8 @@ void configure_app_actor_gateway (
       [weak_application_mesh = std::weak_ptr (application_mesh),
        weak_actor_gateway_runtime = actor_gateway_runtime.weak_state (), mesh_node_service] (
         actor_ref_t actor, zlink::message_t request,
-        std::chrono::milliseconds timeout) -> task_t<detail::actor_join_reply_t> {
+        std::chrono::milliseconds timeout, bool completion_requested)
+        -> task_t<detail::actor_join_reply_t> {
           const auto application_mesh = detail::lock_runtime_owner (weak_application_mesh);
           const auto gateway = detail::actor_gateway_runtime_t (
             detail::lock_runtime_owner (weak_actor_gateway_runtime));
@@ -193,7 +194,7 @@ void configure_app_actor_gateway (
                 framework_error_kind_t::deadline_exceeded,
                 "Entry Spot join deadline elapsed during selection");
           co_return co_await application_mesh->join_application_actor_to_entry_spot (
-            actor, target.value (), request, remaining,
+            actor, target.value (), request, remaining, completion_requested,
             bound_session ? std::make_optional (bound_session->node_rid) : std::nullopt,
             bound_session ? bound_session->session_rid : std::nullopt);
       });
@@ -598,7 +599,7 @@ void configure_app_actor_gateway (
                 {}, send.actor.actor_id, send.actor.object_generation);
               auto [header, payload] = stream_runtime.decode_frame (parts);
               const auto dispatched = actor_gateway_runtime.dispatch_bound_session_send (
-                actor, std::string (header.packet_name ()), header.codec (), payload);
+                actor, std::string (header.packet_name ()), header.codec (), payload, send.channel);
               return dispatched ? runtime::stateful::stateful_error_t::none
                                 : runtime::stateful::stateful_error_t::conflict;
           }
@@ -647,7 +648,7 @@ void configure_app_actor_gateway (
               zlink::routing_id_t::from (send.actor.target_node_routing_id).to_string ()),
             {}, send.actor.actor_id, send.actor.object_generation);
           auto admitted = actor_gateway_runtime.admit_bound_session_delivery (
-            actor, send.expected_binding_generation);
+            actor, send.expected_binding_generation, send.channel);
           if (!admitted)
               return std::nullopt;
           return [admitted = std::move (*admitted),

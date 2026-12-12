@@ -2,6 +2,7 @@
 
 #include "actor_maintenance_join_native_fixture.hpp"
 #include "actor_maintenance_join_packets.hpp"
+#include "stateful_ingress_fixture.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
@@ -170,7 +171,7 @@ native_intake_fixture_t::native_intake_fixture_t (
     (void) source_reader.poll_mesh_sources (mesh_name).result ().value ();
     host->transport ().expect_peer (peer);
     EXPECT_EQ (host->transport ().topology ().admit (peer, {1}, std::chrono::steady_clock::now (),
-                                                     fw::runtime::protocol::command::admit),
+                                                     fw::runtime::protocol::service_command_t::kAdmit),
                fw::runtime::mesh::peer_admission_result_t::admitted);
     host->start ();
 }
@@ -196,11 +197,9 @@ native_intake_fixture_t::actor_record (std::uint64_t sequence,
     envelope.channel_name = mesh_name;
     envelope.message_name = probe_t::packet_name;
     auto parts = fw::detail::encode_actor_packet (envelope, zlink::message_t{});
-    auto record_parts = fw::detail::backend::materialize_binding_parts (
-      {wire::encode_actor_message_header (wire::command::actorSend, std::nullopt, fence,
-                                          {1, sequence}),
-       wire::encode_application_payload (
-         wire::application_payload_t::from_parts (std::move (parts).take_items ()))});
+    auto record_parts = fw::test::stateful_route_frames (
+      wire::actor_message_header_t{{1, sequence}, 0, std::nullopt, {}, fence},
+      wire::application_payload_t::from_parts (std::move (parts).take_items ()));
     return mesh::service_mailbox_record_t::from_parts (
       mesh::service_mailbox_t::application_owner (fw::runtime::host::owner_kind_t::actor, actor_id),
       mesh::service_mailbox_domain_t::application, std::move (record_parts), std::move (source), {},

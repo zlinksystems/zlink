@@ -21,7 +21,6 @@
 #include "runtime/spots/spot_runtime.hpp"
 #include "runtime/timers/timer_runtime.hpp"
 #include <gtest/gtest.h>
-#include <service_wire_pilot_codec.hpp>
 #include <atomic>
 #include <chrono>
 #include <functional>
@@ -88,8 +87,8 @@ TEST (FrameworkRelocationSealContract, public_actor_push_submits_while_session_r
                                               std::optional<protocol::stream_bind_reply_tail_t>)>
                             submit_terminal_reply) {
         (void) submit_terminal_reply (
-          static_cast<std::uint32_t> (protocol::request_terminal_result::ok),
-          static_cast<std::uint32_t> (protocol::framework_error_code::none),
+          static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_OK),
+          static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED),
           protocol::stream_bind_reply_tail_t{bind.binding.generation,
                                              bind.actor.authority_owner_generation});
         using bind_result_t = host::bound_session_bind_operation_result_t;
@@ -141,9 +140,7 @@ TEST (FrameworkRelocationSealContract, public_actor_push_submits_while_session_r
           auto record = mesh::service_mailbox_record_t::from_parts (
             "bound-session:" + std::string (source_actor.actor_id ().value ()),
             mesh::service_mailbox_domain_t::application,
-            zlink::framework::detail::backend::materialize_binding_parts (
-              {protocol::encode_bound_session_send (send),
-               protocol::encode_application_payload (application)}),
+            zlink::framework::test::stateful_route_frames (send, application),
             actor_node.to_bytes (), std::nullopt, actor_owner_generation);
           if (!session_owner->transport ().mailbox ().try_enqueue (std::move (record))) {
               co_return result_t<void>::failure (framework_error_kind_t::unavailable,

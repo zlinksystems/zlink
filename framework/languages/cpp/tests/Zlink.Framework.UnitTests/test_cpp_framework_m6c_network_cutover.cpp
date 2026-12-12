@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/frozen_record_fixture.hpp"
 #include "../support/m6c_relocation_store_fixture.hpp"
 #include "../support/m6c_runtime_cases.hpp"
 #include "../support/m6c_stateful_fixture.hpp"
@@ -9,6 +10,7 @@
 #include "runtime/stateful/raw_stateful_dispatch.hpp"
 #include "runtime/timers/async_delay.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -89,7 +91,8 @@ void test_cutover_replays_over_selected_network_route (test_context_t &test)
     int cutover_sends = 0;
     std::atomic<bool> stop{false};
     std::optional<std::thread> receiver;
-    std::vector<std::vector<std::uint8_t>> received_batch;
+    std::string received_batch;
+    std::size_t records = 0;
     int verified_cutovers = 0;
     const auto deadline = std::chrono::steady_clock::now () + 2s;
     eligible_relocation_unit_t::canonical_wire_context_t wire{
@@ -165,17 +168,24 @@ void test_cutover_replays_over_selected_network_route (test_context_t &test)
                           std::this_thread::yield ();
                           continue;
                       }
-                      const auto control = protocol::decode_relocation_control (
-                        protocol::message_bytes (claim->records.front ()->parts ().front ()));
-                      if (const auto *data = std::get_if<protocol::relocation_data_t> (&control)) {
-                          received_batch.push_back (data->record.canonical_bytes);
+                      const auto &entry = *claim->records.front ();
+                      assert (entry.relocation_control);
+                      const auto &control = *entry.relocation_control;
+                      if (std::holds_alternative<protocol::relocation_data_t> (control)) {
+                          const auto head = protocol::message_bytes (entry.parts ().front ());
+                          const auto frozen = framework::tests::received_frozen_record (head);
+                          assert (!frozen.empty ());
+                          assert (std::ranges::equal (
+                            std::as_bytes (std::span (frozen)),
+                            std::as_bytes (std::span (
+                              std::get<protocol::relocation_data_t> (control).frozen_wire_bytes))));
+                          received_batch += frozen;
+                          ++records;
                       } else {
                           const auto &boundary = std::get<protocol::relocation_cutover_t> (control);
-                          relocation_crc32c_accumulator_t checksum;
-                          for (const auto &record : received_batch)
-                              checksum.update (record);
-                          assert (boundary.boundary_record_count == received_batch.size ());
-                          assert (boundary.boundary_checksum_crc32c == checksum.value ());
+                          assert (boundary.boundary_record_count == records);
+                          assert (boundary.boundary_checksum_crc32c
+                                  == framework::tests::reference_boundary_crc32c (received_batch));
                           ++verified_cutovers;
                           std::lock_guard lock (authority->mutex);
                           authority->observed_authority = relocation_authority_t::target_committed;
@@ -195,13 +205,13 @@ void test_cutover_replays_over_selected_network_route (test_context_t &test)
     if (receiver)
         receiver->join ();
     if (result.terminal != relocation_terminal_t::completed || data_sends != 2 || cutover_sends != 2
-        || received_batch.size () != 1 || verified_cutovers != 1)
+        || records != 1 || verified_cutovers != 1)
         std::cerr << "network cutover terminal=" << static_cast<int> (result.terminal)
                   << " reason=" << static_cast<int> (result.reason) << " batchSends=" << data_sends
-                  << " cutoverSends=" << cutover_sends << " records=" << received_batch.size ()
+                  << " cutoverSends=" << cutover_sends << " records=" << records
                   << " verified=" << verified_cutovers << '\n';
     test.require (result.terminal == relocation_terminal_t::completed && data_sends == 2
-                    && cutover_sends == 2 && received_batch.size () == 1 && verified_cutovers == 1
+                    && cutover_sends == 2 && records == 1 && verified_cutovers == 1
                     && std::chrono::steady_clock::now () < deadline,
                   "the original relocation terminal must follow a verified complete batch on the "
                   "new ready Core route");

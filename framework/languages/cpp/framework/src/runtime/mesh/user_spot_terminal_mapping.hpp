@@ -17,29 +17,30 @@ inline framework_error_kind_t map_user_spot_wire_failure (const protocol::reply_
     // placement target appear.
     if (creation
         && header.terminal_result
-             == static_cast<std::uint32_t> (protocol::request_terminal_result::backpressured)
-        && header.failure_code == static_cast<std::uint32_t> (protocol::framework_error_code::none))
+             == static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_BACKPRESSURED)
+        && header.failure_code
+             == static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED))
         return framework_error_kind_t::unavailable;
-    switch (static_cast<protocol::framework_error_code> (header.failure_code)) {
-        case protocol::framework_error_code::spotCreateFailed:
+    switch (static_cast<protocol::pb::FrameworkErrorCode> (header.failure_code)) {
+        case protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED:
             return framework_error_kind_t::internal_failure;
-        case protocol::framework_error_code::spotRouteNotFound:
+        case protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_ROUTE_NOT_FOUND:
             return framework_error_kind_t::not_found;
-        case protocol::framework_error_code::spotTypeMismatch:
+        case protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_TYPE_MISMATCH:
             return framework_error_kind_t::type_mismatch;
-        case protocol::framework_error_code::workerQueueFull:
+        case protocol::pb::FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL:
             // Legacy peers may still report workerQueueFull for an unavailable
             // remote target.
             return framework_error_kind_t::unavailable;
-        case protocol::framework_error_code::workerTimedOut:
+        case protocol::pb::FRAMEWORK_ERROR_CODE_WORKER_TIMED_OUT:
             return framework_error_kind_t::deadline_exceeded;
-        case protocol::framework_error_code::workerFailed:
+        case protocol::pb::FRAMEWORK_ERROR_CODE_WORKER_FAILED:
             return framework_error_kind_t::internal_failure;
-        case protocol::framework_error_code::spotGenerationStale:
+        case protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE:
             return framework_error_kind_t::invalid_operation;
-        case protocol::framework_error_code::spotMoving:
+        case protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING:
             return framework_error_kind_t::unavailable;
-        case protocol::framework_error_code::relocationDataLost:
+        case protocol::pb::FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST:
             return framework_error_kind_t::data_lost;
         default:
             break;

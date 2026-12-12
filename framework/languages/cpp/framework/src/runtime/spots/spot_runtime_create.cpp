@@ -68,8 +68,6 @@
 namespace zlink::framework
 {
 
-namespace service = runtime::host;
-
 namespace
 {
 using detail::framework_worker_executor_core;
@@ -267,7 +265,7 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
     }
     spot_context_t context (context_state);
     std::optional<message_t> create_reply;
-    std::shared_ptr<service::spot_t> staged_native;
+    std::shared_ptr<runtime::host::spot_t> staged_native;
     // Barrier cancellation can settle this caller while the creation turn still runs, so
     // the turn's coroutine frame owns its inputs and outputs; parameters live in the frame,
     // unlike lambda captures. Keep the turn alive until asynchronous preparation
@@ -279,7 +277,7 @@ task_t<std::shared_ptr<local_spot_create_result_t>> spot_node_runtime_t::create_
         std::function<task_t<void> (void *)> staged_restore;
         spot_create_response_t response = spot_create_response_t::accept ();
         std::optional<message_t> create_reply;
-        std::shared_ptr<service::spot_t> staged_native;
+        std::shared_ptr<runtime::host::spot_t> staged_native;
     };
     const auto turn = std::make_shared<creation_turn_t> (
       creation_turn_t{plan.lifecycle, std::move (request), staged_restore});
@@ -665,7 +663,7 @@ task_t<zlink::message_t> spot_node_runtime_t::dispatch_instance_activation (
           detail::make_framework_origin_exception (
             framework_error_kind_t::unavailable,
             "Instance Spot activation target no longer holds its owner fence"),
-          static_cast<std::uint32_t> (runtime::protocol::framework_error_code::spotMoving));
+          static_cast<std::uint32_t> (runtime::protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING));
         return task_t<zlink::message_t> (
           detail::result_access_t::failure<zlink::message_t> (error));
     }

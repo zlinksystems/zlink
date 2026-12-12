@@ -240,10 +240,10 @@ TEST_P (ActorLocalJoinLane, PendingSubmissionDoesNotHoldLifecycleTurn)
         const auto completed = operation.completion->task ().result ();
         ASSERT_TRUE (completed);
         EXPECT_EQ (completed.value ().record.terminal_result,
-                   static_cast<int> (fw::runtime::protocol::request_terminal_result::conflict));
+                   static_cast<int> (fw::runtime::protocol::pb::REQUEST_TERMINAL_RESULT_CONFLICT));
         EXPECT_EQ (
           completed.value ().record.failure_errno,
-          static_cast<int> (fw::runtime::protocol::framework_error_code::spotGenerationStale));
+          static_cast<int> (fw::runtime::protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE));
     }
     if (GetParam () == join_held_lane_t::closing)
         EXPECT_TRUE (node->objects ().find (fw::runtime::stateful::object_kind_t::actor, actor_id,

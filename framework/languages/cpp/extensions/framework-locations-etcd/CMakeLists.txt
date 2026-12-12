@@ -70,7 +70,9 @@ target_include_directories(zlink_framework_locations_etcd
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
   PRIVATE "${ZLINK_ETCD_GENERATED_DIR}" "${CMAKE_CURRENT_SOURCE_DIR}/src"
-          "${ZLINK_FRAMEWORK_CPP_DIR}/framework/src")
+          "${ZLINK_FRAMEWORK_CPP_DIR}/framework/src"
+          "$<TARGET_PROPERTY:zlink_framework_service_wire_proto,INTERFACE_INCLUDE_DIRECTORIES>")
+add_dependencies(zlink_framework_locations_etcd zlink_framework_service_wire_proto)
 target_link_libraries(zlink_framework_locations_etcd
   PUBLIC zlink::framework_provider_abstractions
   PRIVATE gRPC::grpc++ protobuf::libprotobuf OpenSSL::Crypto)

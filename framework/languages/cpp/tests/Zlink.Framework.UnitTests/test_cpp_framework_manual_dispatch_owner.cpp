@@ -8,6 +8,7 @@
 #include "runtime/channels/channel_host_service_test_access.hpp"
 #include "../support/manual_internal_scheduler.hpp"
 #include "../support/runtime_failure_fixture.hpp"
+#include "../support/service_control_fixture.hpp"
 #include "test_completion_poller_driver.hpp"
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/diagnostics/dispatch_diagnostics_names.hpp"
@@ -656,7 +657,7 @@ TEST (ManualDispatchOwner, NativeFailureMatrixSettlesPermitsScopesAndOriginalRep
     namespace protocol = fw::runtime::protocol;
     fixture.start ();
     auto hello = zlink::message_t::from (protocol::encode_client_server_client_admission (
-      protocol::command::hello,
+      protocol::service_command_t::kHello,
       {"manual", "default",
        static_cast<std::uint32_t> (fw::runtime::dispatch_limits::receive_batch_bytes)}));
     auto admission =
@@ -666,18 +667,18 @@ TEST (ManualDispatchOwner, NativeFailureMatrixSettlesPermitsScopesAndOriginalRep
     ASSERT_EQ (1u, admitted.value ().size ());
     EXPECT_EQ ("manual",
                protocol::decode_client_server_server_admission (
-                 protocol::message_bytes (admitted.value ().front ()), protocol::command::admit)
+                 protocol::message_bytes (admitted.value ().front ()), protocol::service_command_t::kAdmit)
                  .channel_name);
     fixture.client->options ().recv_timeout (2s);
     zlink::received_t initial_probe;
     ASSERT_EQ (0, fixture.client->recv (initial_probe));
     ASSERT_EQ (1u, initial_probe.parts ().size ());
-    auto incoming =
-      protocol::decode_liveness (protocol::message_bytes (initial_probe.parts ().front ()));
-    ASSERT_EQ (protocol::command::livenessProbe, incoming.kind);
+    const auto incoming = protocol::service_liveness (
+      fw::test::decode_service_control (protocol::message_bytes (initial_probe.parts ().front ())));
+    ASSERT_EQ (protocol::service_command_t::kLivenessProbe, incoming.kind);
     ASSERT_NE (0u, incoming.probe_id);
     auto initial_ack = zlink::message_t::from (
-      protocol::encode_liveness (protocol::command::livenessAck, incoming.probe_id));
+      protocol::encode_liveness (protocol::service_command_t::kLivenessAck, incoming.probe_id));
     fixture.client->send ().message (initial_ack).submit ();
     for (int value = 1; value <= 6; ++value)
         fixture.request (value, value == 2 ? "missing" : "request",
@@ -686,15 +687,16 @@ TEST (ManualDispatchOwner, NativeFailureMatrixSettlesPermitsScopesAndOriginalRep
     // proves receive progress while application scheduling is held.
     constexpr std::uint64_t marker_probe_id = 1;
     auto marker = zlink::message_t::from (
-      protocol::encode_liveness (protocol::command::livenessProbe, marker_probe_id));
+      protocol::encode_liveness (protocol::service_command_t::kLivenessProbe, marker_probe_id));
     auto acknowledged =
       native_result (fixture.client->request ().message (marker).timeout (2s).async ().reply);
     auto marker_reply = acknowledged.result ();
     ASSERT_TRUE (marker_reply);
     ASSERT_EQ (1u, marker_reply.value ().size ());
-    auto marker_ack =
-      protocol::decode_liveness (protocol::message_bytes (marker_reply.value ().front ()));
-    ASSERT_EQ (protocol::command::livenessAck, marker_ack.kind);
+    const auto marker_ack = protocol::service_liveness (
+      fw::test::decode_service_control (
+        protocol::message_bytes (marker_reply.value ().front ())));
+    ASSERT_EQ (protocol::service_command_t::kLivenessAck, marker_ack.kind);
     ASSERT_EQ (marker_probe_id, marker_ack.probe_id);
     ASSERT_EQ (6u, fixture.jobs->snapshot ().queued_application_jobs);
     ASSERT_EQ (6u, fixture.server->pending_messages ());

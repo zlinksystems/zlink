@@ -23,8 +23,6 @@
 
 #include "runtime/protocol/service_wire_codec.hpp"
 
-#include <service_wire_pilot_codec.hpp>
-#include <service_wire_codec.hpp>
 
 #include <zlink/Contracts/Core/byte_count.hpp>
 #include <zlink/Contracts/Core/context.hpp>
@@ -643,7 +641,7 @@ raw_mesh_node_owner_t::admit_peer (service_node_descriptor_t descriptor,
                     return peer_admission_result_t::invalid_descriptor;
                 auto admission =
                   _topology.admit_on_lane (std::move (descriptor), std::move (connection_id),
-                                           nullptr, now, protocol::command::admit);
+                                           nullptr, now, protocol::service_command_t::kAdmit);
                 if (admission.second)
                     notifications.push_back (std::move (admission.second));
                 refresh_admission_due_on_lane ();
@@ -673,9 +671,12 @@ raw_mesh_node_owner_t::send_to_node_result (std::span<const std::uint8_t> target
                                             protocol::application_payload_t application_payload)
 {
     try {
-        return send_with_header_result (target_routing_id,
-                                        protocol::encode_node_send_header_message (),
-                                        std::move (application_payload));
+        return send_with_header_result (
+          target_routing_id,
+          [] (const auto &application, std::size_t bytes) {
+              return protocol::encode_route_mesh_send ({}, application, bytes);
+          },
+          std::move (application_payload));
     }
     catch (...) {
         return task_t<zlink::submit_result_t> (

@@ -69,8 +69,6 @@
 namespace zlink::framework
 {
 
-namespace service = runtime::host;
-
 namespace
 {
 struct actor_join_authority_fence_t
@@ -98,6 +96,9 @@ result_t<std::string> actor_type_from_authority (runtime::live_location_reader_t
         const auto read = runtime::infrastructure_result (
           [&] { return store.read_authority (runtime::actor_authority_key (actor_id)); });
         if (!read) {
+            if (read.error_kind () == framework_error_kind_t::data_lost)
+                return detail::propagate_failure<std::string> (
+                  read, "remote Actor Join Actor Authority record is unreadable");
             return result_t<std::string>::failure (
               framework_error_kind_t::unavailable,
               "remote Actor Join could not read its Authority row");
@@ -123,8 +124,8 @@ result_t<std::string> actor_type_from_authority (runtime::live_location_reader_t
               "remote Actor Join Authority row does not exactly match its route fence");
         }
         const auto projection =
-          runtime::decode_actor_authority_payload (snapshot->payload, snapshot->object_generation);
-        if (!projection || projection->actor.actor_id ().value () != actor_id) {
+          runtime::decode_actor_authority_payload (snapshot->payload, snapshot->object_generation, actor_id);
+        if (!projection) {
             return result_t<std::string>::failure (
               framework_error_kind_t::protocol_error,
               "remote Actor Join Actor Authority row is incomplete");
@@ -142,6 +143,13 @@ result_t<std::string> actor_type_from_authority (runtime::live_location_reader_t
               "remote Actor Join wire type does not match its Authority row");
         }
         return result_t<std::string>::success (stable_type);
+    }
+    catch (const framework_exception_t &error) {
+        if (error.kind () == framework_error_kind_t::data_lost)
+            return result_t<std::string>::failure (error.kind (), error.what ());
+        return result_t<std::string>::failure (
+          framework_error_kind_t::unavailable,
+          "remote Actor Join could not read its Authority row");
     }
     catch (const std::exception &) {
         return result_t<std::string>::failure (

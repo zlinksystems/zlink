@@ -89,8 +89,7 @@ struct stream_route_seal_admission_t
     std::optional<stream_binding_t> binding;
     stream_barrier_t barrier;
     std::uint64_t last_accepted_sequence = 0;
-    protocol::session_relocation_seal_result_t seal_result =
-      protocol::session_relocation_seal_result_t::sealed;
+    protocol::pb::SessionSealResult seal_result = protocol::pb::SESSION_SEAL_RESULT_SEALED;
 };
 
 struct stream_close_result_t

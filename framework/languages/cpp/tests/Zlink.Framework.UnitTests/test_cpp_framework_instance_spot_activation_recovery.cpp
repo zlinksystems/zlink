@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "../support/runtime_failure_fixture.hpp"
+#include "../support/spot_authority_fixture.hpp"
 #include "../support/location_reclaim_clock.hpp"
 #include "../support/manual_deadlines.hpp"
 #include "../support/telemetry_observation.hpp"
@@ -40,6 +41,8 @@
 #include <vector>
 #include "../support/instance_spot_activation_messages.hpp"
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 using namespace framework_instance_spot_activation_fixture;
 
 namespace
@@ -57,7 +60,8 @@ TEST (ZLinkFrameworkInstanceSpotActivation, RecoveredRequestWithoutNativeTokenDo
     target.start ();
     auto recovered = rt::mesh::service_mailbox_record_t::from_parts (
       "source", rt::mesh::service_mailbox_domain_t::infrastructure, {}, {2}, 17);
-    EXPECT_NO_THROW (EXPECT_FALSE (target.reply_instance_spot_activation (recovered, 0, 0)));
+    EXPECT_NO_THROW (EXPECT_FALSE (target.reply_instance_spot_activation (
+      recovered, wire_pb::REQUEST_TERMINAL_RESULT_OK, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED)));
     target.close ();
 }
 } // namespace
@@ -124,9 +128,7 @@ TEST (CppFrameworkInstanceSpotActivation, StartupReleasesPreviousLifecycleBefore
     request.intent = {"room", "startup-root", {}, 4};
     request.target = {descriptor.mesh_name, fw::node_rid_t::from_string ("startup-target"), 1,
                       owner};
-    const std::string marker = "zlink:instance-spot:creating:v1";
-    for (const auto ch : marker)
-        request.creating_payload.push_back (static_cast<std::byte> (ch));
+    request.creating_payload = fw::test::spot_authority_fixture (request, true);
     request.capacity_bundle.spot_slots = 1;
     request.capacity_bundle.spot_type =
       fw::spot_type_capacity_delta_t{fw::placement_object_kind_t::instance_spot, "room", 1};
@@ -300,7 +302,8 @@ static void verify_ready_recovery_root_deletion (bool local_available)
             if (command->activation.operation.low == 1)
                 co_return co_await first_handler.task ();
             co_return host::instance_spot_activation_result_t{
-              0, 0, rt::protocol::application_payload_t{"reply", "application/json", {'2'}}};
+              wire_pb::REQUEST_TERMINAL_RESULT_OK, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
+              rt::protocol::application_payload_t{"reply", "application/json", {'2'}}};
         },
         {},
         {},
@@ -388,7 +391,8 @@ static void verify_ready_recovery_root_deletion (bool local_available)
         pump ();
     ASSERT_TRUE (store->captured.load ());
     first_handler.complete (fw::result_t<host::instance_spot_activation_result_t>::success (
-      {0, 0, rt::protocol::application_payload_t{"reply", "application/json", {'1'}}}));
+      {wire_pb::REQUEST_TERMINAL_RESULT_OK, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
+              rt::protocol::application_payload_t{"reply", "application/json", {'1'}}}));
     while (!relocations->deleted.load () && std::chrono::steady_clock::now () < until)
         pump ();
     ASSERT_TRUE (relocations->deleted.load ());
@@ -401,11 +405,13 @@ static void verify_ready_recovery_root_deletion (bool local_available)
     ASSERT_EQ (std::future_status::ready, second.wait_for (0ms));
     const auto [first_header, first_payload] = first.get ();
     const auto [second_header, second_payload] = second.get ();
-    EXPECT_EQ (0u, first_header.terminal_result);
+    EXPECT_EQ (wire_pb::REQUEST_TERMINAL_RESULT_OK,
+               first_header.terminal_result);
     ASSERT_TRUE (first_payload);
     EXPECT_EQ (std::vector<std::uint8_t>{'1'}, first_payload->payload_bytes ());
     if (local_available) {
-        EXPECT_EQ (0u, second_header.terminal_result);
+        EXPECT_EQ (wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                   second_header.terminal_result);
         ASSERT_TRUE (second_payload);
         EXPECT_EQ (std::vector<std::uint8_t>{'2'}, second_payload->payload_bytes ());
     } else {

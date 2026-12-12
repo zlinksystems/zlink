@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/service_control_fixture.hpp"
+
+#include "runtime/protocol/service_record_codec.hpp"
 #include "mailbox_claim_fixture.hpp"
-#include <service_wire_codec.hpp>
 #include "../support/stateful_ingress_fixture.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "../support/m6b_cases.hpp"
@@ -43,6 +45,8 @@
 #include <tuple>
 #include <utility>
 #include <vector>
+
+namespace wire_pb = ::zlink::framework::service::v1;
 
 namespace foundation = zlink::framework::runtime::foundation;
 namespace runtime = zlink::framework::runtime;
@@ -177,22 +181,20 @@ void verify_logical_multicast_continues_after_one_target_failure ()
       target->transport ().mailbox (), mesh::service_mailbox_domain_t::application, 1, 4096);
     assert (claim && claim->records.size () == 1);
     const auto &received = (*claim->records.front ());
-    assert (received.parts ().size () == 3);
-    namespace wire = zlink::framework::runtime::protocol::generated::detail;
-    wire::logicalMulticast_23_t header;
-    wire::reader_t reader (protocol::message_bytes (received.parts ().front ()));
-    assert (wire::decode_head_logicalMulticast_23 (reader, header) == wire::error_code::ok);
-    assert (header.flags == static_cast<std::uint8_t> (protocol::flag::metadata));
-    assert (header.channelName.value == "framework.spot");
-    assert (header.topic.value == "reward");
-    assert (header.sourceSpotId.value == source_spot_id);
-    std::map<std::string, std::string> metadata;
-    assert (zlink::framework::detail::mesh_metadata_codec_t::decode (
-      received.parts ()[1].to_bytes (), metadata));
-    assert ((metadata == std::map<std::string, std::string>{{"trace-key", "multicast-snapshot"}}));
-    const auto payload =
-      protocol::decode_application_payload (protocol::message_bytes (received.parts ()[2]));
-    const auto payload_parts = protocol::decode_application_parts (payload);
+    assert (received.parts ().size () == 2);
+    const auto head = protocol::message_bytes (received.parts ().front ());
+    ::zlink::framework::service::v1::ServiceRecord header;
+    assert (protocol::parse_service_record_head (head, header));
+    assert (header.has_logical_multicast ());
+    const auto &multicast = header.logical_multicast ();
+    assert (multicast.has_metadata ());
+    assert (multicast.channel_name () == "framework.spot");
+    assert (multicast.topic () == "reward");
+    assert (multicast.source_spot_id () == source_spot_id);
+    assert ((received.service_metadata
+             && *received.service_metadata
+                  == std::map<std::string, std::string>{{"trace-key", "multicast-snapshot"}}));
+    const auto payload_parts = protocol::decode_service_multipart (received.parts ()[1].copy ());
     assert (payload_parts.size () == 1);
     assert (payload_parts.front ().size () != 0);
     assert (target->transport ().mailbox ().release (*claim));
@@ -234,11 +236,9 @@ void verify_relocated_source_reply_failure_keeps_terminal_record ()
     const auto unreachable_source = bytes ("unreachable-source");
     assert (target.mailbox ().try_enqueue (mesh::service_mailbox_record_t::from_parts (
       "actor:relocated-reply-actor", mesh::service_mailbox_domain_t::application,
-      zlink::framework::detail::backend::materialize_binding_parts (
-        {protocol::encode_actor_message_header (protocol::command::actorRequest, std::nullopt,
-                                                actor_fence, operation, 99),
-         protocol::encode_application_payload (
-           {"ActorPacket", "application/json", bytes ("request")})}),
+      zlink::framework::test::stateful_route_frames (
+        protocol::actor_message_header_t{operation, 0, 99, {}, actor_fence},
+        {"ActorPacket", "application/json", bytes ("request")}),
       unreachable_source, 99, 1, std::make_pair (operation.high, operation.low))));
     assert (
       zlink::framework::test::ingest_stateful_mailbox_record (objects, target, dispatch, actor)
@@ -253,8 +253,8 @@ void verify_relocated_source_reply_failure_keeps_terminal_record ()
                                         {"coordinator", 4, bytes ("coordinator-rid"), 5, "store"},
                                         1,
                                         1,
-                                        0,
-                                        protocol::framework_error_code::none};
+                                        wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                        protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
     const protocol::application_payload_t reply{"ActorReply", "application/json", bytes ("reply")};
     target.close ();
     assert (!dispatch.complete_relocated_source_async (actor, 1, relay, reply).result ().value ());
@@ -299,8 +299,15 @@ void verify_raw_terminal_reply_relay ()
     const protocol::relocation_coordinator_fence_t coordinator{
       "coordinator", 7, target_descriptor.node_routing_id, target_descriptor.lifecycle_generation,
       "store-3"};
-    const protocol::reply_relay_t relay{
-      {1, 2}, 3, {4, 5}, 6, coordinator, 8, 9, 0, protocol::framework_error_code::none};
+    const protocol::reply_relay_t relay{{1, 2},
+                                        3,
+                                        {4, 5},
+                                        6,
+                                        coordinator,
+                                        8,
+                                        9,
+                                        wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                        protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
     const protocol::application_payload_t payload{"ReplyPacket", "application/json",
                                                   bytes ("relay")};
     assert (target.send_reply_relay (source_descriptor.node_routing_id, relay, payload)
@@ -318,14 +325,14 @@ void verify_raw_terminal_reply_relay ()
             continue;
         for (const auto &slot : claim->records) {
             const auto &record = *slot;
-            if (protocol::decode_header (protocol::message_bytes (record.parts ().front ())).kind
-                != protocol::command::replyRelay)
+            if (record.service_header ().kind != protocol::service_command_t::kReplyRelay)
                 continue;
-            assert (
-              protocol::decode_reply_relay (protocol::message_bytes (record.parts ().front ()))
-              == relay);
-            assert (protocol::decode_application_payload (
-                      protocol::message_bytes (record.parts ().back ()))
+            const auto &wire = record.service_control->record.reply_relay ();
+            assert (protocol::read_reply_relay (wire) == relay);
+            const auto &descriptor = wire.payload_descriptor ();
+            assert (protocol::application_payload_t::from_service_frame (
+                      descriptor.packet_name (), descriptor.content_type (),
+                      record.parts ().back ().copy ())
                     == payload);
             received = true;
         }
@@ -422,8 +429,15 @@ void verify_durable_reply_relay_single_winner ()
     const protocol::request_source_fence_t request_source{
       source_lease->owner_id, static_cast<std::uint64_t> (source_lease->lease_generation),
       source_descriptor.node_routing_id, source_descriptor.lifecycle_generation};
-    const protocol::reply_relay_t relay{
-      operation, 501, relocation, 6, coordinator, 7, 8, 0, protocol::framework_error_code::none};
+    const protocol::reply_relay_t relay{operation,
+                                        501,
+                                        relocation,
+                                        6,
+                                        coordinator,
+                                        7,
+                                        8,
+                                        wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                        protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
     const protocol::application_payload_t reply{"TerminalReply", "application/json",
                                                 bytes ("completed")};
 
@@ -438,13 +452,14 @@ void verify_durable_reply_relay_single_winner ()
     const foundation::call_id_t slot{source_descriptor.lifecycle_generation, relay.reply_route_id};
     assert (source.operation_registry ()->register_operation (
       slot, std::chrono::steady_clock::now () + 10s,
-      [&] (foundation::operation_terminal_t terminal, result_t<zlink::message_t> payload) {
+      foundation::completion_sink_t::with_reply (
+        [&] (foundation::operation_terminal_t terminal, foundation::completion_payload_t payload) {
           assert (published);
           assert (terminal == foundation::operation_terminal_t::completed);
-          assert (protocol::decode_application_payload (payload.value ().to_bytes ()) == reply);
+          assert (payload.application () && *payload.application () == reply);
           ++completion_count;
           completion.set_value ();
-      },
+        }),
       {}, {},
       foundation::operation_registry_t::request_identity_t{{operation.high, operation.low},
                                                            source_lease}));
@@ -459,7 +474,7 @@ void verify_durable_reply_relay_single_winner ()
            return true;
        },
        [] { return true; },
-       [&] (auto &, auto &) {
+       [&] (const auto &, const auto &, auto &) {
            published = true;
            return stateful::raw_relocation_delivery_t::ready;
        }}));
@@ -469,7 +484,7 @@ void verify_durable_reply_relay_single_winner ()
     assert (target_coordinator.terminal_retained_bytes () > 0);
     const protocol::reply_relay_ack_t stale_ack{
       relocation,           coordinator,    operation,
-      relay.reply_route_id, request_source, protocol::reply_relay_ack_status_t::terminal_received};
+      relay.reply_route_id, request_source, ::zlink::framework::service::v1::REPLY_RELAY_ACK_STATUS_TERMINAL_RECEIVED};
     auto stale_ack_record = mesh::service_mailbox_record_t::from_parts (
       "target", mesh::service_mailbox_domain_t::infrastructure,
       zlink::framework::detail::backend::materialize_binding_parts (
@@ -523,12 +538,11 @@ void verify_durable_reply_relay_single_winner ()
             continue;
         for (const auto &slot : claim->records) {
             const auto &record = *slot;
-            if (protocol::decode_header (protocol::message_bytes (record.parts ().front ())).kind
-                == protocol::command::replyRelayAck) {
-                assert (protocol::decode_reply_relay_ack (
+            if (record.service_header ().kind == protocol::service_command_t::kReplyRelayAck) {
+                assert (::zlink::framework::test::decode_reply_relay_ack (
                           protocol::message_bytes (record.parts ().front ()))
                           .status
-                        == protocol::reply_relay_ack_status_t::terminal_received);
+                        == ::zlink::framework::service::v1::REPLY_RELAY_ACK_STATUS_TERMINAL_RECEIVED);
                 first_ack_dropped = true;
             }
         }
@@ -551,7 +565,7 @@ void verify_durable_reply_relay_single_winner ()
     assert (receive (target, target_coordinator)
             == stateful::raw_relocation_replay_result_t::relay_acknowledged);
     assert (persisted_ack_count == 1);
-    assert (persisted_status == protocol::reply_relay_ack_status_t::already_terminal);
+    assert (persisted_status == ::zlink::framework::service::v1::REPLY_RELAY_ACK_STATUS_ALREADY_TERMINAL);
     assert (target_coordinator.pending_terminal_relays () == 0);
     assert (!target_coordinator.next_activity ());
     assert (target_coordinator.terminal_retained_bytes () == 0);
@@ -567,7 +581,7 @@ void verify_durable_reply_relay_single_winner ()
            ++expiry_persisted;
            return true;
        },
-       [] (auto &, auto &) { return stateful::raw_relocation_delivery_t::source_lease_expired; }}));
+       [] (const auto &, const auto &, auto &) { return stateful::raw_relocation_delivery_t::source_lease_expired; }}));
     auto wrong_source = request_source;
     ++wrong_source.lease_generation;
     assert (!target_coordinator.confirm_terminal_source_lease_expired (
@@ -590,8 +604,8 @@ void verify_durable_reply_relay_single_winner ()
       {relay, request_source, reply, [] (protocol::reply_relay_ack_status_t) { return true; },
        [] { return true; }}));
     auto non_ok = relay;
-    non_ok.terminal_result = 101;
-    non_ok.failure_code = protocol::framework_error_code::requestFailed;
+    non_ok.terminal_result = wire_pb::REQUEST_TERMINAL_RESULT_TIMED_OUT;
+    non_ok.failure_code = protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_FAILED;
     assert (!target_coordinator.register_terminal_target (
       {non_ok, request_source, reply, [] (protocol::reply_relay_ack_status_t) { return true; },
        [] { return true; }}));
@@ -678,12 +692,12 @@ void verify_aggregate_saved_request_terminal_identity ()
         // Exercise both halves of the existing terminal sequence mapping.
         request.operation = index == 0 ? protocol::wire_operation_id_t{0x1786, 0}
                                        : protocol::wire_operation_id_t{0x1786, 0x1771};
-        request.operation_kind = 4;
+        request.operation_kind = ::zlink::framework::service::v1::MESH_OPERATION_KIND_ACTOR_REQUEST;
         request.reply_route_id = index + 77;
         request.body = protocol::frozen_actor_application_body_t{
           {owner.key, 1, {'s'}, 1, 1, 1}, {"Request", "application/json", {0x41}}};
-        requests.push_back (protocol::encode_frozen_application_record (request));
-        frozen.push_back ({owner, "actor", {}, {{index + 1, {}, 0, {}, requests.back ()}}, {}});
+        requests.push_back (protocol::summarize_frozen_application_record (request));
+        frozen.push_back ({owner, "actor", {}, {{index + 1, {}, 0, {}, protocol::freeze_saved_record (requests.back ())}}, {}});
     }
     const stateful::object_ref_t spot{
       stateful::object_kind_t::user_spot, "aggregate-spot", 1, 1, "mesh", "source"};
@@ -714,8 +728,8 @@ void verify_aggregate_saved_request_terminal_identity ()
                                                reply_peer,
                                                index + 1,
                                                sequence,
-                                               0,
-                                               protocol::framework_error_code::none};
+                                               wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                               protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
         const bool same_terminal = target->relocation_wire ().register_terminal_target (
           {expected, source, reply, [] (protocol::reply_relay_ack_status_t) { return true; },
            [] { return true; }});
@@ -788,16 +802,15 @@ void verify_restored_request_completes_local_native_alias ()
     assert (await_task (target->transport ().request_to_actor (
       remote.node_routing_id, std::nullopt, old_route,
       protocol::application_payload_t::from_parts ({zlink::message_t::from ("request")}), 10s,
-      [&] (foundation::operation_terminal_t terminal,
-           ::zlink::framework::result_t<zlink::message_t> completion_payload) {
-          auto payload = std::move (completion_payload.value ());
-          assert (terminal == foundation::operation_terminal_t::completed);
-          const auto parts = protocol::decode_application_parts (
-            protocol::decode_application_payload (payload.to_bytes ()));
-          assert (parts.size () == 1);
-          completed_payload = parts.front ().to_bytes ();
-          ++completions;
-      },
+      foundation::completion_sink_t::with_reply (
+        [&] (foundation::operation_terminal_t terminal, foundation::completion_payload_t payload) {
+            assert (terminal == foundation::operation_terminal_t::completed);
+            assert (payload.application ());
+            const auto parts = protocol::decode_application_parts (*payload.application ());
+            assert (parts.size () == 1);
+            completed_payload = parts.front ().to_bytes ();
+            ++completions;
+        }),
       original, std::nullopt, reply_route)));
     assert (!target->transport ().operation_pending ({original.high, original.low}));
     assert (target->transport ().operation_pending ({local.lifecycle_generation, reply_route}));
@@ -814,7 +827,7 @@ void verify_restored_request_completes_local_native_alias ()
     auto accepted = stateful::accepted_actor_record (
       header, source,
       protocol::application_payload_t::from_parts ({zlink::message_t::from ("request")}), true);
-    const auto request = protocol::encode_frozen_application_record (accepted);
+    const auto request = protocol::summarize_frozen_application_record (accepted);
     protocol::relocation_prepare_t prepare;
     prepare.relocation = {0x2507, 0x88};
     prepare.target_attempt_generation = 1;
@@ -835,8 +848,8 @@ void verify_restored_request_completes_local_native_alias ()
                                       reply_peer,
                                       1,
                                       original.low,
-                                      0,
-                                      protocol::framework_error_code::none};
+                                      wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                      protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
     assert (
       await_task (target->transport ().send_reply_relay (local.node_routing_id, incorrect, reply)));
     (void) target->dispatch_ready (dispatch);
@@ -849,7 +862,7 @@ void verify_restored_request_completes_local_native_alias ()
     assert (completions == 0);
     assert (target->transport ().operation_pending ({local.lifecycle_generation, reply_route}));
     assert (host::public_host_runtime_test_access_t::restore_saved (
-      *target, prepare, {{owner, "actor", {}, {{1, {}, 0, {}, request}}, {}}}, {restored}, identity,
+      *target, prepare, {{owner, "actor", {}, {{1, {}, 0, {}, protocol::freeze_saved_record (request)}}, {}}}, {restored}, identity,
       stores.provider));
     assert (target->objects ().commit_relocation_restore (restored, identity)
             == stateful::stateful_error_t::none);
@@ -909,19 +922,27 @@ void verify_public_host_dispatches_durable_reply_relay ()
     const protocol::request_source_fence_t request_source{
       source_lease->owner_id, static_cast<std::uint64_t> (source_lease->lease_generation),
       source_status.routing_id ().to_bytes (), source_status.lifecycle_generation ()};
-    const protocol::reply_relay_t relay{
-      operation, 605, relocation, 13, coordinator, 14, 15, 0, protocol::framework_error_code::none};
+    const protocol::reply_relay_t relay{operation,
+                                        605,
+                                        relocation,
+                                        13,
+                                        coordinator,
+                                        14,
+                                        15,
+                                        wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                        protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
     std::atomic_int completions{0};
     std::atomic_int acknowledgements{0};
     const protocol::application_payload_t reply{"Reply", "application/json", bytes ("result")};
     const foundation::call_id_t slot{source_status.lifecycle_generation (), relay.reply_route_id};
     assert (source->transport ().operation_registry ()->register_operation (
       slot, std::chrono::steady_clock::now () + 10s,
-      [&] (foundation::operation_terminal_t terminal, result_t<zlink::message_t> payload) {
+      foundation::completion_sink_t::with_reply (
+        [&] (foundation::operation_terminal_t terminal, foundation::completion_payload_t payload) {
           assert (terminal == foundation::operation_terminal_t::completed);
-          assert (protocol::decode_application_payload (payload.value ().to_bytes ()) == reply);
+          assert (payload.application () && *payload.application () == reply);
           ++completions;
-      },
+        }),
       {}, {},
       foundation::operation_registry_t::request_identity_t{{operation.high, operation.low},
                                                            source_lease}));
@@ -1014,9 +1035,15 @@ void verify_reply_relay_rechecks_source_lease_on_retry ()
       target_owner.owner_id, static_cast<std::uint64_t> (target_owner.lease_generation),
       target_status.routing_id ().to_bytes (), target_status.lifecycle_generation (),
       "source-lease-retry-store"};
-    protocol::reply_relay_t relay{{701, 702}, 703,         {704, 705},
-                                  1,          coordinator, 706,
-                                  707,        0,           protocol::framework_error_code::none};
+    protocol::reply_relay_t relay{{701, 702},
+                                  703,
+                                  {704, 705},
+                                  1,
+                                  coordinator,
+                                  706,
+                                  707,
+                                  wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                  protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
     relocation_completion::row_t identity{
       "00000000-0000-02c0-0000-0000000002c1",
       runtime::actor_authority_key ("source-lease-retry-actor").value,

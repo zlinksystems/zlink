@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service_wire_validator.generated.hpp"
 #include "runtime/mesh/mesh_node_host_service.hpp"
 #include "runtime/mesh/mesh_node_host_service_internal.hpp"
 
@@ -8,7 +9,6 @@
 #include "runtime/locations/live_location_reader.hpp"
 #include "runtime/locations/location_runtime.hpp"
 #include "runtime/locations/pending_creation_projection.hpp"
-#include "runtime/locations/relocation_authority_payload.hpp"
 #include "runtime/locations/sha256.hpp"
 #include "runtime/locations/source_creation_cleanup.hpp"
 #include "runtime/locations/spot_address_resolvers.hpp"
@@ -87,19 +87,13 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
     if (request) {
         const auto raw = detail::message_to_raw (*request, *_serializers);
         const auto bytes = raw.bytes ();
-        if (bytes.size () > 1024u * 1024u)
+        if (bytes.size () > protocol::service_wire::BOUNDS.creationIntentBytes)
             co_return result_t<spot_create_result_t>::failure (
               framework_error_kind_t::not_configured, "User Spot creation request exceeds 1 MiB");
         application_bytes.assign (bytes.begin (), bytes.end ());
     }
     const object_creation_key_t key{placement_object_kind_t::user_spot, *spot_id};
     object_reservation_fence_t fence;
-    const std::string creating_text =
-      "zlink:user-spot:creating:v1\n" + stable_type + "\n" + *spot_id;
-    std::vector<std::byte> creating_payload;
-    creating_payload.reserve (creating_text.size ());
-    for (const auto value : creating_text)
-        creating_payload.push_back (static_cast<std::byte> (static_cast<unsigned char> (value)));
     object_reserve_request_t reserve_request;
     reserve_request.operation_deadline =
       std::chrono::time_point_cast<std::chrono::system_clock::duration> (
@@ -111,7 +105,6 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
     reserve_request.intent.request_sha256 = sha256 (application_bytes);
     reserve_request.intent.request_encoded_size =
       static_cast<std::uint64_t> (application_bytes.size ());
-    reserve_request.creating_payload = creating_payload;
     reserve_request.capacity_bundle = {
       0, 1, spot_type_capacity_delta_t{placement_object_kind_t::user_spot, stable_type, 1}};
     // Static coroutine with by-value inputs: a capturing coroutine lambda would read
@@ -144,6 +137,16 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
                                   node_rid_t::from_string (placement_target->rid.to_string ()),
                                   placement_target->lifecycle_generation,
                                   {placement_target->owner_id, placement_target->lease_generation}};
+        const auto &target = reserve_request.target;
+        reserve_request.creating_payload = encode_user_spot_authority_payload (
+          {.state = user_spot_authority_state_t::creating,
+           .stable_type = stable_type,
+           .spot_id = *spot_id,
+           .owner_id = target.owner.owner_id,
+           .owner_lease_generation = static_cast<std::uint64_t> (target.owner.lease_generation),
+           .mesh_name = target.mesh_name,
+           .node_rid = target.node_rid,
+           .node_generation = target.node_lifecycle_generation});
     };
     object_reserve_result_t reserved;
     live_location_reader_t authority_reader (*_location_store);
@@ -200,7 +203,6 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
                       framework_error_kind_t::unavailable,
                       "User Spot authority cannot be released after its owner ended");
             }
-            stateful::authority_relocation_payload_codec_t::project_application_payload (*current);
             const auto authority = decode_direct_user_spot_authority_payload (current->payload);
             if (current->allocation.state == placement_allocation_state_t::active && authority
                 && authority->state == user_spot_authority_state_t::ready)
@@ -311,7 +313,7 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
         }
         const auto &reply = outcome.value ();
         if (terminal != foundation::operation_terminal_t::completed
-            || reply.header.terminal_result != 0) {
+            || reply.header.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK) {
             if (terminal == foundation::operation_terminal_t::completed)
                 (void) cleanup_source_created_reservation (store, key, fence, true);
             //  Spec 16 §9 / 26 — preserve the mapped kind and the exact
@@ -328,18 +330,18 @@ task_t<spot_create_result_t> mesh_node_host_service_t::create_user_spot (
                              + ")"));
             return;
         }
-        if (reply.result == protocol::user_spot_create_result_t::rejected)
+        if (reply.result == protocol::pb::USER_SPOT_CREATE_RESULT_REJECTED)
             (void) cleanup_source_created_reservation (store, key, fence, true);
         std::optional<message_t> decoded_reply;
         if (application_reply)
             decoded_reply = message_t::from_raw (
-              zlink::message_t::from (application_reply->payload_bytes ()), serializers);
+              protocol::encode_service_payload_frame (*application_reply), serializers);
         completion->complete (result_t<spot_create_result_t>::success (
           {{spot_id_t (reply.spot_id), reply.object_generation, target.mesh_name,
             node_rid_t::from_string (target.rid.to_string ())},
-           reply.result == protocol::user_spot_create_result_t::existing
+           reply.result == protocol::pb::USER_SPOT_CREATE_RESULT_EXISTING
              ? spot_create_state_t::existing
-           : reply.result == protocol::user_spot_create_result_t::created
+           : reply.result == protocol::pb::USER_SPOT_CREATE_RESULT_CREATED
              ? spot_create_state_t::created
              : spot_create_state_t::rejected,
            std::move (decoded_reply)}));
@@ -431,7 +433,7 @@ mesh_node_host_service_t::close_user_spot (std::shared_ptr<detail::mesh_node_run
       [completion] (foundation::operation_terminal_t terminal,
                     protocol::user_spot_close_reply_t reply) {
           if (terminal != foundation::operation_terminal_t::completed
-              || reply.header.terminal_result != 0) {
+              || reply.header.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK) {
               completion->complete (result_t<bool>::failure (
                 user_spot_terminal::map_user_spot_operation_failure (terminal, reply.header, false),
                 "Remote User Spot close failed"));

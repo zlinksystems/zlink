@@ -390,6 +390,7 @@ class spot_node_builder_state_t
         actor_ref_t source_actor;
         std::uint64_t completion_operation_id_high = 0;
         std::uint64_t completion_operation_id_low = 0;
+        bool completion_requested = false;
         std::vector<std::uint8_t> admission_reply;
         std::uint64_t source_spot_generation = 0;
         std::chrono::steady_clock::time_point deadline;
@@ -2033,7 +2034,8 @@ class spot_node_runtime_t
       std::function<void (result_t<void>)> completed,
       std::function<void (result_t<void>, std::function<void (result_t<void>)>)> settle_delivery =
         {},
-      const char *stop_deadline_message = nullptr);
+      const char *stop_deadline_message = nullptr,
+      bool completion_requested = true);
     void enqueue_actor_handoff_replay (const actor_ref_t &actor_ref,
                                        std::vector<handoff_packet_t> backlog,
                                        service_provider_t &services,

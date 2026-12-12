@@ -5,7 +5,9 @@
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/location_repository.hpp"
 #include <nlohmann/json.hpp>
+#include "opaque_store_creation_fixture.hpp"
 #include "opaque_store_record_fixture.hpp"
+#include "spot_authority_fixture.hpp"
 
 namespace zlink::framework::test
 {
@@ -46,7 +48,17 @@ class location_aggregate_fixture_t : public testing::Test
         return {descriptor.mesh_name, node_rid_t::from_string (node), 1, token};
     }
 
-    aggregate_prepare_request_t make_request (location_repository_t &repository)
+    static std::vector<std::byte> ready_payload (
+      const object_creation_key_t &key, const object_creation_target_t &placement)
+    {
+        if (key.kind == placement_object_kind_t::user_spot)
+            return spot_authority_fixture (key, "room", placement, false);
+        return opaque_store::ready_actor_record (key.global_id, "player", "entry", placement);
+    }
+
+    aggregate_prepare_request_t make_request (
+      location_repository_t &repository,
+      std::vector<std::vector<std::byte>> *source_payloads = nullptr)
     {
         source = publish (repository, "source");
         target = publish (repository, "target");
@@ -70,10 +82,15 @@ class location_aggregate_fixture_t : public testing::Test
             reserve.capacity_bundle =
               spot ? placement_capacity_bundle_t{0, 1, request.capacity_bundle.spot_type}
                    : placement_capacity_bundle_t{1, 0, {}};
+            if (spot)
+                reserve.creating_payload = spot_authority_fixture (reserve, true);
             const auto reserved = repository.reserve (reserve).result ().value ();
             const auto fence = std::get<object_reserved_t> (reserved).fence;
+            auto source_payload = ready_payload (reserve.key, source);
+            if (source_payloads)
+                source_payloads->push_back (source_payload);
             const auto result =
-              repository.commit ({reserve.key, fence, opaque_store::bytes ("before")})
+              repository.commit ({reserve.key, fence, std::move (source_payload)})
                 .result ()
                 .value ();
             const auto snapshot = std::get<object_committed_t> (result).ready;
@@ -81,7 +98,7 @@ class location_aggregate_fixture_t : public testing::Test
               {spot ? runtime::spot_authority_key (id) : runtime::actor_authority_key (id),
                snapshot.store_version,
                authority_generation_transition_t::new_owner,
-               opaque_store::bytes ("after"),
+               ready_payload (reserve.key, target),
                {}});
         }
         return request;

@@ -1,28 +1,13 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
-/* Canonical relocation-envelope-v1 logical stream (28-relocation-flow §4.2,
- * framework/runtime/wire/golden/relocation-envelope-v1.json).
- *
- * The direct-transfer payload is this schema stream and nothing else: a
- * big-endian field stream with no provider envelope, in declaration order
- * `relocation`, `object`, `applicationVersion`, `applicationStates`,
- * `savedWork`, `timerRegistrations`, `pendingTimerTicks`.  Participant
- * identity is deliberately absent: `participantId` is the zero-based index
- * plus one into the target's canonical participant inventory, which the
- * target reconstructs from Location Store authority keys sorted by UTF-8
- * authority-key bytes.  Integrity rides the command-40 manifest CRC-32C
- * over the complete stream; the stream itself carries no checksum.
- *
- * This codec owns the bytes only.  Mapping between the runtime's frozen
- * object model and this stream belongs to the relocation runtime
- * (maintenance_runtime), not here. */
-
 #include "runtime/protocol/service_wire_codec.hpp"
 
 #include <cstdint>
+#include <memory>
 #include <span>
 #include <string>
+#include <variant>
 #include <vector>
 
 namespace zlink::framework::runtime::protocol
@@ -42,9 +27,7 @@ struct relocation_envelope_saved_work_t
 {
     std::uint64_t participant_id = 0;
     std::uint64_t order = 0;
-    /* One self-delimiting canonical frozen record (service-wire-v1). The
-     * decoded summary retains its exact bytes in canonical_bytes. */
-    frozen_record_t record;
+    std::variant<stored_frozen_record_t, std::vector<std::uint8_t>> record;
 
     friend bool operator== (const relocation_envelope_saved_work_t &,
                             const relocation_envelope_saved_work_t &) = default;
@@ -111,10 +94,25 @@ struct relocation_envelope_t
     friend bool operator== (const relocation_envelope_t &, const relocation_envelope_t &) = default;
 };
 
-/* Both throw service_wire_error_t on any contract violation. Encoding
- * revalidates the same invariants decoding enforces, so an encoded stream
- * is always decodable and byte-identical on re-encode. */
-std::vector<std::uint8_t> encode_relocation_envelope (const relocation_envelope_t &envelope);
-relocation_envelope_t decode_relocation_envelope (std::span<const std::uint8_t> bytes);
+// The source supplies records in stream order. A manifest checksum is accumulated as bytes are written.
+std::vector<std::uint8_t> encode_relocation_envelope (const relocation_envelope_t &envelope,
+                                                      std::uint32_t *checksum = nullptr);
+
+// Records become visible to the relocation owner only after manifest validation.
+class relocation_stream_reader_t
+{
+  public:
+    relocation_stream_reader_t (std::uint64_t length, std::uint32_t crc);
+    relocation_stream_reader_t (relocation_stream_reader_t &&) noexcept;
+    relocation_stream_reader_t &operator= (relocation_stream_reader_t &&) noexcept;
+    ~relocation_stream_reader_t ();
+
+    void push (std::span<const std::uint8_t> chunk);
+    relocation_envelope_t finish ();
+
+  private:
+    struct state_t;
+    std::unique_ptr<state_t> _state;
+};
 
 } // namespace zlink::framework::runtime::protocol

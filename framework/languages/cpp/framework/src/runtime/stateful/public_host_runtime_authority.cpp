@@ -28,8 +28,6 @@
 #include <iomanip>
 #include <limits>
 #include <runtime/locations/location_repository.hpp>
-#include <service_wire_constants.hpp>
-#include <service_wire_pilot_codec.hpp>
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
@@ -533,7 +531,7 @@ void public_host_runtime_t::configure_instance_spot_operations (
 task_t<bool> public_host_runtime_t::activate_instance_spot_remote (
   const zlink::routing_id_t &target_node,
   protocol::instance_spot_activation_header_t request,
-  std::optional<std::vector<std::uint8_t>> metadata,
+  std::optional<std::map<std::string, std::string>> metadata,
   protocol::application_payload_t application_payload,
   std::chrono::milliseconds timeout,
   instance_spot_activation_completion_t completion)
@@ -543,41 +541,23 @@ task_t<bool> public_host_runtime_t::activate_instance_spot_remote (
     co_return co_await _transport->request_instance_spot_activation (
       target_node.to_bytes (), std::move (request), std::move (metadata),
       std::move (application_payload), timeout,
-      [completion = std::move (completion), capture = capture_flow ()] (
-        foundation::operation_terminal_t terminal,
-        ::zlink::framework::result_t<zlink::message_t> completion_payload) mutable {
-          auto packed = std::move (completion_payload.value ());
-          protocol::reply_header_t reply{};
-          std::optional<protocol::application_payload_t> application_reply;
-          if (terminal == foundation::operation_terminal_t::completed) {
-              try {
-                  const auto parts =
-                    protocol::unpack_infrastructure_reply (protocol::message_bytes (packed));
-                  reply = protocol::decode_reply_header (parts.front ());
-                  if (parts.size () == 2)
-                      application_reply = protocol::decode_application_payload (parts[1], capture);
-              }
-              catch (const protocol::service_wire_error_t &) {
-                  //  Spec 32-framework-error-model:91-92 — a reply that can't
-                  //  be processed is ProtocolError, not a transport failure.
-                  //  Synthesize the protocolError wire terminal; the sink's
-                  //  reply_header_exception mapper classifies it.
-                  reply = {};
-                  reply.terminal_result = 104;
-                  //  requestProtocolError(16): the schema integrity rule
-                  //  forbids a typed terminal with failure none.
-                  reply.failure_code = 16;
-                  application_reply.reset ();
-              }
-          }
-          completion (terminal, reply, std::move (application_reply));
-      });
+      foundation::completion_sink_t::with_reply (
+        [completion =
+           std::move (completion)] (foundation::operation_terminal_t terminal,
+                                    foundation::completion_payload_t reply_payload) mutable {
+            const auto *reply = reply_payload.reply_status ();
+            std::optional<protocol::application_payload_t> application_reply;
+            if (reply_payload.application ())
+                application_reply = std::move (*reply_payload.application ());
+            completion (terminal, reply ? *reply : protocol::reply_header_t{},
+                        std::move (application_reply));
+        }));
 }
 
 task_t<bool> public_host_runtime_t::send_instance_spot_activation_remote (
   const zlink::routing_id_t &target_node,
   protocol::instance_spot_activation_header_t request,
-  std::optional<std::vector<std::uint8_t>> metadata,
+  std::optional<std::map<std::string, std::string>> metadata,
   protocol::application_payload_t application_payload)
 {
     co_return co_await _transport->send_instance_spot_activation (
@@ -595,45 +575,25 @@ public_host_runtime_t::create_user_spot_remote (const zlink::routing_id_t &targe
         throw std::invalid_argument ("User Spot create completion is required");
     co_return co_await _transport->request_user_spot_create (
       target_node.to_bytes (), std::move (request), timeout,
-      [completion = std::move (completion), capture = capture_flow ()] (
+      foundation::completion_sink_t::with_reply (
+      [completion = std::move (completion)] (
         foundation::operation_terminal_t terminal,
-        ::zlink::framework::result_t<zlink::message_t> completion_payload) mutable {
-          if (!completion_payload) {
+        foundation::completion_payload_t reply_payload) mutable {
+          if (!reply_payload.frame ()) {
               completion (terminal,
                           detail::propagate_failure<protocol::user_spot_create_reply_t> (
-                            completion_payload, "User Spot creation failed"),
+                            reply_payload.frame (), "User Spot creation failed"),
                           std::nullopt);
               return;
           }
-          auto packed = std::move (completion_payload.value ());
-          protocol::user_spot_create_reply_t reply{};
           std::optional<protocol::application_payload_t> application_reply;
-          if (terminal == foundation::operation_terminal_t::completed) {
-              try {
-                  const auto parts =
-                    protocol::unpack_infrastructure_reply (protocol::message_bytes (packed));
-                  reply = protocol::decode_user_spot_create_reply (parts.front ());
-                  if (parts.size () == 2)
-                      application_reply = protocol::decode_application_payload (parts[1], capture);
-              }
-              catch (const protocol::service_wire_error_t &) {
-                  //  Spec 32-framework-error-model:91-92 — a reply that can't
-                  //  be processed is ProtocolError, not a transport failure.
-                  //  Synthesize the protocolError wire terminal so the
-                  //  consumer-side mapper classifies it correctly; the
-                  //  completed terminal is kept so the reply header is read.
-                  reply = {};
-                  reply.header.terminal_result = 104;
-                  //  requestProtocolError(16): the schema integrity rule
-                  //  forbids a typed terminal with failure none.
-                  reply.header.failure_code = 16;
-                  application_reply.reset ();
-              }
-          }
+          if (reply_payload.application ())
+              application_reply = std::move (*reply_payload.application ());
           completion (terminal,
-                      result_t<protocol::user_spot_create_reply_t>::success (std::move (reply)),
+                      result_t<protocol::user_spot_create_reply_t>::success (
+                        reply_payload.take_typed_reply<protocol::user_spot_create_reply_t> ()),
                       std::move (application_reply));
-      });
+      }));
 }
 
 task_t<bool>
@@ -663,50 +623,31 @@ public_host_runtime_t::create_actor_remote (zlink::routing_id_t target_node,
         catch (const std::exception &) {
             actor_create_operation_result_t result;
             result.reply.header = {
-              request.correlation, 105u,
-              static_cast<std::uint32_t> (protocol::framework_error_code::actorCreateFailed)};
+              request.correlation, protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED)};
             forward (std::move (result));
         }
         catch (...) {
             actor_create_operation_result_t result;
             result.reply.header = {
-              request.correlation, 105u,
-              static_cast<std::uint32_t> (protocol::framework_error_code::actorCreateFailed)};
+              request.correlation, protocol::pb::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+              static_cast<std::uint32_t> (protocol::pb::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED)};
             forward (std::move (result));
         }
         co_return true;
     }
     co_return co_await _transport->request_actor_create (
       target_node.to_bytes (), std::move (request), timeout,
-      [completion = std::move (completion), capture = capture_flow ()] (
+      foundation::completion_sink_t::with_reply (
+      [completion = std::move (completion)] (
         foundation::operation_terminal_t terminal,
-        ::zlink::framework::result_t<zlink::message_t> completion_payload) mutable {
-          auto packed = std::move (completion_payload.value ());
-          protocol::actor_create_reply_t reply;
+        foundation::completion_payload_t reply_payload) mutable {
           std::optional<protocol::application_payload_t> application_reply;
-          if (terminal == foundation::operation_terminal_t::completed) {
-              try {
-                  const auto parts =
-                    protocol::unpack_infrastructure_reply (protocol::message_bytes (packed));
-                  reply = protocol::decode_actor_create_reply (parts.front ());
-                  if (parts.size () == 2)
-                      application_reply = protocol::decode_application_payload (parts[1], capture);
-              }
-              catch (const protocol::service_wire_error_t &) {
-                  //  Spec 32-framework-error-model:91-92 — a reply that can't
-                  //  be processed is ProtocolError, not a transport failure.
-                  //  Synthesize the protocolError wire terminal so the
-                  //  consumer-side mapper classifies it correctly.
-                  reply = {};
-                  reply.header.terminal_result = 104;
-                  //  requestProtocolError(16): the schema integrity rule
-                  //  forbids a typed terminal with failure none.
-                  reply.header.failure_code = 16;
-                  application_reply.reset ();
-              }
-          }
-          completion (terminal, std::move (reply), std::move (application_reply));
-      });
+          if (reply_payload.application ())
+              application_reply = std::move (*reply_payload.application ());
+          completion (terminal, reply_payload.take_typed_reply<protocol::actor_create_reply_t> (),
+                      std::move (application_reply));
+      }));
 }
 
 task_t<bool>
@@ -719,34 +660,13 @@ public_host_runtime_t::close_user_spot_remote (const zlink::routing_id_t &target
         throw std::invalid_argument ("User Spot close completion is required");
     co_return co_await _transport->request_user_spot_close (
       target_node.to_bytes (), std::move (request), deadline,
-      [completion = std::move (completion)] (
-        foundation::operation_terminal_t terminal,
-        ::zlink::framework::result_t<zlink::message_t> completion_payload) mutable {
-          auto packed = std::move (completion_payload.value ());
-          protocol::user_spot_close_reply_t reply;
-          if (terminal == foundation::operation_terminal_t::completed) {
-              try {
-                  const auto parts =
-                    protocol::unpack_infrastructure_reply (protocol::message_bytes (packed));
-                  if (parts.size () != 1)
-                      throw protocol::service_wire_error_t (
-                        "User Spot close reply carries a payload");
-                  reply = protocol::decode_user_spot_close_reply (parts.front ());
-              }
-              catch (const protocol::service_wire_error_t &) {
-                  //  Spec 32-framework-error-model:91-92 — a reply that can't
-                  //  be processed is ProtocolError, not a transport failure.
-                  //  Synthesize the protocolError wire terminal so the
-                  //  consumer-side mapper classifies it correctly.
-                  reply = {};
-                  reply.header.terminal_result = 104;
-                  //  requestProtocolError(16): the schema integrity rule
-                  //  forbids a typed terminal with failure none.
-                  reply.header.failure_code = 16;
-              }
-          }
-          completion (terminal, std::move (reply));
-      });
+      foundation::completion_sink_t::with_reply (
+        [completion =
+           std::move (completion)] (foundation::operation_terminal_t terminal,
+                                    foundation::completion_payload_t reply_payload) mutable {
+            completion (terminal,
+                        reply_payload.take_typed_reply<protocol::user_spot_close_reply_t> ());
+        }));
 }
 
 spot_handle_t public_host_runtime_t::entry_spot ()
@@ -949,7 +869,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
     const auto deliver_terminal = [lifetime, transport = _transport, owned_command, activation,
                                    mailbox_record,
                                    done] (instance_spot_activation_result_t result) {
-        if (result.terminal_result != 0) {
+        if (result.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK) {
             const detail::dispatch_error_reporter_t reporter (lifetime->_options.mesh.dispatch);
             if (reporter.enabled ()) {
                 const auto error = messaging::request_failure_mapper_t{}.reply_header_exception (
@@ -1013,7 +933,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
           lifetime->_instance_activation_metrics.enabled () && materializer
           && materializer->relocation_policy
           && materializer->relocation_policy (activation->target.stable_type).has_value ();
-        if (result.terminal_result != 0) {
+        if (result.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK) {
             const auto &dispatch = lifetime->_options.mesh.dispatch;
             const detail::message_flow_tracer_t tracer (dispatch);
             if (collect_metrics || tracer.enabled_for (message_flow_outcome_t::dropped)) {
@@ -1128,7 +1048,8 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
             co_await dispatch_instance_spot_activation_core (
               owned_command, mailbox_record,
               [record_activation, deliver_terminal] (instance_spot_activation_result_t result) {
-                  if (result.terminal_result != 0 && !result.accepted_turn_terminal)
+                  if (result.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK
+                      && !result.accepted_turn_terminal)
                       record_activation (result);
                   deliver_terminal (std::move (result));
               },
@@ -1196,7 +1117,7 @@ task_t<void> public_host_runtime_t::dispatch_instance_spot_activation (
     const auto reply_terminal = [admission,
                                  deliver_terminal] (instance_spot_activation_result_t result) {
         auto completed = admission->task ();
-        if (result.terminal_result != 0
+        if (result.terminal_result != protocol::pb::REQUEST_TERMINAL_RESULT_OK
             && admission->complete (result_t<instance_activation_admission_t>::success (result)))
             return;
         const auto terminal = detail::task_result_access_t::read (completed);
@@ -1301,7 +1222,7 @@ task_t<std::size_t> public_host_runtime_t::dispatch_user_spot_operations ()
             });
             for (const auto &expired : expired_relocation_assemblies)
                 reply_relocation_assembly_failure (
-                  expired, protocol::framework_error_code::relocationDataLost);
+                  expired, protocol::pb::FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST);
             return continue_task<std::size_t> (
               poll_relocation_target_attempts (), [this, dispatch_claim] {
                   flush_pending_session_relocation_seals ();

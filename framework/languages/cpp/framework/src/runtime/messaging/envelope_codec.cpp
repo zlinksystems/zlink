@@ -7,7 +7,6 @@
 #include "runtime/protocol/service_wire_codec.hpp"
 
 #include <channel-header-v1.pb.h>
-#include <service_wire_constants.hpp>
 #include <google/protobuf/wire_format_lite.h>
 #include <google/protobuf/io/coded_stream.h>
 #include <google/protobuf/io/zero_copy_stream_impl_lite.h>
@@ -123,7 +122,7 @@ std::size_t message_parts_t::size () const noexcept
 const std::vector<zlink::message_t> &message_parts_t::items () const
 {
     if (auto *encode = std::get_if<protocol::application_envelope_encoder_t> (&_parts))
-        _parts = protocol::decode_application_parts ((*encode) ({}, {}), false);
+        _parts = protocol::decode_service_multipart (encode->encode_service_payload ());
     if (const auto *parts = std::get_if<const std::vector<zlink::message_t> *> (&_parts))
         return **parts;
     return std::get<std::vector<zlink::message_t>> (_parts);
@@ -132,7 +131,7 @@ const std::vector<zlink::message_t> &message_parts_t::items () const
 std::vector<zlink::message_t> message_parts_t::take_items () &&
 {
     if (auto *encode = std::get_if<protocol::application_envelope_encoder_t> (&_parts))
-        return protocol::decode_application_parts ((*encode) ({}, {}), false);
+        return protocol::decode_service_multipart (encode->encode_service_payload ());
     if (auto *parts = std::get_if<std::vector<zlink::message_t>> (&_parts))
         return std::move (*parts);
     return std::move (message_parts_t (*this)).take_items ();
@@ -773,9 +772,7 @@ result_t<zlink::message_t> envelope_codec_t::decode_body (const message_parts_t 
 namespace zlink::framework::runtime::protocol
 {
 
-zlink::message_t
-application_envelope_encoder_t::operator() (const std::optional<std::string> &flow_id,
-                                            std::optional<flow_origin_t> flow_origin) const
+zlink::message_t application_envelope_encoder_t::encode_service_payload () const
 {
     using namespace messaging;
     return encode_application_envelope_message (
@@ -783,7 +780,7 @@ application_envelope_encoder_t::operator() (const std::optional<std::string> &fl
       [plan = _state.get ()] (std::span<std::byte> destination) {
           serialize_header_into (plan->header, destination, plan->fixed_fields);
       },
-      _state->body.bytes (), flow_id, flow_origin);
+      _state->body.bytes ());
 }
 
 } // namespace zlink::framework::runtime::protocol

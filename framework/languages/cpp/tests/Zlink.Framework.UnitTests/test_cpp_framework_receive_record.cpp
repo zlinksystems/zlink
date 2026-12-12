@@ -2,8 +2,12 @@
 #include "mailbox_claim_fixture.hpp"
 #include "runtime/mesh/raw_mesh_node_owner.hpp"
 #include "runtime/mesh/receive_path_probe.hpp"
+#include "runtime/protocol/instance_spot_service_record.hpp"
+#include "runtime/protocol/service_record_codec.hpp"
 #include "../support/native_call_counter.hpp"
 #include "../support/allocation_counter.hpp"
+
+#include "service_wire_validator.generated.hpp"
 
 #include <gtest/gtest.h>
 #include <zlink.hpp>
@@ -23,6 +27,8 @@
 #include <string_view>
 #include <thread>
 #include <type_traits>
+
+namespace wire_pb = ::zlink::framework::service::v1;
 
 namespace mesh = zlink::framework::runtime::mesh;
 namespace wire = zlink::framework::runtime::protocol;
@@ -304,7 +310,7 @@ TEST_F (ReceiveRecord, CountsAndOriginalTokenAcrossOneRotation)
         EXPECT_EQ (record->reply_token (), observation.fault == "token" && index == 0
                                              ? observation.originals[1].token
                                              : original.token);
-        EXPECT_EQ (record->service_header ().kind, wire::command::nodeRequest);
+        EXPECT_EQ (record->service_header ().kind, wire::service_command_t::kNodeRequest);
         EXPECT_EQ (record->application_kind (),
                    zlink::framework::runtime::host::record_kind_t::node_request);
         EXPECT_EQ (record->owner, "node");
@@ -344,8 +350,14 @@ TEST_F (ReceiveRecord, CallerWrapperDestructionKeepsQueuedNativeStorage)
         original_token = caller_wrapper.reply_token ();
         auto record = mesh::service_mailbox_record_t::from_received (
           "node", mesh::service_mailbox_domain_t::application, std::move (caller_wrapper));
-        record.correlation =
-          wire::decode_node_request_header (wire::message_bytes (record.parts ().front ()));
+        wire::route_mesh_ingress_t ingress;
+        wire::read_route_mesh_ingress (wire::message_bytes (record.parts ().front ()),
+                                       record.parts ().size (), record.parts ().back ().size (),
+                                       record.reply_token ().has_value (), ingress);
+        ASSERT_TRUE (ingress.reply);
+        ASSERT_EQ (ingress.reply->first, wire::service_command_t::kNodeRequest);
+        record.correlation = ingress.reply->second;
+        record.classify ({ingress.record.command_case (), 0});
         ASSERT_TRUE (target.mailbox ().try_enqueue (std::move (record)));
     }
     auto claim = take ();
@@ -474,7 +486,10 @@ TEST_F (ReceiveRecord, EmptyLogicalSourceKeepsNativeContextButRejectsReplies)
     ASSERT_TRUE (record->reply_token ());
     record->source_routing_id.clear ();
     const auto retained = record->reply_source ();
-    const wire::user_spot_close_reply_t close_reply{{*record->correlation, 0, 0}, false};
+    const wire::user_spot_close_reply_t close_reply{
+      {*record->correlation, wire::pb::REQUEST_TERMINAL_RESULT_OK,
+       wire::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED},
+      false};
     const auto reply_payload = payload ();
     const auto check = [&] (mesh::service_mailbox_reply_view_t request) {
         EXPECT_FALSE (target.reply (request, reply_payload));
@@ -482,10 +497,13 @@ TEST_F (ReceiveRecord, EmptyLogicalSourceKeepsNativeContextButRejectsReplies)
         EXPECT_FALSE (target.prepare_relocation_ready_reply (request, wire::relocation_ready_t{})
                         .result ()
                         .value ());
-        EXPECT_THROW (target.reply_failure (request, 106, 15), std::invalid_argument);
+        EXPECT_THROW (target.reply_failure (request, wire::pb::REQUEST_TERMINAL_RESULT_REJECTED,
+                                            wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED),
+                      std::invalid_argument);
         EXPECT_THROW (target.reply_user_spot_close (request, close_reply), std::invalid_argument);
-        EXPECT_FALSE (target.reply_actor_join (request, wire::actor_join_result_t::rejected,
-                                               std::nullopt, 0, 0, 1, 0));
+        EXPECT_FALSE (target.reply_actor_join (
+          request, wire::actor_join_result_t::rejected, std::nullopt, 0, 0,
+          wire_pb::REQUEST_TERMINAL_RESULT_UNSPECIFIED, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED));
     };
     check (*record);
     check (*retained);
@@ -523,24 +541,32 @@ TEST_F (ReceiveRecord, LocalReplyDecisionsUseLogicalIdentityDespiteDifferentNati
             const auto source = retained ? record->reply_source () : nullptr;
             const auto request = source ? mesh::service_mailbox_reply_view_t (*source)
                                         : mesh::service_mailbox_reply_view_t (*record);
-            const wire::reply_header_t header{operation->low, 0, 0};
+            const wire::reply_header_t header{operation->low,
+                                              wire::pb::REQUEST_TERMINAL_RESULT_OK,
+                                              wire::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED};
             // Failed create replies encode only the header, so no object fields apply.
-            const wire::reply_header_t rejected_header{operation->low, 106, 15};
+            const wire::reply_header_t rejected_header{
+              operation->low, wire::pb::REQUEST_TERMINAL_RESULT_REJECTED,
+              wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED};
             if (kind == 0) {
-                EXPECT_TRUE (target.reply_failure (request, 106, 15));
+                EXPECT_TRUE (
+                  target.reply_failure (request, wire::pb::REQUEST_TERMINAL_RESULT_REJECTED,
+                                        wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED));
             } else if (kind == 1) {
                 EXPECT_TRUE (target.reply_user_spot_close (
                   request, wire::user_spot_close_reply_t{header, false}));
             } else if (kind == 2) {
                 EXPECT_TRUE (target.reply_user_spot_create (
                   request, wire::user_spot_create_reply_t{
-                             rejected_header, wire::user_spot_create_result_t::rejected, {}, 0}));
+                             rejected_header, wire::pb::USER_SPOT_CREATE_RESULT_REJECTED, {}, 0}));
             } else if (kind == 3) {
                 EXPECT_TRUE (target.reply_actor_create (
                   request, wire::actor_create_reply_t{
                              rejected_header, wire::actor_create_result_t::rejected, {}, {}, 0}));
             } else {
-                EXPECT_TRUE (target.reply_instance_spot_activation (request, 106, 15));
+                EXPECT_TRUE (target.reply_instance_spot_activation (
+                  request, wire::pb::REQUEST_TERMINAL_RESULT_REJECTED,
+                  wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED));
             }
             EXPECT_FALSE (target.operation_pending (*operation));
             (void) target.unregister_local_operation (*operation);
@@ -568,7 +594,8 @@ TEST_F (ReceiveRecord, RetainedLocalReplyDoesNotRequireNativeContext)
     const auto source = record.reply_source ();
     EXPECT_FALSE (source->routing_id ());
     EXPECT_FALSE (source->reply_token ());
-    EXPECT_TRUE (target.reply_failure (*source, 106, 15));
+    EXPECT_TRUE (target.reply_failure (*source, wire::pb::REQUEST_TERMINAL_RESULT_REJECTED,
+                                       wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_REJECTED));
     EXPECT_FALSE (target.operation_pending (*operation));
     (void) target.unregister_local_operation (*operation);
 }
@@ -579,39 +606,97 @@ TEST (ReceiveRecordClassification, WholePartsReplacementReclassifiesAndBodyEdits
     const auto previous = std::exchange (mesh::receive_path_probe, &probe);
     const auto restore = [previous] (void *) { mesh::receive_path_probe = previous; };
     const std::unique_ptr<void, decltype (restore)> scope (&probe, restore);
+    const wire::application_payload_t descriptor{"Probe", "application/json", {}};
     auto record = mesh::service_mailbox_record_t::from_parts (
       "node", mesh::service_mailbox_domain_t::application,
-      {zlink::message_t::from (wire::encode_node_send_header ()), zlink::message_t::from ("body")});
+      {wire::encode_route_mesh_send (std::nullopt, descriptor, 4),
+       zlink::message_t::from ("body")});
     static_assert (std::is_const_v<std::remove_reference_t<decltype (record.parts ())>>);
-    EXPECT_EQ (record.service_header ().kind, wire::command::nodeSend);
+    EXPECT_EQ (record.service_header ().kind, wire::service_command_t::kNodeSend);
     EXPECT_EQ (record.application_kind (),
                zlink::framework::runtime::host::record_kind_t::node_send);
     record.body_parts ()[0] = zlink::message_t::from ("replacement body");
-    EXPECT_EQ (record.service_header ().kind, wire::command::nodeSend);
+    EXPECT_EQ (record.service_header ().kind, wire::service_command_t::kNodeSend);
     EXPECT_EQ (probe.classifications, 1u);
-    record.replace_parts ({zlink::message_t::from (wire::encode_node_request_header (17)),
+    record.replace_parts ({wire::encode_route_mesh_send (std::nullopt, descriptor, 12, 17),
                            zlink::message_t::from ("request body")});
-    EXPECT_EQ (record.service_header ().kind, wire::command::nodeRequest);
+    EXPECT_EQ (record.service_header ().kind, wire::service_command_t::kNodeRequest);
     EXPECT_EQ (record.application_kind (),
                zlink::framework::runtime::host::record_kind_t::node_request);
     EXPECT_EQ (probe.classifications, 2u);
-    record.replace_parts ({zlink::message_t::from (wire::encode_reply_header (17, 0, 0))});
-    EXPECT_EQ (record.service_header ().kind, wire::command::reply);
-    EXPECT_FALSE (record.application_kind ());
+    record.replace_parts ({zlink::message_t::from (wire::encode_route_mesh_reply (
+      wire::service_command_t::kNodeRequest,
+      {17, wire::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR,
+       wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR}))});
+    EXPECT_FALSE (record.classified_command ());
+    // A free-standing mailbox record lacks the original request context.
+    EXPECT_THROW ((void) record.service_header (), wire::service_wire_validation_error_t);
+    const auto head = wire::message_bytes (record.parts ().front ());
+    const auto terminal = wire::decode_route_mesh_reply (
+      wire::service_command_t::kNodeRequest, 17, head, 1, std::nullopt);
+    EXPECT_EQ (terminal.terminal_result, wire::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR);
+    EXPECT_FALSE (record.classified_command ());
     EXPECT_EQ (probe.classifications, 3u);
+    record.replace_parts ({zlink::message_t::from (
+      wire::encode_liveness (wire::service_command_t::kLivenessProbe, 17))});
+    EXPECT_EQ (record.service_header ().kind, wire::service_command_t::kLivenessProbe);
+    EXPECT_FALSE (record.application_kind ());
+    EXPECT_EQ (probe.classifications, 4u);
     record.replace_parts ({zlink::message_t::from ("malformed prefix")});
     EXPECT_THROW ((void) record.service_header (), wire::service_wire_error_t);
-    EXPECT_EQ (probe.classifications, 4u);
+    EXPECT_EQ (probe.classifications, 5u);
+}
+
+TEST_F (ReceiveRecord, ReplyCompletionUsesTheOriginalRequestContext)
+{
+    namespace foundation = zlink::framework::runtime::foundation;
+    using completion_t =
+      std::pair<foundation::operation_terminal_t, foundation::completion_payload_t>;
+    std::promise<completion_t> promise;
+    auto completion = promise.get_future ();
+    ASSERT_TRUE (source.request_to_node (
+                         target.startup_descriptor ().node_routing_id, payload (), 3s,
+                         foundation::completion_sink_t::with_reply (
+                           [promise = std::move (promise)] (
+                             auto terminal, foundation::completion_payload_t reply) mutable {
+                               promise.set_value ({terminal, std::move (reply)});
+                           }))
+                   .result ().value ());
+    const auto turn = target.begin_receive_turn ();
+    ASSERT_EQ (target.receive_next (turn, now ()), mesh::raw_mesh_pump_result_t::application);
+    auto claim = take ();
+    const auto &request = claim.originals.front ();
+    ASSERT_EQ (request.service_header ().kind, wire::service_command_t::kNodeRequest);
+    ASSERT_TRUE (request.correlation);
+    const auto correlation = *request.correlation;
+    ASSERT_TRUE (target.reply_failure (
+      request, wire::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR,
+      wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR));
+    ASSERT_TRUE (target.mailbox ().release (*claim));
+
+    const auto deadline = now () + 3s;
+    while (completion.wait_for (0ms) != std::future_status::ready && now () < deadline)
+        progress (source);
+    ASSERT_EQ (completion.wait_for (0ms), std::future_status::ready);
+    const auto [terminal, payload] = completion.get ();
+    EXPECT_EQ (terminal, foundation::operation_terminal_t::transport_failed);
+    EXPECT_EQ (payload.application (), nullptr);
+    const auto *reply = payload.reply_status ();
+    ASSERT_TRUE (reply);
+    EXPECT_EQ (reply->correlation, correlation);
+    EXPECT_EQ (reply->terminal_result, wire::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR);
+    EXPECT_EQ (reply->failure_code, wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR);
 }
 
 TEST (ReceiveRecordClassification, BodyPartsWithoutPrefixAreEmpty)
 {
+    const wire::application_payload_t descriptor{"Probe", "application/json", {}};
     mesh::service_mailbox_record_t record;
     EXPECT_TRUE (record.body_parts ().empty ());
-    record.replace_parts ({zlink::message_t::from (wire::encode_node_send_header ())});
+    record.replace_parts ({wire::encode_route_mesh_send (std::nullopt, descriptor, 4)});
     EXPECT_TRUE (record.body_parts ().empty ());
-    record.replace_parts (
-      {zlink::message_t::from (wire::encode_node_send_header ()), zlink::message_t::from ("body")});
+    record.replace_parts ({wire::encode_route_mesh_send (std::nullopt, descriptor, 4),
+                           zlink::message_t::from ("body")});
     ASSERT_EQ (record.body_parts ().size (), 1u);
     auto moved = std::move (record);
     EXPECT_TRUE (record.body_parts ().empty ());
@@ -660,21 +745,29 @@ TEST_F (ReceiveRecord, InstanceSpotFollowRejectsInvalidHopsAndReservedCommands)
     wire::instance_spot_activation_header_t original;
     original.source_node_routing_id = {'o', 'r', 'i', 'g', 'i', 'n'};
     original.source_node_generation = 17;
-    const auto head = wire::encode_instance_spot_follow_header (
-      original, {"room", 7, remote.node_routing_id, remote.lifecycle_generation, 12, 5}, 1);
-    const auto hop_offset = wire::prefix_size + 3 * sizeof (std::uint64_t) + 1
-                            + original.source_node_routing_id.size () + 1;
-    ASSERT_EQ (head[hop_offset], 1);
+    const auto application = payload ();
+    const auto body = wire::encode_service_payload_frame (application).to_bytes ();
+    const auto head = wire::encode_instance_spot_follow_service_record (
+      original, {"room", 7, remote.node_routing_id, remote.lifecycle_generation, 12, 5}, 1,
+      std::nullopt, application.packet_name (), application.content_type (), body.size ());
+    wire::service_wire::pb::ServiceRecord command;
+    ASSERT_TRUE (wire::parse_service_record_head (head, command));
     const auto port = mesh::raw_mesh_node_owner_test_access_t::lease (source);
-    const auto body = wire::encode_application_payload (payload ());
-    for (const auto value : {0, 9, 56, 255}) {
-        auto invalid = head;
-        invalid[value < 56 ? hop_offset : 3] = static_cast<std::uint8_t> (value);
-        ASSERT_TRUE (port->send (remote.node_routing_id, {invalid, body}).result ().value ());
+    const auto reject = [&] (std::vector<std::uint8_t> invalid) {
+        ASSERT_TRUE (port->send (remote.node_routing_id, {std::move (invalid), body}).result ().value ());
         const auto turn = target.begin_receive_turn ();
         EXPECT_EQ (target.receive_next (turn, now ()),
                    mesh::raw_mesh_pump_result_t::protocol_error);
+    };
+    const std::array<std::uint32_t, 2> invalid_hops{
+      0, wire::service_wire::BOUNDS.messageFollowHopCount + 1};
+    for (const auto hop : invalid_hops) {
+        command.mutable_instance_spot_follow ()->set_message_follow_hop_count (hop);
+        const auto invalid = command.SerializeAsString ();
+        reject ({invalid.begin (), invalid.end ()});
     }
+    reject ({0xc2, 0x03, 0x00}); // Field 56, length-delimited.
+    reject ({0xfa, 0x0f, 0x00}); // Field 255, length-delimited.
     EXPECT_EQ (target.mailbox ().pending_messages (mesh::service_mailbox_domain_t::infrastructure),
                0u);
     EXPECT_EQ (target.mailbox ().pending_messages (mesh::service_mailbox_domain_t::application),
@@ -688,10 +781,11 @@ TEST_F (ReceiveRecord, InstanceSpotFollowRejectsInvalidHopsAndReservedCommands)
 
 TEST_F (ReceiveRecord, MalformedPrefixTruncationAndPartCountsKeepProtocolError)
 {
-    const auto good_header = wire::encode_node_request_header (17);
-    const auto body = wire::encode_application_payload (payload ());
+    const auto body = wire::encode_service_payload_frame (payload ()).to_bytes ();
+    const auto good_header =
+      wire::encode_route_mesh_send (std::nullopt, payload (), body.size (), 17).to_bytes ();
     std::array<backend::raw_message_t, 5> bad{
-      backend::raw_message_t{{0, 0, 1, static_cast<std::uint8_t> (wire::command::nodeRequest), 0},
+      backend::raw_message_t{{0, 0, 1, static_cast<std::uint8_t> (wire::service_command_t::kNodeRequest), 0},
                              body},
       backend::raw_message_t{{'Z', 'M'}, body},
       backend::raw_message_t{
@@ -718,12 +812,30 @@ TEST_F (ReceiveRecord, MalformedPrefixTruncationAndPartCountsKeepProtocolError)
     const auto &reply = request.result ().value ();
     ASSERT_EQ (reply.terminal, zlink::request_result_t::ok);
     ASSERT_EQ (reply.parts.size (), 1u);
-    const auto terminal = wire::decode_reply_header (wire::message_bytes (reply.parts.front ()));
+    const auto terminal = wire::decode_route_mesh_reply (wire::service_command_t::kNodeRequest, 17,
+                                                         wire::message_bytes (reply.parts.front ()),
+                                                         reply.parts.size (), std::nullopt);
     EXPECT_EQ (terminal.correlation, 17u);
     EXPECT_EQ (terminal.terminal_result,
-               static_cast<std::uint32_t> (wire::request_terminal_result::protocolError));
+               static_cast<std::uint32_t> (wire::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR));
     EXPECT_EQ (terminal.failure_code,
-               static_cast<std::uint32_t> (wire::framework_error_code::requestProtocolError));
+               static_cast<std::uint32_t> (wire::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR));
+    wire::pb::ServiceRecord malformed;
+    ASSERT_TRUE (malformed.ParseFromArray (good_header.data (), static_cast<int> (good_header.size ())));
+    for (const auto invalid : {std::uint64_t{0}, std::uint64_t{1} << 63}) {
+        malformed.mutable_node_request ()->set_correlation (invalid);
+        const auto bytes = malformed.SerializeAsString ();
+        auto invalid_request = port->request (
+          target.startup_descriptor ().node_routing_id,
+          {std::vector<std::uint8_t> (bytes.begin (), bytes.end ()), body}, 1s);
+        const auto turn = target.begin_receive_turn ();
+        EXPECT_EQ (target.receive_next (turn, now ()), mesh::raw_mesh_pump_result_t::protocol_error);
+        const auto deadline = now () + 3s;
+        while (!invalid_request.await_ready () && now () < deadline)
+            (void) port->poll (10ms);
+        ASSERT_TRUE (invalid_request.await_ready ());
+        EXPECT_EQ (invalid_request.result ().value ().terminal, zlink::request_result_t::timed_out);
+    }
     // The same complete shape remains accepted.
     ASSERT_TRUE (source.send_to_node (target.startup_descriptor ().node_routing_id, payload ())
                    .result ()

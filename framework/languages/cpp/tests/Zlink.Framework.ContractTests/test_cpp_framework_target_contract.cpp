@@ -8,6 +8,7 @@
 
 #include "../support/read_text_file.hpp"
 #include "../support/target_contract_gate.hpp"
+#include "service_wire_validator.generated.hpp"
 
 #include <algorithm>
 #include <array>
@@ -15,6 +16,7 @@
 #include <iostream>
 #include <regex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #ifndef ZLINK_FRAMEWORK_CPP_SOURCE_DIR
@@ -44,6 +46,17 @@ bool tree_contains (const std::filesystem::path &root, const std::string &needle
         }
     }
     return false;
+}
+
+std::string_view function_body (std::string_view source, std::string_view signature)
+{
+    const auto begin = source.find (signature);
+    if (begin == std::string_view::npos)
+        return {};
+    const auto end = source.find ("\n}", begin);
+    if (end == std::string_view::npos)
+        return {};
+    return source.substr (begin, end - begin);
 }
 
 using zlink::framework::tests::gate_t;
@@ -244,8 +257,12 @@ int main ()
       read_text_file (root / "framework/src/runtime/protocol/service_wire_codec.cpp");
     const auto service_wire_codec_header =
       read_text_file (root / "framework/src/runtime/protocol/service_wire_codec.hpp");
-    const auto generated_service_wire_constants =
-      read_text_file (root / "../../runtime/wire/generated/cpp/service_wire_constants.hpp");
+    const auto wire_root = root / "../../runtime/wire";
+    const auto wire_schema = read_text_file (wire_root / "schema/service-wire-v1.proto");
+    const auto generated_wire_header =
+      read_text_file (wire_root / "generated/validators/cpp/service_wire_validator.generated.hpp");
+    const auto generated_wire_validator =
+      read_text_file (wire_root / "generated/validators/cpp/service_wire_validator.generated.cpp");
     const auto stateful_runtime = root / "framework/src/runtime/stateful";
     const auto public_host_runtime =
       read_text_file (stateful_runtime / "public_host_runtime.cpp")
@@ -790,7 +807,7 @@ int main ()
         && source_finalizer.find ("send_to_spot (") == std::string::npos
         && spot_route_dispatcher.find ("protocol::encode_actor_left") != std::string::npos
         && spot_route_dispatcher.find ("send_actor_leave_notification (") != std::string::npos
-        && mesh_node_runtime.find ("completion_request") == std::string::npos
+        && !std::regex_search (mesh_node_runtime, std::regex (R"(\b\w*completion_request\w*\s*\()"))
         && spot_runtime.find ("poll_deferred_actor_join_completions") == std::string::npos
         && spot_route_packets.find ("coreReserveMessageCount") == std::string::npos
         && spot_route_packets.find ("coreReserveByteCount") == std::string::npos
@@ -1045,7 +1062,7 @@ int main ()
                   "local application enqueue does not signal the MeshNode activity poll");
 
     /* CPP-DISP-003 — pre-admission does not reject because a queue is full. */
-    gate.require (raw_mesh_node_owner.find ("protocol::framework_error_code::workerQueueFull")
+    gate.require (raw_mesh_node_owner.find ("protocol::pb::FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL")
                       == std::string::npos
                     && raw_mesh_node_owner.find ("reply-worker-queue-full") == std::string::npos,
                   "CPP-DISP-003", "pre-admission still sends a terminal queue-capacity reply");
@@ -1303,14 +1320,47 @@ int main ()
     /* CPP-WIRE-006 — terminal/result integrity and generic wire bounds are
      * emitted from the common schema instead of being redefined by the C++
      * codec. */
+    const auto generated_has = [&] (std::string_view signature, std::string_view check) {
+        return function_body (generated_wire_validator, signature).find (check)
+               != std::string_view::npos;
+    };
+    const auto codec_has = [&] (std::string_view signature, std::string_view check) {
+        return function_body (service_wire_codec, signature).find (check) != std::string_view::npos;
+    };
     gate.require (
-      generated_service_wire_constants.find ("enum class request_terminal_result")
-          != std::string::npos
-        && generated_service_wire_constants.find ("valid_terminal_failure") != std::string::npos
-        && generated_service_wire_constants.find ("blobBytes") != std::string::npos
+      codec_has ("std::vector<std::uint8_t> encode_service_binding_reply (",
+                 "validate_application_reply (record, service_command_t::kBoundSessionBind,")
+        && codec_has ("operation_reply_t complete_service_infrastructure_reply (",
+                      "validate_application_reply (\n      record, request,")
+        && codec_has ("void validate_application_reply (", "service_wire::validate (record, context)")
+        && generated_has ("const pb::ServiceRecord& m,", "validate(m.reply(), c)")
+        && generated_has ("const pb::Reply& m,", "validate(m.tail(), c, nested)")
+        && generated_has ("const pb::RequestSpecificTail& m, [[maybe_unused]]",
+                          "validate(m.case_4(), c)")
+        && generated_has ("const pb::RequestSpecificTail::Case4& m,",
+                          "m.rejection_message().size() > BOUNDS.blobBytes"),
+      "CPP-WIRE-006", "RouteMesh binding replies bypass the generated rejection-message bound");
+    gate.require (
+      codec_has ("void read_route_mesh_ingress (",
+                 "validate_service_record (record, frames, payload_bytes)")
+        && codec_has ("void validate_service_record (", "service_wire::validate (record, context)")
+        && generated_has ("const pb::ServiceRecord& m,", "validate(m.instance_spot(), c)")
+        && generated_has ("const pb::InstanceSpot& m,", "validate(m.metadata(), c)")
+        && generated_has ("const pb::MetadataFrame& m,",
+                          "total > BOUNDS.metadataBytes) return fail(\"metadata-entry-total\", \"items\")"),
+      "CPP-WIRE-006", "RouteMesh ingress bypasses the generated Instance Spot metadata byte total");
+    gate.require (
+      wire_schema.find ("enum RequestTerminalResult") != std::string::npos
+        && generated_has ("const pb::Reply& m,", "terminal-failure-integrity")
         && service_wire_codec.find ("bool valid_terminal_failure") == std::string::npos
-        && service_wire_codec.find ("maximum_bytes = blobBytes") != std::string::npos
-        && service_wire_codec.find ("offset - start > metadataBytes") != std::string::npos,
+        && service_wire_codec.find ("maximum_bytes = blobBytes") == std::string::npos
+        && service_wire_codec.find ("offset - start > metadataBytes") == std::string::npos
+        && generated_wire_header.find ("nodeActiveCapacityDefault") != std::string::npos
+        && generated_wire_header.find ("nodePendingCapacityDefault") != std::string::npos
+        && service_topology_registry.find ("CONSTANTS.nodeActiveCapacityDefault")
+             != std::string::npos
+        && service_topology_registry.find ("CONSTANTS.nodePendingCapacityDefault")
+             != std::string::npos,
       "CPP-WIRE-006", "C++ service codec still redefines schema terminal or bound knowledge");
 
     /* CPP-CONTRACT-ROLE-001 — a missing local Client role is a local
@@ -1493,11 +1543,18 @@ int main ()
       replacement_begin == std::string::npos || replacement_end == std::string::npos
         ? std::string{}
         : stream_host_session.substr (replacement_begin, replacement_end - replacement_begin);
+    const auto replacement_timer = replacement_source.find ("asio::steady_timer");
+    const auto replacement_expiry =
+      replacement_source.find ("expires_after (session_replacement_close_delay)");
+    const auto replacement_wait = replacement_source.find ("delay->async_wait", replacement_expiry);
     gate.require (
-      replacement_source.find ("asio::steady_timer") != std::string::npos
-        && replacement_source.find ("expires_after (std::chrono::milliseconds (100))")
-             != std::string::npos
-        && replacement_source.find ("async_wait") != std::string::npos
+      std::regex_search (
+        stream_host_session,
+        std::regex (R"(constexpr auto session_replacement_close_delay\s*=\s*std::chrono::milliseconds\s*\(\s*protocol::service_wire::CONSTANTS\.actor_binding_replacement_close_delay_ms\s*\);)"))
+        && zlink::framework::runtime::protocol::service_wire::CONSTANTS
+               .actor_binding_replacement_close_delay_ms == 100
+        && replacement_timer < replacement_expiry && replacement_expiry < replacement_wait
+        && replacement_wait != std::string::npos
         && replacement_source.find ("std::this_thread::sleep_for") == std::string::npos
         && replacement_source.find ("condition_variable") == std::string::npos,
       "CPP-SESS-004",

@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/reply_failure_fixture.hpp"
+#include "../support/spot_authority_fixture.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/location_reclaim_clock.hpp"
 #include "../support/manual_deadlines.hpp"
@@ -40,6 +42,8 @@
 #include <vector>
 #include "../support/instance_spot_activation_messages.hpp"
 #include "../support/cpp_source_root.hpp"
+
+namespace wire_pb = ::zlink::framework::service::v1;
 
 using namespace framework_instance_spot_activation_fixture;
 
@@ -206,10 +210,12 @@ TEST (ZLinkFrameworkInstanceSpotActivation, AuthorityFollowConformance)
     };
     const messaging::request_failure_mapper_t mapper;
     for (const auto &scenario : fixture.at ("authorityFollowCases")) {
-        const auto failure_code = scenario.value ("failureCode", 34u);
+        const auto failure_code =
+          zlink::framework::test::conformance_failure_code (scenario.value ("failureCode", 34u));
         const auto refusal = *mapper.target_failure_reply (
-          failure_code == 33 ? fw::framework_error_kind_t::invalid_operation
-                             : fw::framework_error_kind_t::unavailable,
+          failure_code == wire_pb::FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE
+            ? fw::framework_error_kind_t::invalid_operation
+            : fw::framework_error_kind_t::unavailable,
           failure_code);
         SCOPED_TRACE (scenario.at ("name").get<std::string> ());
         fw::serializer_registry_t serializers;
@@ -474,6 +480,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation, CreatingAuthorityFollowsAttemptAcros
         reserve.intent.stable_type = "gated-player";
         reserve.target = {old.mesh_name, fw::node_rid_t::from_string (old.rid.to_string ()),
                           old.lifecycle_generation, owner};
+        reserve.creating_payload = zlink::framework::test::spot_authority_fixture (reserve, true);
         reserve.capacity_bundle = {
           0, 1,
           fw::spot_type_capacity_delta_t{fw::placement_object_kind_t::instance_spot, "gated-player",
@@ -561,7 +568,7 @@ TEST (ZLinkFrameworkInstanceSpotActivation, FenceRefusalAfterPublicTerminalDoesN
     const auto refusal = *mapper.target_failure_reply (
       framework_error_kind_t::unavailable,
       static_cast<std::uint32_t> (
-        zlink::framework::runtime::protocol::framework_error_code::spotMoving));
+        zlink::framework::runtime::protocol::pb::FRAMEWORK_ERROR_CODE_SPOT_MOVING));
     const auto refused = std::make_exception_ptr (mapper.reply_header_exception (
       refusal.terminal_result, refusal.failure_code, "Instance Spot request"));
 

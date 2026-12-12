@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
+#include "../support/frozen_record_fixture.hpp"
 #include "mailbox_claim_fixture.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "../support/runtime_failure_fixture.hpp"
@@ -123,11 +124,9 @@ void verify_stateful_claim_releases_after_one_shot_reply_terminal ()
     const std::string mailbox_owner = "actor:" + actor.key;
     assert (target.mailbox ().try_enqueue (mesh::service_mailbox_record_t::from_parts (
       mailbox_owner, mesh::service_mailbox_domain_t::application,
-      zlink::framework::detail::backend::materialize_binding_parts (
-        {protocol::encode_actor_message_header (protocol::command::actorRequest, std::nullopt,
-                                                fence, operation, correlation),
-         protocol::encode_application_payload (
-           {"ActorRequest", "application/json", bytes ("request")})}),
+      zlink::framework::test::stateful_route_frames (
+        protocol::actor_message_header_t{operation, 0, correlation, {}, fence},
+        {"ActorRequest", "application/json", bytes ("request")}),
       source_routing_id, correlation, source_generation,
       std::make_pair (operation.high, operation.low))));
     assert (
@@ -370,10 +369,9 @@ void verify_source_wait_original (bool seal_first, bool reject, bool restore)
     int permits = 0;
     auto record = mesh::service_mailbox_record_t::from_parts (
       key, mesh::service_mailbox_domain_t::application,
-      detail::backend::materialize_binding_parts (
-        {protocol::encode_actor_message_header (protocol::command::actorSend, std::nullopt, fence,
-                                                {11, 12}),
-         protocol::encode_application_payload ({"Probe", "application/json", bytes ("body")})}),
+      zlink::framework::test::stateful_route_frames (
+        protocol::actor_message_header_t{{11, 12}, 0, std::nullopt, {}, fence},
+        {"Probe", "application/json", bytes ("body")}),
       source, std::nullopt, 7);
     record.before_application_handler = [&] { ++permits; };
     assert (target.mailbox ().try_enqueue (std::move (record)));
@@ -552,7 +550,8 @@ void verify_record_payload_is_exclusive ()
         rejected = true;
     }
     assert (rejected); // Retaining only the header still validates the trailing body frame.
-    const auto original = protocol::encode_frozen_application_record (accepted);
+    const auto original_bytes = zlink::framework::tests::encode_saved_turn_fixture (accepted);
+    const auto original = protocol::summarize_frozen_application_record (accepted);
     runtime::serial_application_record_t record;
     record.payload ().emplace ();
     record.payload ()->sequence = 19;
@@ -572,8 +571,11 @@ void verify_record_payload_is_exclusive ()
     assert (record.invocation ()->first.to_bytes () == bytes ("encoded body"));
     auto &frozen = record.payload ();
     assert (!record.invocation () && frozen && frozen->sequence == 19);
-    const auto roundtrip = protocol::encode_frozen_application_record (*frozen->application_record);
+    const auto roundtrip =
+      protocol::summarize_frozen_application_record (*frozen->application_record);
     assert (roundtrip == original && terminals == 0);
+    assert (zlink::framework::tests::encode_saved_turn_fixture (*frozen->application_record)
+            == original_bytes);
     assert (record.complete_native (std::nullopt));
     assert (!record.complete_native (std::nullopt) && terminals == 1);
 }

@@ -19,8 +19,7 @@ namespace zlink::framework::runtime::protocol
 class application_envelope_encoder_t
 {
   public:
-    zlink::message_t operator() (const std::optional<std::string> &flow_id,
-                                 std::optional<flow_origin_t> flow_origin) const;
+    zlink::message_t encode_service_payload () const;
 
   private:
     friend class messaging::envelope_codec_t;

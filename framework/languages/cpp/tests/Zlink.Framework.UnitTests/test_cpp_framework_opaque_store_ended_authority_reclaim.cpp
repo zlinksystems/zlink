@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/spot_authority_fixture.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/location_runtime.hpp"
 #include "../support/location_reclaim_clock.hpp"
@@ -619,7 +620,7 @@ TEST_P (EndedSpotReclaimTest, NewIncarnationRequiresEndedOwnerAndDisabledRegistr
     request.intent.stable_type = "room";
     request.target = {"ended-spot-mesh", node_rid_t::from_string ("ended-spot-source"), 1,
                       old_owner};
-    request.creating_payload = bytes ("creating");
+    request.creating_payload = zlink::framework::test::spot_authority_fixture (request, true);
     request.capacity_bundle = {0, 1, spot_type_capacity_delta_t{kind, "room", 1}};
     const auto first =
       std::get<object_reserved_t> (repository.reserve (request).result ().value ());
@@ -751,6 +752,7 @@ TEST_P (EndedSpotReclaimTest, NewIncarnationRequiresEndedOwnerAndDisabledRegistr
         repository.release_owner_lease (old_owner).result ().value ();
     request.target = {"ended-spot-mesh", node_rid_t::from_string ("ended-spot-target"), 1,
                       new_owner};
+    request.creating_payload = zlink::framework::test::spot_authority_fixture (request, true);
     if (scenario == "lateJoinCommit" || scenario == "lateJoinVersion") {
         opaque.before_member_write = [&] () -> task_t<void> {
             if (scenario == "lateJoinCommit")
@@ -1005,7 +1007,7 @@ TEST_P (EndedSpotMemberReleaseTest, ReleasesOnlyEndedOwnerMembers)
     request.key = {placement_object_kind_t::user_spot, "member-spot"};
     request.intent.stable_type = "room";
     request.target = source;
-    request.creating_payload = bytes ("creating");
+    request.creating_payload = zlink::framework::test::spot_authority_fixture (request, true);
     request.capacity_bundle = {
       0, 1, spot_type_capacity_delta_t{placement_object_kind_t::user_spot, "room", 1}};
     const auto first =
@@ -1084,6 +1086,8 @@ TEST_P (EndedSpotMemberReleaseTest, ReleasesOnlyEndedOwnerMembers)
         // Include a separate Spot so the member lock is the rejection being tested.
         auto aggregate_spot_request = request;
         aggregate_spot_request.key.global_id = "aggregate-spot";
+        aggregate_spot_request.creating_payload =
+          zlink::framework::test::spot_authority_fixture (aggregate_spot_request, true);
         const auto reserved = std::get<object_reserved_t> (
           repository.reserve (aggregate_spot_request).result ().value ());
         auto aggregate_spot_payload = *decode_ready_user_spot_authority_payload (spot.payload);

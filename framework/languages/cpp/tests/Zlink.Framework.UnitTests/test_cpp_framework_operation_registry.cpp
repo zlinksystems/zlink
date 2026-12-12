@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/reply_failure_fixture.hpp"
 #include "runtime/dispatch/dispatch_limits.hpp"
 #include "allocation_counter.hpp"
 #include "runtime/dispatch/completion_turn.hpp"
@@ -25,6 +26,8 @@
 #include <filesystem>
 #include <stdexcept>
 #include <thread>
+
+namespace wire_pb = ::zlink::framework::service::v1;
 
 namespace foundation = zlink::framework::runtime::foundation;
 namespace runtime = zlink::framework::runtime;
@@ -457,6 +460,48 @@ void verify_shutdown_waits_for_callback_capture_destruction ()
 
     assert (!returned_while_capture_destruction_was_blocked);
     assert (!shutdown_returned_before_capture_destruction.load (std::memory_order_acquire));
+}
+
+void verify_frame_only_sink_rejects_typed_reply ()
+{
+    using terminal_t = foundation::operation_terminal_t;
+    std::ifstream input (ZLINK_ERROR_MAPPING_CONFORMANCE_PATH);
+    const auto fixture = nlohmann::json::parse (input);
+    const auto error_reply = [&] (std::string_view code) {
+        for (const auto &entry : fixture.at ("receive")) {
+            if (entry.at ("code").get_ref<const std::string &> () == code)
+                return runtime::protocol::reply_header_t{
+                  1,
+                  zlink::framework::test::conformance_terminal_result (
+                    entry.at ("terminalResult").get<std::uint32_t> ()),
+                  zlink::framework::test::conformance_failure_code (
+                    entry.at ("failureCode").get<std::uint32_t> ())};
+        }
+        throw std::runtime_error ("Missing error mapping for " + std::string (code));
+    };
+    int calls = 0;
+    const foundation::completion_sink_t sink =
+      [&] (terminal_t terminal, zlink::framework::result_t<zlink::message_t> frame) {
+          ++calls;
+          if (calls == 1) {
+              assert (terminal == terminal_t::completed);
+              assert (frame && frame.value ().size () == 1);
+          } else if (calls == 2) {
+              assert (terminal == terminal_t::protocol_error);
+              assert (!frame);
+              assert (frame.error_kind () == zlink::framework::framework_error_kind_t::protocol_error);
+          } else {
+              assert (terminal == (calls == 3 ? terminal_t::timed_out : terminal_t::transport_failed));
+              assert (frame && frame.value ().size () == 0);
+          }
+      };
+    sink (terminal_t::completed, zlink::message_t::allocate (1));
+    sink (terminal_t::completed,
+          runtime::protocol::reply_header_t{1, wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                                            wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED});
+    sink (terminal_t::timed_out, error_reply ("workerTimedOut"));
+    sink (terminal_t::transport_failed, error_reply ("routeNotConnected"));
+    assert (calls == 4);
 }
 
 void verify_completion_callbacks_use_dispatcher ()
@@ -1061,6 +1106,7 @@ int main (int argc, char **argv)
 
     verify_completion_outlives_deadline_index ();
     verify_completion_callbacks_use_dispatcher ();
+    verify_frame_only_sink_rejects_typed_reply ();
     verify_shutdown_waits_for_callback_capture_destruction ();
     verify_independent_completion_turns (1);
     verify_independent_completion_turns (4);

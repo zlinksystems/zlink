@@ -132,10 +132,15 @@ int malformed_actor_left_does_not_abort_its_infrastructure_batch ()
     auto truncated = frame;
     truncated.pop_back ();
     auto &transport = receiver->transport ();
-    if (!transport.send_actor_left (rid, std::move (truncated)).result ().value ()
+    const auto domain = mesh::service_mailbox_domain_t::infrastructure;
+    if (transport.send_actor_left (rid, truncated).result ().value ()
+        || transport.mailbox ().pending_messages (domain) != 0)
+        return 1;
+    // Inject one malformed original at the batch boundary to exercise dispatch isolation.
+    if (!transport.mailbox ().try_enqueue (mesh::service_mailbox_record_t::from_parts (
+          "actor-left-batch", domain, {zlink::message_t::from (truncated)}, rid, std::nullopt, 1))
         || !transport.send_actor_left (rid, std::move (frame)).result ().value ())
         return 1;
-    const auto domain = mesh::service_mailbox_domain_t::infrastructure;
     if (transport.mailbox ().pending_messages (domain) != 2)
         return 2;
     bool application_dispatched = false;
@@ -511,7 +516,7 @@ int leave_notification_travels_node_level_and_reaches_source_entry_spot_once ()
     // constructed with, never the host, so a null host is a faithful stand
     // -in here for the lifecycle_generation() check
     // submit_remote_actor_leave makes.
-    const auto native_entry_spot = std::make_shared<service::spot_t> (
+    const auto native_entry_spot = std::make_shared<runtime::host::spot_t> (
       nullptr, stateful::object_ref_t{stateful::object_kind_t::user_spot, "actor-a-entry", 7, 0,
                                       "mesh", "actor-a"});
     entry_spot->native_spot = native_entry_spot;

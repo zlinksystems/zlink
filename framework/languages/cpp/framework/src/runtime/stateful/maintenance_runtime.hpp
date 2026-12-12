@@ -362,11 +362,11 @@ enum class relocation_reason_t;
 struct relocation_prepare_result_t
 {
     relocation_reason_t reason;
-    std::optional<protocol::framework_error_code> failure_code;
+    std::optional<protocol::pb::FrameworkErrorCode> failure_code;
 
     relocation_prepare_result_t (
       relocation_reason_t reason,
-      std::optional<protocol::framework_error_code> failure_code = std::nullopt) noexcept;
+      std::optional<protocol::pb::FrameworkErrorCode> failure_code = std::nullopt) noexcept;
 };
 
 struct eligible_relocation_unit_t
@@ -506,7 +506,7 @@ enum class relocation_reason_t
 
 inline relocation_prepare_result_t::relocation_prepare_result_t (
   relocation_reason_t reason_value,
-  std::optional<protocol::framework_error_code> failure_code_value) noexcept :
+  std::optional<protocol::pb::FrameworkErrorCode> failure_code_value) noexcept :
     reason (reason_value), failure_code (failure_code_value)
 {
 }
@@ -533,7 +533,7 @@ struct relocation_result_t
      * source clock. Zero when the unit never reached the seal. */
     std::chrono::steady_clock::duration source_stall{};
     source_relocation_settlement_t settlement;
-    std::optional<protocol::framework_error_code> target_failure_code;
+    std::optional<protocol::pb::FrameworkErrorCode> target_failure_code;
 };
 
 // Readiness transfers Join completion; the continuation owns source settlement only.
@@ -645,21 +645,20 @@ class maintenance_runtime_t
     static std::uint64_t apply_advertised_receive_chunk_limit (
       std::uint64_t local_limit_bytes, std::uint64_t advertised_receive_chunk_limit_bytes) noexcept;
     /* The direct-transfer wire payload is exactly the schema's
-     * relocation-envelope-v1 logical stream (28 §4.2). The codec owns the
+     * relocation-envelope-v2 logical stream (28 §4.2). The codec owns the
      * bytes; these statics own the mapping between the runtime's frozen
      * object model and the stream. */
     static std::vector<std::uint8_t>
     encode_envelope (const std::vector<frozen_object_state_t> &participants,
                      const protocol::relocation_id_t &relocation,
                      std::uint64_t application_version = 1,
-                     const std::vector<relocation_session_binding_t> &session_bindings = {});
-    static std::optional<protocol::relocation_envelope_t>
-    decode_envelope (const std::vector<std::uint8_t> &payload) noexcept;
+                     const std::vector<relocation_session_binding_t> &session_bindings = {},
+                     std::uint32_t *checksum = nullptr);
     /* Target-side model mapping: the caller supplies the store-derived
      * participant inventory (authority rows), which this method sorts by
      * UTF-8 authority-key bytes to assign participantId = index + 1. */
     static std::optional<std::vector<frozen_object_state_t>>
-    materialize_envelope (const protocol::relocation_envelope_t &envelope,
+    materialize_envelope (protocol::relocation_envelope_t envelope,
                           std::vector<relocation_participant_identity_t> inventory) noexcept;
     // Source registration and target relay use this canonical terminal identity.
     static protocol::reply_relay_t
@@ -667,7 +666,8 @@ class maintenance_runtime_t
                        std::uint64_t target_attempt_generation,
                        const protocol::relocation_coordinator_fence_t &coordinator,
                        std::uint64_t participant_id,
-                       const protocol::frozen_record_t &record);
+                       const protocol::wire_operation_id_t &operation,
+                       std::uint64_t reply_route_id);
     /* The derived inventory digest (no wrapper digest exists any more):
      * SHA-256 over the (kind, key)-sorted participants' key bytes and
      * interleaved generation bytes — the same value every source computes

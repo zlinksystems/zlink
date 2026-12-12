@@ -17,7 +17,6 @@
 #include "runtime/locations/in_memory_location_store.hpp"
 #include "runtime/locations/provider_relocation_repository.hpp"
 #include "runtime/stateful/public_store_adapters.hpp"
-#include "runtime/mesh/mesh_metadata_codec.hpp"
 #include "runtime/messaging/envelope_codec.hpp"
 #include "runtime/messaging/failure_origin_wire.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
@@ -40,6 +39,8 @@
 #include <type_traits>
 #include <typeinfo>
 #include <vector>
+
+namespace wire_pb = ::zlink::framework::service::v1;
 
 
 namespace
@@ -222,7 +223,7 @@ static void verify_same_target_activation_order (
             if (read_after_delete && command->activation.operation.low == 1)
                 co_return co_await first_handler.task ();
             co_return host::instance_spot_activation_result_t{
-              0, 0,
+              wire_pb::REQUEST_TERMINAL_RESULT_OK, wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED,
               command->activation.request
                 ? std::optional<rt::protocol::application_payload_t> (
                     rt::protocol::application_payload_t{"reply", "application/json", {'1'}})
@@ -279,10 +280,10 @@ static void verify_same_target_activation_order (
     if (retransmission_mismatch && mismatch_input == retransmission_input_t::unchanged)
         ++request.target.deadline_unix_ms;
     auto request_payload = payload;
-    std::optional<std::vector<std::uint8_t>> request_metadata;
+    std::optional<std::map<std::string, std::string>> request_metadata;
     if (mismatch_input == retransmission_input_t::metadata) {
         request.has_metadata = true;
-        request_metadata = std::vector<std::uint8_t>{2};
+        request_metadata = std::map<std::string, std::string>{{"trace", "abc"}};
     }
     if (mismatch_input == retransmission_input_t::payload)
         request_payload.payload_bytes () = {2};
@@ -371,11 +372,12 @@ static void verify_same_target_activation_order (
         EXPECT_FALSE (blob_store->read_entered.load ());
     }
     const auto header = result.get ();
-    EXPECT_EQ (retransmission_mismatch
-                 ? static_cast<std::uint32_t> (rt::protocol::request_terminal_result::protocolError)
-                 : 0u,
+    EXPECT_EQ (retransmission_mismatch ? static_cast<std::uint32_t> (
+                                           rt::protocol::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR)
+                                       : static_cast<std::uint32_t> (
+                                           wire_pb::REQUEST_TERMINAL_RESULT_OK),
                header.terminal_result)
-      << (header.terminal_result == 0
+      << (header.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK
             ? std::string{}
             : rt::messaging::request_failure_mapper_t{}
                 .reply_header_exception (header.terminal_result, header.failure_code,
@@ -439,8 +441,10 @@ static void verify_same_target_activation_order (
         EXPECT_EQ (2u, batch.get ());
         ASSERT_EQ (std::future_status::ready, first_result.wait_for (2s));
         ASSERT_EQ (std::future_status::ready, next_result.wait_for (2s));
-        EXPECT_EQ (0u, first_result.get ().terminal_result);
-        EXPECT_EQ (0u, next_result.get ().terminal_result);
+        EXPECT_EQ (wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                   first_result.get ().terminal_result);
+        EXPECT_EQ (wire_pb::REQUEST_TERMINAL_RESULT_OK,
+                   next_result.get ().terminal_result);
     }
 }
 

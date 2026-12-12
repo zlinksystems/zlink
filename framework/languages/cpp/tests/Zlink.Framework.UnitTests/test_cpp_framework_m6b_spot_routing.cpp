@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/frozen_record_fixture.hpp"
 #include "../support/stateful_ingress_fixture.hpp"
 #include "runtime/backend/raw_binding_adapter.hpp"
 #include "runtime/locations/store_location_resolvers.hpp"
@@ -456,8 +457,7 @@ void verify_raw_spot_and_actor_routing ()
             continue;
         for (const auto &slot : claim->records) {
             const auto &record = *slot;
-            if (protocol::decode_header (protocol::message_bytes (record.parts ().front ())).kind
-                == protocol::command::messageFollow) {
+            if (record.service_header ().kind == protocol::service_command_t::kMessageFollow) {
                 assert (protocol::decode_message_follow (
                           protocol::message_bytes (record.parts ().front ()))
                         == follow_notice);
@@ -562,11 +562,10 @@ void verify_raw_spot_and_actor_routing ()
     const protocol::wire_operation_id_t relocated_one_way_operation{0x91, 0x92};
     assert (target.mailbox ().try_enqueue (mesh::service_mailbox_record_t::from_parts (
       "spot:spot-1", mesh::service_mailbox_domain_t::application,
-      zlink::framework::detail::backend::materialize_binding_parts (
-        {protocol::encode_spot_message_header (protocol::command::spotSend, "source-spot",
-                                               spot_fence, relocated_one_way_operation),
-         protocol::encode_application_payload (
-           {"SpotPacket", "application/json", bytes ("relocated")})}),
+      zlink::framework::test::stateful_route_frames (
+        protocol::spot_message_header_t{relocated_one_way_operation, 0, std::nullopt, "source-spot",
+                                        spot_fence},
+        {"SpotPacket", "application/json", bytes ("relocated")}),
       source_descriptor.node_routing_id, std::nullopt, source_descriptor.lifecycle_generation,
       std::make_pair (relocated_one_way_operation.high, relocated_one_way_operation.low))));
     assert (zlink::framework::test::ingest_stateful_mailbox_record (objects, target, dispatch, spot)
@@ -589,19 +588,19 @@ void verify_raw_spot_and_actor_routing ()
                                                     target_descriptor.lifecycle_generation,
                                                     actor.authority_owner_generation,
                                                     37};
-    using request_result_t = std::pair<foundation::operation_terminal_t, std::vector<std::uint8_t>>;
+    using request_result_t =
+      std::pair<foundation::operation_terminal_t, foundation::completion_payload_t>;
     std::promise<request_result_t> promise;
     auto future = promise.get_future ();
     assert (source
               .request_to_actor (
                 target_descriptor.node_routing_id, std::nullopt, actor_fence,
                 {"ActorPacket", "application/json", bytes ("request")}, 2s,
-                [&promise] (foundation::operation_terminal_t terminal,
-                            ::zlink::framework::result_t<zlink::message_t> completion_payload) {
-                    auto native_payload = std::move (completion_payload.value ());
-                    auto payload = native_payload.to_bytes ();
-                    promise.set_value ({terminal, std::move (payload)});
-                },
+                foundation::completion_sink_t::with_reply (
+                  [&promise] (foundation::operation_terminal_t terminal,
+                               foundation::completion_payload_t completion_payload) {
+                      promise.set_value ({terminal, std::move (completion_payload)});
+                  }),
                 protocol::wire_operation_id_t{77, 88})
               .result ()
               .value ());
@@ -651,8 +650,10 @@ void verify_raw_spot_and_actor_routing ()
     assert (future.wait_for (0ms) == std::future_status::ready);
     const auto result = future.get ();
     assert (result.first == foundation::operation_terminal_t::completed);
-    assert (protocol::decode_application_payload (result.second).payload_bytes ()
-            == bytes ("reply"));
+    assert (result.second.application ());
+    assert (result.second.application ()->packet_name () == "ActorReply");
+    assert (result.second.application ()->content_type () == "application/json");
+    assert (result.second.application ()->payload_bytes () == bytes ("reply"));
 
     // A bound-session actorRequest journals the frozen source with the
     // session triple and the owning Actor identity of the current binding
@@ -668,12 +669,11 @@ void verify_raw_spot_and_actor_routing ()
         .request_to_actor (
           target_descriptor.node_routing_id, std::nullopt, actor_fence,
           {"ActorPacket", "application/json", bytes ("bound")}, 2s,
-          [&bound_promise] (foundation::operation_terminal_t terminal,
-                            ::zlink::framework::result_t<zlink::message_t> completion_payload) {
-              auto native_payload = std::move (completion_payload.value ());
-              auto payload = native_payload.to_bytes ();
-              bound_promise.set_value ({terminal, std::move (payload)});
-          },
+          foundation::completion_sink_t::with_reply (
+            [&bound_promise] (foundation::operation_terminal_t terminal,
+                              foundation::completion_payload_t completion_payload) {
+                bound_promise.set_value ({terminal, std::move (completion_payload)});
+            }),
           bound_operation, bound_session_tail, 91)
         .result ()
         .value ());
@@ -710,9 +710,9 @@ void verify_raw_spot_and_actor_routing ()
     {
         assert (bound_delivery->turn.application_record.has_value ());
         const auto encoded_bound =
-          protocol::encode_frozen_application_record (*bound_delivery->turn.application_record);
-        assert (!encoded_bound.canonical_bytes.empty ());
-        const auto canonical = protocol::decode_frozen_record (encoded_bound.canonical_bytes);
+          ::zlink::framework::tests::encode_saved_turn_fixture (*bound_delivery->turn.application_record);
+        assert (!encoded_bound.empty ());
+        const auto canonical = protocol::decode_frozen_record (encoded_bound);
         assert (canonical.source_kind == protocol::frozen_source_kind_t::bound_session);
         assert (canonical.source_session_routing_id
                 && *canonical.source_session_routing_id == bound_session_tail.session_routing_id);
@@ -737,8 +737,10 @@ void verify_raw_spot_and_actor_routing ()
     assert (bound_future.wait_for (0ms) == std::future_status::ready);
     const auto bound_result = bound_future.get ();
     assert (bound_result.first == foundation::operation_terminal_t::completed);
-    assert (protocol::decode_application_payload (bound_result.second).payload_bytes ()
-            == bytes ("bound-reply"));
+    assert (bound_result.second.application ());
+    assert (bound_result.second.application ()->packet_name () == "ActorReply");
+    assert (bound_result.second.application ()->content_type () == "application/json");
+    assert (bound_result.second.application ()->payload_bytes () == bytes ("bound-reply"));
 
     // A bound-session-routed actorRequest that is missing its exact fence
     // (here: zero binding generation and session sequence) is pre-Captured.
@@ -747,11 +749,9 @@ void verify_raw_spot_and_actor_routing ()
     const protocol::wire_operation_id_t unfenced_operation{0xb1, 0xb2};
     assert (target.mailbox ().try_enqueue (mesh::service_mailbox_record_t::from_parts (
       "actor:actor-1", mesh::service_mailbox_domain_t::application,
-      zlink::framework::detail::backend::materialize_binding_parts (
-        {protocol::encode_actor_message_header (protocol::command::actorRequest, std::nullopt,
-                                                actor_fence, unfenced_operation, 92, 0),
-         protocol::encode_application_payload (
-           {"ActorPacket", "application/json", bytes ("unfenced")})}),
+      zlink::framework::test::stateful_route_frames (
+        protocol::actor_message_header_t{unfenced_operation, 0, 92, {}, actor_fence},
+        {"ActorPacket", "application/json", bytes ("unfenced")}),
       source_descriptor.node_routing_id, 92, source_descriptor.lifecycle_generation,
       std::make_pair (unfenced_operation.high, unfenced_operation.low),
       mesh::service_bound_session_source_t{bound_session_tail.session_routing_id, 0, 0})));
@@ -771,11 +771,9 @@ void verify_raw_spot_and_actor_routing ()
     const protocol::wire_operation_id_t tailless_operation{0xb3, 0xb4};
     assert (target.mailbox ().try_enqueue (mesh::service_mailbox_record_t::from_parts (
       "actor:actor-1", mesh::service_mailbox_domain_t::application,
-      zlink::framework::detail::backend::materialize_binding_parts (
-        {protocol::encode_actor_message_header (protocol::command::actorRequest, std::nullopt,
-                                                actor_fence, tailless_operation, 93, 0),
-         protocol::encode_application_payload (
-           {"ActorPacket", "application/json", bytes ("tailless")})}),
+      zlink::framework::test::stateful_route_frames (
+        protocol::actor_message_header_t{tailless_operation, 0, 93, {}, actor_fence},
+        {"ActorPacket", "application/json", bytes ("tailless")}),
       source_descriptor.node_routing_id, 93, source_descriptor.lifecycle_generation,
       std::make_pair (tailless_operation.high, tailless_operation.low),
       mesh::service_bound_session_source_t{bound_session_tail.session_routing_id,
@@ -842,14 +840,12 @@ void verify_raw_spot_and_actor_routing ()
       source
         .request_to_actor (target_descriptor.node_routing_id, std::nullopt, stale_fence,
                            {"ActorPacket", "application/json", bytes ("stale")}, 2s,
-                           [&stale_promise, &stale_terminal_count] (
-                             foundation::operation_terminal_t terminal,
-                             ::zlink::framework::result_t<zlink::message_t> completion_payload) {
-                               auto native_payload = std::move (completion_payload.value ());
-                               auto payload = native_payload.to_bytes ();
-                               ++stale_terminal_count;
-                               stale_promise.set_value ({terminal, std::move (payload)});
-                           })
+                           foundation::completion_sink_t::with_reply (
+                             [&] (foundation::operation_terminal_t terminal,
+                                  foundation::completion_payload_t completion_payload) {
+                                 ++stale_terminal_count;
+                                 stale_promise.set_value ({terminal, std::move (completion_payload)});
+                             }))
         .result ()
         .value ());
     actor_pump = mesh::raw_mesh_pump_result_t::no_data;
@@ -892,8 +888,10 @@ void verify_raw_spot_and_actor_routing ()
     assert (stale_future.wait_for (0ms) == std::future_status::ready);
     const auto recreated_result = stale_future.get ();
     assert (recreated_result.first == foundation::operation_terminal_t::completed);
-    assert (protocol::decode_application_payload (recreated_result.second).payload_bytes ()
-            == bytes ("recreated"));
+    assert (recreated_result.second.application ());
+    assert (recreated_result.second.application ()->packet_name () == "ActorReply");
+    assert (recreated_result.second.application ()->content_type () == "application/json");
+    assert (recreated_result.second.application ()->payload_bytes () == bytes ("recreated"));
     assert (stale_terminal_count == 1);
     source.close ();
     target.close ();

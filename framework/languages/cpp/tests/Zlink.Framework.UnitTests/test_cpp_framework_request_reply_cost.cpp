@@ -10,6 +10,8 @@
 #include <stdexcept>
 #include <vector>
 
+namespace wire_pb = ::zlink::framework::service::v1;
+
 namespace
 {
 using namespace zlink::framework;
@@ -26,7 +28,7 @@ void require (bool condition, const char *message)
 operation_completion_t successful_reply ()
 {
     operation_completion_t value;
-    value.record.terminal_result = static_cast<int> (zlink::request_result_t::ok);
+    value.record.terminal_result = wire_pb::REQUEST_TERMINAL_RESULT_OK;
     value.parts.push_back (zlink::message_t::from (std::vector<std::uint8_t>{1, 3, 5, 7}));
     return value;
 }
@@ -75,8 +77,7 @@ reply_task_t reference_reply_conversion (detail::mesh_node_runtime_t &runtime,
       completion, [source, operation_name] (const result_t<operation_completion_t> &result) {
           try {
               if (!result
-                  || result.value ().record.terminal_result
-                       != static_cast<int> (zlink::request_result_t::ok))
+                  || result.value ().record.terminal_result != wire_pb::REQUEST_TERMINAL_RESULT_OK)
                   throw std::runtime_error (std::string (operation_name));
               source->complete (result_t<reply_result_t>::success (reply_result_t::success (
                 runtime::messaging::message_parts_t (result.value ().parts))));
@@ -278,13 +279,12 @@ int main ()
                              framework_error_kind_t::shutting_down, "request owner stopped"),
                            framework_error_kind_t::shutting_down);
             auto timeout = successful_reply ();
-            timeout.record.terminal_result = static_cast<int> (zlink::request_result_t::timed_out);
+            timeout.record.terminal_result = wire_pb::REQUEST_TERMINAL_RESULT_TIMED_OUT;
             verify_result (runtime, ready,
                            result_t<operation_completion_t>::success (std::move (timeout)),
                            framework_error_kind_t::deadline_exceeded);
             auto terminated = successful_reply ();
-            terminated.record.terminal_result =
-              static_cast<int> (zlink::request_result_t::terminated);
+            terminated.record.terminal_result = wire_pb::REQUEST_TERMINAL_RESULT_TERMINATED;
             verify_result (runtime, ready,
                            result_t<operation_completion_t>::success (std::move (terminated)),
                            framework_error_kind_t::shutting_down);

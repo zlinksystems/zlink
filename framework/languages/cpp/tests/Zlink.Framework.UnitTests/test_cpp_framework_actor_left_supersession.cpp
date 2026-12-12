@@ -45,7 +45,7 @@ class ActorLeftSupersession : public ::testing::Test
     std::shared_ptr<lane_completion_waiter_t> close = std::make_shared<lane_completion_waiter_t> ();
     std::shared_ptr<int> retired_actor = std::make_shared<int> (1);
     std::shared_ptr<std::atomic_int> leave_calls = std::make_shared<std::atomic_int> (0);
-    std::shared_ptr<service::spot_t> native_spot = std::make_shared<service::spot_t> (
+    std::shared_ptr<runtime::host::spot_t> native_spot = std::make_shared<runtime::host::spot_t> (
       nullptr,
       runtime::stateful::object_ref_t{runtime::stateful::object_kind_t::user_spot, source_spot,
                                       spot_generation, 0, "mesh", "source"});
