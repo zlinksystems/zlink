@@ -158,9 +158,9 @@ TEST_F (InstanceSpotHostRelocation, MovesAnInstanceOnlyHost)
     ASSERT_TRUE (received && *received);
     const auto &[terminal, payload] = received->value ();
     ASSERT_EQ (terminal, terminal_t::completed);
-    ASSERT_TRUE (payload.frame) << (payload.frame.error () ? payload.frame.error ()->what () : "");
-    ASSERT_TRUE (payload.application);
-    const auto parts = wire::decode_application_parts (*payload.application);
+    ASSERT_TRUE (payload.frame ()) << (payload.frame ().error () ? payload.frame ().error ()->what () : "");
+    ASSERT_TRUE (payload.application ());
+    const auto parts = wire::decode_application_parts (*payload.application ());
     const auto reply = codec.decode_envelope_reply<reply_t> (messaging::message_parts_t (parts),
                                                              serializers, "Empty Spot reply",
                                                              "Invalid Spot reply", "Spot request");

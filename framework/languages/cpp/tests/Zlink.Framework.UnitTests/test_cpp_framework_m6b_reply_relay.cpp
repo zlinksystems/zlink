@@ -441,7 +441,7 @@ void verify_durable_reply_relay_single_winner ()
         [&] (foundation::operation_terminal_t terminal, foundation::completion_payload_t payload) {
           assert (published);
           assert (terminal == foundation::operation_terminal_t::completed);
-          assert (payload.application && *payload.application == reply);
+          assert (payload.application () && *payload.application () == reply);
           ++completion_count;
           completion.set_value ();
         }),
@@ -790,8 +790,8 @@ void verify_restored_request_completes_local_native_alias ()
       foundation::completion_sink_t::with_reply (
         [&] (foundation::operation_terminal_t terminal, foundation::completion_payload_t payload) {
             assert (terminal == foundation::operation_terminal_t::completed);
-            assert (payload.application);
-            const auto parts = protocol::decode_application_parts (*payload.application);
+            assert (payload.application ());
+            const auto parts = protocol::decode_application_parts (*payload.application ());
             assert (parts.size () == 1);
             completed_payload = parts.front ().to_bytes ();
             ++completions;
@@ -918,7 +918,7 @@ void verify_public_host_dispatches_durable_reply_relay ()
       foundation::completion_sink_t::with_reply (
         [&] (foundation::operation_terminal_t terminal, foundation::completion_payload_t payload) {
           assert (terminal == foundation::operation_terminal_t::completed);
-          assert (payload.application && *payload.application == reply);
+          assert (payload.application () && *payload.application () == reply);
           ++completions;
         }),
       {}, {},

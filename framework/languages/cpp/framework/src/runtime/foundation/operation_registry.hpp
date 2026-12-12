@@ -40,25 +40,46 @@ struct operation_registry_state_t;
 
 struct completion_payload_t
 {
-    result_t<zlink::message_t> frame = result_t<zlink::message_t>::success ({});
-    protocol::operation_reply_value_t reply;
-    std::optional<protocol::application_payload_t> application;
+    using frame_t = result_t<zlink::message_t>;
+    struct sealed_deleter_t
+    {
+        void operator() (const service::v1::SessionRelocationSealed *sealed) const noexcept;
+    };
+    using sealed_t = std::unique_ptr<const service::v1::SessionRelocationSealed, sealed_deleter_t>;
 
-    completion_payload_t () = default;
+    completion_payload_t () : _value (frame_t::success ({})) {}
     completion_payload_t (zlink::message_t message) :
-        frame (result_t<zlink::message_t>::success (std::move (message)))
+        _value (frame_t::success (std::move (message)))
     {
     }
-    completion_payload_t (result_t<zlink::message_t> frame) : frame (std::move (frame)) {}
-    completion_payload_t (protocol::operation_reply_t reply) :
-        reply (std::move (reply.value)), application (std::move (reply.application))
+    completion_payload_t (frame_t frame) : _value (std::move (frame)) {}
+    completion_payload_t (protocol::operation_reply_t reply) : _value (std::move (reply)) {}
+    completion_payload_t (protocol::reply_header_t status) :
+        _value (protocol::operation_reply_t{status, {}})
     {
+    }
+    completion_payload_t (sealed_t sealed) : _value (std::move (sealed)) {}
+
+    const frame_t &frame () const noexcept
+    {
+        if (const auto *frame = std::get_if<frame_t> (&_value))
+            return *frame;
+        static const auto empty = frame_t::success ({});
+        return empty;
     }
 
-    completion_payload_t (protocol::reply_header_t status) : reply (status) {}
+    frame_t take_frame () &&
+    {
+        if (auto *frame = std::get_if<frame_t> (&_value))
+            return std::move (*frame);
+        return frame_t::success ({});
+    }
 
     const protocol::reply_header_t *reply_status () const noexcept
     {
+        const auto *reply = std::get_if<protocol::operation_reply_t> (&_value);
+        if (!reply)
+            return nullptr;
         return std::visit (
           [] (const auto &value) -> const protocol::reply_header_t * {
               using value_t = std::decay_t<decltype (value)>;
@@ -69,18 +90,35 @@ struct completion_payload_t
               else
                   return nullptr;
           },
-          reply);
+          reply->value);
+    }
+
+    template <typename T> T *typed_reply () noexcept
+    {
+        auto *reply = std::get_if<protocol::operation_reply_t> (&_value);
+        return reply ? std::get_if<T> (&reply->value) : nullptr;
     }
 
     template <typename T> T take_typed_reply ()
     {
-        if (auto *value = std::get_if<T> (&reply))
+        if (auto *value = typed_reply<T> ())
             return std::move (*value);
         T value{};
-        if (const auto *status = std::get_if<protocol::reply_header_t> (&reply))
+        if (const auto *status = typed_reply<protocol::reply_header_t> ())
             value.header = *status;
         return value;
     }
+
+    protocol::application_payload_t *application () noexcept
+    {
+        auto *reply = std::get_if<protocol::operation_reply_t> (&_value);
+        return reply && reply->application ? &*reply->application : nullptr;
+    }
+
+    const sealed_t *sealed () const noexcept { return std::get_if<sealed_t> (&_value); }
+
+  private:
+    std::variant<frame_t, protocol::operation_reply_t, sealed_t> _value;
 };
 
 // The pending entry carries the receiver and its admission phase together.

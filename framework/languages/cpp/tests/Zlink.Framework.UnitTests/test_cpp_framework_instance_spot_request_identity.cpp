@@ -87,13 +87,13 @@ void test_instance_spot_request_identity (test_context_t &test)
     bool has_infrastructure_reply = false;
     if (completed.wait_for (1s) == std::future_status::ready) {
         const auto [terminal, payload] = completed.get ();
-        if (terminal == fw::runtime::foundation::operation_terminal_t::completed && payload.frame) {
+        if (terminal == fw::runtime::foundation::operation_terminal_t::completed && payload.frame ()) {
             const auto *header = payload.reply_status ();
             has_infrastructure_reply =
-              header && header->correlation == 1 && payload.application
-              && payload.application->service_frame ()
-              && payload.application->service_frame ()->data () == reply_address
-              && payload.application->payload_bytes () == reply_bytes;
+              header && header->correlation == 1 && payload.application ()
+              && payload.application ()->service_frame ()
+              && payload.application ()->service_frame ()->data () == reply_address
+              && payload.application ()->payload_bytes () == reply_bytes;
         }
     }
     test.require (replied && has_infrastructure_reply,
@@ -126,9 +126,9 @@ void test_instance_spot_request_identity (test_context_t &test)
             if (actor_completed.wait_for (1s) == std::future_status::ready) {
                 const auto [terminal, payload] = actor_completed.get ();
                 if (terminal == fw::runtime::foundation::operation_terminal_t::completed
-                    && payload.application)
+                    && payload.application ())
                     actor_keeps_application_payload =
-                      payload.application->payload_bytes () == std::vector<std::uint8_t>{8, 9};
+                      payload.application ()->payload_bytes () == std::vector<std::uint8_t>{8, 9};
             }
             actor_keeps_application_payload = actor_replied && actor_keeps_application_payload;
         }

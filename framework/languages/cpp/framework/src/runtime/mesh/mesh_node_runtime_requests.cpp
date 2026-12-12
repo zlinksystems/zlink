@@ -414,7 +414,7 @@ void mesh_node_runtime_t::submit_node_request_reply (const zlink::routing_id_t &
               runtime::foundation::operation_terminal_t terminal,
               runtime::foundation::completion_payload_t payload) mutable {
                 try {
-                    const auto &message = payload.frame.value ();
+                    const auto &message = payload.frame ().value ();
                     const auto *reply_status = payload.reply_status ();
                     const auto status =
                       runtime::messaging::request_failure_mapper_t{}

@@ -233,7 +233,7 @@ void deliver_request_terminal (const std::shared_ptr<foundation::operation_regis
         ? operations->complete (operation, std::move (public_payload), receive,
                                 metric.value_or (terminal))
         : operations->fail (operation, terminal,
-                            public_payload.frame ? std::move (public_payload)
+                            public_payload.frame () ? std::move (public_payload)
                                            : result_t<zlink::message_t>::success ({}),
                             receive, metric);
     if (!claimed && receiver)
@@ -2248,8 +2248,11 @@ task_t<actor_join_wire_outcome_t> raw_mesh_node_owner_t::request_actor_join (
           foundation::completion_sink_t::with_reply (
             [completion] (terminal_t terminal, foundation::completion_payload_t payload) {
                 std::optional<reply_t> reply;
-                if (auto *value = std::get_if<protocol::actor_join_reply_tail_t> (&payload.reply))
-                    reply.emplace (std::move (*value), std::move (payload.application));
+                if (auto *value = payload.typed_reply<protocol::actor_join_reply_tail_t> ()) {
+                    auto *application = payload.application ();
+                    reply.emplace (std::move (*value),
+                                   application ? std::optional{std::move (*application)} : std::nullopt);
+                }
                 completion->complete (result_t<completion_t>::success (
                   {terminal, std::move (reply)}));
             }),

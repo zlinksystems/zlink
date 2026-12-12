@@ -67,13 +67,13 @@ struct local_completion_sink_t
                      foundation::completion_payload_t completion_payload)
     {
         auto payload =
-          completion_payload.frame ? std::move (completion_payload.frame.value ()) : zlink::message_t{};
+          completion_payload.frame () ? std::move (completion_payload).take_frame ().value () : zlink::message_t{};
         std::string terminal_message;
         if (terminal == foundation::operation_terminal_t::completed
-            && (completion_payload.application || !payload.is_empty ())) {
+            && (completion_payload.application () || !payload.is_empty ())) {
             try {
-                result->parts = completion_payload.application
-                  ? protocol::decode_application_parts (*completion_payload.application)
+                result->parts = completion_payload.application ()
+                  ? protocol::decode_application_parts (*completion_payload.application ())
                   : protocol::decode_service_multipart (std::move (payload));
             }
             catch (const protocol::service_wire_error_t &error) {
@@ -85,9 +85,9 @@ struct local_completion_sink_t
             terminal_message = "Local operation did not complete";
         if (terminal != foundation::operation_terminal_t::completed && incomplete)
             (void) finish_failure (std::move (*this), terminal, std::move (terminal_message),
-                                   completion_payload.frame.exception ());
+                                   completion_payload.frame ().exception ());
         else
-            publish (terminal, terminal_message, completion_payload.frame.exception ());
+            publish (terminal, terminal_message, completion_payload.frame ().exception ());
     }
 
     static task_t<void> finish_failure (local_completion_sink_t sink,
@@ -394,7 +394,7 @@ public_host_runtime_t::request_to_spot_from (std::string source_spot_id,
               if (terminal == foundation::operation_terminal_t::completed) {
                   try {
                       decoded = result_t<std::vector<zlink::message_t>>::success (
-                        protocol::decode_application_parts (*completion_payload.application));
+                        protocol::decode_application_parts (*completion_payload.application ()));
                   }
                   catch (const protocol::service_wire_error_t &error) {
                       decoded = result_t<std::vector<zlink::message_t>>::failure (
@@ -723,10 +723,10 @@ task_t<zlink::submit_result_t> public_host_runtime_t::request_to_actor (
               // The prepared receiver owns application decoding. This task publishes only
               // the registry's terminal, including a timeout whose dispatcher ran later.
               auto record =
-                payload.frame
+                payload.frame ()
                   ? host->decode_operation_record (public_operation.id, operation_kind_t::none,
                                                    terminal, payload.reply_status ())
-                  : detail::result_access_t::failure<receive_record_t> (payload.frame.exception ());
+                  : detail::result_access_t::failure<receive_record_t> (payload.frame ().exception ());
               public_operation.completion->complete (
                 record
                   ? result_t<operation_completion_t>::success ({record.value (), {}})
@@ -1615,9 +1615,9 @@ public_host_runtime_t::decode_operation_completion (const pending_operation_t &o
                                                     foundation::completion_payload_t payload)
 {
     try {
-        if (!payload.frame)
+        if (!payload.frame ())
             return detail::result_access_t::failure<operation_completion_t> (
-              payload.frame.exception ());
+              payload.frame ().exception ());
         auto decoded_record =
           decode_operation_record (operation.id, kind, terminal, payload.reply_status ());
         if (!decoded_record) {
@@ -1628,10 +1628,10 @@ public_host_runtime_t::decode_operation_completion (const pending_operation_t &o
         std::vector<zlink::message_t> parts;
         if (record.terminal_result == 0) {
             try {
-                if (payload.application) {
-                    parts = protocol::decode_application_parts (*payload.application);
-                } else if (!payload.frame.value ().is_empty () || !payload.reply_status ()) {
-                    parts = protocol::decode_service_multipart (std::move (payload.frame.value ()));
+                if (payload.application ()) {
+                    parts = protocol::decode_application_parts (*payload.application ());
+                } else if (!payload.frame ().value ().is_empty () || !payload.reply_status ()) {
+                    parts = protocol::decode_service_multipart (std::move (payload).take_frame ().value ());
                 }
             }
             catch (const protocol::service_wire_error_t &) {

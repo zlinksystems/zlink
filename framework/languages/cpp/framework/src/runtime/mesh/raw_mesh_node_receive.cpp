@@ -391,17 +391,21 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                                          raw_mesh_pump_result_t::infrastructure);
             }
             if (header.kind == protocol::command::sessionRelocationSealed) {
-                auto sealed = protocol::read_session_relocation_sealed (
-                  control.session_relocation_sealed ());
-                if (sealed.session_owner_node_routing_id != received->source_routing_id
-                    || sealed.session_owner_node_routing_id != admitted->descriptor.node_routing_id
-                    || sealed.session_owner_node_generation
+                const auto &sealed = control.session_relocation_sealed ();
+                const auto &sender = sealed.session_owner_node_rid ();
+                const auto sender_bytes = std::span (
+                  reinterpret_cast<const std::uint8_t *> (sender.data ()), sender.size ());
+                if (!std::ranges::equal (sender_bytes, received->source_routing_id)
+                    || !std::ranges::equal (sender_bytes, admitted->descriptor.node_routing_id)
+                    || sealed.session_owner_node_generation ()
                          != admitted->descriptor.lifecycle_generation) {
                     return reject ();
                 }
-                const auto operation = operation_id (sealed.relocation.high, sealed.relocation.low);
-                if (!_operations->complete (
-                      operation, protocol::operation_reply_t{std::move (sealed), std::nullopt})) {
+                const auto operation = operation_id (sealed.relocation ().high (),
+                                                     sealed.relocation ().low ());
+                auto reply = foundation::completion_payload_t::sealed_t (
+                  service_ingress.record.release_session_relocation_sealed ());
+                if (!_operations->complete (operation, std::move (reply))) {
                     return reject ();
                 }
                 return raw_mesh_pump_result_t::infrastructure;

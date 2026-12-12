@@ -93,7 +93,7 @@ TEST (NativeIntake, RawAuthorityFailurePreservesTerminalKind)
         ASSERT_EQ (reply.wait_for (0ms), std::future_status::ready);
         const auto [terminal, payload] = reply.get ();
         EXPECT_EQ (terminal, rt::foundation::operation_terminal_t::transport_failed);
-        ASSERT_TRUE (payload.frame);
+        ASSERT_TRUE (payload.frame ());
         const auto *header = payload.reply_status ();
         ASSERT_NE (header, nullptr);
         EXPECT_EQ (
@@ -235,7 +235,7 @@ TEST_P (ReceiveClaimAuthorityFailure, UnexpectedFailureKeepsTerminalAndProcesses
     ASSERT_EQ (replies[failed_index].wait_for (0ms), std::future_status::ready);
     const auto [terminal, payload] = replies[failed_index].get ();
     EXPECT_EQ (terminal, rt::foundation::operation_terminal_t::transport_failed);
-    ASSERT_TRUE (payload.frame);
+    ASSERT_TRUE (payload.frame ());
     const auto *header = payload.reply_status ();
     ASSERT_NE (header, nullptr);
     EXPECT_EQ (header->terminal_result,

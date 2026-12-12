@@ -605,8 +605,8 @@ raw_stateful_dispatch_t::forward_accepted (object_ref_t owner,
         protocol::reply_relay_t relay{
           operation, *reply_route, {}, 0, {}, 0, sequence, 0, protocol::framework_error_code::none};
         if (terminal == foundation::operation_terminal_t::completed) {
-            if (completion_payload.application)
-                reply = std::move (*completion_payload.application);
+            if (completion_payload.application ())
+                reply = std::move (*completion_payload.application ());
         } else {
             relay.terminal_result = failed->terminal_result;
             relay.failure_code = static_cast<protocol::framework_error_code> (failed->failure_code);
