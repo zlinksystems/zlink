@@ -1,6 +1,5 @@
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Xunit;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Actors;

@@ -4,7 +4,6 @@ using Google.Protobuf;
 using Google.Protobuf.Reflection;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Google.Protobuf.WellKnownTypes;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Codecs.Protobuf;
 using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Messaging;

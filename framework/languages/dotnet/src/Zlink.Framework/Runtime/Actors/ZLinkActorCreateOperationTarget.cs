@@ -1,6 +1,5 @@
 using Google.Protobuf;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Runtime.Service;
 
 namespace Zlink.Framework.Runtime.Actors;

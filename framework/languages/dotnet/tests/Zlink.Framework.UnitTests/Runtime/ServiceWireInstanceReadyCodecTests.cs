@@ -1,6 +1,5 @@
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Google.Protobuf;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Spots;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;

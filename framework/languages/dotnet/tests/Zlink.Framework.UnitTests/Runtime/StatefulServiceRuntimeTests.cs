@@ -6,7 +6,6 @@ using System.Text.Json;
 using Google.Protobuf;
 using Zlink.Framework.Contracts.Streams;
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Contracts.Spots;
