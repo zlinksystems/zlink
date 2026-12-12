@@ -66,22 +66,22 @@ int main ()
     const auto stream = from_hex (fixture.at ("streamHex").get<std::string> ());
     const auto length = fixture.at ("streamLength").get<std::size_t> ();
     const auto crc = fixture.at ("streamCrc32c").get<std::uint32_t> ();
-    protocol::frozen_record_t saved;
-    saved.kind = protocol::frozen_record_kind_t::spot_request;
-    saved.source = {"request-source", 6, {'n'}, 1};
-    saved.operation = {0, 42};
-    saved.operation_kind = ::zlink::framework::service::v1::MESH_OPERATION_KIND_SPOT_REQUEST;
-    saved.reply_route_id = 99;
-    saved.target = protocol::frozen_target_identity_t{
-      protocol::relocation_object_kind_t::user_spot, "room", 1, {'m'}, 2, 7, 1};
-    saved.application.emplace ("ChatRequest", "application/json",
-                               std::vector<std::uint8_t>{'{', '"', 'i', 'd', '"', ':', '1', '}'});
+    protocol::frozen_application_record_t admitted;
+    admitted.kind = protocol::frozen_record_kind_t::spot_request;
+    admitted.source = {"request-source", 6, {'n'}, 1};
+    admitted.operation = {0, 42};
+    admitted.operation_kind = ::zlink::framework::service::v1::MESH_OPERATION_KIND_SPOT_REQUEST;
+    admitted.reply_route_id = 99;
+    admitted.body = protocol::frozen_spot_application_body_t{
+      {"room", 1, {'m'}, 2, 7, 0},
+      1,
+      {"ChatRequest", "application/json", {'{', '"', 'i', 'd', '"', ':', '1', '}'}}};
     const protocol::relocation_envelope_t expected{
       {0, 9},
       {protocol::relocation_object_kind_t::user_spot, {}, "room", 1, 7},
       1,
       {{1, true, {}}, {2, true, {'{', '}'}}, {3, false, {}}},
-      {{2, 1, protocol::freeze_saved_record (saved)}},
+      {{2, 1, protocol::freeze_saved_record (protocol::summarize_frozen_application_record (admitted))}},
       {{3, "heartbeat", "HeartbeatTimer", 1000, 1, 1, false, 4, 5, 1760000000000ULL}},
       {{3, 2, "heartbeat", 5, 6, 1760000000000ULL, 1}},
       {{1, {'s'}, 3, "session-owner", 4, {'c'}, 2}}};
