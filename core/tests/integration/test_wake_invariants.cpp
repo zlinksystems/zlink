@@ -834,6 +834,7 @@ void configure_shallow_receive (void *socket_)
 
 void configure_large_hwm (void *socket_)
 {
+    const int socket_buffer = 4096;
     const int tcp_nodelay = 1;
     TEST_ASSERT_EQUAL_INT (
       ZLINK_CONFIG_OK,
@@ -843,6 +844,14 @@ void configure_large_hwm (void *socket_)
       ZLINK_CONFIG_OK,
       zlink_set_option (socket_, ZLINK_OPT_RCVHWM, &large_hwm_bytes,
                         sizeof (large_hwm_bytes)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (socket_, ZLINK_OPT_SNDBUF, &socket_buffer,
+                        sizeof (socket_buffer)));
+    TEST_ASSERT_EQUAL_INT (
+      ZLINK_CONFIG_OK,
+      zlink_set_option (socket_, ZLINK_OPT_RCVBUF, &socket_buffer,
+                        sizeof (socket_buffer)));
     TEST_ASSERT_EQUAL_INT (
       ZLINK_CONFIG_OK,
       zlink_set_option (socket_, ZLINK_OPT_TCP_NODELAY, &tcp_nodelay,
