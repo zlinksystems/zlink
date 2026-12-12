@@ -312,7 +312,7 @@ public_host_runtime_t::begin_instance_spot_close (const std::string &stable_type
               authority_key, snapshot->store_version,
               authority_put_t{encode_instance_spot_authority_payload (closing_payload)}),
             {},
-            [self, completion, store, spot_id, ready_payload = std::move (application.payload),
+            [self, completion, store, spot_id, ready_payload = snapshot->payload,
              authority_key,
              finish_if_moved] (result_t<authority_compare_exchange_result_t> sealed) {
                 if (!sealed) {
