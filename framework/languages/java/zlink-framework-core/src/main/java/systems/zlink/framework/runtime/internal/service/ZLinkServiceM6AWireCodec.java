@@ -21,11 +21,24 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.stream.Collectors;
+
+import systems.zlink.framework.runtime.internal.service.ServiceWireValidator.CommandInfo;
+import systems.zlink.framework.runtime.internal.service.ServiceWireValidator.CommandTransfer;
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord.CommandCase;
 
 /** Closed M6A codec for admission, Node/Channel messaging and reply records. */
 public final class ZLinkServiceM6AWireCodec {
     public static final String BINARY_CONTENT_TYPE = "application/octet-stream";
     private static final int APPLICATION_PREFIX_BYTES = 1 + Integer.BYTES;
+    private static final Map<CommandCase, CommandTransfer> COMMAND_TRANSFERS =
+            ServiceWireValidator.COMMANDS.stream().collect(Collectors.toUnmodifiableMap(
+                    command -> CommandCase.forNumber(command.id()), CommandInfo::transfer));
+
+    public static CommandTransfer commandTransfer(CommandCase command) {
+        return COMMAND_TRANSFERS.get(command);
+    }
+
     private static final WireStatuses<RequestTerminalResult> TERMINALS =
             new WireStatuses<>(Map.ofEntries(
                     Map.entry(RequestResult.OK.value(), RequestTerminalResult.REQUEST_TERMINAL_RESULT_OK),

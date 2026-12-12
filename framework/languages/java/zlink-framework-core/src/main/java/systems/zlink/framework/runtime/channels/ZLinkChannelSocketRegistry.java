@@ -1250,33 +1250,28 @@ final class ZLinkChannelSocketRegistry {
             boolean hasApplicationHeader) {
         RoutingId source = received.routingId().orElse(null);
         ClientServerServerPeer peer = source == null ? null : peers.get(source);
-        if (peer != null) peer.liveness.recordReceived(System.nanoTime());
         if (hasApplicationHeader || received.parts().isEmpty()) {
+            if (peer != null) peer.liveness.recordReceived(System.nanoTime());
             return false;
         }
         byte[] reply = null;
         try {
             ZLinkClientServerServiceWire.Control control =
-                    ZLinkClientServerServiceWire.decode(received.parts());
-            if (control instanceof ZLinkClientServerServiceWire.LivenessAck ack
-                    && received.routingId().isPresent()
-                    && !received.isRequest()) {
+                    ZLinkClientServerServiceWire.decodeServerInbound(
+                            received.parts(), received.isRequest());
+            if (peer != null) peer.liveness.recordReceived(System.nanoTime());
+            if (control instanceof ZLinkClientServerServiceWire.LivenessAck ack && source != null) {
                 acceptClientServerServerAck(peer, ack.probeId());
                 received.close();
                 return true;
             }
-            if (control instanceof ZLinkClientServerServiceWire.LivenessProbe probe
-                    && received.routingId().isPresent()) {
-                byte[] ack = ZLinkClientServerServiceWire.encodeLivenessAck(probe.probeId());
-                if (received.isRequest()) {
-                    reply = ack;
-                } else {
-                    try (Message message = Message.from(ack)) {
-                        router.send(received.routingId().get(), List.of(message));
-                    }
-                    received.close();
-                    return true;
+            if (control instanceof ZLinkClientServerServiceWire.LivenessProbe probe && source != null) {
+                try (Message message = Message.from(
+                        ZLinkClientServerServiceWire.encodeLivenessAck(probe.probeId()))) {
+                    router.send(source, List.of(message));
                 }
+                received.close();
+                return true;
             } else {
                 ZLinkClientServerServerDescriptor descriptor =
                         inStateLane(() -> clientServerServerDescriptors.get(channelName));
@@ -1295,7 +1290,10 @@ final class ZLinkChannelSocketRegistry {
                     }
                 }
             }
+        } catch (ZLinkClientServerServiceWire.UnexpectedTransfer failure) {
+            LOGGER.log(Level.WARNING, failure.getMessage());
         } catch (ZLinkClientServerServiceWire.MissingCommand failure) {
+            if (peer != null) peer.liveness.recordReceived(System.nanoTime());
             return false;
         } catch (ZLinkClientServerServiceWire.UnsupportedVersion failure) {
             if (received.isRequest()) {
