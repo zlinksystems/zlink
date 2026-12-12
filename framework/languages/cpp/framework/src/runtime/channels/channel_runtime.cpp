@@ -1398,7 +1398,10 @@ void route_client_t::submit_request_reply_message_erased (
         }
         result_t<encoded_payload_t> operator() (const result_t<node_reply_t> &reply)
         {
-            return decode (reply.value ());
+            const auto &terminal = reply.value ();
+            if (terminal && terminal.value ().size () == 0)
+                return result_t<encoded_payload_t>::success ({});
+            return decode (terminal);
         }
     };
     auto target_owner = receiver.complete.retain (std::move (target_node_rid));
@@ -1606,6 +1609,8 @@ try {
                       return detail::propagate_failure<zlink::message_t> (
                         reply, "RouteMesh channel request failed");
                   }
+                  if (reply.value ().size () == 0)
+                      return result_t<zlink::message_t>::success ({});
                   auto reply_header = envelope.decode_header_view (reply.value (), false);
                   if (!reply_header) {
                       return result_t<zlink::message_t>::failure (
