@@ -29,6 +29,7 @@
 #include <vector>
 
 #if defined HAVE_FORK
+#include <poll.h>
 #include <sys/wait.h>
 #include <signal.h>
 #include <unistd.h>
@@ -63,6 +64,78 @@ namespace
 void mailbox_post_noop (void *) {}
 
 #if defined HAVE_FORK
+void test_fork_blocks_parent_signaler_and_allows_child_context ()
+{
+    zlink::signaler_t parent_signaler;
+    TEST_ASSERT_TRUE (parent_signaler.valid ());
+
+    const pid_t child = fork ();
+    TEST_ASSERT_TRUE (child >= 0);
+    if (child == 0) {
+        alarm (5);
+        parent_signaler.send ();
+        if (parent_signaler.wait (0) != -1 || errno != EINTR)
+            _exit (1);
+
+        void *ctx = zlink_ctx_new ();
+        void *receiver = ctx ? zlink_socket (ctx, ZLINK_SOCKET_PAIR) : NULL;
+        void *sender = ctx ? zlink_socket (ctx, ZLINK_SOCKET_PAIR) : NULL;
+        if (!receiver || !sender)
+            _exit (2);
+
+        const int timeout_ms = 2000;
+        const char *address = "inproc://fresh-child-context";
+        if (zlink_set_option (receiver, ZLINK_OPT_RCVTIMEO, &timeout_ms,
+                              sizeof timeout_ms) != ZLINK_CONFIG_OK
+            || zlink_bind (receiver, address) != ZLINK_BIND_OK
+            || zlink_connect (sender, address) != ZLINK_CONNECT_OK)
+            _exit (3);
+
+        zlink_msg_t sent;
+        if (zlink_msg_init_size (&sent, 1) != 0)
+            _exit (4);
+        *static_cast<char *> (zlink_msg_data (&sent)) = 'x';
+        if (zlink_send (sender, &sent, 1, ZLINK_SEND_FLAGS_NONE, NULL, NULL)
+              != ZLINK_SUBMIT_OK
+            || zlink_msg_close (&sent) != 0)
+            _exit (5);
+
+        zlink_msg_t received;
+        size_t part_count = 0;
+        if (zlink_recv (receiver, NULL, &received, 1, &part_count,
+                        ZLINK_RECV_FLAGS_NONE) != ZLINK_RECV_OK
+            || part_count != 1 || zlink_msg_size (&received) != 1
+            || *static_cast<const char *> (zlink_msg_data (&received)) != 'x')
+            _exit (6);
+        zlink_multipart_close (&received, part_count);
+        if (zlink_close (sender) != ZLINK_CLOSE_OK
+            || zlink_close (receiver) != ZLINK_CLOSE_OK
+            || zlink_ctx_term (ctx) != ZLINK_CLOSE_OK)
+            _exit (7);
+
+        _exit (0);
+    }
+
+    int status = 0;
+    pid_t waited;
+    do {
+        waited = waitpid (child, &status, 0);
+    } while (waited == -1 && errno == EINTR);
+    TEST_ASSERT_EQUAL_INT (child, waited);
+
+    // The child shares the underlying descriptor, so a stray wake is visible
+    // here even when the child's own wait rejects an inherited signaler.
+    struct pollfd descriptor = {parent_signaler.get_fd (), POLLIN, 0};
+    TEST_ASSERT_EQUAL_INT (0, poll (&descriptor, 1, 0));
+    TEST_ASSERT_TRUE (WIFEXITED (status));
+    TEST_ASSERT_EQUAL_INT (0, WEXITSTATUS (status));
+
+    parent_signaler.send ();
+    TEST_ASSERT_EQUAL_INT (1, poll (&descriptor, 1, 0));
+    TEST_ASSERT_EQUAL_INT (0, parent_signaler.wait (0));
+    parent_signaler.recv ();
+}
+
 void test_mailbox_post_failure_is_fail_stop ()
 {
     const pid_t child = fork ();
@@ -1176,6 +1249,7 @@ int main ()
     RUN_TEST (test_command_wait_preserves_signal_only_edges);
 #if defined HAVE_FORK
     RUN_TEST (test_mailbox_post_failure_is_fail_stop);
+    RUN_TEST (test_fork_blocks_parent_signaler_and_allows_child_context);
 #endif
     RUN_TEST (test_blocking_process_commands_returns_on_signal_only_edge);
     RUN_TEST (test_pair_commands_fence_every_command_drain);

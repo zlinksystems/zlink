@@ -1034,6 +1034,7 @@ set(utils-sources
     src/runtime/utils/mtrie.cpp
     src/runtime/utils/polling_util.cpp
     src/runtime/utils/precompiled.cpp
+    src/runtime/utils/fork_generation.cpp
     src/runtime/utils/random.cpp
     src/runtime/utils/trie.cpp)
 

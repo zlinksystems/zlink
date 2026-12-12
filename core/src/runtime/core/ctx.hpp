@@ -238,8 +238,7 @@ class ctx_t ZLINK_FINAL
     ZLINK_NON_COPYABLE_NOR_MOVABLE (ctx_t)
 
 #ifdef HAVE_FORK
-    // the process that created this context. Used to detect forking.
-    pid_t _pid;
+    uint64_t _fork_generation;
 #endif
 };
 }
