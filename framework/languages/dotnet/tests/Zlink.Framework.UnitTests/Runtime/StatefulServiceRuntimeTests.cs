@@ -3752,14 +3752,8 @@ public sealed partial class StatefulServiceRuntimeTests
                 new Dictionary<string, uint>(StringComparer.Ordinal),
                 objectRole: (byte)ZLinkMeshNodeObjectRole.Server
             )
-            : new byte[]
-            {
-                ServiceWireConstants.Magic0,
-                ServiceWireConstants.Magic1,
-                ServiceWireConstants.WireMajor,
-                (byte)WireCommand.SpotSend,
-                0,
-            };
+            // Protobuf field 21 with an empty SpotSend body.
+            : Convert.FromHexString("AA0100");
         using var record = Message.From(unadmittedRecord);
         await peer.Send(node.RoutingId).Message(record).Async(CancellationToken.None).Admitted;
 
