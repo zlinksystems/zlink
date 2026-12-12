@@ -274,7 +274,7 @@ int bound_session_actor_dispatch_uses_current_binding_without_location_reread ()
         return spots.dispatch_mesh_record (
           owner, record, parts,
           zlink::framework::runtime::decode_mesh_record_header (record, parts, true).value (),
-          provider, serializers);
+          provider, serializers, [] {});
     };
     const auto dispatch = [&] (protocol::actor_route_fence_t target, std::uint64_t sequence,
                                bool request = false, bool fenced = true) {
