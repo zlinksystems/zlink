@@ -8,6 +8,7 @@
 
 #include "../support/read_text_file.hpp"
 #include "../support/target_contract_gate.hpp"
+#include "service_wire_validator.generated.hpp"
 
 #include <algorithm>
 #include <array>
@@ -1547,8 +1548,11 @@ int main ()
       replacement_source.find ("expires_after (session_replacement_close_delay)");
     const auto replacement_wait = replacement_source.find ("delay->async_wait", replacement_expiry);
     gate.require (
-      stream_host_session.find ("CONSTANTS.actor_binding_replacement_close_delay_ms")
-          != std::string::npos
+      std::regex_search (
+        stream_host_session,
+        std::regex (R"(constexpr auto session_replacement_close_delay\s*=\s*std::chrono::milliseconds\s*\(\s*protocol::service_wire::CONSTANTS\.actor_binding_replacement_close_delay_ms\s*\);)"))
+        && zlink::framework::runtime::protocol::service_wire::CONSTANTS
+               .actor_binding_replacement_close_delay_ms == 100
         && replacement_timer < replacement_expiry && replacement_expiry < replacement_wait
         && replacement_wait != std::string::npos
         && replacement_source.find ("std::this_thread::sleep_for") == std::string::npos

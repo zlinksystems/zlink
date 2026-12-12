@@ -2551,6 +2551,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     ZLINK_FRAMEWORK_CPP_SOURCE_DIR="${ZLINK_FRAMEWORK_CPP_DIR}")
   target_compile_features(test_cpp_framework_target_contract PRIVATE cxx_std_20)
   target_link_zlink_test_harness(test_cpp_framework_target_contract)
+  target_link_libraries(test_cpp_framework_target_contract PRIVATE zlink_framework_service_wire_proto)
   zlink_framework_cpp_add_test(
     NAME test_cpp_framework_target_contract
     COMMAND test_cpp_framework_target_contract
