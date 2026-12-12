@@ -568,7 +568,7 @@ frozen_record_t read_frozen_service_record (const pb::FrozenRecord &wire,
     if (wire.has_operation_kind ())
         record.operation_kind = wire.operation_kind ();
     record.operation = {wire.operation_id ().high (), wire.operation_id ().low ()};
-    record.reply_route_id = read_reply_route (wire.reply_route ());
+    record.reply_route_id.reset ();
     if (const auto *descriptor = read_saved_body (wire.body (), record)) {
         if (payload_frame)
             record.application = application_payload_t::from_service_frame (
