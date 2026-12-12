@@ -15,6 +15,7 @@
 #include <iostream>
 #include <regex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #ifndef ZLINK_FRAMEWORK_CPP_SOURCE_DIR
@@ -44,6 +45,17 @@ bool tree_contains (const std::filesystem::path &root, const std::string &needle
         }
     }
     return false;
+}
+
+std::string_view function_body (std::string_view source, std::string_view signature)
+{
+    const auto begin = source.find (signature);
+    if (begin == std::string_view::npos)
+        return {};
+    const auto end = source.find ("\n}", begin);
+    if (end == std::string_view::npos)
+        return {};
+    return source.substr (begin, end - begin);
 }
 
 using zlink::framework::tests::gate_t;
@@ -1307,12 +1319,38 @@ int main ()
     /* CPP-WIRE-006 — terminal/result integrity and generic wire bounds are
      * emitted from the common schema instead of being redefined by the C++
      * codec. */
+    const auto generated_has = [&] (std::string_view signature, std::string_view check) {
+        return function_body (generated_wire_validator, signature).find (check)
+               != std::string_view::npos;
+    };
+    const auto codec_has = [&] (std::string_view signature, std::string_view check) {
+        return function_body (service_wire_codec, signature).find (check) != std::string_view::npos;
+    };
+    gate.require (
+      codec_has ("std::vector<std::uint8_t> encode_service_binding_reply (",
+                 "validate_application_reply (record, service_command_t::kBoundSessionBind,")
+        && codec_has ("operation_reply_t complete_service_infrastructure_reply (",
+                      "validate_application_reply (\n      record, request,")
+        && codec_has ("void validate_application_reply (", "service_wire::validate (record, context)")
+        && generated_has ("const pb::ServiceRecord& m,", "validate(m.reply(), c)")
+        && generated_has ("const pb::Reply& m,", "validate(m.tail(), c, nested)")
+        && generated_has ("const pb::RequestSpecificTail& m, [[maybe_unused]]",
+                          "validate(m.case_4(), c)")
+        && generated_has ("const pb::RequestSpecificTail::Case4& m,",
+                          "m.rejection_message().size() > BOUNDS.blobBytes"),
+      "CPP-WIRE-006", "RouteMesh binding replies bypass the generated rejection-message bound");
+    gate.require (
+      codec_has ("void read_route_mesh_ingress (",
+                 "validate_service_record (record, frames, payload_bytes)")
+        && codec_has ("void validate_service_record (", "service_wire::validate (record, context)")
+        && generated_has ("const pb::ServiceRecord& m,", "validate(m.instance_spot(), c)")
+        && generated_has ("const pb::InstanceSpot& m,", "validate(m.metadata(), c)")
+        && generated_has ("const pb::MetadataFrame& m,",
+                          "total > BOUNDS.metadataBytes) return fail(\"metadata-entry-total\", \"items\")"),
+      "CPP-WIRE-006", "RouteMesh ingress bypasses the generated Instance Spot metadata byte total");
     gate.require (
       wire_schema.find ("enum RequestTerminalResult") != std::string::npos
-        && generated_wire_validator.find ("terminal-failure-integrity") != std::string::npos
-        && generated_wire_validator.find ("BOUNDS.blobBytes") != std::string::npos
-        && generated_wire_validator.find ("metadata-entry-total") != std::string::npos
-        && service_wire_codec.find ("service_wire::validate (record, context)") != std::string::npos
+        && generated_has ("const pb::Reply& m,", "terminal-failure-integrity")
         && service_wire_codec.find ("bool valid_terminal_failure") == std::string::npos
         && service_wire_codec.find ("maximum_bytes = blobBytes") == std::string::npos
         && service_wire_codec.find ("offset - start > metadataBytes") == std::string::npos
