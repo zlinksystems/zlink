@@ -2493,21 +2493,9 @@ public sealed partial class RelocationRuntimeTests
                 ZLinkEnvelopeCodec.DefaultContentType, "1", null, null, null, null
             )
         );
-        using var empty = new Message();
-        var fixedBytes = ZLinkServiceWireCodec.MeasureSpotMessageFollowEncodedBytes(
-            request: true,
-            new MeshOperationId(1, 2),
-            "source-spot",
-            "target-spot",
-            5,
-            RoutingId.From("target-node"),
-            12,
-            8,
-            4,
-            1,
-            [channelHeader, empty],
-            metadata
-        );
+        // protoc 25.1 encodes this ServiceRecord in 143 bytes and the ChannelHeader
+        // with its trace metadata in 950 bytes. The raw payload adds three uint32 fields.
+        const long fixedBytes = 143 + 950 + 3 * sizeof(uint);
         using var payload = new Message(checked((int)(byteCapacity - fixedBytes)));
         var encodedBytes = ZLinkServiceWireCodec.MeasureSpotMessageFollowEncodedBytes(
             request: true,
