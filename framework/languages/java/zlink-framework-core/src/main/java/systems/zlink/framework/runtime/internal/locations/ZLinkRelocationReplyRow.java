@@ -185,6 +185,9 @@ public record ZLinkRelocationReplyRow(
     public static ZLinkRelocationReplyRow decode(ZLinkStoreKey key, byte[] bytes) {
         try {
             var json = MAPPER.readTree(bytes);
+            if (json == null || !json.isObject()) {
+                throw new IllegalArgumentException("Expected a relocation reply object.");
+            }
             var source = json.path("source");
             var writer = json.path("writer");
             var row =
@@ -209,8 +212,11 @@ public record ZLinkRelocationReplyRow(
             }
             return row;
         } catch (IOException | IllegalArgumentException failure) {
+            String message = "Unreadable relocation reply row storeKey=" + key.value();
+            System.getLogger(ZLinkRelocationReplyRow.class.getName())
+                    .log(System.Logger.Level.ERROR, message, failure);
             throw new ZLinkAggregateRelocationCoordinator.RelocationDataLostException(
-                    "Invalid relocation reply row.", failure);
+                    message, failure);
         }
     }
 

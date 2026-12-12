@@ -2876,9 +2876,14 @@ final class ZLinkProviderAuthorityRepository {
                             }
                             var page = pageResult.value();
                             for (var item : page.items()) {
-                                var row =
-                                        ZLinkRelocationReplyRow.decode(
-                                                item.key(), item.value().bytes());
+                                ZLinkRelocationReplyRow row;
+                                try {
+                                    row = ZLinkRelocationReplyRow.decode(
+                                            item.key(), item.value().bytes());
+                                } catch (ZLinkAggregateRelocationCoordinator.RelocationDataLostException unreadable) {
+                                    // The decoder reports the failed row. Other operations can still renew.
+                                    continue;
+                                }
                                 if (!row.terminal()) {
                                     rows.add(
                                             new ZLinkRelocationReplyRow.Stored(
