@@ -27,6 +27,49 @@ using zlink::pipe_detail::pipe_debug_log;
 
 namespace
 {
+#ifdef ZLINK_BUILD_TESTS
+std::atomic<zlink::pipe_decoder_credit_test_hook_fn>
+  pipe_decoder_credit_test_hook (NULL);
+std::atomic<void *> pipe_decoder_credit_test_hook_userdata (NULL);
+
+void observe_decoder_credit (zlink::pipe_t *pipe_,
+                             zlink::pipe_decoder_credit_test_point_t point_)
+{
+    const zlink::pipe_decoder_credit_test_hook_fn hook =
+      pipe_decoder_credit_test_hook.load (std::memory_order_acquire);
+    if (hook)
+        hook (pipe_, point_,
+              pipe_decoder_credit_test_hook_userdata.load (
+                std::memory_order_acquire));
+}
+#endif
+
+//  The single decoder admission decision. Both the first check and the
+//  recheck after the credit waiter is published call this function, so the
+//  empty-pipe exception is recomputed from the same sampled ledger values in
+//  both. started_empty_ carries the fixed multipart eligibility in and the
+//  possibly-upgraded eligibility out.
+bool decoder_admission_ready (uint64_t hwm_,
+                              uint64_t bytes_written_,
+                              uint64_t peers_bytes_read_,
+                              uint64_t candidate_bytes_,
+                              uint64_t out_incomplete_bytes_,
+                              bool track_multipart_,
+                              bool more_,
+                              bool *started_empty_)
+{
+    if (track_multipart_ && !*started_empty_ && out_incomplete_bytes_ == 0
+        && bytes_written_ <= peers_bytes_read_)
+        *started_empty_ = true;
+    if (hwm_ == 0 || (!more_ && *started_empty_))
+        return true;
+    const uint64_t in_flight = bytes_written_ > peers_bytes_read_
+                                 ? bytes_written_ - peers_bytes_read_
+                                 : 0;
+    return candidate_bytes_ != UINT64_MAX && in_flight <= hwm_
+           && candidate_bytes_ <= hwm_ - in_flight;
+}
+
 struct normalized_head_probe_t
 {
     zlink::pipe_normalized_head_kind_t kind;
@@ -317,10 +360,8 @@ int zlink::pipe_t::reserve_inbound_decoder_frame (
       _bytes_written.load (std::memory_order_acquire);
     uint64_t peers_bytes_read =
       _peers_bytes_read.load (std::memory_order_acquire);
-    bool multipart_started_empty = track_multipart_
-      && (_decoder_multipart_started_empty
-          || (_out_incomplete_bytes == 0
-              && bytes_written <= peers_bytes_read));
+    bool multipart_started_empty =
+      track_multipart_ && _decoder_multipart_started_empty;
 
     const uint64_t frame_bytes =
       payload_bytes_ > UINT64_MAX - static_cast<uint64_t> (sizeof (msg_t))
@@ -332,49 +373,34 @@ int zlink::pipe_t::reserve_inbound_decoder_frame (
         ? UINT64_MAX
         : _out_incomplete_bytes + frame_bytes;
     const bool more = (msg_flags_ & msg_t::more) != 0;
-    bool allow_empty_exception =
-      !more && multipart_started_empty;
-    const bool byte_credit_ready =
-      hwm == 0 || allow_empty_exception
-      || (candidate_bytes != UINT64_MAX
-          && (bytes_written <= peers_bytes_read
-                ? candidate_bytes <= hwm
-                : bytes_written - peers_bytes_read <= hwm
-                    && candidate_bytes
-                         <= hwm - (bytes_written - peers_bytes_read)));
-    if (!byte_credit_ready) {
+    if (!decoder_admission_ready (hwm, bytes_written, peers_bytes_read,
+                                  candidate_bytes, _out_incomplete_bytes,
+                                  track_multipart_, more,
+                                  &multipart_started_empty)) {
         refresh_peer_credit_snapshot_unlocked ();
         bytes_written = _bytes_written.load (std::memory_order_acquire);
         peers_bytes_read =
           _peers_bytes_read.load (std::memory_order_acquire);
-        if (track_multipart_ && !multipart_started_empty
-            && _out_incomplete_bytes == 0
-            && bytes_written <= peers_bytes_read) {
-            multipart_started_empty = true;
-            allow_empty_exception = !more;
-        }
-        const uint64_t in_flight =
-          bytes_written > peers_bytes_read
-            ? bytes_written - peers_bytes_read
-            : 0;
-        if (hwm > 0 && !allow_empty_exception
-            && (candidate_bytes == UINT64_MAX || in_flight > hwm
-                || candidate_bytes > hwm - in_flight)) {
+        if (!decoder_admission_ready (hwm, bytes_written, peers_bytes_read,
+                                      candidate_bytes, _out_incomplete_bytes,
+                                      track_multipart_, more,
+                                      &multipart_started_empty)) {
+#ifdef ZLINK_BUILD_TESTS
+            observe_decoder_credit (this, pipe_decoder_before_waiter);
+#endif
             arm_hwm_credit_wait_unlocked ();
+#ifdef ZLINK_BUILD_TESTS
+            observe_decoder_credit (this, pipe_decoder_after_waiter);
+#endif
             refresh_peer_credit_snapshot_unlocked ();
             bytes_written =
               _bytes_written.load (std::memory_order_acquire);
             peers_bytes_read =
               _peers_bytes_read.load (std::memory_order_acquire);
-            const uint64_t refreshed_in_flight =
-              bytes_written > peers_bytes_read
-                ? bytes_written - peers_bytes_read
-                : 0;
-            const bool refreshed_ready =
-              candidate_bytes != UINT64_MAX
-              && refreshed_in_flight <= hwm
-              && candidate_bytes <= hwm - refreshed_in_flight;
-            if (refreshed_ready)
+            if (decoder_admission_ready (hwm, bytes_written, peers_bytes_read,
+                                         candidate_bytes, _out_incomplete_bytes,
+                                         track_multipart_, more,
+                                         &multipart_started_empty))
                 clear_hwm_credit_wait_unlocked ();
             else {
                 errno = EAGAIN;
@@ -755,6 +781,9 @@ void zlink::pipe_t::account_inbound_frame (
     publish_ledger_unlocked (&_inbound_ledger_sequence,
                              &_published_msgs_read, &_published_bytes_read,
                              _msgs_read, _bytes_read);
+#ifdef ZLINK_BUILD_TESTS
+    observe_decoder_credit (this, pipe_decoder_read_ledger_published);
+#endif
 
     const uint64_t credit_delta = _bytes_read - _last_credit_bytes_read;
     const uint64_t lwm = _lwm.load (std::memory_order_relaxed);
@@ -809,7 +838,13 @@ void zlink::pipe_t::account_inbound_frame (
         _last_credit_bytes_read = _bytes_read;
         // Active writers sample published credit when their cached window
         // fills. Only an armed waiter needs an owner-thread activation.
-        if (required == credit_wait_batched || record_credit_reached)
+        const bool activate_writer =
+          required == credit_wait_batched || record_credit_reached;
+#ifdef ZLINK_BUILD_TESTS
+        if (activate_writer)
+            observe_decoder_credit (this, pipe_decoder_before_activate_write);
+#endif
+        if (activate_writer)
             send_activate_write (peer, _in_generation, _msgs_read,
                                  _bytes_read);
     }
@@ -817,3 +852,19 @@ void zlink::pipe_t::account_inbound_frame (
         get_ctx ()->_physical_queue_registry.refresh_application_hwm_if_drained (
           _in_physical_queue);
 }
+
+#ifdef ZLINK_BUILD_TESTS
+void zlink::test_set_pipe_decoder_credit_hook (
+  pipe_decoder_credit_test_hook_fn hook_, void *userdata_)
+{
+    if (!hook_) {
+        pipe_decoder_credit_test_hook.store (NULL, std::memory_order_release);
+        pipe_decoder_credit_test_hook_userdata.store (
+          NULL, std::memory_order_release);
+        return;
+    }
+    pipe_decoder_credit_test_hook_userdata.store (userdata_,
+                                                  std::memory_order_release);
+    pipe_decoder_credit_test_hook.store (hook_, std::memory_order_release);
+}
+#endif

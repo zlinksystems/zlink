@@ -863,7 +863,8 @@ void spot_context_state_t::defer_relocation_ready ()
                                      "relocation readiness can be deferred only from an "
                                      "application-signaled SpotWide User Spot turn");
     }
-    if (state_sync ([this] { return relocation_ready_deferred; })) {
+    if (state_sync (
+          [this] { return relocation_ready.phase != relocation_ready_phase_t::unregistered; })) {
         throw framework_exception_t (framework_error_kind_t::not_configured,
                                      "relocation readiness is already deferred");
     }
@@ -886,15 +887,22 @@ void spot_context_state_t::defer_relocation_ready ()
                                      "relocation readiness barrier queue is closed");
     }
     const auto registering_turn = detail::capture_current_serial_turn ();
-    const auto complete_without_relocation =
+    // One lane turn decides the registration: an active boundary keeps the barrier for the
+    // capture, a closed boundary takes the completion at once and never reads as ready.
+    const auto completion_barrier =
       state_sync ([this, barrier = reserved.value (), registering_turn] {
-          relocation_ready_deferred = true;
-          relocation_ready_barrier = barrier;
-          relocation_ready_turn = registering_turn;
-          return !relocation_boundary_active;
+          relocation_ready.turn = registering_turn;
+          if (relocation_boundary_active) {
+              relocation_ready.phase = relocation_ready_phase_t::source_registered;
+              relocation_ready.barrier = barrier;
+              return std::pair{false, std::shared_ptr<deferred_barrier_t>{}};
+          }
+          relocation_ready.phase = relocation_ready_phase_t::completing;
+          return std::pair{true, barrier};
       });
-    if (complete_without_relocation)
-        complete_relocation_ready (spot_relocation_ready_outcome_t::continued);
+    if (completion_barrier.first)
+        run_relocation_ready_completion (completion_barrier.second,
+                                         spot_relocation_ready_outcome_t::continued);
 }
 
 void spot_context_state_t::ensure_relocation_turn_open () const
@@ -902,7 +910,7 @@ void spot_context_state_t::ensure_relocation_turn_open () const
     const auto current_turn = detail::capture_current_serial_turn ();
     if (!owns_current_serial_turn () || !current_turn || current_turn->is_after_active_phase ())
         return;
-    const auto deferring_turn = state_sync ([this] { return relocation_ready_turn.lock (); });
+    const auto deferring_turn = state_sync ([this] { return relocation_ready.turn.lock (); });
     if (deferring_turn == current_turn) {
         throw framework_exception_t (framework_error_kind_t::invalid_operation,
                                      "Framework operations are not allowed after relocation "
@@ -912,25 +920,30 @@ void spot_context_state_t::ensure_relocation_turn_open () const
 
 void spot_context_state_t::complete_relocation_ready (spot_relocation_ready_outcome_t outcome)
 {
-    auto barrier = state_sync ([this] {
-        if (!relocation_ready_deferred)
-            return std::shared_ptr<deferred_barrier_t>{};
-        return std::exchange (relocation_ready_barrier, {});
+    // The one lane turn that leaves source_registered or target_pending owns the completion;
+    // a repeated call finds completing or unregistered and does nothing.
+    const auto owned = state_sync ([this] {
+        auto barrier = std::shared_ptr<deferred_barrier_t>{};
+        if (relocation_ready.phase != relocation_ready_phase_t::source_registered
+            && relocation_ready.phase != relocation_ready_phase_t::target_pending)
+            return std::pair{false, std::move (barrier)};
+        barrier = std::exchange (relocation_ready.barrier, {});
+        relocation_ready.phase = relocation_ready_phase_t::completing;
+        return std::pair{true, std::move (barrier)};
     });
+    if (owned.first)
+        run_relocation_ready_completion (owned.second, outcome);
+}
+
+void spot_context_state_t::run_relocation_ready_completion (
+  std::shared_ptr<deferred_barrier_t> barrier, spot_relocation_ready_outcome_t outcome)
+{
     const auto complete = [this, outcome] {
         std::shared_ptr<void> instance;
         std::function<void (void *, const spot_relocation_ready_completion_t &)> callback;
         std::tie (instance, callback) = state_sync ([this] {
-            std::shared_ptr<void> current_instance;
-            std::function<void (void *, const spot_relocation_ready_completion_t &)>
-              current_callback;
-            if (!relocation_ready_deferred)
-                return std::make_pair (std::move (current_instance), std::move (current_callback));
-            relocation_ready_deferred = false;
-            relocation_ready_turn.reset ();
-            current_instance = spot_instance;
-            current_callback = lifecycle.on_relocation_ready_completed;
-            return std::make_pair (std::move (current_instance), std::move (current_callback));
+            relocation_ready = {};
+            return std::make_pair (spot_instance, lifecycle.on_relocation_ready_completed);
         });
         if (instance && callback)
             callback (instance.get (), spot_relocation_ready_completion_t{outcome});

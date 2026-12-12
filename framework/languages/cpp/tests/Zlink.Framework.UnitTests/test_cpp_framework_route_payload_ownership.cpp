@@ -23,7 +23,9 @@
 #include "../support/telemetry_observation.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/scope_exit.hpp"
+#include "runtime/dispatch/coroutine_executor.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
+#include "runtime/execution/actor_execution_context.hpp"
 #include "../support/cpp_source_root.hpp"
 
 #include <array>
@@ -40,6 +42,7 @@
 #include <thread>
 #include <tuple>
 #include <utility>
+#include <vector>
 
 namespace
 {
@@ -1019,6 +1022,33 @@ TEST (RoutePayloadOwnership, NodeSendKeepsReadyResultsInline)
     EXPECT_EQ (0u, public_states);
     EXPECT_EQ (0u, transport_states);
     EXPECT_EQ (reference, total);
+}
+
+TEST (RoutePayloadOwnership, NodeSendSubmitMatchesAsyncAfterRuntimeRejection)
+{
+    std::vector<zlink::routing_id_t> delivered;
+    route_send_fixture_t fixture (
+      [&] (const zlink::routing_id_t &node, runtime::messaging::message_parts_t) {
+          delivered.push_back (node);
+          return task_t<result_t<void>> (
+            result_t<result_t<void>>::success (result_t<void>::success ()));
+      });
+    auto call = fixture.send ();
+    runtime::install_host_context_hooks ();
+    {
+        runtime::actor_execution_scope_t scope ("actor", "spot");
+        try {
+            call.submit ();
+            FAIL () << "blocking submit must reject the runtime context";
+        }
+        catch (const framework_exception_t &error) {
+            EXPECT_EQ (framework_error_kind_t::invalid_operation, error.kind ());
+        }
+    }
+    EXPECT_TRUE (delivered.empty ());
+    EXPECT_NO_THROW (call.submit ());
+    ASSERT_TRUE (fixture.send ().async ().result ());
+    EXPECT_EQ (delivered, (std::vector<zlink::routing_id_t>{fixture.rid, fixture.rid}));
 }
 
 // Hot path E4: a deferred transport exception becomes internal_failure at the transport

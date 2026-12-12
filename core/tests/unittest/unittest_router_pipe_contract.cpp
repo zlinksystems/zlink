@@ -4,19 +4,28 @@
 #include "testutil_unity.hpp"
 #include "api/socket/socket_api_internal.hpp"
 #include "core/command.hpp"
+#include "core/ctx_physical_queue_registry.hpp"
 #include "core/flow_state_frame.hpp"
+#include "core/i_mailbox.hpp"
 #include "core/object.hpp"
 #include "core/pipe.hpp"
+#include "protocol/wire.hpp"
+#include "protocol/zmp_decoder.hpp"
 #include "sockets/internal/dist.hpp"
 #include "sockets/internal/lb.hpp"
 #include "sockets/dealer/dealer.hpp"
 #include "sockets/common/socket_runtime.hpp"
 
 #include <unity.h>
+#include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 void setUp ()
@@ -27,6 +36,15 @@ void setUp ()
 void tearDown ()
 {
     teardown_test_context ();
+}
+
+namespace zlink
+{
+class session_termination_test_access_t
+{
+  public:
+    static uint64_t out_generation (const pipe_t *pipe_) { return pipe_->_out_generation; }
+};
 }
 
 namespace
@@ -2195,10 +2213,377 @@ void test_passive_hwm_probe_does_not_consume_write_activation ()
     TEST_ASSERT_EQUAL_INT (0, recovered_rc);
 }
 
-int main ()
+namespace
+{
+const uint32_t decoder_wake_payload = 64 * 1024;
+const uint64_t decoder_wake_charge = decoder_wake_payload + sizeof (zlink::msg_t);
+const uint64_t decoder_wake_hwm = 128 * 1024;
+
+struct decoder_wake_gate_t
+{
+    void arrive ()
+    {
+        std::unique_lock<std::mutex> lock (mutex);
+        reached = true;
+        changed.notify_all ();
+        changed.wait (lock, [&] { return released; });
+    }
+
+    bool wait ()
+    {
+        std::unique_lock<std::mutex> lock (mutex);
+        return changed.wait_for (lock, std::chrono::seconds (5),
+                                 [&] { return reached; });
+    }
+
+    void release ()
+    {
+        std::lock_guard<std::mutex> lock (mutex);
+        released = true;
+        changed.notify_all ();
+    }
+
+    std::mutex mutex;
+    std::condition_variable changed;
+    bool reached = false;
+    bool released = false;
+};
+
+struct decoder_wake_turns_t
+{
+    decoder_wake_turns_t (bool drain_first_) : drain_first (drain_first_) {}
+
+    static void observe (zlink::pipe_t *pipe_,
+                         zlink::pipe_decoder_credit_test_point_t point_,
+                         void *userdata_)
+    {
+        decoder_wake_turns_t &self = *static_cast<decoder_wake_turns_t *> (userdata_);
+        switch (point_) {
+            case zlink::pipe_decoder_before_waiter:
+                if (self.drain_first)
+                    self.waiter.arrive ();
+                break;
+            case zlink::pipe_decoder_after_waiter:
+                if (!self.drain_first)
+                    self.waiter.arrive ();
+                break;
+            case zlink::pipe_decoder_read_ledger_published:
+                self.ledger_bytes = pipe_->get_bytes_read ();
+                pipe_->get_peer ()->test_flow_probe (
+                  NULL, NULL, NULL, &self.waiter_at_ledger);
+                self.ledger.arrive ();
+                break;
+            case zlink::pipe_decoder_before_activate_write:
+                ++self.send_count;
+                self.before_send.arrive ();
+                break;
+        }
+    }
+
+    const bool drain_first;
+    decoder_wake_gate_t published_a;
+    decoder_wake_gate_t waiter;
+    decoder_wake_gate_t initial_b_done;
+    decoder_wake_gate_t ledger;
+    decoder_wake_gate_t before_send;
+    uint64_t ledger_bytes = 0;
+    bool waiter_at_ledger = false;
+    int send_count = 0;
+};
+
+class decoder_wake_writer_t : public pipe_cleanup_sink_t
+{
+  public:
+    explicit decoder_wake_writer_t (zlink::pipe_t *pipe_) :
+        pipe (pipe_), decoder (decoder_wake_payload, -1),
+        frame (zlink::zmp_header_size + decoder_wake_payload),
+        processed (0), result (0), error (0)
+    {
+        decoder.set_frame_admission_handler (reserve, release, this);
+        frame[0] = zlink::zmp_magic;
+        frame[1] = zlink::zmp_version;
+        frame[2] = 0;
+        frame[3] = zlink::zmp_kind_data;
+        zlink::put_uint32 (frame.data () + 4, decoder_wake_payload);
+    }
+
+    void publish (unsigned char value_)
+    {
+        memset (frame.data () + zlink::zmp_header_size, value_,
+                decoder_wake_payload);
+        result = decoder.decode (frame.data (), frame.size (), processed);
+        complete_frame ();
+    }
+
+    void write_activated (zlink::pipe_t *pipe_) ZLINK_OVERRIDE
+    {
+        pipe_cleanup_sink_t::write_activated (pipe_);
+        if (!decoder.allocation_backpressured ())
+            return;
+        result = decoder.retry_frame_admission ();
+        if (result == 0) {
+            size_t body_processed = 0;
+            result = decoder.decode (frame.data () + processed,
+                                     frame.size () - processed, body_processed);
+            processed += body_processed;
+        }
+        complete_frame ();
+    }
+
+    zlink::pipe_t *const pipe;
+    zlink::decoder_frame_reservation_t storage;
+    zlink::zmp_decoder_t decoder;
+    std::vector<unsigned char> frame;
+    size_t processed;
+    int result;
+    int error;
+
+  private:
+    static int reserve (void *subject_, uint32_t bytes_, unsigned char flags_,
+                        void **out_)
+    {
+        decoder_wake_writer_t &self = *static_cast<decoder_wake_writer_t *> (subject_);
+        zlink::decoder_frame_reservation_t *reserved = NULL;
+        const int rc = self.pipe->reserve_inbound_decoder_frame (
+          bytes_, flags_, true, &self.storage, &reserved);
+        *out_ = reserved;
+        return rc;
+    }
+
+    static void release (void *subject_, void *reservation_)
+    {
+        decoder_wake_writer_t &self = *static_cast<decoder_wake_writer_t *> (subject_);
+        zlink::decoder_frame_reservation_t *reserved =
+          static_cast<zlink::decoder_frame_reservation_t *> (reservation_);
+        self.pipe->release_decoder_frame_reservation (&reserved);
+    }
+
+    void complete_frame ()
+    {
+        if (result == 1) {
+            zlink::decoder_frame_reservation_t *reserved =
+              static_cast<zlink::decoder_frame_reservation_t *> (
+                *decoder.frame_reservation_slot ());
+            result = pipe->write_reserved_decoder_frame (decoder.msg (), &reserved);
+            *decoder.frame_reservation_slot () = reserved;
+            if (result == 0) {
+                decoder.msg ()->init ();
+                pipe->flush ();
+            }
+        }
+        error = result < 0 ? errno : 0;
+    }
+};
+
+bool read_decoder_wake_frame (zlink::pipe_t *pipe_, unsigned char value_)
+{
+    zlink::msg_t frame;
+    frame.init ();
+    const bool read = pipe_->read (&frame);
+    const unsigned char *data = static_cast<const unsigned char *> (frame.data ());
+    const bool matches = read && frame.size () == decoder_wake_payload
+                         && std::all_of (data, data + frame.size (),
+                                         [=] (unsigned char byte_) {
+                                             return byte_ == value_;
+                                         });
+    frame.close ();
+    return matches;
+}
+
+void test_decoder_admission_wake (bool drain_first_, bool shrink_)
+{
+    void *writer_handle = create_sync_socket (ZLINK_SOCKET_PAIR);
+    void *reader_handle = create_sync_socket (ZLINK_SOCKET_PAIR);
+    zlink::socket_base_t *writer_owner = as_socket_handle (writer_handle).socket;
+    zlink::object_t *parents[] = {writer_owner, as_socket_handle (reader_handle).socket};
+    const uint64_t hwms[] = {decoder_wake_hwm, decoder_wake_hwm};
+    const bool conflate[] = {false, false};
+    zlink::pipepair_options_t options;
+    options.session_pipe = true;
+    options.session_owner_index = 0;
+    zlink::pipe_t *pipes[2];
+    TEST_ASSERT_SUCCESS_ERRNO (zlink::pipepair (parents, pipes, hwms, conflate, options));
+    zlink::pipe_t *const reader = pipes[1];
+    const uint64_t target = shrink_ ? decoder_wake_charge - 1 : decoder_wake_hwm;
+
+    decoder_wake_writer_t writer (pipes[0]);
+    pipe_cleanup_sink_t reader_sink;
+    writer.pipe->set_event_sink (&writer);
+    reader->set_event_sink (&reader_sink);
+    decoder_wake_turns_t turns (drain_first_);
+    int a_result = -1;
+    int initial_b_result = -1;
+    int initial_b_errno = 0;
+    bool initial_b_stopped = false;
+    uint64_t planned_before = 0;
+    uint64_t applied_before = 0;
+    const uint64_t out_generation =
+      zlink::session_termination_test_access_t::out_generation (writer.pipe);
+    uint64_t wake_generation = 0;
+    uint64_t wake_bytes = 0;
+    uint64_t wake_messages = 0;
+    int processed_wakes = 0;
+    bool mailbox_empty = false;
+    std::thread session_turn ([&] {
+        writer.publish ('A');
+        a_result = writer.result;
+        turns.published_a.arrive ();
+        if (shrink_)
+            writer.pipe->set_hwms (decoder_wake_hwm, target);
+        planned_before = writer.pipe->planned_out_hwm ();
+        applied_before = writer.pipe->applied_out_hwm ();
+
+        zlink::test_set_pipe_decoder_credit_hook (decoder_wake_turns_t::observe, &turns);
+        writer.publish ('B');
+        zlink::test_set_pipe_decoder_credit_hook (NULL, NULL);
+        initial_b_result = writer.result;
+        initial_b_errno = writer.error;
+        initial_b_stopped = writer.decoder.allocation_backpressured ();
+        turns.initial_b_done.arrive ();
+
+        // Consume the real command from this pipe owner's mailbox.
+        zlink::command_t command;
+        zlink::i_mailbox *const mailbox = writer_owner->get_mailbox ();
+        while (mailbox->recv (&command, 0) == 0) {
+            if (command.type == zlink::command_t::activate_write
+                && command.destination == writer.pipe) {
+                ++processed_wakes;
+                wake_generation = command.args.activate_write.generation;
+                wake_messages = command.args.activate_write.msgs_read;
+                wake_bytes = command.args.activate_write.bytes_read;
+            }
+            command.destination->process_command (command);
+        }
+        mailbox_empty = errno == EAGAIN;
+    });
+
+    const bool a_published = turns.published_a.wait ();
+    if (shrink_ && a_published)
+        reader->set_hwms (target, decoder_wake_hwm);
+    turns.published_a.release ();
+    const bool waiter_reached = turns.waiter.wait ();
+    bool b_finished = false;
+    if (!drain_first_) {
+        turns.waiter.release ();
+        b_finished = turns.initial_b_done.wait ();
+    }
+
+    bool a_read = false;
+    std::thread app_turn ([&] {
+        zlink::test_set_pipe_decoder_credit_hook (decoder_wake_turns_t::observe, &turns);
+        a_read = read_decoder_wake_frame (reader, 'A');
+        zlink::test_set_pipe_decoder_credit_hook (NULL, NULL);
+    });
+    const bool ledger_reached = turns.ledger.wait ();
+    turns.ledger.release ();
+    const bool before_send_reached = !drain_first_ && turns.before_send.wait ();
+    turns.before_send.release ();
+    app_turn.join ();
+    if (drain_first_) {
+        turns.waiter.release ();
+        b_finished = turns.initial_b_done.wait ();
+    }
+    turns.initial_b_done.release ();
+    session_turn.join ();
+
+    const bool stopped = writer.decoder.allocation_backpressured ();
+    bool out_active = false, waiter = false;
+    uint64_t cached_in_flight = 0;
+    writer.pipe->test_flow_probe (&out_active, NULL, NULL, &waiter,
+                                  &cached_in_flight);
+    const uint64_t applied_after = writer.pipe->applied_out_hwm ();
+    const uint64_t written_before_read_b = writer.pipe->get_bytes_written ();
+    process_socket_control_commands (reader_handle);
+    const bool b_read = read_decoder_wake_frame (reader, 'B');
+    const bool extra = reader->check_read ();
+    const uint64_t bytes_read = reader->get_bytes_read ();
+    char diagnostics[320];
+    snprintf (diagnostics, sizeof diagnostics,
+              "decoder remains stopped after credit and mailbox drain: order=%s shrink=%d out_active=%d waiter=%d cached_in_flight=%llu "
+              "bytes_written=%llu b_rc=%d b_errno=%d",
+              drain_first_ ? "a" : "b", shrink_, out_active, waiter,
+              static_cast<unsigned long long> (cached_in_flight),
+              static_cast<unsigned long long> (written_before_read_b),
+              writer.result, writer.error);
+
+    writer.decoder.detach_frame_admission ();
+    writer.pipe->terminate (false);
+    reader->terminate (false);
+    for (int i = 0; i != 3; ++i) {
+        process_socket_control_commands (writer_handle);
+        process_socket_control_commands (reader_handle);
+    }
+    close_sync_socket (reader_handle);
+    close_sync_socket (writer_handle);
+
+    TEST_ASSERT_TRUE (a_published && waiter_reached && b_finished && ledger_reached);
+    TEST_ASSERT_EQUAL_INT (0, a_result);
+    TEST_ASSERT_TRUE (a_read);
+    TEST_ASSERT_EQUAL_UINT64 (target, planned_before);
+    TEST_ASSERT_EQUAL_UINT64 (decoder_wake_hwm, applied_before);
+    TEST_ASSERT_EQUAL_UINT64 (target, applied_after);
+    TEST_ASSERT_EQUAL_UINT64 (decoder_wake_charge, turns.ledger_bytes);
+    TEST_ASSERT_EQUAL_INT (!drain_first_, turns.waiter_at_ledger);
+    TEST_ASSERT_EQUAL_INT (!drain_first_, before_send_reached);
+    TEST_ASSERT_EQUAL_INT (!drain_first_, turns.send_count);
+    TEST_ASSERT_EQUAL_INT (!drain_first_, processed_wakes);
+    TEST_ASSERT_EQUAL_INT (!drain_first_, writer.write_activated_count);
+    TEST_ASSERT_TRUE (mailbox_empty);
+    if (!drain_first_) {
+        TEST_ASSERT_EQUAL_INT (-1, initial_b_result);
+        TEST_ASSERT_EQUAL_INT (EAGAIN, initial_b_errno);
+        TEST_ASSERT_TRUE (initial_b_stopped);
+        TEST_ASSERT_EQUAL_UINT64 (out_generation, wake_generation);
+        TEST_ASSERT_EQUAL_UINT64 (1, wake_messages);
+        TEST_ASSERT_EQUAL_UINT64 (decoder_wake_charge, wake_bytes);
+    }
+    TEST_ASSERT_FALSE_MESSAGE (stopped, diagnostics);
+    TEST_ASSERT_EQUAL_INT (0, writer.result);
+    TEST_ASSERT_TRUE (b_read);
+    TEST_ASSERT_FALSE (extra);
+    TEST_ASSERT_EQUAL_UINT64 (2 * decoder_wake_charge, bytes_read);
+    TEST_ASSERT_EQUAL_INT (2, writer.terminated_count + reader_sink.terminated_count);
+}
+}
+
+void test_decoder_admission_drain_first ()
+{
+    test_decoder_admission_wake (true, false);
+}
+
+void test_decoder_admission_waiter_first ()
+{
+    test_decoder_admission_wake (false, false);
+}
+
+void test_decoder_admission_shrink_drain_first ()
+{
+    test_decoder_admission_wake (true, true);
+}
+
+void test_decoder_admission_shrink_waiter_first ()
+{
+    test_decoder_admission_wake (false, true);
+}
+
+int main (int argc, char **argv)
 {
     setup_test_environment ();
     UNITY_BEGIN ();
+    if (argc == 3 && strcmp (argv[1], "-n") == 0) {
+#define RUN_DECODER_WAKE_CASE(test_) \
+        if (strcmp (argv[2], #test_) == 0) RUN_TEST (test_);
+        RUN_DECODER_WAKE_CASE (test_decoder_admission_drain_first)
+        RUN_DECODER_WAKE_CASE (test_decoder_admission_waiter_first)
+        RUN_DECODER_WAKE_CASE (test_decoder_admission_shrink_drain_first)
+        RUN_DECODER_WAKE_CASE (test_decoder_admission_shrink_waiter_first)
+#undef RUN_DECODER_WAKE_CASE
+        const bool matched = Unity.NumberOfTests == 1;
+        const int result = UNITY_END ();
+        return matched ? result : 1;
+    }
+    if (argc != 1)
+        return 1;
     RUN_TEST (test_peer_control_does_not_complete_open_application_multipart);
     RUN_TEST (test_connection_guarded_write_rejects_stale_generation);
     RUN_TEST (test_peer_control_slots_reject_non_dealer_router_pipe);
@@ -2233,5 +2618,9 @@ int main ()
     RUN_TEST (test_write_failure_restores_candidate_after_recovery);
     RUN_TEST (test_dist_message_preflight_consumes_published_credit_before_owner_wake);
     RUN_TEST (test_passive_hwm_probe_does_not_consume_write_activation);
+    RUN_TEST (test_decoder_admission_drain_first);
+    RUN_TEST (test_decoder_admission_waiter_first);
+    RUN_TEST (test_decoder_admission_shrink_drain_first);
+    RUN_TEST (test_decoder_admission_shrink_waiter_first);
     return UNITY_END ();
 }

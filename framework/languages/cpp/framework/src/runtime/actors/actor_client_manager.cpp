@@ -153,6 +153,12 @@ task_t<actor_create_result_t> actor_create_call_t::async ()
                                std::move (mesh_name), std::move (request), timeout, operation);
 }
 
+actor_create_result_t actor_create_call_t::submit ()
+{
+    detail::ensure_blocking_submit_allowed ();
+    return std::move (async ()).result ().value ();
+}
+
 task_t<actor_create_result_t> actor_create_call_t::yield ()
 {
     return detail::yield_call<actor_create_result_t> ([this] { return async (); });
