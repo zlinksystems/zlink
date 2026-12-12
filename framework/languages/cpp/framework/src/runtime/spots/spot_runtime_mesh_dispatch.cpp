@@ -395,8 +395,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                        && identity->application_record->kind
                             == frozen_kind_t::instance_spot_activation)
                       || (identity->frozen_record
-                          && identity->frozen_record->kind
-                               == frozen_kind_t::instance_spot_activation));
+                          && identity->frozen_record->record.body ().has_case_14 ()));
                 if (instance_activation) {
                     inbound.mesh_name = context_state->mesh_name;
                     inbound.source = record.source_node_rid.to_string ();
