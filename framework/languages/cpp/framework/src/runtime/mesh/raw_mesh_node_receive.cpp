@@ -189,7 +189,7 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
         if (control.has_relocation_prepare () || control.has_relocation_data ()
             || control.has_relocation_cutover () || control.has_relocation_state ()) {
             auto relocation = protocol::relocation_service_record (
-              control, head, parts.size () > 1 ? &parts[1] : nullptr);
+              std::move (service_ingress.record), head, parts.size () > 1 ? &parts[1] : nullptr);
             const auto source_fence = std::visit (
               [] (const auto &value)
                 -> std::optional<std::pair<std::vector<std::uint8_t>, std::uint64_t>> {
