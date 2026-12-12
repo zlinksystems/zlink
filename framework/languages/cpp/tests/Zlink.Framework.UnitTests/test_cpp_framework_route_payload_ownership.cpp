@@ -2086,7 +2086,7 @@ TEST (RoutePayloadOwnership, ReliableBoundSessionSinkRejectsUnreliablePushAtSubm
     EXPECT_EQ (frames->load (), 1u);
 }
 
-TEST (RoutePayloadOwnership, NativeBoundSessionWithoutRouteRejectsUnreliablePushAtSubmission)
+TEST (RoutePayloadOwnership, NativeBoundSessionWithoutRouteIsUnavailableAtSubmission)
 {
     auto app = app_t::create ();
     const auto node = zlink::routing_id_t::from ("native-route-node");
@@ -2107,6 +2107,13 @@ TEST (RoutePayloadOwnership, NativeBoundSessionWithoutRouteRejectsUnreliablePush
       node_rid_t::from_string ("native-route-node"), "player", "native-route-actor", 7);
     ASSERT_TRUE (gateway.record_bound_session_route (actor, node, std::nullopt, 11, 13, 17, 19));
 
+    auto reliable = gateway.actor_context (actor).bound_session ().send (42).async ();
+    ASSERT_TRUE (reliable.await_ready ());
+    const auto reliable_result = reliable.result ();
+    EXPECT_FALSE (reliable_result);
+    EXPECT_TRUE (reliable_result.error ()
+                 && reliable_result.error_kind () == framework_error_kind_t::unavailable);
+
     auto submission = gateway.actor_context (actor)
                         .bound_session ()
                         .send (std::string ("unreliable"))
@@ -2115,8 +2122,7 @@ TEST (RoutePayloadOwnership, NativeBoundSessionWithoutRouteRejectsUnreliablePush
     EXPECT_TRUE (submission.await_ready ());
     const auto result = submission.result ();
     EXPECT_FALSE (result);
-    EXPECT_TRUE (result.error ()
-                 && result.error_kind () == framework_error_kind_t::invalid_operation);
+    EXPECT_TRUE (result.error () && result.error_kind () == framework_error_kind_t::unavailable);
     test::acknowledge_delivery (std::chrono::steady_clock::now () + std::chrono::seconds (2));
     const auto events = observations->snapshot ();
     EXPECT_EQ (count_dropped_pushes (events), 0u);

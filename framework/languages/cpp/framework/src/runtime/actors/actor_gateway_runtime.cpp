@@ -914,6 +914,12 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
             const auto found_sink = _state->bound_session_sinks.find (actor_id);
             if (found_sink != _state->bound_session_sinks.end ())
                 sink = found_sink->second;
+            const auto &route = found->second.bound_session_route;
+            if (!found->second.bound_session_stream_sink && (!sink || sink->is_native ()) && route
+                && (!route->session_rid || route->binding_generation == 0)) {
+                return result_t<void>::failure (framework_error_kind_t::unavailable,
+                                                "actor bound Session route is not ready");
+            }
             local_submission =
               found->second.bound_session_stream_sink || !found->second.bound_session_route;
             queue_key = bound_session_send_queue_key (actor_id, found->second);
