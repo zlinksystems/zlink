@@ -894,9 +894,20 @@ final class ZLinkStreamRuntimeIngressTest {
                         return super.replyAsync(routingId, header, parts);
                     }
                 };
-        var runtime = startDeterministic(stream, new AtomicLong());
+        var runtime =
+                startDeterministic(
+                        stream,
+                        new AtomicLong(),
+                        ignored -> {},
+                        new ZLinkStateLane(),
+                        new HashMap<>(),
+                        options ->
+                                options.configureDispatch()
+                                        .messageFlow(ZLinkMessageFlowLogMode.NORMAL));
         var logger = Logger.getLogger(ZLinkStreamRuntime.class.getName());
         var failures = new CopyOnWriteArrayList<Throwable>();
+        var failureTraces = new CopyOnWriteArrayList<String>();
+        var flowLogger = Logger.getLogger(ZLinkMessageFlowTracer.class.getName());
         var logs =
                 new Handler() {
                     @Override
@@ -905,6 +916,8 @@ final class ZLinkStreamRuntimeIngressTest {
                                 && record.getMessage()
                                         .startsWith("STREAM session creation failed")) {
                             failures.add(record.getThrown());
+                        } else if (record.getMessage().contains("reason=session_creation_failed")) {
+                            failureTraces.add(record.getMessage());
                         }
                     }
 
@@ -915,6 +928,7 @@ final class ZLinkStreamRuntimeIngressTest {
                     public void close() {}
                 };
         logger.addHandler(logs);
+        flowLogger.addHandler(logs);
         try {
             raceSessionAdmission(
                     runtime,
@@ -930,12 +944,22 @@ final class ZLinkStreamRuntimeIngressTest {
             assertEquals(List.of(failure), failures);
             assertEquals(packetFirst ? 2 : 1, writes.size());
             if (packetFirst) {
+                assertEquals(1, failureTraces.size());
+                String trace = failureTraces.getFirst();
+                assertTrue(trace.contains("outcome=failed"), trace);
+                assertTrue(trace.contains("event_id=zlink.dispatch_error"), trace);
+                assertTrue(trace.contains("packet=initial"), trace);
+                assertTrue(trace.contains("corr=17"), trace);
+                assertTrue(trace.contains("error_type=java.lang.IllegalStateException"), trace);
+                assertTrue(trace.contains(failure.getMessage()), trace);
                 var reply = writes.getFirst();
                 assertEquals(ZLinkStreamMessageKind.ERROR, reply.header().kind());
                 assertEquals(Optional.of(17L), reply.header().requestSequence());
                 assertEquals(
                         ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
                         ZLinkStreamErrorPayload.decode(reply.body()).frameworkKind());
+            } else {
+                assertTrue(failureTraces.isEmpty());
             }
             var close = writes.getLast();
             assertEquals(ZLinkStreamMessageKind.CONTROL, close.header().kind());
@@ -946,6 +970,7 @@ final class ZLinkStreamRuntimeIngressTest {
             assertEquals(0, runtime.sessionContextCount());
         } finally {
             logger.removeHandler(logs);
+            flowLogger.removeHandler(logs);
         }
     }
 
