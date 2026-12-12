@@ -2,7 +2,7 @@
 #pragma once
 
 #include "runtime/operations/call_id.hpp"
-#include "runtime/protocol/service_wire_codec.hpp"
+#include "runtime/protocol/operation_reply.hpp"
 #include "runtime/execution/state_lane.hpp"
 #include "runtime/foundation/operation_terminal.hpp"
 #include "runtime/diagnostics/mesh_request_metrics.hpp"

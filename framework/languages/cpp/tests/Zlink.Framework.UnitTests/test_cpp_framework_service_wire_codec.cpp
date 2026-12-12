@@ -679,7 +679,7 @@ int main (int argc, char **argv)
       {0, 9},
       11,
       true};
-    const auto instance_metadata = from_hex ("01010574726163650003616263");
+    const std::map<std::string, std::string> instance_metadata{{"trace", "abc"}};
     const auto encode_instance = [&] (const auto &record) {
         return protocol::encode_instance_spot_service_record (
           record, instance_metadata, application.packet_name (), application.content_type (), 3);
@@ -746,7 +746,7 @@ int main (int argc, char **argv)
     }
     const protocol::instance_activation_recovery_t instance_recovery{
       instance_activation,
-      from_hex ("01010574726163650003616263"),
+      instance_metadata,
       {"quest.start", "application/json", {'{', '"', 'x', '"', ':', '1', '}'}}};
     const auto recovery_fixture = nlohmann::json::parse (
       std::ifstream (ZLINK_INSTANCE_ACTIVATION_RECOVERY_GOLDEN_PATH));
@@ -1444,12 +1444,12 @@ int main (int argc, char **argv)
           .expected_owner_lease_generation = 7,
           .application = {"Packet", "application/json", {0x7b, 0x7d}}};
         for (const auto &[kind, operation_kind] :
-             std::array{std::pair{protocol::frozen_record_kind_t::spot_send, ::zlink::framework::service::v1::MESH_OPERATION_KIND_UNSPECIFIED},
-                        std::pair{protocol::frozen_record_kind_t::spot_request, ::zlink::framework::service::v1::MESH_OPERATION_KIND_SPOT_REQUEST}}) {
+             std::array{std::pair{protocol::frozen_record_kind_t::spot_send, frozen_pb::MESH_OPERATION_KIND_UNSPECIFIED},
+                        std::pair{protocol::frozen_record_kind_t::spot_request, frozen_pb::MESH_OPERATION_KIND_SPOT_REQUEST}}) {
             typed.kind = kind;
             typed.operation_kind = operation_kind;
             typed.reply_route_id =
-              operation_kind == ::zlink::framework::service::v1::MESH_OPERATION_KIND_SPOT_REQUEST ? std::make_optional<std::uint64_t> (44) : std::nullopt;
+              operation_kind == frozen_pb::MESH_OPERATION_KIND_SPOT_REQUEST ? std::make_optional<std::uint64_t> (44) : std::nullopt;
             const auto encoded = ::zlink::framework::tests::make_saved_application_fixture (typed);
             assert (encoded.kind == kind);
             assert (encoded.canonical_bytes == ::zlink::framework::tests::encode_saved_turn_fixture (encoded));
@@ -1469,12 +1469,12 @@ int main (int argc, char **argv)
                      .owner_lease_generation = 7},
           .application = {"Packet", "application/json", {0x7b, 0x7d}}};
         for (const auto &[kind, operation_kind] :
-             std::array{std::pair{protocol::frozen_record_kind_t::actor_send, ::zlink::framework::service::v1::MESH_OPERATION_KIND_UNSPECIFIED},
-                        std::pair{protocol::frozen_record_kind_t::actor_request, ::zlink::framework::service::v1::MESH_OPERATION_KIND_ACTOR_REQUEST}}) {
+             std::array{std::pair{protocol::frozen_record_kind_t::actor_send, frozen_pb::MESH_OPERATION_KIND_UNSPECIFIED},
+                        std::pair{protocol::frozen_record_kind_t::actor_request, frozen_pb::MESH_OPERATION_KIND_ACTOR_REQUEST}}) {
             typed.kind = kind;
             typed.operation_kind = operation_kind;
             typed.reply_route_id =
-              operation_kind == ::zlink::framework::service::v1::MESH_OPERATION_KIND_ACTOR_REQUEST ? std::make_optional<std::uint64_t> (45) : std::nullopt;
+              operation_kind == frozen_pb::MESH_OPERATION_KIND_ACTOR_REQUEST ? std::make_optional<std::uint64_t> (45) : std::nullopt;
             const auto encoded = ::zlink::framework::tests::make_saved_application_fixture (typed);
             assert (encoded.kind == kind);
             assert (protocol::decode_frozen_record (encoded.canonical_bytes) == encoded);
@@ -1486,7 +1486,7 @@ int main (int argc, char **argv)
         }
 
         typed.kind = protocol::frozen_record_kind_t::actor_request;
-        typed.operation_kind = ::zlink::framework::service::v1::MESH_OPERATION_KIND_ACTOR_REQUEST;
+        typed.operation_kind = frozen_pb::MESH_OPERATION_KIND_ACTOR_REQUEST;
         typed.reply_route_id.reset ();
         bool missing_reply_rejected = false;
         try {
@@ -1509,7 +1509,7 @@ int main (int argc, char **argv)
     }
     {
         auto mismatched = protocol::decode_frozen_record (frozen_records[1]);
-        mismatched.operation_kind = ::zlink::framework::service::v1::MESH_OPERATION_KIND_CHANNEL_REQUEST;
+        mismatched.operation_kind = frozen_pb::MESH_OPERATION_KIND_CHANNEL_REQUEST;
         bool rejected = false;
         try {
             static_cast<void> (::zlink::framework::tests::encode_saved_turn_fixture (mismatched));
