@@ -6,9 +6,13 @@
 
 #include <arpa/inet.h>
 #include <sys/socket.h>
+#include <poll.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
+#include <fstream>
+#include <memory>
 #include <array>
 #include <chrono>
 #include <cstdlib>
@@ -17,6 +21,34 @@
 
 #ifdef ZLINK_QUIC_CLIENT_INTEROP_TEST
 extern "C" size_t zlink_quic_test_datagram_mode (zlink_quic_client *, int hold_, int reject_);
+
+namespace
+{
+std::atomic<uint16_t> block_next_udp_to{0};
+std::atomic<unsigned> udp_eagain_count{0};
+}
+
+// Interpose libc only in the seam executable. The production send_udp sees a
+// real -1/EAGAIN return, after the real ngtcp2 writer has included the DATAGRAM.
+extern "C" ssize_t send (int fd_, const void *buffer_, size_t size_, int flags_)
+{
+    const int saved_errno = errno;
+    auto port = block_next_udp_to.load ();
+    if (port && size_ >= 900 && size_ < 1000
+        && !(static_cast<const uint8_t *> (buffer_)[0] & 0x80)) {
+        sockaddr_in peer = {};
+        socklen_t length = sizeof peer;
+        if (getpeername (fd_, reinterpret_cast<sockaddr *> (&peer), &length) == 0
+            && peer.sin_family == AF_INET && ntohs (peer.sin_port) == port
+            && block_next_udp_to.compare_exchange_strong (port, 0)) {
+            ++udp_eagain_count;
+            errno = EAGAIN;
+            return -1;
+        }
+    }
+    errno = saved_errno;
+    return sendto (fd_, buffer_, size_, flags_, nullptr, 0);
+}
 #endif
 
 namespace
@@ -76,13 +108,15 @@ void expect_client_event (zlink_quic_event_type type_, int reason_ = 0)
     zlink_quic_event_release (&event);
 }
 
-zlink_monitor_event_t next_server_event (uint64_t expected_)
+zlink_monitor_event_t next_server_event (uint64_t expected_, bool skip_other_events_ = false)
 {
     const auto end = clock_type::now () + std::chrono::milliseconds (wait_ms);
     zlink_monitor_event_t event = {};
     do {
         const auto result = zlink_socket_monitor_recv (monitor, &event, ZLINK_RECV_FLAGS_DONTWAIT);
         if (result == ZLINK_RECV_OK) {
+            if (skip_other_events_ && event.event != expected_)
+                continue;
             TEST_ASSERT_EQUAL_UINT64 (expected_, event.event);
             return event;
         }
@@ -426,6 +460,168 @@ void test_datagram_replacement ()
     TEST_ASSERT_EQUAL_UINT64 (0, stats.unreliable_dropped);
 }
 
+class ack_gate_t
+{
+  public:
+    ack_gate_t (int fd_, const sockaddr_in &server_) :
+        fd (fd_), server_address (server_), relay (&ack_gate_t::run, this)
+    {
+    }
+
+    ~ack_gate_t ()
+    {
+        stop = true;
+        relay.join ();
+        close (fd);
+    }
+
+    std::atomic<bool> block{false};
+    std::atomic<unsigned> withheld{0}, errors{0};
+    std::atomic<size_t> forwarded_client_bytes{0};
+
+  private:
+    void run ()
+    {
+        sockaddr_in client_address = {};
+        std::array<uint8_t, 65536> datagram;
+        while (!stop) {
+            pollfd ready = {fd, POLLIN, 0};
+            const int count = ::poll (&ready, 1, 10);
+            if (count <= 0) {
+                if (count < 0 && errno != EINTR)
+                    ++errors;
+                continue;
+            }
+            sockaddr_in source = {};
+            socklen_t length = sizeof source;
+            const auto bytes = recvfrom (fd, datagram.data (), datagram.size (), 0,
+                                         reinterpret_cast<sockaddr *> (&source), &length);
+            if (bytes <= 0) {
+                if (bytes < 0 && errno != EINTR)
+                    ++errors;
+                continue;
+            }
+            const bool from_server = source.sin_port == server_address.sin_port;
+            if (from_server && block) {
+                ++withheld;
+                continue;
+            }
+            if (!from_server)
+                client_address = source;
+            const auto &target = from_server ? client_address : server_address;
+            if (sendto (fd, datagram.data (), bytes, 0,
+                        reinterpret_cast<const sockaddr *> (&target), sizeof target)
+                != bytes)
+                ++errors;
+            else if (!from_server)
+                forwarded_client_bytes += bytes;
+        }
+    }
+
+    int fd;
+    sockaddr_in server_address;
+    std::atomic<bool> stop{false};
+    std::thread relay;
+};
+
+std::unique_ptr<ack_gate_t> ack_gate;
+
+uint16_t start_ack_gate (uint16_t server_port_)
+{
+    sockaddr_in address = {};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl (INADDR_LOOPBACK);
+    const int fd = socket (AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    TEST_ASSERT_GREATER_OR_EQUAL_INT (0, fd);
+    TEST_ASSERT_SUCCESS_ERRNO (bind (fd, reinterpret_cast<sockaddr *> (&address), sizeof address));
+    auto server_address = address;
+    server_address.sin_port = htons (server_port_);
+    socklen_t length = sizeof address;
+    TEST_ASSERT_SUCCESS_ERRNO (getsockname (fd, reinterpret_cast<sockaddr *> (&address), &length));
+    ack_gate.reset (new ack_gate_t (fd, server_address));
+    return ntohs (address.sin_port);
+}
+
+void observe_real_congestion ()
+{
+    connect_reliable (start_ack_gate (bind_core_listener ()));
+    // Stream and control packets can advance over loopback while the relay
+    // withholds the entire return direction, including ACKs.
+    ack_gate->block = true;
+    const auto before = ack_gate->forwarded_client_bytes.load ();
+    const auto reliable = packet_for (payload (512 * 1024, 6));
+    TEST_ASSERT_EQUAL_INT (0, zlink_quic_client_send (client, reliable.data (), reliable.size ()));
+    const auto deadline = clock_type::now () + std::chrono::milliseconds (wait_ms);
+    while (ack_gate->withheld == 0 && clock_type::now () < deadline)
+        msleep (1);
+    TEST_ASSERT_GREATER_THAN_UINT (0, ack_gate->withheld.load ());
+    const auto body = payload (890, 7);
+    size_t pending_peak = 0;
+    for (unsigned sweep = 0; sweep < 32; ++sweep) {
+        for (unsigned channel = 0; channel < 256; ++channel)
+            submit_datagram (body, static_cast<uint8_t> (channel));
+        const auto pending = zlink_quic_test_datagram_mode (client, 0, 0);
+        pending_peak = std::max (pending_peak, pending);
+        msleep (2);
+    }
+    // Wait for the last detached batch to publish its counters.
+    msleep (10);
+    const auto blocked = datagram_stats ();
+    const auto pending_after = zlink_quic_test_datagram_mode (client, 0, 0);
+    const auto passed_bytes = ack_gate->forwarded_client_bytes.load () - before;
+    ack_gate->block = false;
+    printf ("V5 queued=%llu included=%llu dropped=%llu udp_sent=%llu pending_peak_sample=%zu "
+            "pending_after=%zu client_udp_bytes=%zu server_packets_withheld=%u\n",
+            static_cast<unsigned long long> (blocked.unreliable_queued),
+            static_cast<unsigned long long> (blocked.datagram_accepted),
+            static_cast<unsigned long long> (blocked.unreliable_dropped),
+            static_cast<unsigned long long> (blocked.udp_sent), pending_peak, pending_after,
+            passed_bytes, ack_gate->withheld.load ());
+    TEST_ASSERT_EQUAL_UINT (0, ack_gate->errors.load ());
+    TEST_ASSERT_EQUAL_UINT64 (8192, blocked.unreliable_queued);
+    TEST_ASSERT_TRUE (pending_peak <= 256);
+    TEST_ASSERT_GREATER_THAN_UINT64 (0, passed_bytes);
+    msleep (30);
+    const auto recovered = datagram_stats ();
+    TEST_ASSERT_EQUAL_UINT64 (blocked.datagram_accepted, recovered.datagram_accepted);
+    TEST_ASSERT_EQUAL_UINT64 (blocked.udp_sent, recovered.udp_sent);
+}
+
+void test_datagram_udp_eagain ()
+{
+    const auto port = bind_core_listener ();
+    const auto rid = connect_reliable (port);
+    const auto blocked_body = payload (890, 33);
+    zlink_quic_test_datagram_mode (client, 1, 0);
+    submit_datagram (blocked_body);
+    const auto initial_injections = udp_eagain_count.load ();
+    block_next_udp_to = port;
+    TEST_ASSERT_EQUAL_UINT64 (1, zlink_quic_test_datagram_mode (client, 0, 0));
+
+    wait_for_datagram_stats (
+      [] (const zlink_quic_client_stats &stats) { return stats.unreliable_dropped == 1; });
+    const auto blocked = datagram_stats ();
+    TEST_ASSERT_EQUAL_UINT (initial_injections + 1, udp_eagain_count.load ());
+    TEST_ASSERT_EQUAL_UINT64 (1, blocked.unreliable_queued);
+    TEST_ASSERT_EQUAL_UINT64 (1, blocked.datagram_accepted);
+    TEST_ASSERT_EQUAL_UINT64 (1, blocked.unreliable_dropped);
+    TEST_ASSERT_EQUAL_UINT64 (0, blocked.udp_sent);
+    TEST_ASSERT_EQUAL_UINT64 (0, zlink_quic_test_datagram_mode (client, 0, 0));
+    expect_no_server_packet ();
+
+    const auto next = payload (64, 44);
+    submit_datagram (next);
+    receive_server_datagram (rid, next, 1);
+    wait_for_datagram_stats (
+      [] (const zlink_quic_client_stats &stats) { return stats.udp_sent == 1; });
+    expect_no_server_packet ();
+    const auto recovered = datagram_stats ();
+    TEST_ASSERT_EQUAL_UINT64 (2, recovered.unreliable_queued);
+    TEST_ASSERT_EQUAL_UINT64 (2, recovered.datagram_accepted);
+    TEST_ASSERT_EQUAL_UINT64 (1, recovered.unreliable_dropped);
+    TEST_ASSERT_EQUAL_UINT64 (1, recovered.udp_sent);
+}
+
 void test_datagram_blocked ()
 {
     const auto rid = connect_reliable (bind_core_listener ());
@@ -526,6 +722,219 @@ void test_client_poll_resumes_server ()
     TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, send_server_wire (rid, wires[8]));
     for (unsigned i = 3; i < wires.size (); ++i)
         receive_client_wire (wires[i], false);
+}
+
+size_t resident_bytes ()
+{
+    std::ifstream smaps ("/proc/self/smaps_rollup");
+    for (std::string line; std::getline (smaps, line);) {
+        size_t kib = 0;
+        if (sscanf (line.c_str (), "Rss: %zu kB", &kib) == 1)
+            return kib * 1024;
+    }
+    TEST_FAIL_MESSAGE ("Rss unavailable in /proc/self/smaps_rollup");
+    return 0;
+}
+
+void report_rss (const char *phase_, size_t baseline_, size_t retained_wire_)
+{
+    const auto rss = resident_bytes ();
+    printf ("V9 %s rss=%zu delta=%lld retained_wire=%zu\n", phase_, rss,
+            static_cast<long long> (rss) - static_cast<long long> (baseline_), retained_wire_);
+}
+
+void test_receive_window_rss ()
+{
+    constexpr size_t receive_window = 8192000;
+    constexpr size_t frame_size = receive_window / 8;
+    constexpr size_t slots = 4096;
+    const auto wire = packet_for (payload (frame_size - packet_prefix, 31));
+    const auto body = payload (890, 32);
+    const auto rid = connect_reliable (bind_core_listener (0, 0, frame_size + 4096));
+    const auto baseline = resident_bytes ();
+    report_rss ("baseline", baseline, 0);
+    // The ninth admission requires the first eight frames to have been ACKed.
+    for (unsigned i = 0; i < 9; ++i)
+        send_server_frame (rid, wire);
+    zlink_completion_id_t id = 0;
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED, send_server_wire (rid, wire, &id));
+    report_rss ("reliable-full", baseline, receive_window);
+
+    const auto deadline = clock_type::now () + std::chrono::milliseconds (2 * wait_ms);
+    unsigned submissions = 0;
+    while (datagram_stats ().receive_drops.receive_queue_full == 0
+           && clock_type::now () < deadline) {
+        for (unsigned i = 0; i < 16; ++i) {
+            TEST_ASSERT_EQUAL_INT (
+              ZLINK_SUBMIT_OK,
+              zlink_stream_send_unreliable (server, &rid, 3, 1, 1, body.data (), body.size ()));
+            ++submissions;
+        }
+        msleep (1);
+    }
+    const auto drops = datagram_stats ().receive_drops.receive_queue_full;
+    TEST_ASSERT_GREATER_THAN_UINT64 (0, drops);
+    printf ("V9 datagram submissions=%u receive_queue_full=%llu\n", submissions,
+            static_cast<unsigned long long> (drops));
+    report_rss ("both-full", baseline, receive_window + slots * (packet_prefix + body.size ()));
+
+    // One poll drains the existing FIFO under the client mutex. Anything
+    // enabled by its credit update can only arrive after this snapshot.
+    std::vector<zlink_quic_packet_event> queued (slots + 16);
+    const auto count = zlink_quic_client_poll_packet (client, queued.data (), queued.size ());
+    TEST_ASSERT_EQUAL_UINT64 (slots + 8, count);
+    size_t reliable_bytes = 0, datagrams = 0;
+    for (size_t i = 0; i < count; ++i) {
+        auto &entry = queued[i];
+        TEST_ASSERT_EQUAL_INT (ZLINK_QUIC_MESSAGE, entry.event.type);
+        if (entry.info.unreliable)
+            ++datagrams;
+        else
+            reliable_bytes += entry.event.len;
+        zlink_quic_event_release (&entry.event);
+    }
+    TEST_ASSERT_EQUAL_UINT64 (receive_window, reliable_bytes);
+    TEST_ASSERT_EQUAL_UINT64 (slots, datagrams);
+    wait_server_writable (rid, id);
+    const auto resume_deadline = clock_type::now () + std::chrono::milliseconds (wait_ms);
+    bool resumed = false;
+    while (!resumed && clock_type::now () < resume_deadline) {
+        zlink_quic_packet_event entry;
+        const auto next = zlink_quic_client_poll_packet (client, &entry, 1);
+        TEST_ASSERT_TRUE (next <= 1);
+        if (!next) {
+            msleep (1);
+            continue;
+        }
+        TEST_ASSERT_EQUAL_INT (ZLINK_QUIC_MESSAGE, entry.event.type);
+        if (!entry.info.unreliable) {
+            TEST_ASSERT_EQUAL_UINT64 (wire.size (), entry.event.len);
+            TEST_ASSERT_EQUAL_MEMORY (wire.data (), entry.event.data, wire.size ());
+            resumed = true;
+        }
+        zlink_quic_event_release (&entry.event);
+    }
+    TEST_ASSERT_TRUE (resumed);
+    report_rss ("drained", baseline, 0);
+}
+
+void test_empty_frame_rss ()
+{
+    constexpr size_t batch_size = 96000; // Concatenated six-byte empty PACKETs.
+    constexpr size_t frame_count = 8192000 / packet_prefix;
+    constexpr size_t window_bytes = frame_count * packet_prefix;
+    const bytes_t batch (batch_size, 0);
+    const auto rid = connect_reliable (bind_core_listener (0, 0, batch_size + 4096));
+    const auto baseline = resident_bytes ();
+    report_rss ("empty-baseline", baseline, 0);
+    for (size_t i = 0; i < window_bytes / batch_size; ++i)
+        send_server_frame (rid, batch);
+    const bytes_t tail (window_bytes % batch_size, 0);
+    send_server_frame (rid, tail);
+    // Core cannot admit this probe until the tail has been ACKed.
+    send_server_frame (rid, batch);
+    zlink_completion_id_t id = 0;
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED, send_server_wire (rid, batch, &id));
+    report_rss ("empty-full", baseline, window_bytes);
+    // Allocate the output after sampling. One call snapshots the exact
+    // number that fit before returning any credit.
+    std::unique_ptr<zlink_quic_packet_event[]> events (
+      new zlink_quic_packet_event[frame_count + 1]);
+    const auto count = zlink_quic_client_poll_packet (client, events.get (), frame_count + 1);
+    TEST_ASSERT_EQUAL_UINT64 (frame_count, count);
+    for (size_t i = 0; i < count; ++i) {
+        TEST_ASSERT_EQUAL_INT (ZLINK_QUIC_MESSAGE, events[i].event.type);
+        TEST_ASSERT_EQUAL_UINT64 (packet_prefix, events[i].event.len);
+        zlink_quic_event_release (&events[i].event);
+    }
+    events.reset ();
+    printf ("V9 empty frames at window=%zu\n", count);
+    wait_server_writable (rid, id);
+    report_rss ("empty-drained", baseline, 0);
+}
+
+unsigned churn_batch = 1;
+
+void test_send_poll_churn ()
+{
+    const auto rid = connect_reliable (bind_core_listener ());
+    const auto wire = packet_for (payload (64, 59));
+    const auto baseline = resident_bytes ();
+    const auto started = clock_type::now ();
+    std::array<zlink_quic_packet_event, 32> events;
+    for (unsigned done = 0; done < 10000;) {
+        const unsigned batch = std::min (churn_batch, 10000 - done);
+        for (unsigned i = 0; i < batch; ++i) {
+            TEST_ASSERT_EQUAL_INT (0, zlink_quic_client_send (client, wire.data (), wire.size ()));
+            receive_server_packet (rid, wire);
+            send_server_frame (rid, wire);
+        }
+        const auto deadline = clock_type::now () + std::chrono::milliseconds (wait_ms);
+        size_t remaining = batch;
+        do {
+            const auto count = zlink_quic_client_poll_packet (client, events.data (), remaining);
+            TEST_ASSERT_TRUE (count <= remaining);
+            for (size_t i = 0; i < count; ++i) {
+                TEST_ASSERT_EQUAL_INT (ZLINK_QUIC_MESSAGE, events[i].event.type);
+                TEST_ASSERT_EQUAL_UINT64 (wire.size (), events[i].event.len);
+                TEST_ASSERT_EQUAL_MEMORY (wire.data (), events[i].event.data, wire.size ());
+                zlink_quic_event_release (&events[i].event);
+            }
+            remaining -= count;
+            if (remaining)
+                msleep (1);
+        } while (remaining && clock_type::now () < deadline);
+        TEST_ASSERT_EQUAL_UINT64 (0, remaining);
+        done += batch;
+    }
+    const auto millis =
+      std::chrono::duration_cast<std::chrono::milliseconds> (clock_type::now () - started).count ();
+    printf ("V9 churn frames=10000 poll_batch=%u elapsed_ms=%lld\n", churn_batch,
+            static_cast<long long> (millis));
+    report_rss ("churn", baseline, 0);
+}
+
+void test_unpolled_status_rss ()
+{
+    const auto port = bind_core_listener ();
+    const zlink_quic_client_config config = {sizeof config, "127.0.0.1", port, nullptr,
+                                             certificates.ca_cert.c_str ()};
+    client = zlink_quic_client_create (&config);
+    TEST_ASSERT_NOT_NULL (client);
+    const auto baseline = resident_bytes ();
+    const auto wire = packet_for ({});
+    constexpr unsigned attempts = 100;
+    for (unsigned i = 0; i < attempts; ++i) {
+        token_t token = {};
+        memcpy (token.data (), &i, sizeof i);
+        const auto deadline = clock_type::now () + std::chrono::milliseconds (wait_ms);
+        int result;
+        do {
+            errno = 0;
+            result = zlink_quic_client_connect (client, token.data (), token.size ());
+            if (result != 0) {
+                TEST_ASSERT_EQUAL_INT (EALREADY, errno);
+                msleep (1);
+            }
+        } while (result && clock_type::now () < deadline);
+        TEST_ASSERT_EQUAL_INT (0, result);
+        next_server_event (ZLINK_EVENT_ACCEPTED, true);
+        const auto rid = next_server_event (ZLINK_EVENT_CONNECTION_READY, true).routing_id;
+        receive_server_packet (rid, packet_for (bytes_t (token.begin (), token.end ())));
+        TEST_ASSERT_EQUAL_INT (0, zlink_quic_client_send (client, wire.data (), wire.size ()));
+        receive_server_packet (rid, wire);
+        TEST_ASSERT_EQUAL_INT (0, zlink_quic_client_close (client));
+        next_server_event (ZLINK_EVENT_DISCONNECTED, true);
+    }
+    report_rss ("unpolled-status", baseline, 0);
+    for (unsigned i = 0; i < attempts; ++i) {
+        expect_client_event (ZLINK_QUIC_CONNECTED);
+        expect_client_event (ZLINK_QUIC_DISCONNECTED, ZLINK_QUIC_CLOSED_BY_APP);
+    }
+    zlink_quic_event event = {};
+    TEST_ASSERT_EQUAL_UINT64 (0, zlink_quic_client_poll (client, &event, 1));
+    printf ("V9 reconnect attempts=%u status events=%u with zero wire bytes\n", attempts,
+            2 * attempts);
 }
 
 void test_large_echo ()
@@ -716,6 +1125,11 @@ void setUp ()
 
 void tearDown ()
 {
+#ifdef ZLINK_QUIC_CLIENT_INTEROP_TEST
+    block_next_udp_to = 0;
+    if (ack_gate)
+        ack_gate->block = false;
+#endif
     zlink_quic_client_destroy (&client);
     zlink_quic_client_destroy (&other_client);
     if (listener)
@@ -738,18 +1152,44 @@ void tearDown ()
         TEST_ASSERT_EQUAL_INT (ZLINK_CLOSE_OK, zlink_ctx_term (context));
     monitor = server = context = nullptr;
     cleanup_tls_test_files (certificates);
+#ifdef ZLINK_QUIC_CLIENT_INTEROP_TEST
+    ack_gate.reset ();
+#endif
 }
 
-int main ()
+int main (int argc, char **argv)
 {
     setup_test_environment ();
     UNITY_BEGIN ();
+#ifdef ZLINK_QUIC_CLIENT_INTEROP_TEST
+    if (argc == 2 && strcmp (argv[1], "--congestion") == 0) {
+        RUN_TEST (observe_real_congestion);
+        return UNITY_END ();
+    }
+#endif
+    if (argc == 2) {
+        if (strcmp (argv[1], "--rss") == 0)
+            RUN_TEST (test_receive_window_rss);
+        else if (strcmp (argv[1], "--empty-rss") == 0)
+            RUN_TEST (test_empty_frame_rss);
+        else if (strcmp (argv[1], "--status-rss") == 0)
+            RUN_TEST (test_unpolled_status_rss);
+        else if (strcmp (argv[1], "--churn") == 0 || strcmp (argv[1], "--churn-batch") == 0) {
+            churn_batch = strcmp (argv[1], "--churn-batch") == 0 ? 32 : 1;
+            RUN_TEST (test_send_poll_churn);
+        } else
+            return 2;
+        return UNITY_END ();
+    }
+    if (argc != 1)
+        return 2;
     RUN_TEST (test_first_packet);
     RUN_TEST (test_reliable_echo);
     RUN_TEST (test_datagram_echo);
 #ifdef ZLINK_QUIC_CLIENT_INTEROP_TEST
     RUN_TEST (test_datagram_replacement);
     RUN_TEST (test_datagram_blocked);
+    RUN_TEST (test_datagram_udp_eagain);
 #endif
     RUN_TEST (test_large_echo);
     RUN_TEST (test_server_read_resumes_client);
