@@ -4404,7 +4404,7 @@ public sealed partial class EntrySpotActorDispatchTests
                 replyCapability: "stale-reply",
                 decodedRequestHeader,
                 new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.NotFound,
+                    ZLinkFrameworkErrorKind.Unavailable,
                     "session relay authority identity is stale."
                 ),
                 CancellationToken.None,
@@ -4417,7 +4417,7 @@ public sealed partial class EntrySpotActorDispatchTests
 
             var directReply = Assert.Single(directReplies);
             var directReplyPayload = DecodeReplyFrame<ZLinkStreamWireError>(directReply);
-            Assert.Equal("not_found", directReplyPayload.Payload.Code);
+            Assert.Equal("unavailable", directReplyPayload.Payload.Code);
 
             var invalidOperationReplies = new List<byte[]>();
             await ZLinkActorBoundSessionRelay.ReplyStaleActorAsync(
@@ -4583,14 +4583,18 @@ public sealed partial class EntrySpotActorDispatchTests
                 );
             });
             Assert.Equal(0, requestFinalizers);
-            var sequenceRequestError = Assert.Single(
-                observer.Events.Where(flow =>
-                    flow.PacketName == "stale-bound-request"
-                    && flow.Outcome == "failed"
-                    && flow.Reason == "stale_target"
-                    && flow.Action == "reply_error"
-                )
+            var requestErrors = observer.Events.Where(flow =>
+                flow.PacketName == "stale-bound-request"
+                && flow.Outcome == "failed"
+                && flow.Reason == "stale_target"
+                && flow.Action == "reply_error"
+            ).ToArray();
+            Assert.Collection(
+                requestErrors,
+                flow => Assert.Contains("session relay authority identity is stale.", flow.ErrorMessage),
+                flow => Assert.Contains("session relay sequence is stale.", flow.ErrorMessage)
             );
+            var sequenceRequestError = requestErrors[1];
             Assert.Equal("stream", sequenceRequestError.Surface);
             Assert.Equal("request", sequenceRequestError.MessageKind);
             Assert.Equal("stale-bound-request", sequenceRequestError.PacketName);
@@ -4677,13 +4681,17 @@ public sealed partial class EntrySpotActorDispatchTests
                 );
             });
             Assert.Equal(0, sendFinalizers);
-            var sequenceSendDrop = Assert.Single(
-                observer.Events.Where(flow =>
-                    flow.PacketName == "stale-bound-send"
-                    && flow.Outcome == "dropped"
-                    && flow.Reason == "stale_target"
-                )
+            var sendDrops = observer.Events.Where(flow =>
+                flow.PacketName == "stale-bound-send"
+                && flow.Outcome == "dropped"
+                && flow.Reason == "stale_target"
+            ).ToArray();
+            Assert.Collection(
+                sendDrops,
+                flow => Assert.Equal(nameof(ZLinkFrameworkErrorKind.Unavailable), flow.Detail),
+                flow => Assert.Null(flow.Detail)
             );
+            var sequenceSendDrop = sendDrops[1];
             Assert.Equal("stream", sequenceSendDrop.Surface);
             Assert.Equal("send", sequenceSendDrop.MessageKind);
             Assert.Equal("stale-bound-send", sequenceSendDrop.PacketName);
