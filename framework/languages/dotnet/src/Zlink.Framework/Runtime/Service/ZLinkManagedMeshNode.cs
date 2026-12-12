@@ -30,12 +30,7 @@ namespace Zlink.Framework.Runtime.Service;
 internal sealed class ZLinkManagedMeshNode : IMeshNode
 {
     internal ZLinkMeshCompletionTable Completions { get; } = new();
-    private Func<
-        ZLinkBackendRouteReceived,
-        ZLinkEnvelopeHeader,
-        CancellationToken,
-        ValueTask
-    >? _dispatchOrderedNodeRelay;
+    private Func<Pb.BoundSessionSend, byte[], ValueTask>? _boundSessionSendHandler;
     private const int ReceiveBatchSize = 64;
     private const long MaxInfrastructureControlBytes = 256 * 1024;
     private const long MaxRelocationStateHeadBytes =
@@ -7248,9 +7243,30 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         return true;
     }
 
-    internal void SetOrderedNodeRelayDispatch(
-        Func<ZLinkBackendRouteReceived, ZLinkEnvelopeHeader, CancellationToken, ValueTask> handler
-    ) => Volatile.Write(ref _dispatchOrderedNodeRelay, handler);
+    internal void SetBoundSessionSendHandler(Func<Pb.BoundSessionSend, byte[], ValueTask> handler) =>
+        Volatile.Write(ref _boundSessionSendHandler, handler);
+
+    internal SubmitResult SendBoundSessionToNode(
+        RoutingId target, ulong generation, IReadOnlyList<ReadOnlyMemory<byte>> wire
+    )
+    {
+        if (FindAdmittedDirectPeer(target, generation) is not { } peer)
+            return SubmitResult.NotConnected;
+        if (!TryScheduleRoutedSend(peer.PhysicalRoutingId, wire))
+            return SubmitResult.Backpressured;
+        Publish(MeshMonitorEventKind.MessageSubmitted, peerRid: target);
+        return SubmitResult.Ok;
+    }
+
+    internal async ValueTask SendBoundSessionToNodeAsync(
+        RoutingId target, ulong generation, IReadOnlyList<ReadOnlyMemory<byte>> wire,
+        CancellationToken cancellationToken
+    )
+    {
+        var peer = RequireDirectPeer(target, generation);
+        await SendDirectWireAsync(peer.PhysicalRoutingId, wire, cancellationToken).ConfigureAwait(false);
+        Publish(MeshMonitorEventKind.MessageSubmitted, peerRid: target);
+    }
 
     internal void ObserveInvalidServiceRecord(RoutingId sourceRid, Pb.ServiceRecord? wire)
     {
@@ -7364,6 +7380,32 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     metadata is not null),
                 payload, metadata
             );
+        }
+
+        if (wire.BoundSessionSend is { } send)
+        {
+            if (send.Actor.TargetNodeGeneration != generation
+                || RoutingId.From(send.Actor.TargetNodeRid.Span) != sourceRid
+                || !ZLinkServiceWireCodec.IsFrameworkMultipartDescriptor(send.PayloadDescriptor)
+                || !ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(received.Parts[1], out var payload)
+                || payload.Count != 1)
+            {
+                RejectProtocolRecord(received, sourceRid, 0);
+                return false;
+            }
+
+            if (Volatile.Read(ref _boundSessionSendHandler) is { } handler)
+            {
+                var frame = payload.GetSpan(0).ToArray();
+                var admission = ownership.TakeAdmission();
+                if (!RunRoutedOperation(() =>
+                {
+                    admission?.Dispose();
+                    return handler(send, frame).AsTask();
+                }))
+                    admission?.Dispose();
+            }
+            return false;
         }
 
         if (wire.ActorDestroy is { } destroy)
@@ -7551,22 +7593,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     )
     {
         var received = ownership.Receipt;
-        if (
-            application.Command == WireCommand.NodeSend
-            && Volatile.Read(ref _dispatchOrderedNodeRelay) is { } dispatchRelay
-            && ZLinkOrderedNodeRelayProtocol.DecodeHeader(parts, _flow?.CaptureEnabled == true)
-                is { } relayHeader
-        )
-            return DispatchOrderedNodeRelay(
-                ref ownership,
-                sourceRid,
-                sourceGeneration,
-                parts,
-                metadata,
-                relayHeader,
-                dispatchRelay
-            );
-
         var request =
             application.Command
             is WireCommand.NodeRequest
@@ -7614,49 +7640,6 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             true,
             ownership.TakeApplicationOwner()
         );
-    }
-
-    private bool DispatchOrderedNodeRelay(
-        ref RawIngressOwnership ownership,
-        RoutingId sourceRid,
-        ulong sourceGeneration,
-        ZLinkMultipartPayloadView parts,
-        Pb.MetadataFrame? metadata,
-        ZLinkEnvelopeHeader header,
-        Func<ZLinkBackendRouteReceived, ZLinkEnvelopeHeader, CancellationToken, ValueTask> dispatch
-    )
-    {
-        // The receive loop submits to the existing ordered scheduler before
-        // a Node mailbox can publish a second claim for this source.
-        // Push has no application turn on this node. Actor relays transfer
-        // the inbound permit to their existing Actor admission path.
-        var pushPermit = ZLinkRemoteSessionPushProtocol.IsPush(header)
-            ? ownership.TakeAdmission()
-            : null;
-        var relay = new ZLinkBackendRouteReceived(
-            [],
-            sourceRid,
-            string.Empty,
-            null,
-            null,
-            wireMetadata: metadata,
-            sourceNodeGeneration: sourceGeneration,
-            payloadOwner: ownership.TakeApplicationOwner(),
-            applicationPayloadView: parts
-        );
-        relay.ApplicationJobAdmission?.MarkQueued();
-        if (
-            !RunRoutedOperation(() =>
-            {
-                pushPermit?.Dispose();
-                return dispatch(relay, header, _stop?.Token ?? CancellationToken.None).AsTask();
-            })
-        )
-        {
-            pushPermit?.Dispose();
-            relay.Dispose();
-        }
-        return true;
     }
 
     internal sealed class NativeApplicationReply(
@@ -11206,10 +11189,14 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         RoutingId targetRid,
         ulong lifecycleGeneration = 0
     ) =>
+        FindAdmittedDirectPeer(targetRid, lifecycleGeneration)
+        ?? throw new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotConnected);
+
+    private ZLinkMeshDirectPeer? FindAdmittedDirectPeer(RoutingId targetRid, ulong lifecycleGeneration) =>
         _channelSelection.DirectPeer(targetRid) is { Admitted: true } peer
         && (lifecycleGeneration == 0 || peer.LifecycleGeneration == lifecycleGeneration)
             ? peer
-            : throw new ZlinkSubmitException(ZlinkSubmitException.ErrorCode.NotConnected);
+            : null;
 
     internal static IReadOnlyList<Message> CreateApplicationWire(
         WireCommand command,

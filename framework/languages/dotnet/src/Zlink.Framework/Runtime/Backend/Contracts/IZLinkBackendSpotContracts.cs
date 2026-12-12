@@ -161,9 +161,6 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
 
     IZLinkBackendSpot EntrySpot();
 
-    // Node-addressed one-way send on the router plane (NodeSend record on the
-    // target). Carries framework-internal packets such as the remote-session
-    // push relay; the target's node route dispatcher decodes the envelope.
     SubmitResult SendToNode(RoutingId targetNodeRid, IReadOnlyList<Message> parts, SendFlags flags);
 
     SubmitResult SendToNode(
@@ -455,9 +452,16 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
         ZLinkRuntimeTaskRunner taskRunner
     );
 
-    void OnOrderedNodeRelay(
-        Func<ZLinkBackendRouteReceived, ZLinkEnvelopeHeader, CancellationToken, ValueTask> handler
-    ) { }
+    SubmitResult SendBoundSessionToNode(
+        RoutingId target, ulong generation, IReadOnlyList<ReadOnlyMemory<byte>> wire
+    ) => throw new NotSupportedException();
+
+    ValueTask SendBoundSessionToNodeAsync(
+        RoutingId target, ulong generation, IReadOnlyList<ReadOnlyMemory<byte>> wire,
+        CancellationToken cancellationToken
+    ) => throw new NotSupportedException();
+
+    void OnBoundSessionSend(Func<Pb.BoundSessionSend, byte[], ValueTask> handler) { }
 }
 
 internal interface IZLinkBackendRelocationReplyRelay

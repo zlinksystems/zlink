@@ -1,3 +1,4 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Microsoft.Extensions.Logging;
 using Zlink.Framework.Runtime.Backend.DotNet.Mappings;
 using Zlink.Framework.Runtime.Execution;
@@ -53,17 +54,13 @@ internal sealed class ZLinkActorBoundSessionCoordinator
         );
     }
 
-    /// <summary>Set by the runtime after construction: relays an encoded push
-    /// frame to a remote session node as (actorId, sessionNodeRid, sessionRid,
-    /// frame). Core's bound-session send is node-local, so a session bound on
-    /// another node is reached through this framework-internal route packet
-    /// (spec 31 §6 keeps the session route inside the framework).</summary>
     public Func<string, ZLinkActorBoundSession, byte[], bool>? RemotePushRelay { get; set; }
 
     public Func<
         string,
         ZLinkActorBoundSession,
         byte[],
+        byte?,
         CancellationToken,
         ValueTask<ZLinkOneWaySubmitResult>
     >? RemotePushRelayAsync { get; set; }
@@ -98,13 +95,21 @@ internal sealed class ZLinkActorBoundSessionCoordinator
     }
 
     internal async ValueTask<RemotePushDelivery> AdmitRemoteSessionFrameAsync(
-        ZLinkRemoteSessionPushRelay identity,
-        byte[] frame,
-        CancellationToken cancellationToken
+        Pb.BoundSessionSend send,
+        byte[] frame
     )
     {
-        var admission = await AdmitRemoteSessionFrameCoreAsync(identity, frame)
-            .ConfigureAwait(false);
+        var admission = await _sessionBindings.AdmitOutboundAsync(
+            new ZLinkSessionOutboundTenure(
+                send.Actor.ActorId,
+                send.Actor.ActorObjectGeneration,
+                send.ExpectedBindingGeneration,
+                SessionOwnerNodeGeneration: 0,
+                SessionRid: null
+            ),
+            frame,
+            send.HasChannel ? checked((byte)send.Channel) : null
+        ).ConfigureAwait(false);
         return admission.Kind switch
         {
             ZLinkSessionOutboundAdmissionKind.Immediate => MapOutboundDelivery(admission.Delivery),
@@ -112,23 +117,6 @@ internal sealed class ZLinkActorBoundSessionCoordinator
             _ => RemotePushDelivery.WrongSession,
         };
     }
-
-    // 04-session/02-session-actor-binding §8.1: transport already authenticated
-    // the peer; the Session owner admits the push by binding identity only.
-    private ValueTask<ZLinkSessionOutboundAdmission> AdmitRemoteSessionFrameCoreAsync(
-        ZLinkRemoteSessionPushRelay identity,
-        byte[] frame
-    ) =>
-        _sessionBindings.AdmitOutboundAsync(
-            new ZLinkSessionOutboundTenure(
-                identity.ActorId,
-                identity.ObjectGeneration,
-                identity.BindingGeneration,
-                identity.SessionOwnerNodeGeneration,
-                RoutingId.FromHex(identity.SessionRid)
-            ),
-            frame
-        );
 
     private static RemotePushDelivery MapOutboundDelivery(ZLinkSessionOutboundDelivery? delivery) =>
         delivery switch
@@ -959,6 +947,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
                     actorId,
                     session,
                     localFrame ?? ConcatParts(parts),
+                    unreliableChannel,
                     cancellationToken
                 )
                 .ConfigureAwait(false);

@@ -1496,10 +1496,8 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
             _taskRunner
         );
         if (_nodeRouteDispatcher is not null)
-        {
             Node.OnNodeRoute(_nodeRouteDispatcher.DispatchBatchAsync, _taskRunner);
-            Node.OnOrderedNodeRelay(_nodeRouteDispatcher.DispatchAsync);
-        }
+        Node.OnBoundSessionSend(_runtime.ReceiveRemoteSessionPushAsync);
     }
 
     private bool ShouldAttachActorDispatchPump()

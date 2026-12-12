@@ -2052,53 +2052,29 @@ public sealed partial class SessionActorCoordinatorTests
             "actors",
             RoutingId.From("actor-node-a")
         );
-        var sender = RoutingId.From("actor-node-b");
         _ = await BindWithDescriptorFixtureAsync(context, source, CancellationToken.None);
         Assert.True(runtime.TryGetSessionActorBinding(source.ActorId, context, out var identity));
 
-        // 04-session/02-session-actor-binding §3 item 3, §8.1: the route copy
-        // and the owner lifecycle fields differ from the registered binding,
-        // but only SessionRid, binding generation, ActorId and ObjectGeneration
-        // decide admission.
-        var relay = new ZLinkRemoteSessionPushRelay(
-            source.ActorId,
-            source.ObjectGeneration,
-            identity.MeshName,
-            RoutingId.From("actor-node-c").ToHex(),
-            TargetNodeGeneration: identity.TargetNodeGeneration + 5,
-            AuthorityOwnerGeneration: identity.AuthorityOwnerGeneration + 3,
-            OwnerLeaseGeneration: identity.OwnerLeaseGeneration + 2,
-            identity.BindingGeneration,
-            identity.SessionOwnerNodeGeneration,
-            identity.Context.RoutingId!.Value.ToHex(),
-            ActorFrame([1, 2, 3])
-        );
-        await runtime.DeliverRemoteSessionPushAsync(
-            relay,
-            relay.Frame,
-            sender,
-            CancellationToken.None
-        );
+        // The MeshNode has authenticated the sender. The Session owner uses the
+        // Actor identity and binding generation to select its current Session.
+        var send = new Pb.BoundSessionSend
+        {
+            Actor = ZLinkServiceWireCodec.ToWireActorRouteFence(
+                source.ActorId, source.ObjectGeneration, RoutingId.From("actor-node-b"),
+                identity.TargetNodeGeneration + 5, identity.AuthorityOwnerGeneration + 3,
+                identity.OwnerLeaseGeneration + 2
+            ),
+            ExpectedBindingGeneration = identity.BindingGeneration,
+        };
+        await runtime.AdmitRemoteSessionPushAsync(send, ActorFrame([1, 2, 3]));
         Assert.Equal(new byte[] { 1, 2, 3 }, Assert.Single(stream.Writes).Payload);
 
-        await runtime.DeliverRemoteSessionPushAsync(
-            relay with
-            {
-                BindingGeneration = identity.BindingGeneration + 1,
-            },
-            ActorFrame([4, 5, 6]),
-            sender,
-            CancellationToken.None
-        );
-        await runtime.DeliverRemoteSessionPushAsync(
-            relay with
-            {
-                ObjectGeneration = source.ObjectGeneration + 1,
-            },
-            ActorFrame([7, 8, 9]),
-            sender,
-            CancellationToken.None
-        );
+        var wrongBinding = send.Clone();
+        wrongBinding.ExpectedBindingGeneration++;
+        await runtime.AdmitRemoteSessionPushAsync(wrongBinding, ActorFrame([4, 5, 6]));
+        var wrongActor = send.Clone();
+        wrongActor.Actor.ActorObjectGeneration++;
+        await runtime.AdmitRemoteSessionPushAsync(wrongActor, ActorFrame([7, 8, 9]));
         Assert.Single(stream.Writes);
     }
 
@@ -2227,26 +2203,18 @@ public sealed partial class SessionActorCoordinatorTests
         var targetAuthority = targetAuthoritySnapshot.AuthorityOwnerGeneration;
         var targetOwnerLease = checked((ulong)targetOwner.LeaseGeneration);
         Assert.True(targetAuthority > identity.AuthorityOwnerGeneration);
-        var relay = new ZLinkRemoteSessionPushRelay(
-            source.ActorId,
-            source.ObjectGeneration,
-            identity.MeshName,
-            targetNode.ToHex(),
-            targetNodeGeneration,
-            targetAuthority,
-            targetOwnerLease,
-            identity.BindingGeneration,
-            identity.SessionOwnerNodeGeneration,
-            identity.Context.RoutingId.Value.ToHex(),
-            ActorFrame([7, 8, 9])
-        );
+        var send = new Pb.BoundSessionSend
+        {
+            Actor = ZLinkServiceWireCodec.ToWireActorRouteFence(
+                source.ActorId, source.ObjectGeneration, targetNode, targetNodeGeneration,
+                targetAuthority, targetOwnerLease
+            ),
+            ExpectedBindingGeneration = identity.BindingGeneration,
+        };
+        var frame = ActorFrame([7, 8, 9]);
 
         if (pushBeforeRoute)
-            await runtime.AdmitRemoteSessionPushOneWayAsync(
-                relay,
-                targetNode,
-                CancellationToken.None
-            );
+            await runtime.AdmitRemoteSessionPushAsync(send, frame);
         // Actor-to-Session push uses the current binding during a seal.
         Assert.Equal(pushBeforeRoute ? 1 : 0, stream.Writes.Count);
 
@@ -2295,12 +2263,7 @@ public sealed partial class SessionActorCoordinatorTests
         }
 
         if (!pushBeforeRoute)
-            await runtime.DeliverRemoteSessionPushAsync(
-                relay,
-                relay.Frame,
-                targetNode,
-                CancellationToken.None
-            );
+            await runtime.AdmitRemoteSessionPushAsync(send, frame);
         Assert.Single(stream.Writes);
         Assert.Equal(new byte[] { 7, 8, 9 }, stream.Writes[0].Payload);
 

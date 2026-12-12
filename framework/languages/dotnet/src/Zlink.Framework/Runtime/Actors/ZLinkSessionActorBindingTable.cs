@@ -243,7 +243,7 @@ internal readonly record struct ZLinkSessionOutboundTenure(
     ulong ObjectGeneration,
     ulong BindingGeneration,
     ulong SessionOwnerNodeGeneration,
-    RoutingId SessionRid
+    RoutingId? SessionRid
 );
 
 internal enum ZLinkSessionOutboundAdmissionKind
@@ -635,7 +635,7 @@ internal sealed class ZLinkSessionActorBindingTable
                     );
                     return;
                 }
-                if (!MatchesPhysicalSession(entry, tenure))
+                if (!MatchesOutboundTenure(entry, tenure))
                 {
                     result = new ZLinkSessionOutboundAdmission(
                         ZLinkSessionOutboundAdmissionKind.WrongSession
@@ -737,15 +737,15 @@ internal sealed class ZLinkSessionActorBindingTable
     private static Task QueueBindingEgress(ZLinkSessionBindingEntry entry, Func<ValueTask> work) =>
         entry.EgressLane.RunAsync(work).AsTask();
 
-    private static bool MatchesPhysicalSession(
+    private static bool MatchesOutboundTenure(
         ZLinkSessionBindingEntry entry,
         ZLinkSessionOutboundTenure tenure
     ) =>
         entry.ObjectGeneration == tenure.ObjectGeneration
         && entry.BindingGeneration == tenure.BindingGeneration
-        && entry.SessionOwnerNodeGeneration == tenure.SessionOwnerNodeGeneration
-        && entry.Context.RoutingId is { } sessionRid
-        && sessionRid == tenure.SessionRid;
+        && (tenure.SessionRid is not { } sessionRid
+            || (entry.SessionOwnerNodeGeneration == tenure.SessionOwnerNodeGeneration
+                && entry.Context.RoutingId == sessionRid));
 
     public ValueTask<ZLinkSessionBindingEntry[]> BindAsync(
         ZLinkActorId actorId,
@@ -1922,7 +1922,7 @@ internal sealed class ZLinkSessionActorBindingTable
         {
             var actorId = ZLinkActorId.FromBoundary(tenure.ActorId, nameof(tenure.ActorId));
             return
-                TryGetCurrentEntry(actorId, out var entry) && MatchesPhysicalSession(entry, tenure)
+                TryGetCurrentEntry(actorId, out var entry) && MatchesOutboundTenure(entry, tenure)
                 ? entry.Context
                 : null;
         });

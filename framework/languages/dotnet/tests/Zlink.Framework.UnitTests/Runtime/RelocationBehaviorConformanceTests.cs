@@ -1,4 +1,5 @@
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
+using Google.Protobuf;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Reflection;
@@ -2996,22 +2997,23 @@ public sealed partial class RelocationBehaviorConformanceTests
             await transport.RemoteSessionPushSubmitted.Task.WaitAsync(TimeSpan.FromSeconds(1));
             await transport.SessionRouteStarted.Task.WaitAsync(TimeSpan.FromSeconds(1));
             await transport.SessionRouteCompleted.Task.WaitAsync(TimeSpan.FromSeconds(1));
-            var submittedPush = Assert.IsType<ZLinkRemoteSessionPushRelay>(
-                transport.RemoteSessionPush
-            );
+            var submitted = Assert.IsType<Pb.ServiceRecord>(transport.RemoteSessionPush);
+            Assert.Equal(WireCommand.BoundSessionSend, submitted.CommandCase);
+            var submittedPush = Assert.IsType<Pb.BoundSessionSend>(submitted.BoundSessionSend);
+            Assert.Equal(source.LocalNodeRid, transport.RemoteSessionPushTarget);
             var appliedRoute = Assert.IsType<ZLinkServiceWireCodec.SessionRelocationRouteRecord>(
                 transport.SessionRoute
             );
-            Assert.Equal(appliedRoute.Actor.ObjectGeneration, submittedPush.ObjectGeneration);
+            Assert.Equal(appliedRoute.Actor.ObjectGeneration, submittedPush.Actor.ActorObjectGeneration);
             Assert.Equal(
                 appliedRoute.Route.TargetNodeGeneration,
-                submittedPush.TargetNodeGeneration
+                submittedPush.Actor.TargetNodeGeneration
             );
             Assert.Equal(
                 appliedRoute.Route.TargetAuthorityOwnerGeneration,
-                submittedPush.AuthorityOwnerGeneration
+                submittedPush.Actor.ExpectedAuthorityOwnerGeneration
             );
-            Assert.Equal(appliedRoute.Session.BindingGeneration, submittedPush.BindingGeneration);
+            Assert.Equal(appliedRoute.Session.BindingGeneration, submittedPush.ExpectedBindingGeneration);
             var delivery = await Task.WhenAny(stream.FirstWrite.Task, sourceFailure.Task)
                 .WaitAsync(TimeSpan.FromSeconds(1));
             if (ReferenceEquals(delivery, sourceFailure.Task))
@@ -5307,7 +5309,8 @@ internal sealed class CanonicalRelocationTransportProbe
     internal TaskCompletionSource SessionRouteCompleted { get; } = Signal();
     internal Action<RoutingId, Guid>? OnSessionRelocationCompleted { get; set; }
     internal long ReadyReplyTimestamp;
-    internal ZLinkRemoteSessionPushRelay? RemoteSessionPush;
+    internal Pb.ServiceRecord? RemoteSessionPush;
+    internal RoutingId RemoteSessionPushTarget;
     internal ZLinkServiceWireCodec.SessionRelocationRouteRecord? SessionRoute;
     internal int DataSendCount;
     internal Action? OnCanonicalActorJoinSubmitted { get; init; }
@@ -5643,30 +5646,25 @@ internal sealed class CanonicalRelocationTransportProbe
         SourceLeaveSubmitted.TrySetResult();
     }
 
-    internal void RecordRemoteSessionPushSubmission() => RemoteSessionPushSubmitted.TrySetResult();
+    internal void RecordRemoteSessionPush(RoutingId target, IReadOnlyList<ReadOnlyMemory<byte>> wire)
+    {
+        Assert.Equal(2, wire.Count);
+        RemoteSessionPush = Pb.ServiceRecord.Parser.ParseFrom(wire[0].Span);
+        RemoteSessionPushTarget = target;
+        RemoteSessionPushSubmitted.TrySetResult();
+    }
 
-    internal async ValueTask SendNodeAsync(
+    internal async ValueTask SendBoundSessionAsync(
         IZLinkBackendSpotNode transport,
-        RoutingId targetNodeRid,
-        IReadOnlyList<Message> parts,
-        SendFlags flags,
-        CancellationToken cancellationToken,
-        Pb.MetadataFrame? metadata
+        RoutingId target,
+        ulong generation,
+        IReadOnlyList<ReadOnlyMemory<byte>> wire,
+        CancellationToken cancellationToken
     )
     {
-        await transport
-            .SendToNodeAsync(targetNodeRid, parts, flags, cancellationToken, metadata)
+        await transport.SendBoundSessionToNodeAsync(target, generation, wire, cancellationToken)
             .ConfigureAwait(false);
-        if (
-            ZLinkEnvelopeCodec.DecodeHeader(parts).MessageName
-            == ZLinkRemoteSessionPushProtocol.PacketName
-        )
-        {
-            RemoteSessionPush = Assert.IsType<ZLinkRemoteSessionPushRelay>(
-                ZLinkEnvelopeCodec.DecodeBody(parts, typeof(ZLinkRemoteSessionPushRelay))
-            );
-            RecordRemoteSessionPushSubmission();
-        }
+        RecordRemoteSessionPush(target, wire);
     }
 
     internal async ValueTask RouteSessionAsync(
@@ -6016,14 +6014,13 @@ internal class ProbedBackendSpotNode : DispatchProxy
                 (ZLinkServiceWireCodec.RelocationCutoverRecord)args[1]!,
                 (CancellationToken)args[2]!
             );
-        if (targetMethod.Name == nameof(IZLinkBackendSpotNode.SendToNodeAsync))
-            return _probe.SendNodeAsync(
+        if (targetMethod.Name == nameof(IZLinkBackendSpotNode.SendBoundSessionToNodeAsync))
+            return _probe.SendBoundSessionAsync(
                 (IZLinkBackendSpotNode)_target,
                 (RoutingId)args[0]!,
-                (IReadOnlyList<Message>)args[1]!,
-                (SendFlags)args[2]!,
-                (CancellationToken)args[3]!,
-                (Pb.MetadataFrame?)args[4]
+                (ulong)args[1]!,
+                (IReadOnlyList<ReadOnlyMemory<byte>>)args[2]!,
+                (CancellationToken)args[3]!
             );
         if (
             targetMethod.Name
@@ -6082,16 +6079,11 @@ internal class ProbedBackendSpotNode : DispatchProxy
             }
             if (result is ZLinkSpotNodeStatus status && _routeProxy is not null)
                 return status with { LocalEndpoint = _routeProxy.Endpoint };
-            if (
-                targetMethod.Name == nameof(IZLinkBackendSpotNode.SendToNode)
-                && result is SubmitResult.Ok
-                && args[1] is IReadOnlyList<Message> parts
-            )
-            {
-                var packetName = ZLinkEnvelopeCodec.DecodeHeader(parts).MessageName;
-                if (packetName == ZLinkRemoteSessionPushProtocol.PacketName)
-                    _probe.RecordRemoteSessionPushSubmission();
-            }
+            if (targetMethod.Name == nameof(IZLinkBackendSpotNode.SendBoundSessionToNode)
+                && result is SubmitResult.Ok)
+                _probe.RecordRemoteSessionPush(
+                    (RoutingId)args[0]!, (IReadOnlyList<ReadOnlyMemory<byte>>)args[2]!
+                );
             return result;
         }
         catch (TargetInvocationException error) when (error.InnerException is { } inner)
