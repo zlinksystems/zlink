@@ -37,6 +37,7 @@ import {
   type ZLinkRuntimeMessageFlowResult
 } from '../../contracts/Dispatch/ZLinkDispatchOptions';
 import { isRemoteChannelErrorReply, requestTerminalResult } from './channel-outbound-operations';
+import { OperationKind } from '../foundation/service-runtime-contracts';
 import { ServiceStaleGenerationError } from '../foundation/service-stateful-registry';
 import type {
   ServiceDirectSpotRouteFence,
@@ -1261,6 +1262,11 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
     try {
       if (completion.terminalResult !== 0 || completion.failureErrno !== 0) {
         throw meshRequestFailure(meshName, completion.terminalResult, completion.failureErrno);
+      }
+      if (completion.parts.length === 0 &&
+          (completion.operationKind === OperationKind.NodeRequest ||
+           completion.operationKind === OperationKind.ChannelRequest)) {
+        return undefined as TReply;
       }
       return decodeChannelReply<TReply>(completion.parts, this.codecs, requestName);
     } finally {
