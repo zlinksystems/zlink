@@ -1010,19 +1010,13 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
             .ConfigureAwait(false);
         if (
             record.PayloadDescriptor is not { } descriptor
-            || !ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipart(
-                new ZLinkApplicationPayloadEnvelope(
-                    descriptor.PacketName, descriptor.ContentType, record.Payload.Memory
-                ),
-                out var parts
-            )
+            || !ZLinkServiceWireCodec.IsFrameworkMultipartDescriptor(descriptor)
+            || !ZLinkApplicationPayloadEnvelopeCodec.TrySliceMultipartPayload(record.Payload.Memory, out var payload)
         )
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.DataLost,
                 "The activation recovery application payload is invalid."
             );
-        var payload = parts.Select(static part => (ReadOnlyMemory<byte>)part.ToArray()).ToArray();
-        ZLinkMessageParts.DisposeAll(parts);
         var metadata = record.Metadata;
 
         var activation = await catalog

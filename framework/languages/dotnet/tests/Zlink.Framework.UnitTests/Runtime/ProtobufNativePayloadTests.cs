@@ -26,11 +26,11 @@ public sealed class ProtobufNativePayloadTests
             ZLinkEnvelopeReplyDecoder.Decode<BytesValue>(parts, "empty", "error", codecs)
         );
         Assert.Equal(ZLinkFrameworkErrorKind.ProtocolError, failure.Kind);
-        using var packed = ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage(
+        using var packed = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage(
             parts
         );
         Assert.True(
-            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipartView(
+            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(
                 packed,
                 out var view
             )
@@ -69,11 +69,11 @@ public sealed class ProtobufNativePayloadTests
         var parts = ZLinkEnvelopeCodec.EncodeParts(header, value, typeof(BytesValue), codecs);
         try
         {
-            using var packed = ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage(
+            using var packed = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage(
                 parts
             );
             Assert.True(
-                ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipartView(
+                ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(
                     packed,
                     out var view
                 )
@@ -120,11 +120,11 @@ public sealed class ProtobufNativePayloadTests
         using var header = Message.From(Convert.FromHexString(headerHex));
         using var body = Message.From(bytes);
         IReadOnlyList<Message> parts = new[] { header, body };
-        using var packed = ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage(
+        using var packed = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage(
             parts
         );
         Assert.True(
-            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipartView(
+            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(
                 packed,
                 out var view
             )
@@ -256,32 +256,22 @@ public sealed class ProtobufNativePayloadTests
     public void Native_multipart_rejects_invalid_count_and_lengths(int field)
     {
         using var part = Message.From("body");
-        using var packed = ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage([
+        using var packed = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage([
             part,
         ]);
         var bytes = packed.ToArray();
-        var offset = 5;
-        offset += 1 + bytes[offset];
-        offset += 1 + bytes[offset];
-        var payloadStart = offset + 4;
         var at = field switch
         {
-            0 => 1,
-            1 => offset,
-            2 => payloadStart,
-            _ => payloadStart + 4,
+            0 => 0,
+            1 => 4,
+            2 => 0,
+            _ => 4,
         };
-        BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(at), uint.MaxValue);
+        BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(at), field < 2 ? uint.MaxValue : 0);
         using var invalid = Message.From(bytes);
-        Assert.False(
-            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipartView(invalid, out _)
-        );
-        Assert.False(
-            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipart(bytes, out _)
-        );
-        Assert.False(
-            ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipart(invalid, out _)
-        );
+        Assert.False(ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(invalid, out _));
+        Assert.False(ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipart(bytes, out _));
+        Assert.False(ZLinkApplicationPayloadEnvelopeCodec.TrySliceMultipartPayload(bytes, out _));
     }
 
     [Theory]
@@ -575,14 +565,14 @@ public sealed class ProtobufNativePayloadTests
         var value = new BytesValue { Value = ByteString.CopyFrom(new byte[payloadSize]) };
         using var header = Message.From("header");
         using var body = ZLinkEnvelopeCodec.EncodeBody(value, typeof(BytesValue), codecs);
-        using var frame = ZLinkApplicationPayloadEnvelopeCodec.EncodeFrameworkMultipartMessage([
+        using var frame = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayloadMessage([
             header,
             body,
         ]);
         for (var index = 0; index < iterations; index++)
         {
             Assert.True(
-                ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipartView(
+                ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(
                     frame,
                     out var warmup
                 )
@@ -600,7 +590,7 @@ public sealed class ProtobufNativePayloadTests
         for (var index = 0; index < iterations; index++)
         {
             if (
-                !ZLinkApplicationPayloadEnvelopeCodec.TryDecodeFrameworkMultipartView(
+                !ZLinkApplicationPayloadEnvelopeCodec.TryDecodeMultipartView(
                     frame,
                     out var view
                 )
