@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "service_wire_validator.generated.hpp"
 #include "runtime/mesh/service_topology_registry.hpp"
 #include "runtime/backend/raw_route_port.hpp"
 #include "runtime/mesh/service_channel_membership.hpp"
@@ -34,7 +35,7 @@ std::uint64_t sum_service_weights (std::span<const int> weights)
 {
     std::uint64_t total = 0;
     for (const auto weight : weights) {
-        if (weight < 0 || weight > 10000)
+        if (weight < 0 || weight > static_cast<int> (protocol::service_wire::BOUNDS.weightMax))
             throw std::invalid_argument ("service weight must be in range 0..10000");
         const auto value = static_cast<std::uint64_t> (weight);
         if (total > std::numeric_limits<std::uint64_t>::max () - value)
@@ -55,7 +56,8 @@ bool valid_channels (const std::vector<service_channel_descriptor_t> &channels)
         if (channel.name.empty ()) {
             return false;
         }
-        if (channel.weight < 0 || channel.weight > 10000) {
+        if (channel.weight < 0
+            || channel.weight > static_cast<int> (protocol::service_wire::BOUNDS.weightMax)) {
             return false;
         }
         if (!first && previous >= channel.name) {
@@ -139,7 +141,9 @@ bool service_topology_registry_t::valid_descriptor (const service_node_descripto
            && descriptor.lifecycle_generation != 0 && descriptor.descriptor_revision != 0
            && !descriptor.advertised_endpoint.empty () && valid_channels (descriptor.channels)
            && !descriptor.security_identity.empty () && descriptor.application_version >= 0
-           && descriptor.placement_weight >= 0 && descriptor.placement_weight <= 10000
+           && descriptor.placement_weight >= 0
+           && descriptor.placement_weight
+                <= static_cast<int> (protocol::service_wire::BOUNDS.weightMax)
            && descriptor.active_capacity_limit != 0
            && descriptor.active_capacity_limit <= 2147483647u
            && descriptor.pending_capacity_limit <= 2147483647u

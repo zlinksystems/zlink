@@ -7,7 +7,6 @@
 #include "runtime/protocol/service_wire_codec.hpp"
 
 #include <channel-header-v1.pb.h>
-#include <service_wire_constants.hpp>
 #include <google/protobuf/wire_format_lite.h>
 #include <google/protobuf/io/coded_stream.h>
 #include <google/protobuf/io/zero_copy_stream_impl_lite.h>
