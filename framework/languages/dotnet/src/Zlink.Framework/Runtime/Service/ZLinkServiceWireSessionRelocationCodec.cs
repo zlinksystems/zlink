@@ -238,7 +238,7 @@ internal static partial class ZLinkServiceWireCodec
         new(new(actor.ActorId, actor.ActorObjectGeneration), RoutingId.From(actor.TargetNodeRid.Span),
             actor.TargetNodeGeneration, actor.ExpectedAuthorityOwnerGeneration, actor.ExpectedOwnerLeaseGeneration);
 
-    private static Pb.ActorRouteFence ToWireActorRouteFence(string actorId, ulong generation, RoutingId nodeRid,
+    internal static Pb.ActorRouteFence ToWireActorRouteFence(string actorId, ulong generation, RoutingId nodeRid,
         ulong nodeGeneration, ulong authorityGeneration, ulong leaseGeneration) =>
         new()
         {

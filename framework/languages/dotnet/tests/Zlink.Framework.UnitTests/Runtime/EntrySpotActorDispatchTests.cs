@@ -1004,7 +1004,7 @@ public sealed partial class EntrySpotActorDispatchTests
             () => CancellationToken.None
         )
         {
-            RemotePushRelayAsync = (_, session, frame, _) =>
+            RemotePushRelayAsync = (_, session, frame, _, _) =>
             {
                 Assert.Equal("join-notify", System.Text.Encoding.UTF8.GetString(frame));
                 relays++;

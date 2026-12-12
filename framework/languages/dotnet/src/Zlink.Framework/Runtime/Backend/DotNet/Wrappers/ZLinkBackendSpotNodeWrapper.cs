@@ -1529,9 +1529,17 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         _pump.SetNodeRouteHandler(handler, taskRunner);
     }
 
-    public void OnOrderedNodeRelay(
-        Func<ZLinkBackendRouteReceived, ZLinkEnvelopeHeader, CancellationToken, ValueTask> handler
-    ) => _node.SetOrderedNodeRelayDispatch(handler);
+    public SubmitResult SendBoundSessionToNode(
+        RoutingId target, ulong generation, IReadOnlyList<ReadOnlyMemory<byte>> wire
+    ) => _node.SendBoundSessionToNode(target, generation, wire);
+
+    public ValueTask SendBoundSessionToNodeAsync(
+        RoutingId target, ulong generation, IReadOnlyList<ReadOnlyMemory<byte>> wire,
+        CancellationToken cancellationToken
+    ) => _node.SendBoundSessionToNodeAsync(target, generation, wire, cancellationToken);
+
+    public void OnBoundSessionSend(Func<Pb.BoundSessionSend, byte[], ValueTask> handler) =>
+        _node.SetBoundSessionSendHandler(handler);
 
     public ValueTask DisposeAsync() =>
         new(
