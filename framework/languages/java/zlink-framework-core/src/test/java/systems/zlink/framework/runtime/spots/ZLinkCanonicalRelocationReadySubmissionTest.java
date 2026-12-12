@@ -357,8 +357,6 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
         AtomicBoolean rejectFirstCutover = new AtomicBoolean(true);
         AtomicReference<byte[]> rejectedCutover = new AtomicReference<>();
         AtomicReference<byte[]> submittedPrepare = new AtomicReference<>();
-        var prepareTerminal =
-                new AtomicReference<java.util.function.BiConsumer<byte[], Throwable>>();
         List<ScheduledExpiry> retainedExpiry = new CopyOnWriteArrayList<>();
         CountingEndpoint targetEndpoint = new CountingEndpoint();
         source.set(
@@ -370,8 +368,7 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                                 rejectFirstReady,
                                 rejectFirstCutover,
                                 rejectedCutover,
-                                submittedPrepare,
-                                prepareTerminal),
+                                submittedPrepare),
                         "mesh",
                         "source-entry",
                         observedLocations,
@@ -386,8 +383,7 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                                 rejectFirstReady,
                                 rejectFirstCutover,
                                 rejectedCutover,
-                                submittedPrepare,
-                                prepareTerminal),
+                                submittedPrepare),
                         "mesh",
                         "target-entry",
                         observedLocations,
@@ -520,7 +516,8 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                 target.get().attemptCountsForTest().terminalTargets(),
                 "the exact terminal identity remains as a bounded tombstone");
         int stagedBeforeTerminalDuplicate = targetEndpoint.staged.get();
-        ZLinkCanonicalRelocationProtocolTest.applyControl(target.get(), sourceRid, ServiceRecord.RELOCATION_PREPARE_FIELD_NUMBER,
+        ZLinkCanonicalRelocationProtocolTest.applyControl(target.get(), sourceRid, 2L,
+                        ServiceRecord.RELOCATION_PREPARE_FIELD_NUMBER,
                         submittedPrepare.get())
                 .toCompletableFuture()
                 .join();
@@ -653,8 +650,7 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
             AtomicBoolean rejectFirstReady,
             AtomicBoolean rejectFirstCutover,
             AtomicReference<byte[]> rejectedCutover,
-            AtomicReference<byte[]> submittedPrepare,
-            AtomicReference<java.util.function.BiConsumer<byte[], Throwable>> prepareTerminal) {
+            AtomicReference<byte[]> submittedPrepare) {
         var requests = requestOwner();
         MeshNodeStatus status =
                 new MeshNodeStatus(
@@ -701,16 +697,23 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                                                         .ZLinkServiceOperationIds.next(),
                                                 (Duration) args[2],
                                                 terminal -> {
-                                                    prepareTerminal.set(terminal);
                                                     var delivered =
-                                                            ZLinkCanonicalRelocationProtocolTest.applyControl(peer.get(), localRid, ServiceRecord.RELOCATION_PREPARE_FIELD_NUMBER,
-                                                                            encoded);
+                                                            ZLinkCanonicalRelocationProtocolTest.applyControl(
+                                                                    peer.get(), localRid, 1L,
+                                                                    ServiceRecord.RELOCATION_PREPARE_FIELD_NUMBER, encoded);
                                                     ((CompletableFuture<Void>) args[3])
                                                             .complete(null);
                                                     delivered.whenComplete(
-                                                            (ignored, failure) -> {
-                                                                if (failure != null)
-                                                                    terminal.accept(null, failure);
+                                                            (reply, failure) -> {
+                                                                if (reply != null
+                                                                        && ZLinkCanonicalRelocationProtocolTest.command(reply)
+                                                                                == ServiceRecord.RELOCATION_READY_FIELD_NUMBER
+                                                                        && rejectFirstReady.compareAndSet(true, false)) {
+                                                                    terminal.accept(null, new IllegalStateException(
+                                                                            "READY transport rejected"));
+                                                                } else {
+                                                                    terminal.accept(reply, failure);
+                                                                }
                                                             });
                                                     return null;
                                                 },
@@ -721,18 +724,6 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                                         byte[] encoded = frames.getFirst();
                                         int command = ZLinkCanonicalRelocationProtocolTest.command(encoded);
                                         if (command
-                                                == ServiceRecord.RELOCATION_PREPARE_FIELD_NUMBER) {
-                                            submittedPrepare.set(encoded.clone());
-                                        }
-                                        if (command == ServiceRecord.RELOCATION_READY_FIELD_NUMBER
-                                                && rejectFirstReady.compareAndSet(true, false)) {
-                                            var failure =
-                                                    new IllegalStateException(
-                                                            "READY transport rejected");
-                                            prepareTerminal.get().accept(null, failure);
-                                            yield CompletableFuture.failedFuture(failure);
-                                        }
-                                        if (command
                                                         == ServiceRecord.RELOCATION_CUTOVER_FIELD_NUMBER
                                                 && rejectFirstCutover.compareAndSet(true, false)) {
                                             rejectedCutover.set(encoded.clone());
@@ -740,22 +731,8 @@ final class ZLinkCanonicalRelocationReadySubmissionTest {
                                                     new IllegalStateException(
                                                             "CUTOVER transport rejected"));
                                         }
-                                        var delivered =
-                                                ZLinkCanonicalRelocationProtocolTest.deliverControl(peer.get(), localRid, frames);
-                                        if (command == ServiceRecord.RELOCATION_READY_FIELD_NUMBER
-                                                || command
-                                                        == ServiceRecord.RELOCATION_FAILED_FIELD_NUMBER) {
-                                            delivered.whenComplete(
-                                                    (ignored, failure) ->
-                                                            prepareTerminal
-                                                                    .get()
-                                                                    .accept(
-                                                                            failure == null
-                                                                                    ? encoded
-                                                                                    : null,
-                                                                            failure));
-                                        }
-                                        yield delivered;
+                                        yield ZLinkCanonicalRelocationProtocolTest.deliverControl(
+                                                peer.get(), localRid, frames);
                                     }
                                     default ->
                                             throw new UnsupportedOperationException(
