@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #pragma once
 
+#include "service-wire-v1.pb.h"
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/stateful/stateful_object_runtime.hpp"
 
@@ -44,7 +45,6 @@ accepted_actor_record (const protocol::actor_message_header_t &header,
                        protocol::application_payload_t application,
                        bool request)
 {
-    constexpr std::uint32_t actor_request_operation_kind = 4;
     protocol::frozen_application_record_t record;
     record.kind = request ? protocol::frozen_record_kind_t::actor_request
                           : protocol::frozen_record_kind_t::actor_send;
@@ -63,7 +63,8 @@ accepted_actor_record (const protocol::actor_message_header_t &header,
     }
     record.message_follow_hop_count = header.message_follow_hop_count;
     record.operation = header.operation;
-    record.operation_kind = request ? actor_request_operation_kind : 0;
+    record.operation_kind = request ? service::v1::MESH_OPERATION_KIND_ACTOR_REQUEST
+                                    : service::v1::MESH_OPERATION_KIND_UNSPECIFIED;
     record.reply_route_id = header.correlation;
     record.body = protocol::frozen_actor_application_body_t{header.target, std::move (application)};
     return record;
@@ -74,7 +75,6 @@ accepted_spot_record (const protocol::spot_message_header_t &header,
                       protocol::application_payload_t application,
                       bool request)
 {
-    constexpr std::uint32_t spot_request_operation_kind = 3;
     protocol::frozen_application_record_t record;
     record.kind = request ? protocol::frozen_record_kind_t::spot_request
                           : protocol::frozen_record_kind_t::spot_send;
@@ -85,7 +85,8 @@ accepted_spot_record (const protocol::spot_message_header_t &header,
         record.source_spot_id = header.source_spot_id;
     record.message_follow_hop_count = header.message_follow_hop_count;
     record.operation = header.operation;
-    record.operation_kind = request ? spot_request_operation_kind : 0;
+    record.operation_kind = request ? service::v1::MESH_OPERATION_KIND_SPOT_REQUEST
+                                    : service::v1::MESH_OPERATION_KIND_UNSPECIFIED;
     record.reply_route_id = header.correlation;
     record.body = protocol::frozen_spot_application_body_t{
       header.target, header.target.owner_lease_generation, std::move (application)};
