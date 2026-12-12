@@ -54,21 +54,6 @@ internal static partial class ZLinkServiceWireCodec
         });
     }
 
-    internal static bool TryDecodeBoundSessionReplaced(ReadOnlySpan<byte> bytes,
-        out BoundSessionReplacedRecord record, out DecodeError error)
-    {
-        record = default;
-        if (!TryDecodeServiceRecord(bytes, 1, out var wire, out error))
-            return false;
-        if (wire.BoundSessionReplaced is not { } replaced)
-        {
-            error = DecodeError.UnknownCommand;
-            return false;
-        }
-        record = ProjectBoundSessionReplaced(replaced);
-        return true;
-    }
-
     internal static BoundSessionReplacedRecord ProjectBoundSessionReplaced(Pb.BoundSessionReplaced replaced)
     {
         var actor = replaced.ActorAuthority;
