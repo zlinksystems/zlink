@@ -40,7 +40,7 @@
 #include <vector>
 #include "../support/instance_spot_activation_messages.hpp"
 
-namespace wire_pb = ::zlink::framework::service::v2;
+namespace wire_pb = ::zlink::framework::service::v1;
 
 using namespace framework_instance_spot_activation_fixture;
 
