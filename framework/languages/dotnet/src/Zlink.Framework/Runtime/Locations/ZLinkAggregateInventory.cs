@@ -815,17 +815,19 @@ internal static class ZLinkAggregateInventory
             allowMissing: false, cancellationToken
         ).ConfigureAwait(false))!.Bytes;
 
-    internal static async ValueTask VerifyParticipantRecordsAsync(
+    internal static async ValueTask<ReadOnlyMemory<byte>?[]> VerifyParticipantRecordsAsync(
         IZLinkLocationStore store,
         string prefix,
         ZLinkAggregateFence fence,
         IReadOnlyList<Entry> entries,
         int concurrency,
         CancellationToken cancellationToken,
-        Dictionary<ZLinkStoreKey, ZLinkStoreVersion> verifiedRecords
+        Dictionary<ZLinkStoreKey, ZLinkStoreVersion> verifiedRecords,
+        bool retainPayloads
     )
     {
         var versions = new (ZLinkStoreVersion? Payload, ZLinkStoreVersion? Mutation)[entries.Count];
+        ReadOnlyMemory<byte>?[] payloads = retainPayloads ? new ReadOnlyMemory<byte>?[entries.Count] : [];
         await Parallel.ForEachAsync(
             entries,
             new ParallelOptions
@@ -844,6 +846,8 @@ internal static class ZLinkAggregateInventory
                     entry.MembershipMutationSha256, allowMissing: true, token
                 ).ConfigureAwait(false);
                 versions[entry.Index] = (payload?.Version, mutation?.Version);
+                if (retainPayloads)
+                    payloads[entry.Index] = payload?.Bytes;
             }
         ).ConfigureAwait(false);
 
@@ -855,6 +859,7 @@ internal static class ZLinkAggregateInventory
             if (mutation is { } mutationVersion)
                 verifiedRecords.Add(ParticipantKey(prefix, fence, index, true), mutationVersion);
         }
+        return payloads;
     }
 
     private static async ValueTask<ZLinkStoreValue?> ReadParticipantRecordAsync(
@@ -929,7 +934,7 @@ internal static class ZLinkAggregateInventory
         return record;
     }
 
-    private static ZLinkRelocationDataLostException MissingRecord(ZLinkStoreKey key) =>
+    internal static ZLinkRelocationDataLostException MissingRecord(ZLinkStoreKey key) =>
         new($"Aggregate inventory record '{key.Value}' is missing.")
         {
             IsMissingInventoryRecord = true,

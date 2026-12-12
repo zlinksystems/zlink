@@ -2007,11 +2007,11 @@ internal sealed partial class ZLinkProviderLocationRepository
     )
     {
         var verifiedRecords = new Dictionary<ZLinkStoreKey, ZLinkStoreVersion>();
-        var entries = await ReadInventoryForCleanupAsync(
-            fence, aggregate, cancellationToken, verifiedRecords, markerCandidates
-        ).ConfigureAwait(false);
-        if (entries is null)
+        if (await ReadInventoryForCleanupAsync(
+            fence, aggregate, cancellationToken, verifiedRecords, markerCandidates, retainPayloads: true
+        ).ConfigureAwait(false) is not { } inventory)
             return;
+        var (entries, payloads) = inventory;
         var target = ZLinkAggregateInventory.ToRequest(aggregate, []);
         await Parallel
             .ForEachAsync(
@@ -2038,21 +2038,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                             throw new ZLinkRelocationDataLostException(
                                 $"Committed aggregate participant '{key.Value}' has an invalid marker."
                             );
-                        ReadOnlyMemory<byte> payload;
-                        try
-                        {
-                            payload = await ZLinkAggregateInventory
-                                .ReadPayloadAsync(
-                                    _provider,
-                                    Prefix,
-                                    fence,
-                                    marker.Index,
-                                    marker.AuthorityPayloadSha256,
-                                    token
-                                )
-                                .ConfigureAwait(false);
-                        }
-                        catch (ZLinkRelocationDataLostException)
+                        if (payloads[entry.Index] is not { } payload)
                         {
                             var current = await _provider
                                 .ReadAsync(AuthorityMetaKey(key), token)
@@ -2062,7 +2048,11 @@ internal sealed partial class ZLinkProviderLocationRepository
                                 || row.Value.Version != authority.Version
                             )
                                 continue;
-                            throw;
+                            throw ZLinkAggregateInventory.MissingRecord(
+                                ZLinkAggregateInventory.ParticipantKey(
+                                    Prefix, fence, entry.Index, membership: false
+                                )
+                            );
                         }
                         var projected = ProjectCommittedParticipant(
                             authority.Meta,
@@ -2185,12 +2175,16 @@ internal sealed partial class ZLinkProviderLocationRepository
     private delegate IAsyncEnumerable<(ZLinkStoreKey Key, ZLinkAggregateFence Fence)>
         AggregateMarkerCandidates(ZLinkAggregateFence fence, CancellationToken cancellationToken);
 
-    private async ValueTask<IReadOnlyList<ZLinkAggregateInventory.Entry>?> ReadInventoryForCleanupAsync(
+    private async ValueTask<(
+        IReadOnlyList<ZLinkAggregateInventory.Entry> Entries,
+        ReadOnlyMemory<byte>?[] Payloads
+    )?> ReadInventoryForCleanupAsync(
         ZLinkAggregateFence fence,
         Aggregate? aggregate,
         CancellationToken cancellationToken,
         Dictionary<ZLinkStoreKey, ZLinkStoreVersion> verifiedRecords,
-        AggregateMarkerCandidates? markerCandidates = null
+        AggregateMarkerCandidates? markerCandidates = null,
+        bool retainPayloads = false
     )
     {
         try
@@ -2198,10 +2192,11 @@ internal sealed partial class ZLinkProviderLocationRepository
             var entries = await ReadInventoryEntriesAsync(
                 fence, aggregate, cancellationToken, verifiedRecords
             ).ConfigureAwait(false);
-            await ZLinkAggregateInventory.VerifyParticipantRecordsAsync(
-                _provider, Prefix, fence, entries, MaximumStoreConcurrency, cancellationToken, verifiedRecords
+            var payloads = await ZLinkAggregateInventory.VerifyParticipantRecordsAsync(
+                _provider, Prefix, fence, entries, MaximumStoreConcurrency, cancellationToken,
+                verifiedRecords, retainPayloads
             ).ConfigureAwait(false);
-            return entries;
+            return (entries, payloads);
         }
         catch (ZLinkRelocationDataLostException error) when (error.IsMissingInventoryRecord)
         {
@@ -2570,14 +2565,13 @@ internal sealed partial class ZLinkProviderLocationRepository
     )
     {
         var verifiedRecords = new Dictionary<ZLinkStoreKey, ZLinkStoreVersion>();
-        var inventory = await ReadInventoryForCleanupAsync(
+        if (await ReadInventoryForCleanupAsync(
             fence, aggregate, cancellationToken, verifiedRecords, markerCandidates
-        ).ConfigureAwait(false);
-        if (inventory is null)
+        ).ConfigureAwait(false) is not { } inventory)
             return;
         await Parallel
             .ForEachAsync(
-                inventory,
+                inventory.Entries,
                 new ParallelOptions
                 {
                     MaxDegreeOfParallelism = MaximumStoreConcurrency,
