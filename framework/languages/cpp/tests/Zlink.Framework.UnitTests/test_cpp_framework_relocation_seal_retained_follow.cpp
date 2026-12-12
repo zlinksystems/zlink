@@ -594,6 +594,25 @@ TEST (FrameworkRelocationSealContract, accepted_follow_preserves_actor_and_spot_
           (void) protocol::decode_frozen_record (
             ::zlink::framework::tests::encode_saved_turn_fixture (invalid)),
           protocol::service_wire_error_t);
+        auto saved = protocol::freeze_saved_record (record);
+        protocol::pb::RelocationRecordHeader header;
+        header.set_payload_length (saved.payload.size ());
+        header.mutable_saved_work ()->set_participant_id (1);
+        header.mutable_saved_work ()->set_order (1);
+        auto &frozen = *header.mutable_saved_work ()->mutable_record ();
+        frozen.Swap (&saved.record);
+        auto *metadata = frozen.mutable_metadata ()->mutable_items (0);
+        ASSERT_EQ (metadata->key (), protocol::message_follow_hop_count_metadata_key);
+        metadata->set_value ("9");
+        const auto size = static_cast<std::uint32_t> (header.ByteSizeLong ());
+        using google::protobuf::io::CodedOutputStream;
+        std::vector<std::uint8_t> malformed (CodedOutputStream::VarintSize32 (size) + size);
+        auto *head = CodedOutputStream::WriteVarint32ToArray (size, malformed.data ());
+        ASSERT_TRUE (header.SerializeToArray (head, static_cast<int> (size)));
+        const auto body = protocol::message_bytes (saved.payload);
+        malformed.insert (malformed.end (), body.begin (), body.end ());
+        EXPECT_THROW ((void) protocol::decode_frozen_record (malformed),
+                      protocol::service_wire_error_t);
     }
     actor.message_follow_hop_count = 0;
     EXPECT_TRUE (stateful::accepted_actor_record (actor, {}, {}, false).metadata.empty ());
