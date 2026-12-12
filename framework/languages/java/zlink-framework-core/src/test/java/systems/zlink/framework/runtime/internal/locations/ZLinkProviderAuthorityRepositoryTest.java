@@ -105,6 +105,60 @@ final class ZLinkProviderAuthorityRepositoryTest {
         assertArrayEquals(original, after.value().bytes());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void discardedUserSpotRequiresCompleteActorMembershipEvidence(boolean corruptActor) {
+        var provider = new ZLinkInMemoryProviderLocationStore();
+        var owners = new ZLinkProviderOwnerLeaseRepository(provider);
+        var owner = assertInstanceOf(ZLinkOwnerLeaseClaimed.class,
+                owners.claim("spot-owner", Duration.ofMinutes(1)).toCompletableFuture().join()).token();
+        var descriptors = new ZLinkProviderDescriptorRepository(provider);
+        var descriptor = capacityDescriptor(owner);
+        descriptors.updateMeshNode(descriptor, ZLinkLocationWriteIntent.NEW_CLAIM)
+                .toCompletableFuture().join();
+        var repository = new ZLinkProviderAuthorityRepository(provider, descriptors);
+        var key = ZLinkAuthorityKeyCodec.spot("membership-evidence");
+        var reservation = assertInstanceOf(ZLinkObjectReserved.class,
+                repository.reserve(capacityRequest(key, descriptor, owner), () -> false)
+                        .toCompletableFuture().join()).reservation();
+        assertEquals(ZLinkObjectCommitResult.COMMITTED,
+                repository.commit(reservation,
+                        roomPayload(reservation, ZLinkServiceAuthorityPayloadCodec.State.READY),
+                        null, () -> false).toCompletableFuture().join());
+        var snapshot = assertInstanceOf(ZLinkAuthoritySnapshot.class,
+                repository.read(key, () -> false).toCompletableFuture().join());
+
+        if (!corruptActor) {
+            assertTrue(repository.cleanupDiscarded(key, snapshot, owner, () -> false)
+                    .toCompletableFuture().join());
+            assertInstanceOf(ZLinkAuthorityMissing.class,
+                    repository.read(key, () -> false).toCompletableFuture().join());
+            return;
+        }
+
+        var actorKey = ZLinkAuthorityKeyCodec.storeKey(ZLinkAuthorityKeyCodec.actor("unreadable-member"));
+        byte[] invalid = {'{'};
+        provider.write(new ZLinkStoreWriteRequest(List.of(),
+                        List.of(new ZLinkStorePut(actorKey, invalid, null))), () -> false)
+                .toCompletableFuture().join();
+        var actorBefore = assertInstanceOf(ZLinkStoreReadFound.class,
+                provider.read(actorKey, () -> false).toCompletableFuture().join());
+        var failure = assertThrows(java.util.concurrent.CompletionException.class,
+                () -> repository.cleanupDiscarded(key, snapshot, owner, () -> false)
+                        .toCompletableFuture().join());
+        var dataLost = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
+        assertEquals(ZLinkFrameworkErrorKind.DATA_LOST, dataLost.kind());
+        assertTrue(dataLost.getMessage().contains("unreadable-member"));
+        var spotAfter = assertInstanceOf(ZLinkAuthoritySnapshot.class,
+                repository.read(key, () -> false).toCompletableFuture().join());
+        assertEquals(snapshot.storeVersion(), spotAfter.storeVersion());
+        assertArrayEquals(snapshot.payload(), spotAfter.payload());
+        var actorAfter = assertInstanceOf(ZLinkStoreReadFound.class,
+                provider.read(actorKey, () -> false).toCompletableFuture().join());
+        assertEquals(actorBefore.value().version(), actorAfter.value().version());
+        assertArrayEquals(invalid, actorAfter.value().bytes());
+    }
+
     @Test
     void authorityScansContinuePastUnreadableRows() throws Exception {
         var provider = seedReadyAuthorities(1, "scan-ready-");
