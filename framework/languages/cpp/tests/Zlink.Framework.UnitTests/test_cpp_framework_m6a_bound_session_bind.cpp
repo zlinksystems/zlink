@@ -1,5 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "../support/service_control_fixture.hpp"
+
 #include "../support/m6a_bound_session_fixture.hpp"
 #include "m6a_runtime_tests.hpp"
 #include "../support/m6a_mesh_fixture.hpp"
@@ -104,7 +106,7 @@ void verify_bound_session_close_reply_grammar ()
         }
         assert (claim && claim->records.size () == 1);
         auto &request = *claim->records.front ();
-        const auto decoded = protocol::decode_bound_session_close (
+        const auto decoded = ::zlink::framework::test::decode_bound_session_close (
           protocol::message_bytes (request.parts ().front ()));
         assert (decoded.actor_id == "close-actor");
         if (reply_case == reply_case_t::correlation_mismatch)
@@ -404,7 +406,7 @@ void verify_bound_session_bind_does_not_replay_after_route_change ()
         return claim;
     };
     auto first = receive ();
-    const auto bind = protocol::decode_bound_session_bind (
+    const auto bind = ::zlink::framework::test::decode_bound_session_bind (
       protocol::message_bytes (first->records.front ()->parts ().front ()));
     // Bind replies select their wire terminal from the original request header.
     auto first_record = target.mailbox ().take ({first, 0});
