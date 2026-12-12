@@ -464,11 +464,17 @@ void complete_remote_request (mesh::raw_mesh_node_owner_t &source,
     const auto [terminal, payload] = completion.get ();
     require (terminal == foundation::operation_terminal_t::completed,
              surface + " request did not complete successfully");
-    const auto *application = payload.application ();
-    require (application && application->packet_name () == expected.packet_name ()
-               && application->content_type () == expected.content_type ()
-               && std::ranges::equal (application->payload_view (), expected.payload_view ()),
-             surface + " request did not receive the expected application reply");
+    if (const auto *application = payload.application ()) {
+        require (application->packet_name () == expected.packet_name ()
+                   && application->content_type () == expected.content_type ()
+                   && std::ranges::equal (application->payload_view (), expected.payload_view ()),
+                 surface + " request did not receive the expected application reply");
+    } else {
+        const auto &frame = payload.frame ();
+        require (frame && std::ranges::equal (protocol::message_bytes (frame.value ()),
+                                             expected.payload_view ()),
+                 surface + " request did not receive the expected reply frame");
+    }
     require_metric (provider, "zlink.mesh_node.requests.inflight", "updown", "{request}",
                     inflight_labels, 0);
     require_metric (
