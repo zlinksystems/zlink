@@ -6,10 +6,6 @@ import {
   type ZLinkSerialWorkRecord
 } from '../execution/serial-execution-queue';
 import {
-  ZLinkFrameworkInternalErrorKind,
-  createInternalFrameworkException
-} from '../framework-errors-internal';
-import {
   bindApplicationJobPermit,
   hasApplicationJobPermit
 } from '../application-jobs/application-job-queue-scope';
@@ -49,18 +45,7 @@ export class ZLinkSessionSerialExecutor {
   }
 
   executeFinal(work: () => Promise<void>): Promise<void> {
-    if (this.scheduler.admissionClosed) {
-      return Promise.reject(
-        createInternalFrameworkException(
-          ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
-          'Session execution queue is closed.'
-        )
-      );
-    }
-    const turnWork = () => sessionSerialTurn.run(this, work);
-    return hasApplicationJobPermit()
-      ? this.scheduler.submitPreAdmitted(turnWork, { lane: 'application' })
-      : this.scheduler.submit(bindApplicationJobPermit(turnWork), { lane: 'application' });
+    return this.scheduler.submitFinal(() => sessionSerialTurn.run(this, work));
   }
 
   private submit(
@@ -88,10 +73,6 @@ export class ZLinkSessionSerialExecutor {
 
   dispose(): Promise<void> {
     return this.scheduler.close();
-  }
-
-  discardQueued(error: unknown): void {
-    this.scheduler.discardQueued(error);
   }
 
   discardPending(error: unknown): void {
