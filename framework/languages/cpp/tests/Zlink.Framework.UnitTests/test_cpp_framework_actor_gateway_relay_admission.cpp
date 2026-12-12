@@ -317,7 +317,6 @@ int bound_session_actor_dispatch_uses_current_binding_without_location_reread ()
     ++stale_lease.owner_lease_generation;
     (void) dispatch (stale_authority, 2);
     (void) dispatch (stale_lease, 2);
-    node->worker_executor->drain ();
     test::acknowledge_delivery ();
     if (handler_calls.load () != 1 || location_reads.load (std::memory_order_acquire) != 0) {
         node->worker_executor.reset ();
@@ -340,7 +339,6 @@ int bound_session_actor_dispatch_uses_current_binding_without_location_reread ()
         node->worker_executor.reset ();
         return 7;
     }
-    node->worker_executor->drain ();
     // Duplicate and lower sequences share the existing Actor owner admission.
     // Neither kind may reach the handler; each rejection must be observable.
     for (const auto fenced : {true, false}) {
@@ -353,7 +351,6 @@ int bound_session_actor_dispatch_uses_current_binding_without_location_reread ()
     const auto rejected_requests = errors->snapshot ();
     auto rejected_sends = flows->snapshot ();
     rejected_sends.erase (rejected_sends.begin (), rejected_sends.begin () + stale_fence_drops.size ());
-    node->worker_executor->drain ();
     const scope_exit_t release_dispatch ([&] {
         node->worker_executor->drain ();
         node->worker_executor.reset ();
