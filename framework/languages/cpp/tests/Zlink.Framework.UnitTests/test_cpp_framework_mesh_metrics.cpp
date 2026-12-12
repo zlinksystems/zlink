@@ -567,6 +567,7 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
       false};
     complete_remote_request (
       source, target, provider, "instance_spot", mesh::service_mailbox_domain_t::infrastructure,
+      reply_payload,
       [&] (auto callback) {
           return source.request_instance_spot_activation (remote.node_routing_id, activation,
                                                           std::nullopt, request_payload, 2s,
