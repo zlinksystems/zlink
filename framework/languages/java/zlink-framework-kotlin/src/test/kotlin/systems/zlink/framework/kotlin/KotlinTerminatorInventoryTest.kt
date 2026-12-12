@@ -4,6 +4,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.reflect.KVisibility
 import kotlin.reflect.jvm.kotlinFunction
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import systems.zlink.framework.JvmTerminatorInventory
@@ -17,6 +18,14 @@ class KotlinTerminatorInventoryTest {
         val output = Path.of(anchor.protectionDomain.codeSource.location.toURI())
         val packageName = anchor.packageName
         val packageDirectory = output.resolve(packageName.replace('.', '/'))
+        val language = JvmTerminatorInventory.language("Kotlin")
+        val names = language.required("terminators")
+        val terminatorNames =
+            setOf(
+                names.required("async").asText(),
+                names.required("blocking").asText(),
+                names.required("yield").asText(),
+            )
 
         // These wrappers share the package with the server API and belong to Stream Connector.
         val connectorTypes =
@@ -28,7 +37,7 @@ class KotlinTerminatorInventoryTest {
                 ZLinkStreamTypedSequenceCall::class.java,
                 ZLinkStreamTypedWaitCall::class.java,
             )
-        val surface =
+        val discovered =
             Files.list(packageDirectory).use { entries ->
                 entries
                     .map { it.fileName.toString() }
@@ -41,15 +50,46 @@ class KotlinTerminatorInventoryTest {
                     }
                     .filter { it !in connectorTypes && isPublicClass(it) }
                     .toList()
-                    .associateWith { type ->
-                        JvmTerminatorInventory.publicMethods(type).filter { method ->
-                            val function = method.kotlinFunction
-                            function == null || function.visibility == KVisibility.PUBLIC
-                        }
-                    }
             }
+        val facadeTerminatorMethods =
+            discovered
+                .filter { isFileFacade(it) }
+                .flatMap { type ->
+                    JvmTerminatorInventory.publicMethods(type)
+                        .filter { method ->
+                            val function = method.kotlinFunction
+                            (function == null || function.visibility == KVisibility.PUBLIC) &&
+                                method.name in terminatorNames
+                        }
+                        .map { method ->
+                            val receiver = method.parameterTypes.firstOrNull()?.simpleName ?: ""
+                            "${type.name}#${method.name}#$receiver"
+                        }
+                }
+                .toSet()
+        val allowedFacadeTerminatorMethods =
+            setOf(
+                // General CompletionStage helper, outside the ZLink call type API.
+                "systems.zlink.framework.kotlin.ZLinkCoroutineTurnAwaitKt#await#CompletionStage",
+                // Stream Connector convenience extension, outside the server call type API.
+                "systems.zlink.framework.kotlin.ZLinkConnectorExtensionsKt#await#ZLinkStreamRequestCall",
+            )
+        assertEquals(
+            allowedFacadeTerminatorMethods,
+            facadeTerminatorMethods,
+            "Public Kotlin file-facade §16 methods",
+        )
 
-        val language = JvmTerminatorInventory.language("Kotlin")
+        val surface =
+            discovered
+                .filterNot { isFileFacade(it) }
+                .associateWith { type ->
+                    JvmTerminatorInventory.publicMethods(type).filter { method ->
+                        val function = method.kotlinFunction
+                        function == null || function.visibility == KVisibility.PUBLIC
+                    }
+                }
+
         JvmTerminatorInventory.assertSurface(
             language,
             surface,
@@ -62,7 +102,6 @@ class KotlinTerminatorInventoryTest {
             ),
         )
 
-        val names = language.required("terminators")
         val suspendNames = setOf(names.required("async").asText(), names.required("yield").asText())
         surface
             .filterKeys { it.isInterface }
@@ -87,8 +126,12 @@ class KotlinTerminatorInventoryTest {
                 when (it.getAnnotation(Metadata::class.java)?.kind) {
                     null -> true
                     1 -> it.kotlin.visibility == KVisibility.PUBLIC
-                    else -> false // File facades and compiler-generated classes have no member API.
+                    2, 4, 5 -> true // File facades and multifile parts expose top-level functions.
+                    else -> false // Synthetic Kotlin classes do not define the source API.
                 }
             }
     }
+
+    private fun isFileFacade(type: Class<*>): Boolean =
+        type.getAnnotation(Metadata::class.java)?.kind in setOf(2, 4, 5)
 }
