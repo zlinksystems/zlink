@@ -332,6 +332,7 @@ struct raw_relocation_target_registration_t
     std::vector<std::uint8_t> relocation_source_node_routing_id;
     std::uint64_t relocation_source_node_generation = 0;
     protocol::relocation_object_t object;
+    // Stage may consume the data only on success. Rollback receives it after failure or throw.
     std::function<bool (protocol::relocation_data_t &)> stage;
     std::function<void (const protocol::relocation_data_t &)> rollback;
 };
