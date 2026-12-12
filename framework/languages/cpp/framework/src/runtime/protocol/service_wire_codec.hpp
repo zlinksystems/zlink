@@ -257,7 +257,6 @@ struct bound_session_close_t
     retired_bound_session_route_fence_t session;
 };
 std::vector<std::uint8_t> encode_bound_session_close (const bound_session_close_t &record);
-bound_session_close_t decode_bound_session_close (std::span<const std::uint8_t> bytes);
 
 struct bound_session_replaced_t
 {
@@ -1024,7 +1023,6 @@ reply_header_t decode_instance_spot_service_reply (
   std::uint64_t correlation, std::span<const std::uint8_t> head, std::size_t frames,
   std::optional<std::size_t> payload_size, std::pair<std::string, std::string> &descriptor);
 std::vector<std::uint8_t> encode_bound_session_bind (const bound_session_bind_t &record);
-bound_session_bind_t decode_bound_session_bind (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_bound_session_replaced (const bound_session_replaced_t &record);
 std::vector<std::uint8_t> encode_message_follow (const message_follow_notice_t &notice);
 message_follow_notice_t decode_message_follow (std::span<const std::uint8_t> bytes);
@@ -1034,7 +1032,6 @@ session_relocation_route_t decode_session_relocation_route (std::span<const std:
 std::vector<std::uint8_t> encode_session_relocation_seal (const session_relocation_seal_t &record);
 std::vector<std::uint8_t>
 encode_session_relocation_sealed (const session_relocation_sealed_t &record);
-session_relocation_sealed_t decode_session_relocation_sealed (std::span<const std::uint8_t> bytes);
 std::vector<std::byte>
 encode_relocation_completion_reply (const reply_relay_t &relay,
                                     const std::optional<application_payload_t> &reply);
@@ -1045,7 +1042,6 @@ std::vector<std::vector<std::uint8_t>> read_relocation_completion_frames (
 std::pair<reply_relay_t, std::optional<application_payload_t>>
 decode_relocation_completion_reply (std::span<const std::byte> bytes);
 std::vector<std::uint8_t> encode_reply_relay_ack (const reply_relay_ack_t &record);
-reply_relay_ack_t decode_reply_relay_ack (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_relocation_service_record (const relocation_control_t &control);
 std::vector<std::vector<std::uint8_t>> encode_relocation_service_frames (const relocation_control_t &control);
 void prepare_relocation_data (relocation_data_t &record);
@@ -1061,7 +1057,6 @@ frozen_record_t summarize_frozen_application_record (frozen_application_record_t
 frozen_record_t decode_frozen_record (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t> encode_user_spot_create_header (const user_spot_create_header_t &record);
 std::vector<std::uint8_t> encode_actor_create_header (const actor_create_header_t &record);
-actor_create_header_t decode_actor_create_header (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t>
 encode_instance_activation_recovery (const instance_activation_recovery_t &record);
 instance_activation_recovery_t
