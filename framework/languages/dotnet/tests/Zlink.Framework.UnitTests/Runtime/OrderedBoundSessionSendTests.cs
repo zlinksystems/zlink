@@ -224,7 +224,7 @@ public sealed class OrderedBoundSessionSendTests
                 ZLinkStreamProtocolDefaults.DecodeHeader(
                     frame.AsMemory(6, BinaryPrimitives.ReadUInt16BigEndian(frame))
                 ).Kind);
-            Assert.Contains("not_found", System.Text.Encoding.UTF8.GetString(frame));
+            Assert.Contains("unavailable", System.Text.Encoding.UTF8.GetString(frame));
         });
     }
 
