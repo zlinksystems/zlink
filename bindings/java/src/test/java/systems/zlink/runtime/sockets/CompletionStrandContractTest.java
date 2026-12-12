@@ -138,15 +138,33 @@ class CompletionStrandContractTest {
             List<String> expected = List.of("0", "1", "2", "3", "4", "5");
             List<String> observed = new CopyOnWriteArrayList<>();
             List<CompletableFuture<Void>> callbacks = new ArrayList<>();
+            var entered = new CompletableFuture<Void>();
+            var release = new CompletableFuture<Void>();
             for (String id : expected) {
                 callbacks.add(request(fixture.a, id).thenAccept(parts -> {
                     observed.add(parts.getFirst().toUtf8String());
                     Message.closeAll(parts);
+                    if (id.equals(expected.getFirst())) {
+                        entered.complete(null);
+                        release.join();
+                    }
                 }));
             }
-            for (String id : expected) {
-                fixture.echo(id);
-                fixture.waitFor(1);
+            fixture.echo(expected.getFirst());
+            var poll = new FutureTask<>(() -> fixture.waitFor(1));
+            Thread.ofPlatform().daemon().start(poll);
+            try {
+                await(entered);
+                poll.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+                for (String id : expected.subList(1, expected.size())) {
+                    fixture.echo(id);
+                    fixture.waitFor(1);
+                }
+                assertEquals(List.of(expected.getFirst()), observed);
+                assertFalse(callbacks.subList(1, callbacks.size()).stream()
+                    .anyMatch(CompletableFuture::isDone));
+            } finally {
+                release.complete(null);
             }
             for (var callback : callbacks)
                 await(callback);
