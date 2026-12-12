@@ -208,7 +208,8 @@ public_host_runtime_t::stage_relocation_record (const stateful::object_ref_t &ta
                                                 protocol::relocation_data_t &data,
                                                 std::uint64_t participant_id,
                                                 const location_owner_token_t &writer,
-                                                std::vector<store_put_t> &accepted)
+                                                std::vector<store_put_t> &accepted,
+                                                std::optional<std::size_t> payload_bytes)
 {
     if (!_stateful_dispatch)
         co_return false;
@@ -247,7 +248,8 @@ public_host_runtime_t::stage_relocation_record (const stateful::object_ref_t &ta
     } else
         complete = [] (const auto &) { return true; };
     const auto staged = co_await _stateful_dispatch->stage_relocated (
-      target, {.frozen_record = std::move (data.record)}, std::move (complete));
+      target, {.application_payload_bytes = payload_bytes, .frozen_record = std::move (data.record)},
+      std::move (complete));
     if (staged != stateful::stateful_error_t::none)
         co_return false;
     if (row)

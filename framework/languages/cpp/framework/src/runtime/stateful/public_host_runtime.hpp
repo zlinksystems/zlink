@@ -1468,7 +1468,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                           protocol::relocation_data_t &data,
                                           std::uint64_t participant_id,
                                           const location_owner_token_t &writer,
-                                          std::vector<store_put_t> &accepted);
+                                          std::vector<store_put_t> &accepted,
+                                          std::optional<std::size_t> payload_bytes = {});
     relocation_completion::repository_t &relocation_replies () const;
     bool
     register_relocation_completion (relocation_completion::row_t identity,
