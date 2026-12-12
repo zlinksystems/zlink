@@ -23,14 +23,14 @@ void verify_reply_header_cost ()
     const auto budget = tests::measure_allocations ([&] { baseline.reserve (golden.size ()); });
     std::vector<std::uint8_t> encoded;
     const auto encode = [&] {
-        encoded = wire::encode_route_mesh_reply (wire::command::boundSessionClose, {7, 0, 0});
+        encoded = wire::encode_route_mesh_reply (wire::service_command_t::kBoundSessionClose, {7, 0, 0});
     };
     const auto encoding = tests::measure_allocations (encode);
     std::vector<zlink::message_t> frames;
     frames.push_back (zlink::message_t::from (encoded));
     const auto decoded =
       std::get<wire::reply_header_t> (wire::complete_service_infrastructure_reply (
-                                      wire::command::boundSessionClose, 7, std::move (frames))
+                                      wire::service_command_t::kBoundSessionClose, 7, std::move (frames))
                                       .value);
     require (encoded == golden && decoded.correlation == 7,
              "reply header wire representation changed");

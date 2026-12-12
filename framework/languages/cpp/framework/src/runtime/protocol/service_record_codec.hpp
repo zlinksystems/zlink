@@ -84,7 +84,7 @@ std::vector<std::uint8_t> encode_service_binding_reply (
   const reply_header_t &reply, const std::optional<stream_bind_reply_tail_t> &binding, bool active);
 
 operation_reply_t complete_service_infrastructure_reply (
-  command request, std::uint64_t correlation,
+  service_command_t request, std::uint64_t correlation,
   std::vector<zlink::message_t> frames,
   std::span<const std::uint8_t> actor_create_node = {}, bool active_binding = true);
 
@@ -96,7 +96,7 @@ struct service_control_record_t
 struct route_mesh_ingress_t
 {
     service::v1::ServiceRecord record;
-    std::optional<std::pair<command, std::uint64_t>> reply;
+    std::optional<std::pair<service_command_t, std::uint64_t>> reply;
 };
 
 void read_route_mesh_ingress (std::span<const std::uint8_t> head,

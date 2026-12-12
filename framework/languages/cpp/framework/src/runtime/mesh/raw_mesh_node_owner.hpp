@@ -672,7 +672,7 @@ class raw_mesh_node_owner_t
     task_t<bool> request_with_header (
       std::span<const std::uint8_t> target_routing_id,
       const std::function<zlink::message_t (std::uint64_t, std::size_t)> &header,
-      protocol::command request_command,
+      protocol::service_command_t request_command,
       const protocol::application_payload_t &application_payload,
       foundation::operation_registry_t::clock_t::time_point deadline,
       foundation::operation_registry_t::callback_t &&callback,
@@ -688,7 +688,7 @@ class raw_mesh_node_owner_t
     std::shared_ptr<task_completion_source_t<void>> start_request_with_header (
       std::span<const std::uint8_t> target_routing_id,
       const std::function<zlink::message_t (std::uint64_t, std::size_t)> &header,
-      protocol::command request_command,
+      protocol::service_command_t request_command,
       const protocol::application_payload_t &application_payload,
       foundation::operation_registry_t::clock_t::time_point deadline,
       foundation::operation_registry_t::callback_t &&callback,
@@ -714,11 +714,11 @@ class raw_mesh_node_owner_t
                                  foundation::call_id_t operation,
                                  std::uint64_t correlation,
                                  result_t<detail::backend::raw_request_completion_t> settled,
-                                 protocol::command request_command,
+                                 protocol::service_command_t request_command,
                                  physical_receiver_t receiver = {});
     void trace_admission_phase (const std::vector<std::uint8_t> &node_routing_id,
                                 std::uint64_t lifecycle_generation,
-                                protocol::command command,
+                                protocol::service_command_t command,
                                 peer_admission_result_t result);
     // The one route observer of this ROUTER (Core ROUTER §10.1): reads the
     // selected-route snapshot, ends admission of every route that ended or
@@ -732,7 +732,7 @@ class raw_mesh_node_owner_t
     raw_mesh_pump_result_t
     dispatch_admission_record (const std::vector<std::uint8_t> &source_routing_id,
                                std::uint64_t route_generation,
-                               protocol::command kind,
+                               protocol::service_command_t kind,
                                std::optional<service_node_descriptor_t> descriptor,
                                service_liveness_registry_t::clock_t::time_point now);
     bool route_current_locked (const std::vector<std::uint8_t> &node_routing_id,

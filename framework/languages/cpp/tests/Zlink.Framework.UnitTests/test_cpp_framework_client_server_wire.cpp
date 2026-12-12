@@ -44,7 +44,7 @@ int main ()
     try {
         const protocol::client_server_client_admission_t descriptor{"alpha", "none", 1048576};
         const auto hello = protocol::encode_client_server_client_admission (
-          protocol::command::hello, descriptor);
+          protocol::service_command_t::kHello, descriptor);
         auto record = decode_service_control (hello);
         require (record.has_hello (), "wrong HELLO command");
         require (record.hello ().wire_major () == wire::CONSTANTS.wireMajor, "wrong HELLO version");
@@ -57,7 +57,7 @@ int main ()
           "alpha", {'s', 'r', 'v'}, 3, 7, 100,
           zlink::framework::runtime::mesh::service_node_state_t::serving,
           "none", 1048576, "tcp://127.0.0.1:7002"};
-        for (const auto kind : {protocol::command::admit, protocol::command::update}) {
+        for (const auto kind : {protocol::service_command_t::kAdmit, protocol::service_command_t::kUpdate}) {
             const auto head = protocol::encode_client_server_server_admission (kind, server);
             auto admission = decode_service_control (head);
             require (static_cast<int> (admission.command_case ()) == static_cast<int> (kind),
@@ -83,7 +83,7 @@ int main ()
                                       zlink::framework::maintenance_policy_kind_t::snapshot}};
         node.maintenance_wave = "wave";
         for (const auto kind :
-             {protocol::command::hello, protocol::command::admit, protocol::command::update}) {
+             {protocol::service_command_t::kHello, protocol::service_command_t::kAdmit, protocol::service_command_t::kUpdate}) {
             const auto mesh_head = protocol::encode_route_mesh_admission (kind, node);
             auto admission = decode_service_control (mesh_head);
             require (static_cast<int> (admission.command_case ()) == static_cast<int> (kind),

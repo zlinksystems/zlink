@@ -24,7 +24,6 @@
 #include "runtime/protocol/service_wire_codec.hpp"
 #include "runtime/protocol/service_record_codec.hpp"
 
-#include <service_wire_codec.hpp>
 
 #include <zlink/Contracts/Core/byte_count.hpp>
 #include <zlink/Contracts/Core/context.hpp>
@@ -211,7 +210,7 @@ bool raw_mesh_node_owner_t::reply_instance_spot_activation (
         payload = protocol::encode_service_payload_frame (*application_reply);
     std::vector<zlink::message_t> parts;
     parts.push_back (zlink::message_t::from (protocol::encode_route_mesh_reply (
-      protocol::command::instanceSpot, terminal, application_reply ? &*application_reply : nullptr,
+      protocol::service_command_t::kInstanceSpot, terminal, application_reply ? &*application_reply : nullptr,
       payload ? std::optional{payload->size ()} : std::nullopt)));
     if (payload)
         parts.push_back (std::move (*payload));

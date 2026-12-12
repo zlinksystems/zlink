@@ -1498,7 +1498,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     relocation_target_metrics_t _relocation_target_metrics;
     struct user_spot_terminal_record_t
     {
-        protocol::command kind = protocol::command::userSpotCreate;
+        protocol::service_command_t kind = protocol::service_command_t::kUserSpotCreate;
         std::uint64_t deadline_unix_ms = 0;
         std::vector<std::uint8_t> request_fingerprint;
         // Empty while the operation runs; its one terminal result afterwards.

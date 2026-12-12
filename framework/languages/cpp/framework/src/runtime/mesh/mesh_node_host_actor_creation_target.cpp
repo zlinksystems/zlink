@@ -6,7 +6,6 @@
 #include "runtime/mesh/mesh_node_runtime.hpp"
 #include "runtime/execution/task_result.hpp"
 
-#include <service_wire_codec.hpp>
 
 #include <chrono>
 #include <functional>
