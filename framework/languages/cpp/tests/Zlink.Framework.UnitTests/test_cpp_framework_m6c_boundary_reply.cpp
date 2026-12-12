@@ -184,8 +184,8 @@ void test_boundary_application_preserves_original_reply (test_context_t &test,
                   } else {
                       reply_matches = reply_matches
                                       && terminal == foundation::operation_terminal_t::completed
-                                      && completion_payload.application
-                                      && completion_payload.application->payload_bytes ()
+                                      && completion_payload.application ()
+                                      && completion_payload.application ()->payload_bytes ()
                                            == std::vector<std::uint8_t>{0x7a};
                   }
                   ++completed;

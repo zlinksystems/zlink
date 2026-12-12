@@ -30,6 +30,7 @@ namespace zlink::framework::service::v1
 {
 enum ReplyRelayAckStatus : int;
 enum MeshOperationKind : int;
+class SessionRelocationSealed;
 }
 
 namespace zlink::framework::runtime::protocol
@@ -985,8 +986,7 @@ using operation_reply_value_t = std::variant<std::monostate,
                                              user_spot_create_reply_t,
                                              actor_create_reply_t,
                                              user_spot_close_reply_t,
-                                             actor_join_reply_tail_t,
-                                             session_relocation_sealed_t>;
+                                             actor_join_reply_tail_t>;
 
 struct operation_reply_t
 {
