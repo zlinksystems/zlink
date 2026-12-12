@@ -5183,6 +5183,11 @@ final class ZLinkStreamRuntimeIngressTest {
             awaitCondition(() -> readinessWaits.get() >= startingWaits + 2);
         }
 
+        boolean awaitSessionClosingSendAttempt(long timeout, TimeUnit unit)
+                throws InterruptedException {
+            return sessionClosingSendsLatch.await(timeout, unit);
+        }
+
         @Override
         public void wakeReceive() {
             livenessWakes.incrementAndGet();
