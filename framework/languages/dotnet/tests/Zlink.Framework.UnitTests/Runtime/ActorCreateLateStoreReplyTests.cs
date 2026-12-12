@@ -4,6 +4,7 @@ using Zlink.Framework.Contracts.Actors;
 using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Service;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -143,6 +144,87 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             TaskScheduler.UnobservedTaskException -= onUnobserved;
             store.ReleaseCommit.TrySetResult();
+            await runtime.StopAsync(CancellationToken.None);
+        }
+    }
+
+    [Theory]
+    [InlineData(false, "08")]
+    [InlineData(false, "0800")]
+    [InlineData(true, "08")]
+    [InlineData(true, "0800")]
+    public async Task Actor_create_reports_unreadable_retained_terminal_as_DataLost(
+        bool replayAtTarget,
+        string terminalHex
+    )
+    {
+        const string actorId = "unreadable-terminal-actor";
+        var bytes = Convert.FromHexString(terminalHex);
+        // CreationOperationTerminalV2.terminal_result is field 1. The first vector
+        // truncates its varint and the second supplies the invalid UNSPECIFIED value.
+        IZLinkLocationStore provider = null!;
+        var node = new CapturingSpotNode();
+        var (runtime, _) = await CreateStartedRuntimeAsync(
+            node,
+            locationStoreWrapper: store => provider = store,
+            objectClient: !replayAtTarget,
+            includeActorFactory: replayAtTarget,
+            preseedActorOwnership: false
+        );
+        try
+        {
+            ZLinkStoreKey key = default;
+            ZLinkStoreVersion version = default;
+            async ValueTask SeedTerminalAsync(ZLinkCreationOperationId operation)
+            {
+                key = ZLinkProviderLocationRepository.TerminalKey(operation);
+                var written = Assert.IsType<ZLinkStoreWriteResult.Applied>(
+                    await provider.WriteAsync(new(
+                        [new ZLinkStoreCondition.Missing(key)],
+                        [new ZLinkStoreMutation.Put(key, bytes, TimeSpan.FromMinutes(5))]
+                    ))
+                );
+                version = written.PutVersions[key];
+            }
+
+            ZLinkFrameworkException error;
+            if (replayAtTarget)
+            {
+                var operation = new ZLinkCreationOperationId(RoutingId.From("source"), 1, 1, 2);
+                await SeedTerminalAsync(operation);
+                error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                    node.ActorCreateOperationTarget!.CreateAsync(
+                        new ActorCreateOperation(
+                            1, new MeshOperationId(1, 2), operation.SourceNodeRid, 1,
+                            actorId, "probe", default, ulong.MaxValue
+                        ),
+                        CancellationToken.None
+                    ).AsTask()
+                );
+            }
+            else
+            {
+                AdmitAcceptingPeer(node);
+                await PublishAcceptingNodeAsync(runtime, RequireLocationStore(runtime));
+                node.ActorCreateRemoteHandler = async (_, _, _, _, operation, _, _, _) =>
+                {
+                    await SeedTerminalAsync(operation);
+                    throw new TimeoutException("The remote reply was lost.");
+                };
+                var manager = new ZLinkActorManagerService(runtime);
+                error = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+                    manager.GetOrCreate(actorId, "probe").InMesh("entry").Async().AsTask()
+                );
+            }
+
+            Assert.Equal(ZLinkFrameworkErrorKind.DataLost, error.Kind);
+            Assert.Equal(ZLinkRetryAdvice.DoNotRetry, error.RetryAdvice);
+            var retained = Assert.IsType<ZLinkStoreReadResult.Found>(await provider.ReadAsync(key));
+            Assert.Equal(version, retained.Value.Version);
+            Assert.Equal(bytes, retained.Value.Bytes.ToArray());
+        }
+        finally
+        {
             await runtime.StopAsync(CancellationToken.None);
         }
     }
