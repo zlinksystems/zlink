@@ -1043,12 +1043,13 @@ final class ZLinkStreamRuntimeIngressTest {
                         () -> {
                             var header =
                                     new ZLinkStreamHeader(
-                                            ZLinkStreamMessageKind.REQUEST,
-                                            ZLinkStreamCodec.JSON,
-                                            EnumSet.noneOf(ZLinkStreamHeaderFlag.class),
-                                            Optional.of(17L),
-                                            "initial",
-                                            Map.of());
+                                                    ZLinkStreamMessageKind.REQUEST,
+                                                    ZLinkStreamCodec.JSON,
+                                                    EnumSet.noneOf(ZLinkStreamHeaderFlag.class),
+                                                    Optional.of(17L),
+                                                    "initial",
+                                                    Map.of())
+                                            .withCorrelationId("17");
                             try (var payload =
                                     Message.from("{}".getBytes(StandardCharsets.UTF_8))) {
                                 runtime.dispatchToSession(
