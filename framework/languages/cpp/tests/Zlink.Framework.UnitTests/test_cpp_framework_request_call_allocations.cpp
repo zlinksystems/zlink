@@ -1649,7 +1649,8 @@ TEST (RequestCallAllocations, CsitesReplyDescriptorsUseRequestStorageUntilProjec
         EXPECT_EQ (before.total, 0u) << before.diagnostics;
         const auto ordinary = fw::tests::count_allocations ([&] {
             auto descriptors =
-              protocol::decode_application_part_views (protocol::message_bytes (encoded), false);
+              protocol::decode_service_multipart_views (protocol::message_bytes (encoded),
+                                                        std::pmr::get_default_resource ());
             EXPECT_EQ (descriptors.size (), 2u);
         });
         EXPECT_EQ (ordinary, 1u);

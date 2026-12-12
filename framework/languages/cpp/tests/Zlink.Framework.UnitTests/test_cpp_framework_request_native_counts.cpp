@@ -102,10 +102,11 @@ TEST (RequestNativeCounts, PackedReplyViewsStayUnderTheirParentWithoutNativeSlic
     std::vector<zlink::message_t> parts;
     parts.push_back (zlink::message_t::from (std::string (128, 'h')));
     parts.push_back (zlink::message_t::from (std::string (256, 'b')));
-    auto packed = zlink::message_t::from (wire::encode_application_payload (
-      wire::application_payload_t::from_parts (std::move (parts))));
+    auto packed = wire::encode_service_payload_frame (
+      wire::application_payload_t::from_parts (std::move (parts)));
     native_call_scope_t calls;
-    auto views = wire::decode_application_part_views (wire::message_bytes (packed), false);
+    auto views = wire::decode_service_multipart_views (wire::message_bytes (packed),
+                                                       std::pmr::get_default_resource ());
     ASSERT_EQ (views.size (), 2u);
     EXPECT_EQ (views[0].size (), 128u);
     EXPECT_EQ (views[1].size (), 256u);
@@ -114,7 +115,7 @@ TEST (RequestNativeCounts, PackedReplyViewsStayUnderTheirParentWithoutNativeSlic
     EXPECT_EQ (calls[0] + calls[1] + calls[2] + calls[3] + calls[4], 0u);
     auto malformed = packed.to_bytes ();
     malformed.pop_back ();
-    EXPECT_THROW ((void) wire::decode_application_part_views (malformed, false),
+    EXPECT_THROW ((void) wire::decode_service_multipart_views (malformed, std::pmr::get_default_resource ()),
                   wire::service_wire_error_t);
     auto borrowed = fw::runtime::messaging::message_parts_t::borrow (views);
     auto owned = borrowed;
