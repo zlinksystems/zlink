@@ -38,9 +38,7 @@ namespace
 bool same_bound_session_binding_identity (const actor_bound_session_route_t &left,
                                           const actor_bound_session_route_t &right) noexcept
 {
-    return left.session_rid == right.session_rid
-           && left.binding_generation == right.binding_generation
-           && left.binding_token == right.binding_token;
+    return left.is_same_session_binding (right) && left.binding_token == right.binding_token;
 }
 
 bool same_physical_bound_session (const actor_bound_session_route_t &left,
@@ -91,7 +89,7 @@ make_session_owner_sink (std::weak_ptr<actor_gateway_state_t> weak_state,
           }
           actor_gateway_state_t::bound_session_sender_t sender;
           auto current_actor = staged_actor;
-          std::uint64_t binding_generation = 0;
+          std::optional<actor_bound_session_route_t> current_route;
           const auto sender_snapshot = state->sync ([&] {
               const auto found = state->actors_by_id.find (actor_id);
               if (found == state->actors_by_id.end () || !found->second.bound
@@ -143,7 +141,7 @@ make_session_owner_sink (std::weak_ptr<actor_gateway_state_t> weak_state,
                * current, so transmission consumes the live registry record. */
               sender = state->bound_session_sender;
               current_actor = found->second.ref;
-              binding_generation = found->second.bound_session_route->binding_generation;
+              current_route = found->second.bound_session_route;
               return true;
           });
           // A route lost after submit admission and before Core admission ends the push
@@ -162,7 +160,7 @@ make_session_owner_sink (std::weak_ptr<actor_gateway_state_t> weak_state,
               const stream_header_t header (stream_message_kind_t::send, codec,
                                             stream_header_flags_t::none, std::nullopt,
                                             std::move (packet_name));
-              auto sent = sender (current_actor, binding_generation, header, payload, channel);
+              auto sent = sender (current_actor, *current_route, header, payload, channel);
               return [] (task_t<result_t<void>> pending) -> task_t<void> {
                   const auto result = co_await pending;
                   if (!result) {
@@ -454,8 +452,7 @@ actor_gateway_runtime_t::resolve_bound_session_push_route (
           },
           staged_route.session_rid ? &*staged_route.session_rid : nullptr);
     }
-    if (!current || !current->is_same_physical_session (staged_route)
-        || current->binding_generation != staged_route.binding_generation)
+    if (!current || !current->is_same_session_binding (staged_route))
         return std::nullopt;
     return current;
 }

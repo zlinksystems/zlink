@@ -669,7 +669,7 @@ void remote_send ()
       .value ();
     std::promise<bool> delivered;
     gateway.on_bound_session_send (
-      [&] (const actor_ref_t &, std::uint64_t, const stream_header_t &header,
+      [&] (const actor_ref_t &, const actor_bound_session_route_t &, const stream_header_t &header,
            const zlink::message_t &payload, std::optional<std::uint8_t> channel) {
           delivered.set_value (header.kind () == stream_message_kind_t::send && !header.unreliable
                                && channel == 17 && payload.size () > 890);

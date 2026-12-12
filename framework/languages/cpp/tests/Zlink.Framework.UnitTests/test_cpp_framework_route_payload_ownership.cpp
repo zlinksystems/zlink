@@ -25,6 +25,7 @@
 #include "../support/scope_exit.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
 #include "runtime/streams/stream_host_service.hpp"
+#include "runtime/stateful/stream_session_registry.hpp"
 #include "../support/loopback_tcp_endpoint.hpp"
 #include "../support/cpp_source_root.hpp"
 
@@ -2161,7 +2162,7 @@ TEST (RoutePayloadOwnership, BoundSessionUnreliableTerminalFailureDoesNotTraceAD
     const auto observations = observe_bound_session_push (gateway);
     const auto actor = detail::actor_ref_access_t::make (node_rid_t::from_string ("actor-node"),
                                                          "player", "failing-route-actor", 1);
-    gateway.on_bound_session_send ([] (const actor_ref_t &, std::uint64_t,
+    gateway.on_bound_session_send ([] (const actor_ref_t &, const detail::actor_bound_session_route_t &,
                                        const detail::stream_header_t &, const zlink::message_t &,
                                        std::optional<std::uint8_t>) -> task_t<result_t<void>> {
         co_return result_t<void>::failure (framework_error_kind_t::shutting_down,
@@ -2210,7 +2211,7 @@ TEST (RoutePayloadOwnership, BoundSessionUnreliablePushQueuedAtShutdownCompletes
       [&] { gate->complete (result_t<result_t<void>>::success (result_t<void>::success ())); });
     auto sender_calls = std::make_shared<std::atomic_size_t> (0);
     gateway.on_bound_session_send (
-      [entered, gate, sender_calls] (const actor_ref_t &, std::uint64_t,
+      [entered, gate, sender_calls] (const actor_ref_t &, const detail::actor_bound_session_route_t &,
                                      const detail::stream_header_t &, const zlink::message_t &,
                                      std::optional<std::uint8_t>) -> task_t<result_t<void>> {
           if (sender_calls->fetch_add (1) == 0) {
@@ -2265,7 +2266,7 @@ void expect_queued_push_unavailable (binding_loss_t loss)
     // is re-read at dispatch (make_session_owner_sink).
     gateway.on_bound_session_send (
       [gate, sender_calls, unreliable_frames, held_entered] (
-        const actor_ref_t &, std::uint64_t, const detail::stream_header_t &,
+        const actor_ref_t &, const detail::actor_bound_session_route_t &, const detail::stream_header_t &,
         const zlink::message_t &, std::optional<std::uint8_t> channel) -> task_t<result_t<void>> {
           const auto index = sender_calls->fetch_add (1);
           if (channel)
@@ -2787,6 +2788,86 @@ TEST (RoutePayloadOwnership, BoundSessionPushWithoutBindingIsInvalidOperation)
                framework_error_kind_t::invalid_operation);
 }
 
+TEST (RoutePayloadOwnership, NativeBoundSessionSnapshotCannotEnqueueAfterUnbind)
+{
+    using namespace runtime::stateful;
+    serializer_registry_t serializers;
+    detail::actor_gateway_runtime_t gateway;
+    gateway.bind_serializers (serializers);
+    auto manager = gateway.manager ();
+    auto builder = test::runtime_failure_builder ();
+    builder.stream ("native-fifo").bind ("tcp://127.0.0.1:0");
+    auto streams = detail::stream_runtime_t::from (builder);
+    auto stream = streams.open_session ("native-fifo");
+    detail::session_actor_manager_access_t::attach (manager, stream);
+    const auto actor = detail::actor_ref_access_t::make (
+      node_rid_t::from_string ("actor-node"), "player", "native-fifo-actor", 1);
+    const object_ref_t ref{object_kind_t::actor, "native-fifo-actor", 1, 1, "mesh", "actor-node"};
+    auto registry = std::make_shared<stream_session_registry_t> (
+      [ref] (const std::string &) { return std::make_optional (ref); });
+    detail::session_actor_manager_access_t::bind_disconnect (manager, {}, {}, registry);
+    ASSERT_TRUE (manager.bind (actor).async ().result ());
+    const auto connection = registry->open ("native-fifo");
+    const auto [error, binding] = registry->bind_remote (connection, ref, 1, 1);
+    ASSERT_EQ (error, stateful_error_t::none);
+    ASSERT_TRUE (gateway.record_bound_session_route (
+      actor, zlink::routing_id_t::from ("actor-node"), zlink::routing_id_t::from ("native-fifo"),
+      1, 1, 1, binding.binding_generation));
+    auto session = gateway.actor_context (actor).bound_session ();
+    auto reliable = session.send (42);
+    auto unreliable = session.send (43);
+    gateway.unbind_session_stream ("native-fifo-actor");
+    ASSERT_TRUE (registry->is_current (binding));
+
+    const auto stale_reliable = reliable.async ().result ();
+    EXPECT_FALSE (stale_reliable) << "retired native binding entered the FIFO";
+    if (!stale_reliable)
+        EXPECT_EQ (stale_reliable.error_kind (), framework_error_kind_t::unavailable);
+    const auto stale_unreliable = unreliable.unreliable (3).async ().result ();
+    ASSERT_FALSE (stale_unreliable);
+    EXPECT_EQ (stale_unreliable.error_kind (), framework_error_kind_t::unavailable);
+    bool approved = false;
+    const auto physical = registry->submit_outbound (
+      ref.key, ref.object_generation, binding.binding_generation, {},
+      [&] (const stream_binding_t &current, auto *reason) {
+          approved = true;
+          return gateway.submit_session_owner_push (
+            current, "push", stream_codec_t::raw, zlink::message_t::from ("payload"), 3, reason);
+      }, false).result ();
+    ASSERT_TRUE (physical);
+    EXPECT_TRUE (approved);
+    ASSERT_FALSE (physical.value ());
+    EXPECT_EQ (physical.value ().error_kind (), framework_error_kind_t::unavailable);
+}
+
+TEST (RoutePayloadOwnership, RemoteBoundSessionSnapshotCannotEnqueueAfterReplacement)
+{
+    serializer_registry_t serializers;
+    detail::actor_gateway_runtime_t gateway;
+    gateway.bind_serializers (serializers);
+    const auto actor = detail::actor_ref_access_t::make (
+      node_rid_t::from_string ("actor-node"), "player", "remote-fifo-actor", 1);
+    ASSERT_TRUE (gateway.record_bound_session_route (
+      actor, zlink::routing_id_t::from ("old-owner"), zlink::routing_id_t::from ("old-session"),
+      1, 1, 1, 1));
+    unsigned sends = 0;
+    gateway.on_bound_session_send (
+      [&] (const auto &, const auto &, const auto &, const auto &, auto) {
+          ++sends;
+          return task_t<result_t<void>> (
+            result_t<result_t<void>>::success (result_t<void>::success ()));
+      });
+    auto stale = gateway.actor_context (actor).bound_session ().send (42);
+    ASSERT_TRUE (gateway.record_bound_session_route (
+      actor, zlink::routing_id_t::from ("new-owner"), zlink::routing_id_t::from ("new-session"),
+      1, 1, 1, 1));
+    const auto result = stale.unreliable (3).async ().result ();
+    EXPECT_FALSE (result) << "retired remote binding entered the FIFO";
+    if (!result)
+        EXPECT_EQ (result.error_kind (), framework_error_kind_t::unavailable);
+    EXPECT_EQ (sends, 0u);
+}
+
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
 TEST (RoutePayloadOwnership, ReliableBoundSessionPushRejectsStoppedExecutorAsShuttingDown)
 {
@@ -2796,7 +2877,7 @@ TEST (RoutePayloadOwnership, ReliableBoundSessionPushRejectsStoppedExecutorAsShu
     const auto actor = detail::actor_ref_access_t::make (
       node_rid_t::from_string ("actor-node"), "player", "stopped-executor", 1);
     gateway.on_bound_session_send (
-      [] (const actor_ref_t &, std::uint64_t, const detail::stream_header_t &,
+      [] (const actor_ref_t &, const detail::actor_bound_session_route_t &, const detail::stream_header_t &,
           const zlink::message_t &, std::optional<std::uint8_t>) -> task_t<result_t<void>> {
           ADD_FAILURE () << "stopped executor invoked the sender";
           co_return result_t<void>::success ();

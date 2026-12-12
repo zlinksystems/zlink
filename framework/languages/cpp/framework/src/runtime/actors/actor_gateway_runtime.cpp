@@ -118,16 +118,22 @@ result_t<void> enqueue_bound_session_send (
   const std::string &actor_id,
   detail::actor_gateway_state_t::pending_bound_session_send_t pending,
   std::optional<std::uint64_t> stream_binding_token,
-  const std::shared_ptr<detail::bound_session_sink_t> &expected_sink = {})
+  const std::shared_ptr<detail::bound_session_sink_t> &expected_sink = {},
+  const detail::actor_bound_session_route_t *expected_route = nullptr)
 {
     const auto admission = state->sync ([&] () -> result_t<void> {
         if (state->bound_session_sends_stopped)
             return result_t<void>::failure (framework_error_kind_t::shutting_down,
                                             "bound Session egress is stopping");
-        if (stream_binding_token || expected_sink) {
+        if (stream_binding_token || expected_sink || expected_route) {
             const auto current = state->actors_by_id.find (actor_id);
             const auto current_sink = state->bound_session_sinks.find (actor_id);
             if (current == state->actors_by_id.end () || !current->second.bound
+                || current->second.disconnected
+                || (expected_route
+                    && (!current->second.bound_session_route
+                        || !current->second.bound_session_route->is_same_session_binding (
+                          *expected_route)))
                 || (stream_binding_token && current->second.binding_token != *stream_binding_token)
                 || (expected_sink
                     && (current_sink == state->bound_session_sinks.end ()
@@ -970,6 +976,7 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
     bool supports_unreliable = false;
     std::shared_ptr<detail::bound_session_delivery_fence_t> completion_fence;
     detail::actor_gateway_state_t::bound_session_sender_t remote_sender;
+    std::optional<detail::actor_bound_session_route_t> remote_route;
     stream_header_t header;
     auto actor_id = std::string (_actor_ref->actor_id ().value ());
     detail::actor_gateway_state_t::bound_session_send_queue_key_t queue_key;
@@ -1003,6 +1010,8 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
             const auto found_sink = _state->bound_session_sinks.find (actor_id);
             if (found_sink != _state->bound_session_sinks.end ())
                 sink = found_sink->second;
+            if (!sink && remote_sender)
+                remote_route = found->second.bound_session_route;
             const auto path = bound_session_push_path (found->second, sink.get ());
             if (path == bound_session_push_path_t::route_not_ready) {
                 return result_t<void>::failure (framework_error_kind_t::unavailable,
@@ -1029,7 +1038,8 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
       std::move (packet_name),
       [state = _state, queue_key = std::move (queue_key), actor_id = std::move (actor_id),
        sink = std::move (sink), session_registry = std::move (session_registry),
-       remote_sender = std::move (remote_sender), actor_ref = *_actor_ref,
+       remote_sender = std::move (remote_sender), remote_route = std::move (remote_route),
+       actor_ref = *_actor_ref,
        expected_binding_generation = _expected_binding_generation, header = std::move (header),
        payload, codec, stream_binding_token, local_submission, supports_unreliable,
        completion_fence = std::move (completion_fence)] (
@@ -1042,6 +1052,12 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                         : framework_error_kind_t::not_configured,
                 channel ? "actor bound Session has no unreliable push route"
                         : "actor bound session has no send sink"));
+          }
+          if (!sink && (!remote_route || (expected_binding_generation != 0
+                                          && expected_binding_generation
+                                               != remote_route->binding_generation))) {
+              return task_t<void> (result_t<void>::failure (
+                framework_error_kind_t::unavailable, "actor bound Session route is stale"));
           }
           if (completion_fence && !completion_fence->try_add ())
               completion_fence.reset ();
@@ -1107,7 +1123,7 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
               session_registry = std::move (session_registry), actor_id = std::move (actor_id),
               binding_generation = expected_binding_generation != 0 ? expected_binding_generation
                                                                     : queue_key.binding_generation,
-              expected_binding_generation, header = std::move (header),
+              remote_route, header = std::move (header),
               payload = std::move (payload), codec, name,
               channel] (auto gateway_state) mutable -> task_t<result_t<void>> {
                  if (before_dispatch)
@@ -1128,8 +1144,8 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                          co_await (*sink) (name, codec, payload, channel, nullptr);
                          co_return result_t<void>::success ();
                      }
-                     co_return co_await remote_sender (actor_ref, expected_binding_generation,
-                                                       header, payload, channel);
+                     co_return co_await remote_sender (actor_ref, *remote_route, header, payload,
+                                                       channel);
                  }
                  catch (const framework_exception_t &) {
                      co_return detail::current_exception_result<void> ();
@@ -1140,7 +1156,7 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                  }
              },
              std::move (complete), !local_submission},
-            native_session ? std::nullopt : stream_binding_token, legacy_sink);
+            stream_binding_token, legacy_sink, remote_route ? &*remote_route : nullptr);
           if (submitted
               && detail::message_flow_tracer_t (state->dispatch)
                    .enabled (message_flow_log_mode_t::detailed)) {

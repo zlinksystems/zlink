@@ -126,6 +126,11 @@ struct actor_bound_session_route_t
                && session_rid == other.session_rid;
     }
 
+    bool is_same_session_binding (const actor_bound_session_route_t &other) const
+    {
+        return is_same_physical_session (other) && binding_generation == other.binding_generation;
+    }
+
     friend bool operator== (const actor_bound_session_route_t &,
                             const actor_bound_session_route_t &) = default;
 };
@@ -329,7 +334,7 @@ class actor_gateway_state_t
     using bound_session_registrar_t = std::function<result_t<void> (const actor_ref_t &)>;
     using bound_session_sender_t =
       std::function<task_t<result_t<void>> (const actor_ref_t &,
-                                            std::uint64_t,
+                                            const actor_bound_session_route_t &,
                                             const stream_header_t &,
                                             const zlink::message_t &,
                                             std::optional<std::uint8_t>)>;

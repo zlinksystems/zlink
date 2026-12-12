@@ -121,7 +121,7 @@ TEST (FrameworkRelocationSealContract, public_actor_push_submits_while_session_r
     actor_owner.on_bound_session_send (
       [session_owner, &stream_runtime, actor_node, actor_owner_generation,
        actor_authority_generation, session_owner_lease_generation] (
-        const actor_ref_t &source_actor, std::uint64_t expected_binding_generation,
+        const actor_ref_t &source_actor, const actor_bound_session_route_t &route,
         const stream_header_t &header, const zlink::message_t &payload,
         std::optional<std::uint8_t> channel) -> task_t<result_t<void>> {
           const auto encoded_frame = stream_runtime.encode_frame (header, payload);
@@ -139,7 +139,7 @@ TEST (FrameworkRelocationSealContract, public_actor_push_submits_while_session_r
                                           source_actor.object_generation (), actor_node.to_bytes (),
                                           actor_owner_generation, actor_authority_generation,
                                           session_owner_lease_generation},
-            expected_binding_generation, channel};
+            route.binding_generation, channel};
           auto record = mesh::service_mailbox_record_t::from_parts (
             "bound-session:" + std::string (source_actor.actor_id ().value ()),
             mesh::service_mailbox_domain_t::application,

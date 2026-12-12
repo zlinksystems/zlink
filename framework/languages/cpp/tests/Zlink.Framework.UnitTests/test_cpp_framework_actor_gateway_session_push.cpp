@@ -33,7 +33,8 @@ zlink::framework::task_t<zlink::framework::result_t<void>>
 invoke_app_bound_session_sender_with_temporary_arguments (
   const zlink::framework::detail::actor_gateway_state_t::bound_session_sender_t &sender,
   const zlink::framework::node_rid_t &node_rid,
-  const std::string &actor_id)
+  const std::string &actor_id,
+  zlink::framework::detail::actor_bound_session_route_t route)
 {
     using namespace zlink::framework;
     using namespace zlink::framework::detail;
@@ -46,7 +47,7 @@ invoke_app_bound_session_sender_with_temporary_arguments (
     auto payload =
       std::make_unique<zlink::message_t> (zlink::message_t::from (std::string (256, 'p')));
     auto local_sender = sender;
-    return local_sender (*actor, 19, *header, *payload, std::nullopt);
+    return local_sender (*actor, route, *header, *payload, std::nullopt);
 }
 
 int app_bound_session_sender_keeps_arguments_alive_after_route_lookup_suspends ()
@@ -138,8 +139,10 @@ int app_bound_session_sender_keeps_arguments_alive_after_route_lookup_suspends (
     }
 
     const auto sender = state->bound_session_sender;
+    const actor_bound_session_route_t route{node_rid, zlink::routing_id_t::from ("bound-session-lifetime-session"),
+                                            7, 11, 13, 17, 19};
     auto pending = invoke_app_bound_session_sender_with_temporary_arguments (
-      sender, framework_node_rid, actor_id);
+      sender, framework_node_rid, actor_id, route);
     const bool suspended_on_route_lookup = !pending.result_for (std::chrono::milliseconds (0));
     lane_release.set_value ();
     lane_thread.join ();

@@ -110,7 +110,7 @@ zlink::framework::task_t<zlink::framework::result_t<void>> send_bound_session_fr
   std::shared_ptr<zlink::framework::runtime::host::public_host_runtime_t> owner,
   zlink::framework::detail::actor_gateway_runtime_t actor_gateway_runtime,
   zlink::framework::actor_ref_t actor,
-  std::uint64_t expected_binding_generation,
+  zlink::framework::detail::actor_bound_session_route_t expected_route,
   zlink::framework::detail::stream_header_t header,
   zlink::message_t payload,
   std::optional<std::uint8_t> channel)
@@ -119,8 +119,7 @@ zlink::framework::task_t<zlink::framework::result_t<void>> send_bound_session_fr
     try {
         const auto route = co_await actor_gateway_runtime.bound_session_route_async (actor);
         if (!route || !route->session_rid || route->binding_generation == 0
-            || (expected_binding_generation != 0
-                && expected_binding_generation != route->binding_generation)) {
+            || !route->is_same_session_binding (expected_route)) {
             co_return result_t<void>::failure (framework_error_kind_t::unavailable,
                                                "Actor bound Session route is not ready");
         }
@@ -160,11 +159,12 @@ static void wire_bound_session_sender (
 {
     gateway.on_bound_session_send (
       [native_owner = std::move (native_owner), weak_gateway = gateway.weak_state ()] (
-        const actor_ref_t &actor, std::uint64_t binding_generation, const stream_header_t &header,
-        const zlink::message_t &payload, std::optional<std::uint8_t> channel) {
+        const actor_ref_t &actor, const actor_bound_session_route_t &expected_route,
+        const stream_header_t &header, const zlink::message_t &payload,
+        std::optional<std::uint8_t> channel) {
           return send_bound_session_from_app_task (
             native_owner (), actor_gateway_runtime_t (lock_runtime_owner (weak_gateway)), actor,
-            binding_generation, header, payload.copy (), channel);
+            expected_route, header, payload.copy (), channel);
       });
 }
 
