@@ -21,6 +21,7 @@
 #include "runtime/messaging/failure_origin_wire.hpp"
 #include "runtime/messaging/request_failure_mapper.hpp"
 #include "runtime/messaging/request_deadline.hpp"
+#include "runtime/spots/instance_spot_application.hpp"
 #include "runtime/spots/spot_runtime.hpp"
 #include <gtest/gtest.h>
 #include "runtime/mesh/mesh_node_host_service.hpp"
@@ -440,8 +441,15 @@ static void verify_activation_failure_terminal (bool local,
         EXPECT_EQ (failure == activation_failure_t::accepted_handler ? 1 : 0, *accepted_terminals);
         observation_deadline = std::chrono::steady_clock::now () + 3s;
     } else {
+        const auto wire_payload = rt::messaging::encode_instance_spot_application (
+          {.kind = rt::messaging::message_kind_t::command,
+           .message_name = "probe",
+           .content_type = "application/json",
+           .flow_id = flow_id,
+           .flow_origin = fw::flow_origin_t::application},
+          zlink::message_t::from (payload.payload_view ()));
         ASSERT_TRUE (
-          target->send_instance_spot_activation_remote (descriptor.rid, header, {}, payload)
+          target->send_instance_spot_activation_remote (descriptor.rid, header, {}, wire_payload)
             .result ()
             .value ());
         observation_deadline = std::chrono::steady_clock::now () + 3s;
