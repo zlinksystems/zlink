@@ -25,7 +25,7 @@ public sealed class ActorRelocationProtocolTests
             1,
             new("source", 1, source, 1, "v1"),
             new(target, 1, "target", 1),
-            1,
+            ZLinkRelocationRole.Source,
             new(1, "Actor", "actor", 1, 1),
             source,
             1,

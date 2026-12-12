@@ -45,7 +45,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             new(1, 2),
             1,
             coordinator,
-            1,
+            ZLinkRelocationRole.Source,
             actor,
             new(new Zlink.Framework.Runtime.Protocol.ServiceWireV1.FrozenRecord(), null)
         );
@@ -53,7 +53,7 @@ public sealed partial class RelocationBehaviorConformanceTests
             new(1, 2),
             1,
             coordinator,
-            1,
+            ZLinkRelocationRole.Source,
             actor,
             1,
             0

@@ -160,7 +160,7 @@ internal static class ZLinkSessionRelocationWire
         return new ZLinkServiceWireCodec.SessionRelocationSealRecord(
             context.RelocationId,
             context.Coordinator,
-            1,
+            ZLinkRelocationRole.Source,
             new ZLinkServiceWireCodec.SessionActorRouteFenceRecord(
                 new ZLinkServiceWireCodec.SessionActorIdentityRecord(
                     actorId,
@@ -194,7 +194,7 @@ internal static class ZLinkSessionRelocationWire
         return new ZLinkServiceWireCodec.SessionRelocationRouteRecord(
             pending.WireContext.RelocationId,
             pending.WireContext.Coordinator,
-            2,
+            ZLinkRelocationRole.Target,
             new ZLinkServiceWireCodec.SessionActorIdentityRecord(actorId, route.ObjectGeneration),
             CreateSessionFence(route),
             ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord.Commit(
@@ -242,7 +242,7 @@ internal static class ZLinkSessionRelocationWire
         return new ZLinkServiceWireCodec.SessionRelocationRouteRecord(
             context.RelocationId,
             context.Coordinator,
-            1,
+            ZLinkRelocationRole.Source,
             new ZLinkServiceWireCodec.SessionActorIdentityRecord(actorId, route.ObjectGeneration),
             CreateSessionFence(route),
             ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord.Abort(

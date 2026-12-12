@@ -546,7 +546,7 @@ public sealed class ServiceRuntimeFoundationTests
         Assert.Equal(0U, admission.Channels["admin"]);
         Assert.Equal(75U, admission.Channels["worker"]);
         Assert.Equal(ZLinkServiceSecurityIdentity.Plaintext, admission.SecurityIdentity);
-        Assert.Equal(1, admission.RuntimeState);
+        Assert.Equal(ZLinkFrameworkRuntimeState.Serving, admission.RuntimeState);
         Assert.Equal(0, admission.ApplicationVersion);
         Assert.Equal(0, admission.ObjectRole);
         Assert.Equal(100U, admission.PlacementWeight);
@@ -633,70 +633,70 @@ public sealed class ServiceRuntimeFoundationTests
     [InlineData(
         (byte)WireCommand.Hello,
         24UL,
-        (byte)1,
+        ZLinkFrameworkRuntimeState.Serving,
         false,
         (byte)ZLinkServiceAdmissionDecision.Reject
     )]
     [InlineData(
         (byte)WireCommand.Admit,
         24UL,
-        (byte)1,
+        ZLinkFrameworkRuntimeState.Serving,
         false,
         (byte)ZLinkServiceAdmissionDecision.Reject
     )]
     [InlineData(
         (byte)WireCommand.Update,
         24UL,
-        (byte)1,
+        ZLinkFrameworkRuntimeState.Serving,
         false,
         (byte)ZLinkServiceAdmissionDecision.Accept
     )]
     [InlineData(
         (byte)WireCommand.Hello,
         23UL,
-        (byte)0,
+        ZLinkFrameworkRuntimeState.Preparing,
         false,
         (byte)ZLinkServiceAdmissionDecision.Idempotent
     )]
     [InlineData(
         (byte)WireCommand.Hello,
         22UL,
-        (byte)1,
+        ZLinkFrameworkRuntimeState.Serving,
         false,
         (byte)ZLinkServiceAdmissionDecision.Reject
     )]
     [InlineData(
         (byte)WireCommand.Hello,
         23UL,
-        (byte)1,
+        ZLinkFrameworkRuntimeState.Serving,
         false,
         (byte)ZLinkServiceAdmissionDecision.Reject
     )]
     [InlineData(
         (byte)WireCommand.Hello,
         24UL,
-        (byte)1,
+        ZLinkFrameworkRuntimeState.Serving,
         true,
         (byte)ZLinkServiceAdmissionDecision.Reject
     )]
     [InlineData(
         (byte)WireCommand.Update,
         24UL,
-        (byte)1,
+        ZLinkFrameworkRuntimeState.Serving,
         true,
         (byte)ZLinkServiceAdmissionDecision.Reject
     )]
     public void AdmissionGuard_SameLifecycleRevisionIsUpdatedOnlyByUpdate(
         byte command,
         ulong revision,
-        byte runtimeState,
+        ZLinkFrameworkRuntimeState runtimeState,
         bool changeEndpoint,
         byte expected
     )
     {
         ZLinkServiceWireCodec.AdmissionRecord Descriptor(
             ulong value,
-            byte state,
+            ZLinkFrameworkRuntimeState state,
             string endpoint
         ) =>
             DecodeAdmission(
@@ -712,7 +712,7 @@ public sealed class ServiceRuntimeFoundationTests
             );
 
         const string Endpoint = "tcp://127.0.0.1:7070";
-        var current = Descriptor(23, 0, Endpoint);
+        var current = Descriptor(23, ZLinkFrameworkRuntimeState.Preparing, Endpoint);
         var incoming = Descriptor(
             revision,
             runtimeState,

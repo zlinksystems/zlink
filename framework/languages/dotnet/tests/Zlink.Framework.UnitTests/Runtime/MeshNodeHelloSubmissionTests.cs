@@ -412,7 +412,7 @@ public sealed class MeshNodeHelloSubmissionTests
             var update = ReceiveAdmission(peer, poller);
             Assert.Equal(WireCommand.Update, update.Command);
             Assert.Equal(2UL, update.Record.DescriptorRevision);
-            Assert.Equal((byte)2, update.Record.RuntimeState);
+            Assert.Equal(ZLinkFrameworkRuntimeState.Draining, update.Record.RuntimeState);
         }
     }
 
@@ -454,7 +454,7 @@ public sealed class MeshNodeHelloSubmissionTests
         var first = ReceiveAdmission(peer, poller);
         Assert.Equal(WireCommand.Hello, first.Command);
         Assert.Equal(1UL, first.Record.DescriptorRevision);
-        Assert.Equal((byte)1, first.Record.RuntimeState);
+        Assert.Equal(ZLinkFrameworkRuntimeState.Serving, first.Record.RuntimeState);
 
         // A completed send remains owned until admission/route termination. A
         // management turn must not re-encode it with the newer descriptor.
@@ -489,7 +489,7 @@ public sealed class MeshNodeHelloSubmissionTests
         var update = ReceiveAdmission(peer, poller);
         Assert.Equal(WireCommand.Update, update.Command);
         Assert.Equal(2UL, update.Record.DescriptorRevision);
-        Assert.Equal((byte)2, update.Record.RuntimeState);
+        Assert.Equal(ZLinkFrameworkRuntimeState.Draining, update.Record.RuntimeState);
     }
 
     [Theory]

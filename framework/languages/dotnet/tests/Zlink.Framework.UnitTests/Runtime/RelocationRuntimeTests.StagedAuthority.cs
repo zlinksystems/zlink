@@ -40,7 +40,7 @@ public sealed partial class RelocationRuntimeTests
             relocationId,
             stage.TargetAttemptGeneration,
             coordinator,
-            1,
+            ZLinkRelocationRole.Source,
             subject,
             new(Pb.FrozenRecord.Parser.ParseFrom(frozenRecord), ReadOnlyMemory<byte>.Empty)
             {
@@ -52,7 +52,7 @@ public sealed partial class RelocationRuntimeTests
             relocationId,
             stage.TargetAttemptGeneration,
             coordinator,
-            1,
+            ZLinkRelocationRole.Source,
             subject,
             1,
             0x0598222eU

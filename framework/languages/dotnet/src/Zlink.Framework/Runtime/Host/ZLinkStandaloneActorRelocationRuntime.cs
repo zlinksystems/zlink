@@ -349,7 +349,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                     prepare.RelocationId,
                     prepare.TargetAttemptGeneration,
                     prepare.Coordinator,
-                    1,
+                    ZLinkRelocationRole.Source,
                     prepare.Object,
                     ZLinkCanonicalActorAcceptedJournal.Encode(accepted, sourceRef.Value)
                 ))
@@ -361,7 +361,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 prepare.RelocationId,
                 prepare.TargetAttemptGeneration,
                 prepare.Coordinator,
-                1,
+                ZLinkRelocationRole.Source,
                 prepare.Object,
                 checked((ulong)data.Length),
                 ZLinkRelocationBoundaryBatch.EncodeAndComputeChecksum(data)
@@ -1282,7 +1282,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
                 target.OwnerId,
                 checked((ulong)target.LeaseGeneration)
             ),
-            1,
+            ZLinkRelocationRole.Source,
             new ZLinkServiceWireCodec.RelocationObjectRecord(
                 1,
                 string.Empty,
@@ -3323,7 +3323,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
     {
         if (
             prepare.Object.Kind != 1
-            || prepare.InitiatorRole != 1
+            || prepare.InitiatorRole != ZLinkRelocationRole.Source
             || prepare.TargetAttemptGeneration == 0
             || prepare.SourceNodeRid != authenticatedSourceNodeRid
             || prepare.Coordinator.NodeRid != authenticatedSourceNodeRid
@@ -3723,7 +3723,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         //  when the fence grows a field.
         private void ValidateExactAttemptFence(
             RoutingId authenticatedSourceNodeRid,
-            byte senderRole,
+            ZLinkRelocationRole senderRole,
             ZLinkServiceWireCodec.RelocationWireId relocationId,
             ulong targetAttemptGeneration,
             ZLinkServiceWireCodec.RelocationCoordinatorFence coordinator,
@@ -3733,7 +3733,7 @@ internal sealed class ZLinkStandaloneActorRelocationRuntime(
         {
             if (
                 SourceNodeRid != authenticatedSourceNodeRid
-                || senderRole != 1
+                || senderRole != ZLinkRelocationRole.Source
                 || relocationId != Prepare.RelocationId
                 || targetAttemptGeneration != Prepare.TargetAttemptGeneration
                 || coordinator != Prepare.Coordinator

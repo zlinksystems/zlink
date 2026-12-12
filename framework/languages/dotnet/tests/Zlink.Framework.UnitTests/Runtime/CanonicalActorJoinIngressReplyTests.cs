@@ -39,7 +39,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
         var seal = new ZLinkServiceWireCodec.SessionRelocationSealRecord(
             new(7, 9),
             new("coordinator", 3, source.RoutingId, sourceGeneration, "store-v17"),
-            1,
+            ZLinkRelocationRole.Source,
             new(new("lost-actor", 5), source.RoutingId, sourceGeneration, 11, 13),
             new(owner.RoutingId, ownerGeneration, "session-owner", 8, RoutingId.From("session"), 6),
             RoutingId.From("seal-target"),
@@ -220,7 +220,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
                 "v-source"
             ),
             new(targetRid, targetGeneration, "target-owner", 1),
-            1,
+            ZLinkRelocationRole.Source,
             new(1, "actor", "actor", 1, 1),
             source.RoutingId,
             source.Status().LifecycleGeneration,
@@ -292,7 +292,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             1,
             new("source-owner", 1, runtime.SourceRid, 1, "v-source"),
             new(runtime.TargetRid, runtime.Target.Status().LifecycleGeneration, "target-owner", 1),
-            1,
+            ZLinkRelocationRole.Source,
             new(1, "actor", "actor", 1, 1),
             runtime.SourceRid,
             1,
@@ -392,7 +392,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
                         prepare.RelocationId,
                         prepare.TargetAttemptGeneration,
                         other.Item1,
-                        1,
+                        ZLinkRelocationRole.Source,
                         other.Item2,
                         0,
                         payload.Chunk(0)
@@ -421,7 +421,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
                     conflict.Coordinator,
                     conflict.Target,
                     conflict.Object,
-                    2,
+                    ZLinkRelocationRole.Target,
                     Pb.FrameworkErrorCode.RelocationDataLost
                 ),
                 failed
@@ -440,7 +440,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
                         prepare.RelocationId,
                         prepare.TargetAttemptGeneration,
                         prepare.Coordinator,
-                        1,
+                        ZLinkRelocationRole.Source,
                         prepare.Object,
                         (uint)ordinal,
                         payload.Chunk(ordinal)
@@ -469,7 +469,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
                         prepare.Coordinator,
                         prepare.Target,
                         prepare.Object,
-                        2
+                        ZLinkRelocationRole.Target
                     ),
                     ready
                 );
@@ -517,7 +517,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             1,
             new("source-owner", 1, runtime.SourceRid, 1, "v-source"),
             new(runtime.TargetRid, runtime.Target.Status().LifecycleGeneration, "target-owner", 1),
-            1,
+            ZLinkRelocationRole.Source,
             new(1, "actor", "actor", 1, 1),
             runtime.SourceRid,
             1,
@@ -603,7 +603,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
                     prepare.Coordinator,
                     prepare.Target,
                     prepare.Object,
-                    2
+                    ZLinkRelocationRole.Target
                 )
             );
         }

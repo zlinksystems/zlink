@@ -405,7 +405,7 @@ public sealed partial class EntrySpotActorDispatchTests
                     ),
                     1,
                     coordinator,
-                    1,
+                    ZLinkRelocationRole.Source,
                     actor,
                     0,
                     0

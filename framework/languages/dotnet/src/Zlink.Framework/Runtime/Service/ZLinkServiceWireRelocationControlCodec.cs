@@ -33,7 +33,7 @@ internal static partial class ZLinkServiceWireCodec
         ulong TargetAttemptGeneration,
         RelocationCoordinatorFence Coordinator,
         RelocationTargetRecord Target,
-        byte InitiatorRole,
+        ZLinkRelocationRole InitiatorRole,
         RelocationObjectRecord Object,
         RoutingId SourceNodeRid,
         ulong SourceNodeGeneration,
@@ -50,7 +50,7 @@ internal static partial class ZLinkServiceWireCodec
         RelocationCoordinatorFence Coordinator,
         RelocationTargetRecord Target,
         RelocationObjectRecord Object,
-        byte SenderRole
+        ZLinkRelocationRole SenderRole
     );
 
     internal sealed record RelocationFailedRecord(
@@ -59,7 +59,7 @@ internal static partial class ZLinkServiceWireCodec
         RelocationCoordinatorFence Coordinator,
         RelocationTargetRecord Target,
         RelocationObjectRecord Object,
-        byte SenderRole,
+        ZLinkRelocationRole SenderRole,
         Pb.FrameworkErrorCode FailureCode
     );
 
@@ -74,7 +74,7 @@ internal static partial class ZLinkServiceWireCodec
         RelocationWireId RelocationId,
         ulong TargetAttemptGeneration,
         RelocationCoordinatorFence Coordinator,
-        byte SenderRole,
+        ZLinkRelocationRole SenderRole,
         RelocationObjectRecord Object,
         FrozenRecord FrozenRecord
     )
@@ -86,7 +86,7 @@ internal static partial class ZLinkServiceWireCodec
         RelocationWireId RelocationId,
         ulong TargetAttemptGeneration,
         RelocationCoordinatorFence Coordinator,
-        byte SenderRole,
+        ZLinkRelocationRole SenderRole,
         RelocationObjectRecord Object,
         ulong BoundaryRecordCount,
         uint BoundaryChecksumCrc32c
@@ -96,7 +96,7 @@ internal static partial class ZLinkServiceWireCodec
         RelocationWireId RelocationId,
         ulong TargetAttemptGeneration,
         RelocationCoordinatorFence Coordinator,
-        byte SenderRole,
+        ZLinkRelocationRole SenderRole,
         RelocationObjectRecord Object,
         uint ChunkOrdinal,
         ReadOnlyMemory<byte> ChunkData

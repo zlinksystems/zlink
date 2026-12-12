@@ -68,7 +68,7 @@ public sealed class ServiceWireRelocationCodecTests
             6,
             Coordinator(),
             Target(),
-            1,
+            ZLinkRelocationRole.Source,
             Object(),
             RoutingId.From("node-a"),
             11,
@@ -116,7 +116,7 @@ public sealed class ServiceWireRelocationCodecTests
                 coordinator,
                 target,
                 objectRecord,
-                2
+                ZLinkRelocationRole.Target
             ),
             ZLinkServiceWireCodec.EncodeRelocationReady,
             ServiceWireIngressTestDecoders.TryDecodeRelocationReady
@@ -127,7 +127,7 @@ public sealed class ServiceWireRelocationCodecTests
         Assert.Equal(relocation, data.RelocationId);
         Assert.Equal(6UL, data.TargetAttemptGeneration);
         Assert.Equal(coordinator, data.Coordinator);
-        Assert.Equal(1, data.SenderRole);
+        Assert.Equal(ZLinkRelocationRole.Source, data.SenderRole);
         Assert.Equal(objectRecord, data.Object);
         Assert.NotNull(data.FrozenRecord.Head.Body.Case6);
         var goldenCutover = ReadRelocationControlV2("canonical", "relocationCutover")[0];
@@ -135,7 +135,7 @@ public sealed class ServiceWireRelocationCodecTests
             relocation,
             6,
             coordinator,
-            1,
+            ZLinkRelocationRole.Source,
             objectRecord,
             2,
             0x4E0E20D7U
@@ -170,7 +170,7 @@ public sealed class ServiceWireRelocationCodecTests
             6,
             coordinator,
             target,
-            1,
+            ZLinkRelocationRole.Source,
             objectRecord,
             RoutingId.From("node-a"),
             11,
@@ -226,7 +226,7 @@ public sealed class ServiceWireRelocationCodecTests
             Assert.Equal(relocation, decoded.RelocationId);
             Assert.Equal(6UL, decoded.TargetAttemptGeneration);
             Assert.Equal(coordinator, decoded.Coordinator);
-            Assert.Equal(1, decoded.SenderRole);
+            Assert.Equal(ZLinkRelocationRole.Source, decoded.SenderRole);
             Assert.Equal(objectRecord, decoded.Object);
             Assert.Equal(ordinal, decoded.ChunkOrdinal);
             Assert.Equal(dataLength, decoded.ChunkData.Length);
@@ -279,7 +279,7 @@ public sealed class ServiceWireRelocationCodecTests
         var chunk = new byte[256 * 1024 + 1];
         chunk[^1] = 0xad;
         var encoded = ZLinkServiceWireCodec.EncodeRelocationState(
-            new(new(4, 5), 6, Coordinator(), 1, Object(), 0, chunk)
+            new(new(4, 5), 6, Coordinator(), ZLinkRelocationRole.Source, Object(), 0, chunk)
         );
         using var head = Message.From(encoded);
         using var extra = Message.From(new byte[] { 1 });
@@ -299,7 +299,7 @@ public sealed class ServiceWireRelocationCodecTests
             Coordinator(),
             Target(),
             Object(),
-            2,
+            ZLinkRelocationRole.Target,
             Pb.FrameworkErrorCode.RelocationDataLost
         );
 
@@ -449,7 +449,7 @@ public sealed class ServiceWireRelocationCodecTests
             6,
             Coordinator(),
             Target(),
-            1,
+            ZLinkRelocationRole.Source,
             new ZLinkServiceWireCodec.RelocationObjectRecord(
                 3,
                 "Game.Instance",

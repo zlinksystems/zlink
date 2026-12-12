@@ -275,7 +275,7 @@ public sealed partial class SessionActorCoordinatorTests
         var update = commit
             ? BindingAbsentAbort(seal) with
             {
-                SenderRole = 2,
+                SenderRole = ZLinkRelocationRole.Target,
                 Route = ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord.Commit(
                     13,
                     14,
@@ -470,7 +470,7 @@ public sealed partial class SessionActorCoordinatorTests
         new(
             new(1, 3),
             new("source", 17, RoutingId.From("actor-node"), 3, "v1"),
-            1,
+            ZLinkRelocationRole.Source,
             new(new(actorId, 11), RoutingId.From("actor-node"), 3, 13, 17),
             new(
                 RoutingId.From("session-owner"),
@@ -490,7 +490,7 @@ public sealed partial class SessionActorCoordinatorTests
         new(
             seal.RelocationId,
             seal.Coordinator,
-            1,
+            ZLinkRelocationRole.Source,
             seal.Actor.Actor,
             seal.Session,
             ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord.Abort(13)
@@ -2167,7 +2167,7 @@ public sealed partial class SessionActorCoordinatorTests
                 identity.TargetNodeGeneration,
                 "store-canonical-push"
             ),
-            1,
+            ZLinkRelocationRole.Source,
             new ZLinkServiceWireCodec.SessionActorRouteFenceRecord(
                 new ZLinkServiceWireCodec.SessionActorIdentityRecord(
                     source.ActorId,
@@ -2225,7 +2225,7 @@ public sealed partial class SessionActorCoordinatorTests
                     OwnerId = "different-coordinator",
                 }
                 : seal.Coordinator,
-            2,
+            ZLinkRelocationRole.Target,
             seal.Actor.Actor,
             seal.Session,
             ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord.Commit(
@@ -2426,7 +2426,7 @@ public sealed partial class SessionActorCoordinatorTests
                 route.TargetNodeGeneration,
                 "store-timeout"
             ),
-            1,
+            ZLinkRelocationRole.Source,
             new ZLinkServiceWireCodec.SessionActorRouteFenceRecord(
                 new ZLinkServiceWireCodec.SessionActorIdentityRecord(
                     route.Ref.ActorId,
@@ -2490,7 +2490,7 @@ public sealed partial class SessionActorCoordinatorTests
         var late = new ZLinkServiceWireCodec.SessionRelocationRouteRecord(
             seal.RelocationId,
             seal.Coordinator,
-            1,
+            ZLinkRelocationRole.Source,
             seal.Actor.Actor,
             seal.Session,
             ZLinkServiceWireCodec.SessionRelocationRouteUpdateRecord.Abort(

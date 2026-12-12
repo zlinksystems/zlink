@@ -23,13 +23,12 @@ internal static partial class ZLinkServiceWireCodec
         (RequestResult.Backpressured, Pb.RequestTerminalResult.Backpressured)
     );
 
-    // The byte values belong to the runtime admission and relocation projections.
-    private static readonly WireEnumMap<byte, Pb.RuntimeState> AdmissionStates = new(
-        (0, Pb.RuntimeState.Preparing),
-        (1, Pb.RuntimeState.Serving),
-        (2, Pb.RuntimeState.Draining),
-        (3, Pb.RuntimeState.Stopped),
-        (4, Pb.RuntimeState.Error)
+    private static readonly WireEnumMap<ZLinkFrameworkRuntimeState, Pb.RuntimeState> AdmissionStates = new(
+        (ZLinkFrameworkRuntimeState.Preparing, Pb.RuntimeState.Preparing),
+        (ZLinkFrameworkRuntimeState.Serving, Pb.RuntimeState.Serving),
+        (ZLinkFrameworkRuntimeState.Draining, Pb.RuntimeState.Draining),
+        (ZLinkFrameworkRuntimeState.Stopped, Pb.RuntimeState.Stopped),
+        (ZLinkFrameworkRuntimeState.Error, Pb.RuntimeState.Error)
     );
 
     private static readonly WireEnumMap<ZLinkMeshNodeObjectRole, Pb.ObjectRole> AdmissionRoles = new(
@@ -38,10 +37,10 @@ internal static partial class ZLinkServiceWireCodec
         (ZLinkMeshNodeObjectRole.Server, Pb.ObjectRole.Server)
     );
 
-    private static readonly WireEnumMap<byte, Pb.RelocationRole> RelocationRoles = new(
-        (1, Pb.RelocationRole.Source),
-        (2, Pb.RelocationRole.Target),
-        (3, Pb.RelocationRole.Coordinator)
+    private static readonly WireEnumMap<ZLinkRelocationRole, Pb.RelocationRole> RelocationRoles = new(
+        (ZLinkRelocationRole.Source, Pb.RelocationRole.Source),
+        (ZLinkRelocationRole.Target, Pb.RelocationRole.Target),
+        (ZLinkRelocationRole.Coordinator, Pb.RelocationRole.Coordinator)
     );
 
     private static readonly WireEnumMap<ZLinkRelocationReplyCompletionState, Pb.ReplyRelayAckStatus> RelayAcknowledgements = new(

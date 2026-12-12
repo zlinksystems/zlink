@@ -24,6 +24,14 @@ internal enum MeshNodeState
     Error,
 }
 
+internal enum ZLinkRelocationRole
+{
+    Unspecified,
+    Source,
+    Target,
+    Coordinator,
+}
+
 internal enum MeshPeerSource
 {
     Manual = 1,

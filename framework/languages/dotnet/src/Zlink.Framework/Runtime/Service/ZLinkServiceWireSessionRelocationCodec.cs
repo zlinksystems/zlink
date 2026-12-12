@@ -37,7 +37,7 @@ internal static partial class ZLinkServiceWireCodec
     internal readonly record struct SessionRelocationSealRecord(
         RelocationWireId RelocationId,
         RelocationCoordinatorFence Coordinator,
-        byte SenderRole,
+        ZLinkRelocationRole SenderRole,
         SessionActorRouteFenceRecord Actor,
         SessionOwnerFenceRecord Session,
         RoutingId TargetNodeRid,
@@ -97,7 +97,7 @@ internal static partial class ZLinkServiceWireCodec
     internal readonly record struct SessionRelocationRouteRecord(
         RelocationWireId RelocationId,
         RelocationCoordinatorFence Coordinator,
-        byte SenderRole,
+        ZLinkRelocationRole SenderRole,
         SessionActorIdentityRecord Actor,
         SessionOwnerFenceRecord Session,
         SessionRelocationRouteUpdateRecord Route
@@ -105,7 +105,7 @@ internal static partial class ZLinkServiceWireCodec
 
     internal static byte[] EncodeSessionRelocationSeal(SessionRelocationSealRecord record)
     {
-        if (record.SenderRole != 1)
+        if (record.SenderRole != ZLinkRelocationRole.Source)
             throw new ArgumentOutOfRangeException(nameof(record));
         return EncodeInfrastructureRecord(new()
         {
@@ -230,8 +230,9 @@ internal static partial class ZLinkServiceWireCodec
         return true;
     }
 
-    private static bool IsSessionRelocationRouteSender(byte senderRole, SessionRelocationRouteAction action) =>
-        (senderRole, action) is (2, SessionRelocationRouteAction.Commit) or (1, SessionRelocationRouteAction.Abort);
+    private static bool IsSessionRelocationRouteSender(ZLinkRelocationRole senderRole, SessionRelocationRouteAction action) =>
+        (senderRole, action) is (ZLinkRelocationRole.Target, SessionRelocationRouteAction.Commit)
+            or (ZLinkRelocationRole.Source, SessionRelocationRouteAction.Abort);
 
     private static SessionActorRouteFenceRecord ProjectSessionActorFence(Pb.ActorRouteFence actor) =>
         new(new(actor.ActorId, actor.ActorObjectGeneration), RoutingId.From(actor.TargetNodeRid.Span),
