@@ -97,9 +97,15 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
               static_cast<std::uint32_t> (protocol::pb::REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR),
               static_cast<std::uint32_t> (
                 protocol::pb::FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR)};
-            auto frames = detail::backend::raw_message_t{
-              protocol::encode_route_mesh_reply (service_ingress.reply->first, terminal)};
-            (void) port->reply (*reply_source, *reply_token, std::move (frames));
+            std::vector<std::uint8_t> head;
+            try {
+                head = protocol::encode_route_mesh_reply (service_ingress.reply->first, terminal);
+            }
+            catch (const protocol::service_wire_validation_error_t &) {
+                // A malformed request can carry a correlation that the Reply schema rejects.
+                return raw_mesh_pump_result_t::protocol_error;
+            }
+            (void) port->reply (*reply_source, *reply_token, {std::move (head)});
         }
         return raw_mesh_pump_result_t::protocol_error;
     };

@@ -1339,9 +1339,7 @@ void read_route_mesh_ingress (std::span<const std::uint8_t> head,
             if (const auto *field = request.GetDescriptor ()->FindFieldByName ("correlation"))
                 correlation = request.GetReflection ()->GetUInt64 (request, field);
         }
-        // Only a correlation representable in the Reply schema can be echoed
-        // when validation rejects the rest of the request.
-        if (correlation && *correlation != 0 && *correlation <= service_wire::BOUNDS.signed64Max)
+        if (correlation)
             ingress.reply.emplace (record.command_case (), *correlation);
     }
     validate_service_record (record, frames, payload_bytes);
