@@ -1082,7 +1082,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         > handler
     ) => RunState(() => _boundSessionBindHandler = handler);
 
-    internal async ValueTask<ServiceWireCodec.RequestSpecificTailCase2?> BindBoundSessionAsync(
+    internal async ValueTask<Pb.RequestSpecificTail.Types.Case3?> BindBoundSessionAsync(
         ServiceWireCodec.BoundSessionBind38 request,
         TimeSpan timeout,
         CancellationToken cancellationToken
@@ -1142,7 +1142,11 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 );
             }
             return request.Binding is ServiceWireCodec.BoundSessionBindingTransitionCase0 active
-                ? new(active.BindingGeneration, request.Actor.ExpectedAuthorityOwnerGeneration)
+                ? new()
+                {
+                    BindingGeneration = active.BindingGeneration.Value,
+                    AuthorityOwnerGeneration = request.Actor.ExpectedAuthorityOwnerGeneration.Value,
+                }
                 : null;
         }
         var replyParts = await RequestNativeDurableWireAsync(
@@ -1171,27 +1175,27 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             if (replyParts.Count != 1
                 || !ZLinkServiceWireCodec.TryDecodeBoundSessionTerminal(replyParts[0].AsReadOnlySpan(),
                     ZLinkServiceWireCodec.BoundSessionOperationKind(request), out var reply)
-                || reply.Correlation.Value != correlation)
+                || reply.Correlation != correlation)
                 throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.ProtocolError,
                     "Invalid bound-session bind reply correlation."
                 );
-            if (reply.TerminalResult == ServiceWireCodec.RequestTerminalResult.Rejected)
+            if (reply.TerminalResult == Pb.RequestTerminalResult.Rejected)
             {
-                if (reply.Tail is ServiceWireCodec.RequestSpecificTailCase3 rejected)
+                if (reply.Tail.Case4 is { } rejected)
                     throw new ZLinkFrameworkException(
                         ZLinkFrameworkErrorKind.Rejected,
-                        rejected.RejectionMessage.Value,
+                        rejected.RejectionMessage,
                         ZLinkRetryAdvice.DoNotRetry
                     );
             }
-            if (reply.TerminalResult != ServiceWireCodec.RequestTerminalResult.Ok)
+            if (reply.TerminalResult != Pb.RequestTerminalResult.Ok)
                 throw ZLinkRequestFailureMapper.CreateCompletionException(
-                    (RequestResult)reply.TerminalResult,
+                    ZLinkServiceWireCodec.FromWireRequestResult(reply.TerminalResult),
                     checked((int)reply.FailureCode),
                     "Bound-session bind"
                 );
-            return reply.Tail as ServiceWireCodec.RequestSpecificTailCase2;
+            return reply.Tail.Case3;
         }
         catch (Exception error)
             when (error is System.IO.InvalidDataException or System.IO.EndOfStreamException)
@@ -1295,25 +1299,19 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 new ReadOnlyMemory<byte>[]
                 {
                     ZLinkServiceWireCodec.EncodeBoundSessionTerminal(
-                        new(
-                            0,
-                            request.Correlation,
-                            (ServiceWireCodec.RequestTerminalResult)result,
-                            (ServiceWireCodec.FrameworkErrorCode)failure,
-                            result == RequestResult.Ok
-                                && request.Binding
-                                    is ServiceWireCodec.BoundSessionBindingTransitionCase0 active
-                                    ? new ServiceWireCodec.RequestSpecificTailCase2(
-                                        active.BindingGeneration,
-                                        request.Actor.ExpectedAuthorityOwnerGeneration
-                                    )
-                                : result == RequestResult.Rejected && rejectionMessage is not null
-                                    ? new ServiceWireCodec.RequestSpecificTailCase3(
-                                        new ServiceWireCodec.NonemptyText16(rejectionMessage)
-                                    )
-                                : new ServiceWireCodec.RequestSpecificTailOtherwise(),
-                            null
-                        ),
+                        request.Correlation.Value,
+                        result,
+                        failure,
+                        result == RequestResult.Ok
+                            && request.Binding is ServiceWireCodec.BoundSessionBindingTransitionCase0 active
+                            ? new() { Case3 = new()
+                                {
+                                    BindingGeneration = active.BindingGeneration.Value,
+                                    AuthorityOwnerGeneration = request.Actor.ExpectedAuthorityOwnerGeneration.Value,
+                                } }
+                            : result == RequestResult.Rejected && rejectionMessage is not null
+                                ? new() { Case4 = new() { RejectionMessage = rejectionMessage } }
+                                : new() { OtherwiseCase = new() },
                         ZLinkServiceWireCodec.BoundSessionOperationKind(request)
                     ),
                 }
@@ -1389,15 +1387,15 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 replyParts.Count != 1
                 || !ZLinkServiceWireCodec.TryDecodeBoundSessionTerminal(replyParts[0].AsReadOnlySpan(),
                     Pb.MeshOperationKind.StreamClose, out var reply)
-                || reply.Correlation.Value != correlation
+                || reply.Correlation != correlation
             )
                 throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.ProtocolError,
                     "Invalid bound-session close reply."
                 );
-            if (reply.TerminalResult != (int)RequestResult.Ok)
+            if (reply.TerminalResult != Pb.RequestTerminalResult.Ok)
                 throw ZLinkRequestFailureMapper.CreateCompletionException(
-                    (RequestResult)reply.TerminalResult,
+                    ZLinkServiceWireCodec.FromWireRequestResult(reply.TerminalResult),
                     checked((int)reply.FailureCode),
                     "Bound-session close"
                 );
@@ -1449,8 +1447,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 new ReadOnlyMemory<byte>[]
                 {
                     ZLinkServiceWireCodec.EncodeBoundSessionTerminal(
-                        new(0, request.Correlation, (ServiceWireCodec.RequestTerminalResult)result,
-                            (ServiceWireCodec.FrameworkErrorCode)failureCode, new ServiceWireCodec.RequestSpecificTailOtherwise(), null),
+                        request.Correlation.Value,
+                        result,
+                        failureCode,
+                        new() { OtherwiseCase = new() },
                         Pb.MeshOperationKind.StreamClose
                     ),
                 }
@@ -5485,7 +5485,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     stateful.TargetSpotId,
                     sourceRid,
                     request: false,
-                    ServiceWireConstants.FrameworkErrorCode.SpotMoving
+                    Pb.FrameworkErrorCode.SpotMoving
                 ),
             ReadyInstanceRoute: stateful.ReadyInstanceRoute
         );
@@ -7719,7 +7719,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 nativeReply,
                 actorJoin.Request.Correlation,
                 RequestResult.ProtocolError,
-                (uint)ServiceWireConstants.FrameworkErrorCode.RequestProtocolError
+                (uint)Pb.FrameworkErrorCode.RequestProtocolError
             );
             return false;
         }
@@ -7751,7 +7751,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 nativeReply,
                 actorJoin.Request.Correlation,
                 RequestResult.ProtocolError,
-                (uint)ServiceWireConstants.FrameworkErrorCode.RequestProtocolError
+                (uint)Pb.FrameworkErrorCode.RequestProtocolError
             );
             return false;
         }
@@ -7763,7 +7763,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 nativeReply,
                 actorJoin.Request.Correlation,
                 RequestResult.InternalError,
-                (uint)ServiceWireConstants.FrameworkErrorCode.RouteNotConnected
+                (uint)Pb.FrameworkErrorCode.RouteNotConnected
             );
             return false;
         }
@@ -7791,7 +7791,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 ZLinkServiceWireCodec.EncodeActorJoinReply(
                     actorJoin.Request.Correlation,
                     result,
-                    (ServiceWireConstants.FrameworkErrorCode)failureCode,
+                    (Pb.FrameworkErrorCode)failureCode,
                     null
                 ),
             ]);
@@ -7818,7 +7818,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             var head = ZLinkServiceWireCodec.EncodeActorJoinReply(
                 actorJoin.Request.Correlation,
                 RequestResult.Ok,
-                ServiceWireConstants.FrameworkErrorCode.None,
+                Pb.FrameworkErrorCode.Unspecified,
                 completion,
                 payload?.Length
             );
@@ -7874,7 +7874,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         // silent drop.  Admission is not entered in this case.
         ReplyTerminal(
             RequestResult.Backpressured,
-            (uint)ServiceWireConstants.FrameworkErrorCode.None
+            (uint)Pb.FrameworkErrorCode.Unspecified
         );
         return false;
     }
@@ -7891,7 +7891,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 sourceRid, received.Reply(),
                 [ZLinkServiceWireCodec.EncodeInstanceSpotReply(
                     correlation, RequestResult.ProtocolError,
-                    (uint)ServiceWireConstants.FrameworkErrorCode.RequestProtocolError, null
+                    (uint)Pb.FrameworkErrorCode.RequestProtocolError, null
                 )]
             )
         );
@@ -7909,7 +7909,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 sourceRid,
                 nativeReply,
                 [ZLinkServiceWireCodec.EncodeActorJoinReply(
-                    correlation, result, (ServiceWireConstants.FrameworkErrorCode)failureCode, null
+                    correlation, result, (Pb.FrameworkErrorCode)failureCode, null
                 )]
             )
         );
@@ -8020,7 +8020,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
     }
 
     // Error model §2.1 applies equally to relocation failures.
-    private static ServiceWireConstants.FrameworkErrorCode ResolveRelocationFailedWireCode(
+    private static Pb.FrameworkErrorCode ResolveRelocationFailedWireCode(
         Exception exception
     ) => ZLinkRequestFailureMapper.TargetFailureCode(exception);
 
@@ -8624,7 +8624,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         {
             var terminal = new InstanceSpotActivationTerminal(
                 result,
-                (ServiceWireConstants.FrameworkErrorCode)failureCode,
+                (Pb.FrameworkErrorCode)failureCode,
                 replyParts.Select(static part => (ReadOnlyMemory<byte>)part.ToArray()).ToArray()
             );
             return RunInboundOperation(() =>
@@ -8651,7 +8651,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             if (request)
                 Reply(
                     RequestResult.Conflict,
-                    (uint)ServiceWireConstants.FrameworkErrorCode.SpotGenerationStale,
+                    (uint)Pb.FrameworkErrorCode.SpotGenerationStale,
                     Array.Empty<Message>()
                 );
             return;
@@ -8662,7 +8662,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             if (request)
                 Reply(
                     RequestResult.InternalError,
-                    (uint)ServiceWireConstants.FrameworkErrorCode.RequestFailed,
+                    (uint)Pb.FrameworkErrorCode.RequestFailed,
                     Array.Empty<Message>()
                 );
             return;
@@ -8852,7 +8852,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             if (request)
                 Reply(
                     RequestResult.Conflict,
-                    (uint)ServiceWireConstants.FrameworkErrorCode.ActorLocationStale,
+                    (uint)Pb.FrameworkErrorCode.ActorLocationStale,
                     Array.Empty<Message>()
                 );
             else if (instanceReadyRoute)
@@ -8860,7 +8860,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     stateful.TargetSpotId,
                     sourceRid,
                     request,
-                    ServiceWireConstants.FrameworkErrorCode.SpotGenerationStale
+                    Pb.FrameworkErrorCode.SpotGenerationStale
                 );
             return false;
         }
@@ -8956,7 +8956,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     () =>
                         Reply(
                             RequestResult.Conflict,
-                            (uint)ServiceWireConstants.FrameworkErrorCode.SpotGenerationStale,
+                            (uint)Pb.FrameworkErrorCode.SpotGenerationStale,
                             Array.Empty<Message>()
                         )
                 );
@@ -8972,8 +8972,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 {
                     var failureCode =
                         hasTargetSpot && spot!.LifecycleGeneration < stateful.TargetSpotGeneration
-                            ? ServiceWireConstants.FrameworkErrorCode.SpotGenerationStale
-                            : ServiceWireConstants.FrameworkErrorCode.SpotMoving;
+                            ? Pb.FrameworkErrorCode.SpotGenerationStale
+                            : Pb.FrameworkErrorCode.SpotMoving;
                     ReportReadyInstanceSpotRejection(
                         stateful.TargetSpotId,
                         sourceRid,
@@ -8994,13 +8994,13 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     if (hasTargetSpot)
                         Reply(
                             RequestResult.Conflict,
-                            (uint)ServiceWireConstants.FrameworkErrorCode.SpotGenerationStale,
+                            (uint)Pb.FrameworkErrorCode.SpotGenerationStale,
                             Array.Empty<Message>()
                         );
                     else
                         Reply(
                             RequestResult.NotFound,
-                            (uint)ServiceWireConstants.FrameworkErrorCode.SpotRouteNotFound,
+                            (uint)Pb.FrameworkErrorCode.SpotRouteNotFound,
                             Array.Empty<Message>()
                         );
                 }
@@ -9037,8 +9037,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     : null;
                 var rejectedResult = actorPresent ? RequestResult.Conflict : RequestResult.NotFound;
                 var rejectedCode = actorPresent
-                    ? ServiceWireConstants.FrameworkErrorCode.ActorLocationStale
-                    : ServiceWireConstants.FrameworkErrorCode.ActorRouteNotFound;
+                    ? Pb.FrameworkErrorCode.ActorLocationStale
+                    : Pb.FrameworkErrorCode.ActorRouteNotFound;
                 var requestAuthority = new ObservedAuthority(
                     stateful.TargetNodeGeneration,
                     stateful.AuthorityOwnerGeneration,
@@ -9213,7 +9213,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                                     targetSpotId,
                                     sourceRid,
                                     request: false,
-                                    ServiceWireConstants.FrameworkErrorCode.SpotMoving
+                                    Pb.FrameworkErrorCode.SpotMoving
                                 )
                         )
                         .ConfigureAwait(false);
@@ -9231,7 +9231,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         string targetSpotId,
         RoutingId sourceRid,
         bool request,
-        ServiceWireConstants.FrameworkErrorCode failureCode
+        Pb.FrameworkErrorCode failureCode
     )
     {
         if (_logicalMulticastDispatchErrors is { Enabled: true } reporter)
@@ -9304,7 +9304,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     correlation,
                     record.Command,
                     RequestResult.ProtocolError,
-                    ServiceWireConstants.FrameworkErrorCode.RequestProtocolError
+                    Pb.FrameworkErrorCode.RequestProtocolError
                 );
                 return;
             }
@@ -9316,7 +9316,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     correlation,
                     record.Command,
                     RequestResult.Conflict,
-                    ServiceWireConstants.FrameworkErrorCode.SpotGenerationStale
+                    Pb.FrameworkErrorCode.SpotGenerationStale
                 );
                 return;
             }
@@ -9331,7 +9331,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         correlation,
                         record.Command,
                         RequestResult.ProtocolError,
-                        ServiceWireConstants.FrameworkErrorCode.RequestProtocolError
+                        Pb.FrameworkErrorCode.RequestProtocolError
                     );
                     return;
                 }
@@ -9363,7 +9363,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     correlation,
                     record.Command,
                     RequestResult.InternalError,
-                    ServiceWireConstants.FrameworkErrorCode.WorkerTimedOut
+                    Pb.FrameworkErrorCode.WorkerTimedOut
                 );
                 return;
             }
@@ -9375,7 +9375,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     correlation,
                     record.Command,
                     RequestResult.InternalError,
-                    ServiceWireConstants.FrameworkErrorCode.RequestFailed
+                    Pb.FrameworkErrorCode.RequestFailed
                 );
                 return;
             }
@@ -9397,7 +9397,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         correlation,
                         record.Command,
                         RequestResult.ProtocolError,
-                        ServiceWireConstants.FrameworkErrorCode.RequestProtocolError
+                        Pb.FrameworkErrorCode.RequestProtocolError
                     );
                     return;
                 }
@@ -9450,7 +9450,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         {
             return new UserSpotOperationTerminal(
                 RequestResult.InternalError,
-                ServiceWireConstants.FrameworkErrorCode.WorkerTimedOut
+                Pb.FrameworkErrorCode.WorkerTimedOut
             );
         }
         catch (ZLinkFrameworkException exception)
@@ -9461,7 +9461,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         {
             return new UserSpotOperationTerminal(
                 RequestResult.InternalError,
-                ServiceWireConstants.FrameworkErrorCode.RequestFailed
+                Pb.FrameworkErrorCode.RequestFailed
             );
         }
     }
@@ -9488,7 +9488,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             if (
                 terminal.Completion is not null
                 || (
-                    terminal.FailureCode == ServiceWireConstants.FrameworkErrorCode.None
+                    terminal.FailureCode == Pb.FrameworkErrorCode.Unspecified
                     && terminal.Result != RequestResult.Backpressured
                 )
             )
@@ -9498,8 +9498,8 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 );
             if (
                 terminal.FailureCode
-                    is ServiceWireConstants.FrameworkErrorCode.SpotGenerationStale
-                        or ServiceWireConstants.FrameworkErrorCode.SpotMoving
+                    is Pb.FrameworkErrorCode.SpotGenerationStale
+                        or Pb.FrameworkErrorCode.SpotMoving
                 && terminal.Result != RequestResult.Conflict
             )
                 throw new InvalidOperationException(
@@ -9507,7 +9507,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 );
             return terminal;
         }
-        if (terminal.FailureCode != ServiceWireConstants.FrameworkErrorCode.None)
+        if (terminal.FailureCode != Pb.FrameworkErrorCode.Unspecified)
             throw new InvalidOperationException(
                 "A successful User Spot operation cannot carry a failure code."
             );
@@ -9684,7 +9684,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         ulong correlation,
         WireCommand command,
         RequestResult result,
-        ServiceWireConstants.FrameworkErrorCode failureCode
+        Pb.FrameworkErrorCode failureCode
     )
     {
         var head =
@@ -9735,7 +9735,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     nativeReply,
                     operation.Correlation,
                     RequestResult.ProtocolError,
-                    ServiceWireConstants.FrameworkErrorCode.RequestProtocolError
+                    Pb.FrameworkErrorCode.RequestProtocolError
                 );
                 return;
             }
@@ -9749,7 +9749,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     nativeReply,
                     operation.Correlation,
                     RequestResult.Conflict,
-                    ServiceWireConstants.FrameworkErrorCode.ActorLocationStale
+                    Pb.FrameworkErrorCode.ActorLocationStale
                 );
                 return;
             }
@@ -9768,7 +9768,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                         nativeReply,
                         operation.Correlation,
                         RequestResult.ProtocolError,
-                        ServiceWireConstants.FrameworkErrorCode.RequestProtocolError
+                        Pb.FrameworkErrorCode.RequestProtocolError
                     );
                     return;
                 }
@@ -9798,7 +9798,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     nativeReply,
                     operation.Correlation,
                     RequestResult.InternalError,
-                    ServiceWireConstants.FrameworkErrorCode.WorkerTimedOut
+                    Pb.FrameworkErrorCode.WorkerTimedOut
                 );
                 return;
             }
@@ -9809,7 +9809,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     nativeReply,
                     operation.Correlation,
                     RequestResult.InternalError,
-                    ServiceWireConstants.FrameworkErrorCode.RequestFailed
+                    Pb.FrameworkErrorCode.RequestFailed
                 );
                 return;
             }
@@ -9831,7 +9831,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     nativeReply,
                     operation.Correlation,
                     RequestResult.ProtocolError,
-                    ServiceWireConstants.FrameworkErrorCode.RequestProtocolError
+                    Pb.FrameworkErrorCode.RequestProtocolError
                 );
                 return;
             }
@@ -9919,7 +9919,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         {
             return new ActorCreateOperationTerminal(
                 RequestResult.InternalError,
-                ServiceWireConstants.FrameworkErrorCode.WorkerTimedOut
+                Pb.FrameworkErrorCode.WorkerTimedOut
             );
         }
         catch (ZLinkFrameworkException exception)
@@ -9930,7 +9930,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         {
             return new ActorCreateOperationTerminal(
                 RequestResult.InternalError,
-                ServiceWireConstants.FrameworkErrorCode.ActorCreateFailed
+                Pb.FrameworkErrorCode.ActorCreateFailed
             );
         }
     }
@@ -9950,7 +9950,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             if (
                 terminal.Completion is not null
                 || (
-                    terminal.FailureCode == ServiceWireConstants.FrameworkErrorCode.None
+                    terminal.FailureCode == Pb.FrameworkErrorCode.Unspecified
                     && terminal.Result != RequestResult.Backpressured
                 )
             )
@@ -9961,7 +9961,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             return terminal;
         }
         if (
-            terminal.FailureCode != ServiceWireConstants.FrameworkErrorCode.None
+            terminal.FailureCode != Pb.FrameworkErrorCode.Unspecified
             || terminal.Completion is not { } completion
         )
             throw new InvalidOperationException(
@@ -10085,7 +10085,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
         ReplyOperation nativeReply,
         ulong correlation,
         RequestResult result,
-        ServiceWireConstants.FrameworkErrorCode failureCode
+        Pb.FrameworkErrorCode failureCode
     )
     {
         var head = ZLinkServiceWireCodec.EncodeActorCreateReply(
@@ -12265,7 +12265,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             {
                 CompleteTerminal(
                     RequestResult.ProtocolError,
-                    (int)ServiceWireConstants.FrameworkErrorCode.RequestProtocolError,
+                    (int)Pb.FrameworkErrorCode.RequestProtocolError,
                     Array.Empty<Message>()
                 );
                 return;
@@ -12282,7 +12282,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 {
                     CompleteTerminal(
                         RequestResult.ProtocolError,
-                        (int)ServiceWireConstants.FrameworkErrorCode.RequestProtocolError,
+                        (int)Pb.FrameworkErrorCode.RequestProtocolError,
                         Array.Empty<Message>()
                     );
                     return;
@@ -12311,7 +12311,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 CompleteManagedOperation(
                     pending,
                     RequestResult.ProtocolError,
-                    (int)ServiceWireConstants.FrameworkErrorCode.RequestProtocolError,
+                    (int)Pb.FrameworkErrorCode.RequestProtocolError,
                     Array.Empty<Message>()
                 );
                 return;
@@ -12373,7 +12373,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 CompleteManagedOperation(
                     pending,
                     RequestResult.ProtocolError,
-                    (int)ServiceWireConstants.FrameworkErrorCode.RequestProtocolError,
+                    (int)Pb.FrameworkErrorCode.RequestProtocolError,
                     Array.Empty<Message>()
                 );
                 return;
@@ -12417,7 +12417,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 CompleteManagedOperation(
                     pending,
                     RequestResult.ProtocolError,
-                    (int)ServiceWireConstants.FrameworkErrorCode.RequestProtocolError,
+                    (int)Pb.FrameworkErrorCode.RequestProtocolError,
                     Array.Empty<Message>()
                 );
                 return;
@@ -12430,7 +12430,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                     CompleteManagedOperation(
                         pending,
                         RequestResult.ProtocolError,
-                        (int)ServiceWireConstants.FrameworkErrorCode.RequestProtocolError,
+                        (int)Pb.FrameworkErrorCode.RequestProtocolError,
                         Array.Empty<Message>()
                     );
                     return;
@@ -12454,7 +12454,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 CompleteManagedOperation(
                     pending,
                     RequestResult.ProtocolError,
-                    (int)ServiceWireConstants.FrameworkErrorCode.RequestProtocolError,
+                    (int)Pb.FrameworkErrorCode.RequestProtocolError,
                     Array.Empty<Message>()
                 );
                 return;
@@ -12472,7 +12472,7 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
                 CompleteManagedOperation(
                     pending,
                     RequestResult.ProtocolError,
-                    (int)ServiceWireConstants.FrameworkErrorCode.RequestProtocolError,
+                    (int)Pb.FrameworkErrorCode.RequestProtocolError,
                     Array.Empty<Message>()
                 );
                 return;

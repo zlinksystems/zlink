@@ -148,50 +148,34 @@ internal static partial class ZLinkServiceWireCodec
             ? Pb.MeshOperationKind.StreamBind
             : Pb.MeshOperationKind.StreamUnbind;
 
-    internal static byte[] EncodeBoundSessionTerminal(Wire.Reply20 reply, Pb.MeshOperationKind originalOperationKind)
+    internal static byte[] EncodeBoundSessionTerminal(
+        ulong correlation,
+        RequestResult result,
+        uint failureCode,
+        Pb.RequestSpecificTail tail,
+        Pb.MeshOperationKind originalOperationKind
+    )
     {
         var terminal = new Pb.Reply
         {
-            Correlation = reply.Correlation.Value,
-            TerminalResult = (Pb.RequestTerminalResult)((int)reply.TerminalResult + 1),
-            Tail = reply.Tail switch
-            {
-                Wire.RequestSpecificTailCase2 bound => new()
-                {
-                    Case3 = new()
-                    {
-                        BindingGeneration = bound.BindingGeneration.Value,
-                        AuthorityOwnerGeneration = bound.AuthorityOwnerGeneration.Value,
-                    },
-                },
-                Wire.RequestSpecificTailCase3 rejected =>
-                    new() { Case4 = new() { RejectionMessage = rejected.RejectionMessage.Value } },
-                Wire.RequestSpecificTailOtherwise => new() { OtherwiseCase = new() },
-                _ => throw new ArgumentOutOfRangeException(nameof(reply)),
-            },
+            Correlation = correlation,
+            TerminalResult = ToWireRequestResult(result),
+            Tail = tail,
         };
-        if ((int)reply.FailureCode != 0)
-            terminal.FailureCode = (Pb.FrameworkErrorCode)((int)reply.FailureCode + 1);
+        if (failureCode != 0)
+            terminal.FailureCode = (Pb.FrameworkErrorCode)failureCode;
         return EncodeInfrastructureRecord(new() { Reply = terminal }, originalOperationKind);
     }
 
     internal static bool TryDecodeBoundSessionTerminal(
-        ReadOnlySpan<byte> bytes, Pb.MeshOperationKind originalOperationKind, out Wire.Reply20 reply)
+        ReadOnlySpan<byte> bytes, Pb.MeshOperationKind originalOperationKind, out Pb.Reply reply
+    )
     {
-        reply = default;
+        reply = null!;
         if (!TryDecodeServiceRecord(bytes, 1, out var wire, out _, originalOperationKind: originalOperationKind)
             || wire.Reply is not { } terminal)
             return false;
-        reply = new(0, new(terminal.Correlation), (Wire.RequestTerminalResult)((int)terminal.TerminalResult - 1),
-            terminal.HasFailureCode ? (Wire.FrameworkErrorCode)((int)terminal.FailureCode - 1) : default,
-            terminal.Tail switch
-            {
-                { Case3: { } bound } => new Wire.RequestSpecificTailCase2(new(bound.BindingGeneration), new(bound.AuthorityOwnerGeneration)),
-                { Case4: { } rejected } => new Wire.RequestSpecificTailCase3(new(rejected.RejectionMessage)),
-                _ => new Wire.RequestSpecificTailOtherwise(),
-            },
-            null
-        );
+        reply = terminal;
         return true;
     }
 }

@@ -532,7 +532,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
             : ValueTask.FromResult(
                 new InstanceSpotActivationTerminal(
                     RequestResult.Ok,
-                    ServiceWireConstants.FrameworkErrorCode.None,
+                    Pb.FrameworkErrorCode.Unspecified,
                     Array.Empty<ReadOnlyMemory<byte>>()
                 )
             );

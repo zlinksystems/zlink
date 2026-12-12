@@ -61,7 +61,7 @@ internal static partial class ZLinkServiceWireCodec
         RelocationTargetRecord Target,
         RelocationObjectRecord Object,
         byte SenderRole,
-        ServiceWireConstants.FrameworkErrorCode FailureCode
+        Pb.FrameworkErrorCode FailureCode
     );
 
     internal sealed record FrozenRecord(Pb.FrozenRecord Head, ReadOnlyMemory<byte>? Payload)
@@ -206,7 +206,7 @@ internal static partial class ZLinkServiceWireCodec
                 Target = ToWireRelocationTarget(record.Target),
                 Object = ToWireRelocationObject(record.Object),
                 SenderRole = (Pb.RelocationRole)(record.SenderRole + 1),
-                FailureCode = (Pb.FrameworkErrorCode)((uint)record.FailureCode + 1),
+                FailureCode = record.FailureCode,
             },
         });
 
@@ -349,7 +349,7 @@ internal static partial class ZLinkServiceWireCodec
             ProjectRelocationTarget(failed.Target),
             ProjectRelocationObject(failed.Object),
             (byte)((int)failed.SenderRole - 1),
-            (ServiceWireConstants.FrameworkErrorCode)((uint)failed.FailureCode - 1)
+            failed.FailureCode
         );
 
     internal static RelocationDataRecord ProjectRelocationData(

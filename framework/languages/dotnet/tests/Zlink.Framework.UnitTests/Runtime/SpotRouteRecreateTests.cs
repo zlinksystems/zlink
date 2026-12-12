@@ -1,3 +1,4 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Microsoft.Extensions.DependencyInjection;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Xunit;
@@ -215,9 +216,9 @@ public sealed class SpotRouteRecreateTests(Xunit.Abstractions.ITestOutputHelper 
                 Assert.Equal((int)RequestResult.Conflict, decoded.TerminalResult);
                 Assert.Equal(
                     inactive
-                        ? ServiceWireConstants.FrameworkErrorCode.SpotGenerationStale
-                        : ServiceWireConstants.FrameworkErrorCode.ActorLocationStale,
-                    (ServiceWireConstants.FrameworkErrorCode)decoded.FailureCode
+                        ? Pb.FrameworkErrorCode.SpotGenerationStale
+                        : Pb.FrameworkErrorCode.ActorLocationStale,
+                    (Pb.FrameworkErrorCode)decoded.FailureCode
                 );
             }
             finally
@@ -445,14 +446,7 @@ public sealed class SpotRouteRecreateTests(Xunit.Abstractions.ITestOutputHelper 
         if (remote)
             Assert.Equal(
                 (int)
-                    Systems
-                        .Zlink
-                        .Framework
-                        .Runtime
-                        .Protocol
-                        .ServiceWireConstants
-                        .FrameworkErrorCode
-                        .SpotGenerationStale,
+                    Pb.FrameworkErrorCode.SpotGenerationStale,
                 failure.FrameworkFailureCode
             );
         Assert.Equal(0, target.State.HandlerCalls);
@@ -475,14 +469,7 @@ public sealed class SpotRouteRecreateTests(Xunit.Abstractions.ITestOutputHelper 
         Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, failure.Kind);
         Assert.Equal(
             (int)
-                Systems
-                    .Zlink
-                    .Framework
-                    .Runtime
-                    .Protocol
-                    .ServiceWireConstants
-                    .FrameworkErrorCode
-                    .SpotGenerationStale,
+                Pb.FrameworkErrorCode.SpotGenerationStale,
             failure.FrameworkFailureCode
         );
         Assert.Equal("handlerReply", await host.RequestAsync(first.SpotId));

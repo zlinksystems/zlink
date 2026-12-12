@@ -890,8 +890,8 @@ public sealed partial class RelocationBehaviorConformanceTests
                 )
             );
             Assert.Equal(
-                (int)(staleActor ? RequestResult.InternalError : RequestResult.Ok),
-                (int)terminal.TerminalResult
+                staleActor ? Pb.RequestTerminalResult.InternalError : Pb.RequestTerminalResult.Ok,
+                terminal.TerminalResult
             );
             Assert.Equal(!staleActor, actorState.TryGetBoundSession(out var binding));
             if (!staleActor)
@@ -3166,7 +3166,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                 1,
                 1,
                 (uint)RequestResult.Ok,
-                ServiceWireConstants.FrameworkErrorCode.None
+                Pb.FrameworkErrorCode.Unspecified
             );
             var rawPayload = ZLinkApplicationPayloadEnvelopeCodec.EncodeMultipartPayload([
                 (ReadOnlyMemory<byte>)"stored reply"u8.ToArray(),

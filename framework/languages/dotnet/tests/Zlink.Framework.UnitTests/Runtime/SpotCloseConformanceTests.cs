@@ -1,3 +1,4 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
@@ -837,62 +838,62 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
     [InlineData(
         ZLinkFrameworkErrorKind.NotFound,
         RequestResult.NotFound,
-        (int)ServiceWireConstants.FrameworkErrorCode.RequestTargetNotFound
+        (int)Pb.FrameworkErrorCode.RequestTargetNotFound
     )]
     [InlineData(
         ZLinkFrameworkErrorKind.AlreadyExists,
         RequestResult.Conflict,
-        (int)ServiceWireConstants.FrameworkErrorCode.ActorAlreadyExists
+        (int)Pb.FrameworkErrorCode.ActorAlreadyExists
     )]
     [InlineData(
         ZLinkFrameworkErrorKind.TypeMismatch,
         RequestResult.Conflict,
-        (int)ServiceWireConstants.FrameworkErrorCode.SpotTypeMismatch
+        (int)Pb.FrameworkErrorCode.SpotTypeMismatch
     )]
     [InlineData(
         ZLinkFrameworkErrorKind.NotConfigured,
         RequestResult.InternalError,
-        (int)ServiceWireConstants.FrameworkErrorCode.RequestFailed
+        (int)Pb.FrameworkErrorCode.RequestFailed
     )]
     [InlineData(
         ZLinkFrameworkErrorKind.Rejected,
         RequestResult.Rejected,
-        (int)ServiceWireConstants.FrameworkErrorCode.RequestRejected
+        (int)Pb.FrameworkErrorCode.RequestRejected
     )]
     [InlineData(
         ZLinkFrameworkErrorKind.Unavailable,
         RequestResult.InternalError,
-        (int)ServiceWireConstants.FrameworkErrorCode.RouteNotConnected
+        (int)Pb.FrameworkErrorCode.RouteNotConnected
     )]
     [InlineData(
         ZLinkFrameworkErrorKind.DeadlineExceeded,
         RequestResult.InternalError,
-        (int)ServiceWireConstants.FrameworkErrorCode.WorkerTimedOut
+        (int)Pb.FrameworkErrorCode.WorkerTimedOut
     )]
     [InlineData(
         ZLinkFrameworkErrorKind.ShuttingDown,
         RequestResult.Terminated,
-        (int)ServiceWireConstants.FrameworkErrorCode.None
+        (int)Pb.FrameworkErrorCode.Unspecified
     )]
     [InlineData(
         ZLinkFrameworkErrorKind.ProtocolError,
         RequestResult.ProtocolError,
-        (int)ServiceWireConstants.FrameworkErrorCode.RequestProtocolError
+        (int)Pb.FrameworkErrorCode.RequestProtocolError
     )]
     [InlineData(
         ZLinkFrameworkErrorKind.InvalidOperation,
         RequestResult.InvalidState,
-        (int)ServiceWireConstants.FrameworkErrorCode.None
+        (int)Pb.FrameworkErrorCode.Unspecified
     )]
     [InlineData(
         ZLinkFrameworkErrorKind.DataLost,
         RequestResult.InternalError,
-        (int)ServiceWireConstants.FrameworkErrorCode.RelocationDataLost
+        (int)Pb.FrameworkErrorCode.RelocationDataLost
     )]
     [InlineData(
         ZLinkFrameworkErrorKind.InternalFailure,
         RequestResult.InternalError,
-        (int)ServiceWireConstants.FrameworkErrorCode.RequestFailed
+        (int)Pb.FrameworkErrorCode.RequestFailed
     )]
     public void Instance_factory_failure_reply_uses_canonical_terminal_pair(
         ZLinkFrameworkErrorKind kind,
@@ -906,7 +907,10 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         Assert.Equal(result, actual.Result);
         Assert.Equal(failureCode, (int)actual.FailureCode);
         Assert.True(
-            ServiceWireConstants.ValidTerminalFailure((uint)actual.Result, (uint)actual.FailureCode)
+            RequestWireFailureTableTests.ValidateCompletion(
+                ZLinkServiceWireCodec.ToWireRequestResult(actual.Result),
+                actual.FailureCode == Pb.FrameworkErrorCode.Unspecified ? null : actual.FailureCode
+            ) is null
         );
     }
 
@@ -1235,12 +1239,12 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
     [InlineData(
         true,
         ZLinkFrameworkErrorKind.InvalidOperation,
-        (int)ServiceWireConstants.FrameworkErrorCode.SpotGenerationStale
+        (int)Pb.FrameworkErrorCode.SpotGenerationStale
     )]
     [InlineData(
         false,
         ZLinkFrameworkErrorKind.Unavailable,
-        (int)ServiceWireConstants.FrameworkErrorCode.SpotMoving
+        (int)Pb.FrameworkErrorCode.SpotMoving
     )]
     public async Task Close_owner_preserves_known_failure_code(
         bool staleGeneration,
@@ -1263,7 +1267,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
         Assert.Equal(kind, error.Kind);
         var reply = ZLinkRequestFailureMapper.TargetFailureReply(error);
         Assert.Equal(RequestResult.Conflict, reply.Result);
-        Assert.Equal((ServiceWireConstants.FrameworkErrorCode)code, reply.FailureCode);
+        Assert.Equal((Pb.FrameworkErrorCode)code, reply.FailureCode);
     }
 
     [Fact]
@@ -1933,7 +1937,7 @@ public sealed partial class SpotCloseConformanceTests(Xunit.Abstractions.ITestOu
             false,
             false,
             false,
-            failure.FrameworkFailureCode == (int)ServiceWireConstants.FrameworkErrorCode.SpotMoving
+            failure.FrameworkFailureCode == (int)Pb.FrameworkErrorCode.SpotMoving
                 ? "spotMoving"
                 : failure.FrameworkFailureCode.ToString(
                     System.Globalization.CultureInfo.InvariantCulture

@@ -803,14 +803,7 @@ internal abstract partial class ZLinkSpotActivation
                 completion.TrySetResult(
                     new InstanceSpotActivationTerminal(
                         RequestResult.Ok,
-                        Systems
-                            .Zlink
-                            .Framework
-                            .Runtime
-                            .Protocol
-                            .ServiceWireConstants
-                            .FrameworkErrorCode
-                            .None,
+                        Pb.FrameworkErrorCode.Unspecified,
                         reply.Select(static item => (ReadOnlyMemory<byte>)item.ToArray()).ToArray()
                     )
                 );
@@ -893,14 +886,7 @@ internal abstract partial class ZLinkSpotActivation
                                     )
                                     {
                                         FrameworkFailureCode = (int)
-                                            Systems
-                                                .Zlink
-                                                .Framework
-                                                .Runtime
-                                                .Protocol
-                                                .ServiceWireConstants
-                                                .FrameworkErrorCode
-                                                .SpotMoving,
+                                            Pb.FrameworkErrorCode.SpotMoving,
                                     }
                                     : new ZLinkFrameworkException(
                                         ZLinkFrameworkErrorKind.ShuttingDown,
@@ -976,14 +962,7 @@ internal abstract partial class ZLinkSpotActivation
                 state.Completion.TrySetResult(
                     new InstanceSpotActivationTerminal(
                         RequestResult.Ok,
-                        Systems
-                            .Zlink
-                            .Framework
-                            .Runtime
-                            .Protocol
-                            .ServiceWireConstants
-                            .FrameworkErrorCode
-                            .None,
+                        Pb.FrameworkErrorCode.Unspecified,
                         []
                     )
                 );
@@ -992,22 +971,8 @@ internal abstract partial class ZLinkSpotActivation
                     new InstanceSpotActivationTerminal(
                         state.Operation is null ? RequestResult.Ok : RequestResult.InternalError,
                         state.Operation is null
-                            ? Systems
-                                .Zlink
-                                .Framework
-                                .Runtime
-                                .Protocol
-                                .ServiceWireConstants
-                                .FrameworkErrorCode
-                                .None
-                            : Systems
-                                .Zlink
-                                .Framework
-                                .Runtime
-                                .Protocol
-                                .ServiceWireConstants
-                                .FrameworkErrorCode
-                                .RequestFailed,
+                            ? Pb.FrameworkErrorCode.Unspecified
+                            : Pb.FrameworkErrorCode.RequestFailed,
                         []
                     )
                 );
@@ -1106,14 +1071,7 @@ internal abstract partial class ZLinkSpotActivation
                         "The Instance Spot activation queue released its accepted record.",
                         ZLinkRetryAdvice.RetryAfterBackoff
                     ),
-                    Systems
-                        .Zlink
-                        .Framework
-                        .Runtime
-                        .Protocol
-                        .ServiceWireConstants
-                        .FrameworkErrorCode
-                        .RouteNotConnected
+                    Pb.FrameworkErrorCode.RouteNotConnected
                 )
             );
     }

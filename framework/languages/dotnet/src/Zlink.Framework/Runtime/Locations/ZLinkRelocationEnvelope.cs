@@ -173,66 +173,6 @@ internal static class ZLinkRelocationEnvelopeCodec
         return hash.GetHashAndReset();
     }
 
-    internal static ZLinkCanonicalTerminalCompletion CreateCanonicalTerminalCompletion(
-        ulong operationHigh,
-        ulong operationLow,
-        string sourceOwnerId,
-        ulong sourceOwnerLeaseGeneration,
-        string sourceNodeRid,
-        ulong sourceNodeGeneration,
-        ulong participantId,
-        ulong acceptedSequence,
-        uint terminalResult,
-        uint errorCode,
-        ZLinkCanonicalApplicationPayload? payload
-    )
-    {
-        if (
-            operationHigh == 0 && operationLow == 0
-            || sourceOwnerLeaseGeneration == 0
-            || sourceNodeGeneration == 0
-            || participantId == 0
-            || acceptedSequence == 0
-            || !IsCanonicalTerminalResult(terminalResult)
-            //  Schema terminal-failure-integrity: the completion's
-            //  terminal/failure pair must match the schema table, and a
-            //  failure terminal carries no application payload.
-            || !ServiceWireConstants.ValidTerminalFailure(terminalResult, errorCode)
-            || terminalResult != 0 && payload is not null
-            || !IsText8(sourceOwnerId)
-            || !IsText8(sourceNodeRid)
-            || payload is not null
-                && (
-                    !IsText8(payload.PacketName)
-                    || !IsText8(payload.ContentType)
-                    || payload.Payload.Length > MaxFieldBytes
-                )
-        )
-            throw new ArgumentOutOfRangeException(nameof(operationLow));
-        return new ZLinkCanonicalTerminalCompletion(
-            operationHigh,
-            operationLow,
-            sourceOwnerId,
-            sourceOwnerLeaseGeneration,
-            sourceNodeRid,
-            sourceNodeGeneration,
-            participantId,
-            acceptedSequence,
-            terminalResult,
-            errorCode
-        )
-        {
-            Payload = payload,
-        };
-
-        static bool IsText8(string value)
-        {
-            var encoded = StrictUtf8.GetBytes(value);
-            return encoded.Length is > 0 and <= byte.MaxValue
-                && !encoded.AsSpan().Contains((byte)0);
-        }
-    }
-
     internal static void EncodeTo(Stream stream, ZLinkRelocationEnvelope envelope)
     {
         ArgumentNullException.ThrowIfNull(stream);
@@ -921,12 +861,6 @@ internal static class ZLinkRelocationEnvelopeCodec
         ulong OperationHigh,
         ulong OperationLow
     );
-
-    private static bool IsCanonicalTerminalResult(uint value) =>
-        value == (uint)ServiceWireCodec.RequestTerminalResult.Ok
-        || value
-            is >= (uint)ServiceWireCodec.RequestTerminalResult.TimedOut
-                and <= (uint)ServiceWireCodec.RequestTerminalResult.Backpressured;
 
     private sealed class CanonicalTimerProjection(
         string timerId,

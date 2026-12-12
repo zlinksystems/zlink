@@ -540,7 +540,7 @@ public sealed class InstanceSpotActivationJournalTests
             await release.Task;
             return new InstanceSpotActivationTerminal(
                 RequestResult.Ok,
-                ServiceWireConstants.FrameworkErrorCode.None,
+                Pb.FrameworkErrorCode.Unspecified,
                 [new byte[] { 9 }]
             );
         }

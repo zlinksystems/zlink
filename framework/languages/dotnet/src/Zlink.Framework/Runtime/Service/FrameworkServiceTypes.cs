@@ -316,7 +316,7 @@ internal sealed record ActorCreateCompletion(ActorCreateResult Result, ActorRef 
 
 internal sealed record ActorCreateOperationTerminal(
     RequestResult Result,
-    ServiceWireConstants.FrameworkErrorCode FailureCode,
+    Pb.FrameworkErrorCode FailureCode,
     ActorCreateCompletion? Completion = null,
     (Pb.PayloadDescriptor Descriptor, Google.Protobuf.ByteString Bytes)? Reply = null
 );
@@ -411,7 +411,7 @@ internal readonly record struct InstanceSpotActivationOperation(
 
 internal sealed record InstanceSpotActivationTerminal(
     RequestResult Result,
-    ServiceWireConstants.FrameworkErrorCode FailureCode,
+    Pb.FrameworkErrorCode FailureCode,
     IReadOnlyList<ReadOnlyMemory<byte>> ReplyParts
 );
 
@@ -427,7 +427,7 @@ internal interface IInstanceSpotActivationTarget
 
 internal sealed record UserSpotOperationTerminal(
     RequestResult Result,
-    ServiceWireConstants.FrameworkErrorCode FailureCode,
+    Pb.FrameworkErrorCode FailureCode,
     MeshRecordPayload? Completion = null,
     IReadOnlyList<ReadOnlyMemory<byte>>? ReplyParts = null
 );

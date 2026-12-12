@@ -346,7 +346,7 @@ public sealed class ServiceWireActorJoinReplyCodecTests
             Assert.Equal(0UL, completion.MembershipEpoch);
             Assert.Equal(0U, completion.ReceiveChunkLimitBytes);
             Assert.Equal(frame.ToArray(), ZLinkServiceWireCodec.EncodeActorJoinReply(
-                reply.Correlation, RequestResult.Ok, ServiceWireConstants.FrameworkErrorCode.None,
+                reply.Correlation, RequestResult.Ok, Pb.FrameworkErrorCode.Unspecified,
                 completion
             ));
         }
@@ -406,7 +406,7 @@ public sealed class ServiceWireActorJoinReplyCodecTests
             ZLinkServiceWireCodec.EncodeActorJoinReply(
                 1,
                 RequestResult.Ok,
-                ServiceWireConstants.FrameworkErrorCode.None,
+                Pb.FrameworkErrorCode.Unspecified,
                 new ActorJoinReplyCompletion(
                     ActorJoinResult.Accepted,
                     new ActorJoinReplySpot("spot-1", 1),
@@ -420,7 +420,7 @@ public sealed class ServiceWireActorJoinReplyCodecTests
             ZLinkServiceWireCodec.EncodeActorJoinReply(
                 1,
                 RequestResult.Ok,
-                ServiceWireConstants.FrameworkErrorCode.None,
+                Pb.FrameworkErrorCode.Unspecified,
                 new ActorJoinReplyCompletion(ActorJoinResult.Accepted, null, 5, 0)
             )
         );
@@ -429,7 +429,7 @@ public sealed class ServiceWireActorJoinReplyCodecTests
             ZLinkServiceWireCodec.EncodeActorJoinReply(
                 1,
                 RequestResult.Rejected,
-                ServiceWireConstants.FrameworkErrorCode.None,
+                Pb.FrameworkErrorCode.Unspecified,
                 new ActorJoinReplyCompletion(ActorJoinResult.Rejected, null, 0, 0)
             )
         );
@@ -465,7 +465,7 @@ public sealed class ServiceWireActorJoinReplyCodecTests
         var reencoded = ZLinkServiceWireCodec.EncodeActorJoinReply(
             correlation,
             RequestResult.Ok,
-            ServiceWireConstants.FrameworkErrorCode.None,
+            Pb.FrameworkErrorCode.Unspecified,
             completion
         );
         Assert.Equal(golden, reencoded);

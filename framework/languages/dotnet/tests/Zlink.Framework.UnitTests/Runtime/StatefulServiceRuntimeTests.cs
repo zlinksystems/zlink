@@ -70,7 +70,7 @@ public sealed partial class StatefulServiceRuntimeTests
         var replyFrame = ZLinkServiceWireCodec.EncodeActorCreateReply(
             31,
             RequestResult.Ok,
-            ServiceWireConstants.FrameworkErrorCode.None,
+            Pb.FrameworkErrorCode.Unspecified,
             completion
         );
         using var frame = Message.From(replyFrame);
@@ -102,7 +102,7 @@ public sealed partial class StatefulServiceRuntimeTests
 
         var terminal = new ActorCreateOperationTerminal(
             RequestResult.Ok,
-            ServiceWireConstants.FrameworkErrorCode.None,
+            Pb.FrameworkErrorCode.Unspecified,
             new ActorCreateCompletion(ActorCreateResult.Rejected, default),
             (
                 new()
@@ -346,7 +346,7 @@ public sealed partial class StatefulServiceRuntimeTests
         var createReply = ZLinkServiceWireCodec.EncodeUserSpotCreateReply(
             37,
             RequestResult.Ok,
-            ServiceWireConstants.FrameworkErrorCode.None,
+            Pb.FrameworkErrorCode.Unspecified,
             new UserSpotCreateCompletion(UserSpotCreateResult.Created, spotId, 19)
         );
         using var createReplyFrame = Message.From(createReply);
@@ -364,7 +364,7 @@ public sealed partial class StatefulServiceRuntimeTests
         var closeReply = ZLinkServiceWireCodec.EncodeUserSpotCloseReply(
             53,
             RequestResult.Ok,
-            ServiceWireConstants.FrameworkErrorCode.None,
+            Pb.FrameworkErrorCode.Unspecified,
             new UserSpotCloseCompletion(true)
         );
         using var closeReplyFrame = Message.From(closeReply);
@@ -1215,7 +1215,7 @@ public sealed partial class StatefulServiceRuntimeTests
         );
         Assert.Equal((int)RequestResult.Conflict, completion.TerminalResult);
         Assert.Equal(
-            (int)ServiceWireConstants.FrameworkErrorCode.ActorLocationStale,
+            (int)Pb.FrameworkErrorCode.ActorLocationStale,
             completion.FailureErrno
         );
         Assert.Equal(0UL, owner.Status().PendingApplicationMessages);
@@ -1235,7 +1235,7 @@ public sealed partial class StatefulServiceRuntimeTests
             173,
             179,
             (uint)RequestResult.Ok,
-            ServiceWireConstants.FrameworkErrorCode.None
+            Pb.FrameworkErrorCode.Unspecified
         );
         var latePayload = new[] { Message.From(new byte[] { 181 }) };
         var duplicate = caller.TryCompleteRelocationReply(lateRelay, latePayload);
@@ -1401,7 +1401,7 @@ public sealed partial class StatefulServiceRuntimeTests
         );
         Assert.Equal((int)RequestResult.Conflict, completion.TerminalResult);
         Assert.Equal(
-            (int)ServiceWireConstants.FrameworkErrorCode.ActorLocationStale,
+            (int)Pb.FrameworkErrorCode.ActorLocationStale,
             completion.FailureErrno
         );
         Assert.Equal(1, follower.Count);
@@ -2158,7 +2158,7 @@ public sealed partial class StatefulServiceRuntimeTests
             61,
             67,
             (uint)RequestResult.Ok,
-            ServiceWireConstants.FrameworkErrorCode.None
+            Pb.FrameworkErrorCode.Unspecified
         );
         Assert.NotEqual(relay.TargetAttemptGeneration, relay.Coordinator.NodeGeneration);
         var response = new[] { Message.From(new byte[] { 37 }) };
@@ -2281,7 +2281,7 @@ public sealed partial class StatefulServiceRuntimeTests
             131,
             137,
             (uint)RequestResult.Ok,
-            ServiceWireConstants.FrameworkErrorCode.None
+            Pb.FrameworkErrorCode.Unspecified
         );
         var duplicatePayload = new[] { Message.From(new byte[] { 139 }) };
         var duplicate = caller.TryCompleteRelocationReply(relay, duplicatePayload);
@@ -2447,7 +2447,7 @@ public sealed partial class StatefulServiceRuntimeTests
             163,
             167,
             (uint)RequestResult.Ok,
-            ServiceWireConstants.FrameworkErrorCode.None
+            Pb.FrameworkErrorCode.Unspecified
         );
         var response = new[] { Message.From(new byte[] { 173 }) };
         try
@@ -2594,7 +2594,7 @@ public sealed partial class StatefulServiceRuntimeTests
             107,
             109,
             (uint)RequestResult.Ok,
-            ServiceWireConstants.FrameworkErrorCode.None
+            Pb.FrameworkErrorCode.Unspecified
         );
         using var stalePayload = Message.From(new byte[] { 113 });
         var completion = restartedCaller.TryCompleteRelocationReply(oldRelay, [stalePayload]);
@@ -3232,7 +3232,7 @@ public sealed partial class StatefulServiceRuntimeTests
             ZLinkMessageParts.DisposeAll(orphanParts);
             Assert.Equal((int)RequestResult.Conflict, orphanCompletion.TerminalResult);
             Assert.Equal(
-                (int)ServiceWireConstants.FrameworkErrorCode.SpotMoving,
+                (int)Pb.FrameworkErrorCode.SpotMoving,
                 orphanCompletion.FailureErrno
             );
             Assert.Null(orphanCompletion.UserSpotCloseCompletion);
@@ -3269,7 +3269,7 @@ public sealed partial class StatefulServiceRuntimeTests
             ZLinkMessageParts.DisposeAll(staleParts);
             Assert.Equal((int)RequestResult.Conflict, staleCompletion.TerminalResult);
             Assert.Equal(
-                (int)ServiceWireConstants.FrameworkErrorCode.SpotGenerationStale,
+                (int)Pb.FrameworkErrorCode.SpotGenerationStale,
                 staleCompletion.FailureErrno
             );
             var directStale = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
@@ -3593,7 +3593,7 @@ public sealed partial class StatefulServiceRuntimeTests
             ZLinkRetryAdvice.RetryAfterBackoff
         )
         {
-            FrameworkFailureCode = (int)ServiceWireConstants.FrameworkErrorCode.SpotMoving,
+            FrameworkFailureCode = (int)Pb.FrameworkErrorCode.SpotMoving,
         };
         Assert.Equal(
             SubmitResult.Ok,
@@ -3614,7 +3614,7 @@ public sealed partial class StatefulServiceRuntimeTests
         );
         Assert.Equal((int)RequestResult.Conflict, movingCompletion.TerminalResult);
         Assert.Equal(
-            (int)ServiceWireConstants.FrameworkErrorCode.SpotMoving,
+            (int)Pb.FrameworkErrorCode.SpotMoving,
             movingCompletion.FailureErrno
         );
         Assert.Null(movingCompletion.UserSpotCloseCompletion);
@@ -3884,7 +3884,7 @@ public sealed partial class StatefulServiceRuntimeTests
             ZLinkServiceWireCodec.EncodeUserSpotCreateReply(
                 createOperation.Low,
                 RequestResult.Ok,
-                ServiceWireConstants.FrameworkErrorCode.None,
+                Pb.FrameworkErrorCode.Unspecified,
                 new UserSpotCreateCompletion(
                     UserSpotCreateResult.Created,
                     "raw-reply-spot",
@@ -3921,7 +3921,7 @@ public sealed partial class StatefulServiceRuntimeTests
             ZLinkServiceWireCodec.EncodeUserSpotCloseReply(
                 closeOperation.Low,
                 RequestResult.Ok,
-                ServiceWireConstants.FrameworkErrorCode.None,
+                Pb.FrameworkErrorCode.Unspecified,
                 new UserSpotCloseCompletion(true)
             )
         );
@@ -3948,7 +3948,7 @@ public sealed partial class StatefulServiceRuntimeTests
             ZLinkServiceWireCodec.EncodeActorCreateReply(
                 actorCreateOperation.Low,
                 RequestResult.Ok,
-                ServiceWireConstants.FrameworkErrorCode.None,
+                Pb.FrameworkErrorCode.Unspecified,
                 new ActorCreateCompletion(
                     ActorCreateResult.Created,
                     new ActorRef("raw-reply-actor", reservation.ObjectGeneration, "mesh", targetRid)
@@ -3992,7 +3992,7 @@ public sealed partial class StatefulServiceRuntimeTests
             ZLinkServiceWireCodec.EncodeInstanceSpotReply(
                 coldOperation.Low,
                 RequestResult.ProtocolError,
-                (uint)ServiceWireConstants.FrameworkErrorCode.RequestProtocolError,
+                (uint)Pb.FrameworkErrorCode.RequestProtocolError,
                 null
             )
         );
@@ -4034,7 +4034,7 @@ public sealed partial class StatefulServiceRuntimeTests
             28,
             29,
             0,
-            ServiceWireConstants.FrameworkErrorCode.None
+            Pb.FrameworkErrorCode.Unspecified
         );
         using var payload = Message.From(new byte[] { 7, 8, 9 });
         var ack = await node.RelayRelocationReplyAsync(
@@ -4110,7 +4110,7 @@ public sealed partial class StatefulServiceRuntimeTests
             28,
             29,
             0,
-            ServiceWireConstants.FrameworkErrorCode.None
+            Pb.FrameworkErrorCode.Unspecified
         );
         var payload = new[] { Message.From(new byte[] { 7, 8, 9 }) };
         try
@@ -4164,7 +4164,7 @@ public sealed partial class StatefulServiceRuntimeTests
                     relay with
                     {
                         TerminalResult = 105,
-                        FailureCode = ServiceWireConstants.FrameworkErrorCode.RequestFailed,
+                        FailureCode = Pb.FrameworkErrorCode.RequestFailed,
                     },
                     requestSource,
                     payload,
@@ -4199,7 +4199,7 @@ public sealed partial class StatefulServiceRuntimeTests
             48,
             49,
             0,
-            ServiceWireConstants.FrameworkErrorCode.None
+            Pb.FrameworkErrorCode.Unspecified
         );
         var keyA = ZLinkManagedMeshNode.PendingReplyRelayKey.Create(sourceA, relay);
         var keyB = ZLinkManagedMeshNode.PendingReplyRelayKey.Create(sourceB, relay);
@@ -4501,7 +4501,7 @@ public sealed partial class StatefulServiceRuntimeTests
                 Assert.True(ZLinkServiceWireCodec.TryDecodeInstanceSpotReply(reply, out var terminal));
                 Assert.Equal((int)RequestResult.ProtocolError, terminal.TerminalResult);
                 Assert.Equal(
-                    (uint)ServiceWireConstants.FrameworkErrorCode.RequestProtocolError,
+                    (uint)Pb.FrameworkErrorCode.RequestProtocolError,
                     terminal.FailureCode
                 );
                 Assert.Equal(0, recorder.Count);
@@ -4711,7 +4711,7 @@ public sealed partial class StatefulServiceRuntimeTests
             199,
             211,
             (uint)RequestResult.Ok,
-            ServiceWireConstants.FrameworkErrorCode.None
+            Pb.FrameworkErrorCode.Unspecified
         );
         var response = new[] { Message.From(new byte[] { 223 }) };
         try
@@ -5027,7 +5027,7 @@ public sealed partial class StatefulServiceRuntimeTests
         var (replay, replyParts) = DrainCompletion(source, operationId);
         ZLinkMessageParts.DisposeAll(replyParts);
         Assert.Equal((int)RequestResult.InternalError, replay.TerminalResult);
-        Assert.Equal((int)ServiceWireConstants.FrameworkErrorCode.WorkerTimedOut, replay.FailureErrno);
+        Assert.Equal((int)Pb.FrameworkErrorCode.WorkerTimedOut, replay.FailureErrno);
 
         Assert.Equal(1, operationTarget.CreateCount);
         Assert.Equal(0, target.RetainedUserSpotOperationCount);
@@ -5168,7 +5168,7 @@ public sealed partial class StatefulServiceRuntimeTests
                 rawTerminal ?? ZLinkServiceWireCodec.EncodeInstanceSpotReply(
                     operationId.Low,
                     RequestResult.ProtocolError,
-                    (uint)ServiceWireConstants.FrameworkErrorCode.RequestProtocolError,
+                    (uint)Pb.FrameworkErrorCode.RequestProtocolError,
                     null
                 )
             )
@@ -5323,7 +5323,7 @@ public sealed partial class StatefulServiceRuntimeTests
             return ValueTask.FromResult(
                 new UserSpotOperationTerminal(
                     RequestResult.Ok,
-                    ServiceWireConstants.FrameworkErrorCode.None,
+                    Pb.FrameworkErrorCode.Unspecified,
                     new UserSpotCreateCompletion(
                         UserSpotCreateResult.Created,
                         operation.SpotId,
@@ -5347,7 +5347,7 @@ public sealed partial class StatefulServiceRuntimeTests
             return ValueTask.FromResult(
                 new UserSpotOperationTerminal(
                     RequestResult.Ok,
-                    ServiceWireConstants.FrameworkErrorCode.None,
+                    Pb.FrameworkErrorCode.Unspecified,
                     new UserSpotCloseCompletion(true)
                 )
             );
@@ -5373,7 +5373,7 @@ public sealed partial class StatefulServiceRuntimeTests
             return ValueTask.FromResult(
                 new ActorCreateOperationTerminal(
                     RequestResult.Ok,
-                    ServiceWireConstants.FrameworkErrorCode.None,
+                    Pb.FrameworkErrorCode.Unspecified,
                     new ActorCreateCompletion(
                         ActorCreateResult.Created,
                         new ActorRef(
@@ -5544,7 +5544,7 @@ public sealed partial class StatefulServiceRuntimeTests
             {
                 Assert.Equal((int)RequestResult.InternalError, completion.Record.TerminalResult);
                 Assert.Equal(
-                    (int)ServiceWireConstants.FrameworkErrorCode.RequestFailed,
+                    (int)Pb.FrameworkErrorCode.RequestFailed,
                     completion.Record.FailureErrno
                 );
                 Assert.Empty(completion.Parts);
@@ -5578,7 +5578,7 @@ public sealed partial class StatefulServiceRuntimeTests
             await release.Task.WaitAsync(cancellationToken);
             return new InstanceSpotActivationTerminal(
                 RequestResult.Ok,
-                ServiceWireConstants.FrameworkErrorCode.None,
+                Pb.FrameworkErrorCode.Unspecified,
                 [new byte[] { 7, 6 }]
             );
         }
@@ -5595,7 +5595,7 @@ public sealed partial class StatefulServiceRuntimeTests
             _ready.TrySetResult(
                 new InstanceSpotActivationTerminal(
                     RequestResult.Ok,
-                    ServiceWireConstants.FrameworkErrorCode.None,
+                    Pb.FrameworkErrorCode.Unspecified,
                     Array.Empty<ReadOnlyMemory<byte>>()
                 )
             );
@@ -5637,7 +5637,7 @@ public sealed partial class StatefulServiceRuntimeTests
             return ValueTask.FromResult(
                 new InstanceSpotActivationTerminal(
                     RequestResult.Ok,
-                    ServiceWireConstants.FrameworkErrorCode.None,
+                    Pb.FrameworkErrorCode.Unspecified,
                     [new byte[] { 7, 6 }]
                 )
             );
@@ -5671,7 +5671,7 @@ public sealed partial class StatefulServiceRuntimeTests
             _completion.TrySetResult(
                 new InstanceSpotActivationTerminal(
                     RequestResult.Ok,
-                    ServiceWireConstants.FrameworkErrorCode.None,
+                    Pb.FrameworkErrorCode.Unspecified,
                     [new byte[] { 227 }]
                 )
             );

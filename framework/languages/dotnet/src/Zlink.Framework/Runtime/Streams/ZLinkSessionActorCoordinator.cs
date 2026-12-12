@@ -367,7 +367,7 @@ internal sealed class ZLinkSessionActorCoordinator(
                 ZLinkFrameworkErrorKind.ProtocolError,
                 "Bound-session bind reply is missing its accepted identity."
             );
-        bindingGeneration = accepted.BindingGeneration.Value;
+        bindingGeneration = accepted.BindingGeneration;
         var bindingToken = ZLinkActorBoundSessionBindingToken.Canonical(
             sessionNodeRid,
             sessionOwnerNodeGeneration,
@@ -382,7 +382,7 @@ internal sealed class ZLinkSessionActorCoordinator(
             ZLinkMeshName.FromBoundary(actor.MeshName, nameof(actor.MeshName)),
             route.OwnerNodeGeneration,
             checked((ulong)route.LeaseGeneration),
-            accepted.AuthorityOwnerGeneration.Value,
+            accepted.AuthorityOwnerGeneration,
             sessionOwnerNodeGeneration,
             sessionNodeRid,
             sessionOwnerId,

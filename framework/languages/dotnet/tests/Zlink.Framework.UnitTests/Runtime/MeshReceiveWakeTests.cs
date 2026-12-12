@@ -904,7 +904,7 @@ public sealed class MeshReceiveWakeTests(ITestOutputHelper output)
             1,
             1,
             (uint)RequestResult.Ok,
-            ServiceWireConstants.FrameworkErrorCode.None
+            Pb.FrameworkErrorCode.Unspecified
         );
 
     private sealed class RegistrationFailureTimeProvider : TimeProvider

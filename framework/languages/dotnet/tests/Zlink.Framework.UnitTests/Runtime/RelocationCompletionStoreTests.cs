@@ -1,3 +1,4 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Diagnostics;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.LocationProvider;
@@ -224,7 +225,7 @@ public sealed class RelocationCompletionStoreTests
             1,
             1,
             (uint)RequestResult.Ok,
-            ServiceWireConstants.FrameworkErrorCode.None
+            Pb.FrameworkErrorCode.Unspecified
         );
 
         var first = await node.RelayRelocationReplyAsync(

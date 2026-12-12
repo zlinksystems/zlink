@@ -1,3 +1,4 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Reflection;
 using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.DependencyInjection;
@@ -285,7 +286,7 @@ public sealed partial class RelocationBehaviorConformanceTests
                 );
                 Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, stale.Kind);
                 Assert.Equal(
-                    (int)ServiceWireConstants.FrameworkErrorCode.SpotGenerationStale,
+                    (int)Pb.FrameworkErrorCode.SpotGenerationStale,
                     stale.FrameworkFailureCode
                 );
                 sourceObservation.ReleaseLocalFence.TrySetResult();
@@ -326,7 +327,7 @@ public sealed partial class RelocationBehaviorConformanceTests
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, moving.Kind);
         Assert.Equal(ZLinkRetryAdvice.RetryAfterBackoff, moving.RetryAdvice);
         Assert.Equal(
-            (int)ServiceWireConstants.FrameworkErrorCode.SpotMoving,
+            (int)Pb.FrameworkErrorCode.SpotMoving,
             moving.FrameworkFailureCode
         );
     }

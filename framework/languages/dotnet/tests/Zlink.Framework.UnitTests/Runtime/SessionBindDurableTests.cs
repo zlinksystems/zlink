@@ -103,14 +103,14 @@ public sealed partial class EntrySpotActorDispatchTests
             var decoded = ZLinkServiceWireCodec.ProjectBoundSessionBind(wire.BoundSessionBind);
             Assert.Equal("actor-a", decoded.Actor.Actor.ActorId.Value);
             return rejected
-                ? ValueTask.FromException<Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.RequestSpecificTailCase2?>(
+                ? ValueTask.FromException<Pb.RequestSpecificTail.Types.Case3?>(
                     new ZLinkFrameworkException(
                         ZLinkFrameworkErrorKind.Unavailable,
                         "Bind refused."
                     )
                 )
-                : ValueTask.FromResult<Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.RequestSpecificTailCase2?>(
-                    new(new(1), request.Actor.ExpectedAuthorityOwnerGeneration)
+                : ValueTask.FromResult<Pb.RequestSpecificTail.Types.Case3?>(
+                    new() { BindingGeneration = 1, AuthorityOwnerGeneration = request.Actor.ExpectedAuthorityOwnerGeneration.Value }
                 );
         };
         var (runtime, actor) = await CreateStartedRuntimeAsync(node);
@@ -154,7 +154,7 @@ public sealed partial class EntrySpotActorDispatchTests
         node.CanonicalBindHandler = (request, _, _) =>
         {
             sent = request;
-            return ValueTask.FromException<Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.RequestSpecificTailCase2?>(
+            return ValueTask.FromException<Pb.RequestSpecificTail.Types.Case3?>(
                 new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, "Captured.")
             );
         };
@@ -238,7 +238,7 @@ public sealed partial class EntrySpotActorDispatchTests
         node.CanonicalBindHandler = (request, _, _) =>
         {
             sent = request;
-            return ValueTask.FromException<Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.RequestSpecificTailCase2?>(
+            return ValueTask.FromException<Pb.RequestSpecificTail.Types.Case3?>(
                 new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, "Captured.")
             );
         };
@@ -328,7 +328,7 @@ public sealed partial class EntrySpotActorDispatchTests
         node.CanonicalBindHandler = (_, _, _) =>
         {
             sentCount++;
-            return ValueTask.FromException<Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.RequestSpecificTailCase2?>(
+            return ValueTask.FromException<Pb.RequestSpecificTail.Types.Case3?>(
                 new ZLinkFrameworkException(ZLinkFrameworkErrorKind.Unavailable, "Not expected.")
             );
         };

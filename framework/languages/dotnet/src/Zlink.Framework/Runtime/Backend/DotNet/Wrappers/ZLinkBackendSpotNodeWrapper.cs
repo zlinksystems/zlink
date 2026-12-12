@@ -67,7 +67,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         > handler
     ) => _node.SetBoundSessionBindHandler(handler);
 
-    public ValueTask<ServiceWireCodec.RequestSpecificTailCase2?> BindBoundSessionAsync(
+    public ValueTask<Pb.RequestSpecificTail.Types.Case3?> BindBoundSessionAsync(
         ServiceWireCodec.BoundSessionBind38 request,
         TimeSpan timeout,
         CancellationToken cancellationToken
@@ -642,7 +642,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
                 else
                 {
                     ZLinkMessageParts.DisposeAll(parts);
-                    var failure = (ServiceWireConstants.FrameworkErrorCode)record.FailureErrno;
+                    var failure = (Pb.FrameworkErrorCode)record.FailureErrno;
                     var kind = MapLifecycleFailure(record.TerminalResult, record.FailureErrno);
                     var retryAdvice = RetryAdviceFor(kind);
                     terminal.TrySetException(

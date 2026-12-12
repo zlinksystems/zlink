@@ -1,5 +1,8 @@
+using Zlink.Framework.Runtime.Protocol.ServiceWire;
+using Zlink.Framework.Runtime.Service;
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using Systems.Zlink.Framework.Runtime.Protocol;
-using FailureCode = Systems.Zlink.Framework.Runtime.Protocol.ServiceWireConstants.FrameworkErrorCode;
+using FailureCode = Zlink.Framework.Runtime.Protocol.ServiceWireV1.FrameworkErrorCode;
 
 namespace Zlink.Framework.UnitTests;
 
@@ -320,24 +323,24 @@ public sealed class RequestFailureMappingTests
     //  would classify differently, but every caller of this overload is a remote
     //  reply header.
     [Theory]
-    //  actorAlreadyExists(3) -> AlreadyExists (fine code wins over the terminal).
-    [InlineData(RequestResult.Busy, 3, ZLinkFrameworkErrorKind.AlreadyExists)]
-    [InlineData(RequestResult.Busy, 4, ZLinkFrameworkErrorKind.TypeMismatch)]
-    [InlineData(RequestResult.Busy, 7, ZLinkFrameworkErrorKind.TypeMismatch)]
-    //  actorSessionNotBound(8) -> InvalidOperation (the row the private table omitted).
-    [InlineData(RequestResult.Busy, 8, ZLinkFrameworkErrorKind.InvalidOperation)]
-    [InlineData(RequestResult.NotFound, 9, ZLinkFrameworkErrorKind.NotFound)]
-    [InlineData(RequestResult.Busy, 13, ZLinkFrameworkErrorKind.Unavailable)]
-    [InlineData(RequestResult.Busy, 16, ZLinkFrameworkErrorKind.ProtocolError)]
-    //  workerQueueFull(18) on a remote reply is the target's queue -> Unavailable,
+    //  actorAlreadyExists -> AlreadyExists (fine code wins over the terminal).
+    [InlineData(RequestResult.Busy, (int)FailureCode.ActorAlreadyExists, ZLinkFrameworkErrorKind.AlreadyExists)]
+    [InlineData(RequestResult.Busy, (int)FailureCode.ActorTypeMismatch, ZLinkFrameworkErrorKind.TypeMismatch)]
+    [InlineData(RequestResult.Busy, (int)FailureCode.SpotTypeMismatch, ZLinkFrameworkErrorKind.TypeMismatch)]
+    //  actorSessionNotBound -> InvalidOperation (the row the private table omitted).
+    [InlineData(RequestResult.Busy, (int)FailureCode.ActorSessionNotBound, ZLinkFrameworkErrorKind.InvalidOperation)]
+    [InlineData(RequestResult.NotFound, (int)FailureCode.HandlerNotFound, ZLinkFrameworkErrorKind.NotFound)]
+    [InlineData(RequestResult.Busy, (int)FailureCode.RouteNotConnected, ZLinkFrameworkErrorKind.Unavailable)]
+    [InlineData(RequestResult.Busy, (int)FailureCode.RequestProtocolError, ZLinkFrameworkErrorKind.ProtocolError)]
+    //  workerQueueFull on a remote reply is the target's queue -> Unavailable,
     //  never a Framework queue-capacity failure.
-    [InlineData(RequestResult.Busy, 18, ZLinkFrameworkErrorKind.Unavailable)]
-    [InlineData(RequestResult.Busy, 19, ZLinkFrameworkErrorKind.DeadlineExceeded)]
-    //  actorLocationStale(21) is a remote ownership race and therefore public
+    [InlineData(RequestResult.Busy, (int)FailureCode.WorkerQueueFull, ZLinkFrameworkErrorKind.Unavailable)]
+    [InlineData(RequestResult.Busy, (int)FailureCode.WorkerTimedOut, ZLinkFrameworkErrorKind.DeadlineExceeded)]
+    //  actorLocationStale is a remote ownership race and therefore public
     //  Unavailable, including a superseded canonical Actor-join PREPARE.
-    [InlineData(RequestResult.Conflict, 21, ZLinkFrameworkErrorKind.Unavailable)]
-    [InlineData(RequestResult.Busy, 33, ZLinkFrameworkErrorKind.InvalidOperation)]
-    [InlineData(RequestResult.Busy, 35, ZLinkFrameworkErrorKind.DataLost)]
+    [InlineData(RequestResult.Conflict, (int)FailureCode.ActorLocationStale, ZLinkFrameworkErrorKind.Unavailable)]
+    [InlineData(RequestResult.Busy, (int)FailureCode.SpotGenerationStale, ZLinkFrameworkErrorKind.InvalidOperation)]
+    [InlineData(RequestResult.Busy, (int)FailureCode.RelocationDataLost, ZLinkFrameworkErrorKind.DataLost)]
     public void Completion_FineFailureCode_Refines_Terminal(
         RequestResult result,
         int failureErrno,
@@ -521,13 +524,13 @@ public sealed class RequestFailureMappingTests
     //  (codex round-11 findings 3 and 6).
     [Theory]
     [InlineData((int)RequestResult.Ok, 0, ZLinkFrameworkErrorKind.ProtocolError)]
-    [InlineData((int)RequestResult.Ok, 18, ZLinkFrameworkErrorKind.ProtocolError)]
+    [InlineData((int)RequestResult.Ok, (int)FailureCode.WorkerQueueFull, ZLinkFrameworkErrorKind.ProtocolError)]
     [InlineData((int)RequestResult.Busy, 0, ZLinkFrameworkErrorKind.Unavailable)]
     [InlineData((int)RequestResult.TimedOut, 0, ZLinkFrameworkErrorKind.DeadlineExceeded)]
     [InlineData((int)RequestResult.Terminated, 0, ZLinkFrameworkErrorKind.ShuttingDown)]
     [InlineData((int)RequestResult.Backpressured, 0, ZLinkFrameworkErrorKind.DeadlineExceeded)]
-    [InlineData((int)RequestResult.Conflict, 18, ZLinkFrameworkErrorKind.Unavailable)]
-    [InlineData((int)RequestResult.Conflict, 19, ZLinkFrameworkErrorKind.DeadlineExceeded)]
+    [InlineData((int)RequestResult.Conflict, (int)FailureCode.WorkerQueueFull, ZLinkFrameworkErrorKind.Unavailable)]
+    [InlineData((int)RequestResult.Conflict, (int)FailureCode.WorkerTimedOut, ZLinkFrameworkErrorKind.DeadlineExceeded)]
     public void Lifecycle_Failure_Classifies_Ok_Missing_Completion_As_Protocol_Error(
         int terminalResult,
         int failureErrno,
@@ -568,132 +571,88 @@ public sealed class RequestFailureMappingTests
     //  TimedOut(101)+WorkerTimedOut(19) pair (see the 101+19 row below), which
     //  must be fixed across languages before decode-side enforcement lands.
     [Theory]
-    [InlineData(0u, 0u, true)] // ok + none
-    [InlineData(102u, 9u, true)] // notFound + handlerNotFound
-    [InlineData(105u, 17u, true)] // internalError + requestFailed
-    [InlineData(105u, 19u, true)] // internalError + workerTimedOut
-    [InlineData(106u, 18u, true)] // rejected + workerQueueFull
-    [InlineData(104u, 16u, true)] // protocolError + requestProtocolError
-    [InlineData(107u, 33u, true)] // conflict + spotGenerationStale
-    [InlineData(108u, 0u, true)] // busy boundary + none
-    [InlineData(113u, 0u, true)] // backpressured boundary + none
-    [InlineData(104u, 3u, false)] // protocolError + actorAlreadyExists
-    [InlineData(102u, 18u, false)] // notFound + workerQueueFull
-    [InlineData(108u, 5u, false)] // boundary busy + spotCreateFailed
-    [InlineData(0u, 9u, false)] // ok + non-none
-    [InlineData(101u, 19u, false)] // boundary timedOut + workerTimedOut
-    [InlineData(105u, 23u, false)] // reserved failure code
-    [InlineData(105u, 26u, false)] // reserved failure code
-    [InlineData(105u, 99u, false)] // unknown failure code
+    [InlineData((int)Pb.RequestTerminalResult.Ok, null, true)]
+    [InlineData((int)Pb.RequestTerminalResult.NotFound, (int)FailureCode.HandlerNotFound, true)]
+    [InlineData((int)Pb.RequestTerminalResult.InternalError, (int)FailureCode.RequestFailed, true)]
+    [InlineData((int)Pb.RequestTerminalResult.InternalError, (int)FailureCode.WorkerTimedOut, true)]
+    [InlineData((int)Pb.RequestTerminalResult.Rejected, (int)FailureCode.WorkerQueueFull, true)]
+    [InlineData((int)Pb.RequestTerminalResult.ProtocolError, (int)FailureCode.RequestProtocolError, true)]
+    [InlineData((int)Pb.RequestTerminalResult.Conflict, (int)FailureCode.SpotGenerationStale, true)]
+    [InlineData((int)Pb.RequestTerminalResult.Busy, null, true)]
+    [InlineData((int)Pb.RequestTerminalResult.Backpressured, null, true)]
+    [InlineData((int)Pb.RequestTerminalResult.ProtocolError, (int)FailureCode.ActorAlreadyExists, false)]
+    [InlineData((int)Pb.RequestTerminalResult.NotFound, (int)FailureCode.WorkerQueueFull, false)]
+    [InlineData((int)Pb.RequestTerminalResult.Busy, (int)FailureCode.SpotCreateFailed, false)]
+    [InlineData((int)Pb.RequestTerminalResult.Ok, (int)FailureCode.HandlerNotFound, false)]
+    [InlineData((int)Pb.RequestTerminalResult.TimedOut, (int)FailureCode.WorkerTimedOut, false)]
+    [InlineData((int)Pb.RequestTerminalResult.InternalError, 24, false)]
+    [InlineData((int)Pb.RequestTerminalResult.InternalError, 27, false)]
+    [InlineData((int)Pb.RequestTerminalResult.InternalError, 100, false)]
     public void Schema_Terminal_Failure_Integrity_Predicate_Matches_The_Schema(
-        uint terminal,
-        uint failureCode,
+        int terminal,
+        int? failureCode,
         bool valid
     )
     {
         Assert.Equal(
             valid,
-            Systems.Zlink.Framework.Runtime.Protocol.ServiceWireConstants.ValidTerminalFailure(
-                terminal,
-                failureCode
-            )
+            RequestWireFailureTableTests.ValidateCompletion(
+                (Pb.RequestTerminalResult)terminal, (FailureCode?)failureCode
+            ) is null
         );
     }
 
-    //  Round-15: the canonical relocation completion boundary enforces the
-    //  schema terminal-failure-integrity rule — legal pairs pass, an illegal
-    //  pair is rejected, and a failure terminal cannot carry a payload
-    //  (service-wire-v1.schema.json: applicationPayload forbidden on failures).
     [Fact]
     public void Canonical_Terminal_Completion_Enforces_The_Schema_Pairing()
     {
-        var payload = new Zlink.Framework.Runtime.Locations.ZLinkCanonicalApplicationPayload(
-            "packet",
-            "content",
-            new byte[2]
-        );
+        var payload = new Pb.PayloadDescriptor { PacketName = "packet", ContentType = "content" };
 
-        //  Legal: success with payload.
-        _ =
-            Zlink.Framework.Runtime.Locations.ZLinkRelocationEnvelopeCodec.CreateCanonicalTerminalCompletion(
-                1,
-                2,
-                "owner",
-                3,
-                "node",
-                4,
-                5,
-                6,
-                0,
-                0,
-                payload
-            );
-        //  Legal: typed failure with its exact schema terminal, no payload.
-        _ =
-            Zlink.Framework.Runtime.Locations.ZLinkRelocationEnvelopeCodec.CreateCanonicalTerminalCompletion(
-                1,
-                2,
-                "owner",
-                3,
-                "node",
-                4,
-                5,
-                6,
-                105,
-                19,
-                null
-            );
-        //  Illegal pair: boundary terminal with a failure code.
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            Zlink.Framework.Runtime.Locations.ZLinkRelocationEnvelopeCodec.CreateCanonicalTerminalCompletion(
-                1,
-                2,
-                "owner",
-                3,
-                "node",
-                4,
-                5,
-                6,
-                101,
-                19,
-                null
-            )
-        );
-        //  Illegal shape: a failure terminal carrying a payload.
-        Assert.Throws<ArgumentOutOfRangeException>(() =>
-            Zlink.Framework.Runtime.Locations.ZLinkRelocationEnvelopeCodec.CreateCanonicalTerminalCompletion(
-                1,
-                2,
-                "owner",
-                3,
-                "node",
-                4,
-                5,
-                6,
-                105,
-                19,
-                payload
-            )
-        );
+        Assert.Null(RequestWireFailureTableTests.ValidateCompletion(Pb.RequestTerminalResult.Ok, null, payload));
+        Assert.Null(RequestWireFailureTableTests.ValidateCompletion(
+            Pb.RequestTerminalResult.InternalError, FailureCode.WorkerTimedOut
+        ));
+        Assert.Equal("failureCode", RequestWireFailureTableTests.ValidateCompletion(
+            Pb.RequestTerminalResult.TimedOut, FailureCode.WorkerTimedOut
+        )?.Field);
+        Assert.Equal("payloadDescriptor", RequestWireFailureTableTests.ValidateCompletion(
+            Pb.RequestTerminalResult.InternalError, FailureCode.WorkerTimedOut, payload
+        )?.Field);
     }
+
 }
 
 public sealed class RequestWireFailureTableTests
 {
+    internal static ValidationError? ValidateCompletion(
+        Pb.RequestTerminalResult terminal,
+        FailureCode? failureCode,
+        Pb.PayloadDescriptor? payload = null
+    )
+    {
+        var completion = new Pb.FrozenRecordBody.Types.Case11
+        {
+            TerminalResult = terminal,
+            PayloadDescriptor = payload,
+        };
+        if (failureCode is { } code)
+            completion.FailureCode = code;
+        return ServiceWireValidator.Validate(completion);
+    }
+
     [Fact]
     public void Every_mapping_row_obeys_schema_terminal_failure_integrity()
     {
         foreach (var mapping in ZLinkRequestFailureMapper.Mappings)
             Assert.True(
-                ServiceWireConstants.ValidTerminalFailure((uint)mapping.Result, (uint)mapping.Code),
+                ValidateCompletion(
+                    ZLinkServiceWireCodec.ToWireRequestResult(mapping.Result),
+                    mapping.Code == FailureCode.Unspecified ? null : mapping.Code
+                ) is null,
                 $"{mapping.Kind}: {mapping.Result}/{mapping.Code}"
             );
-        Assert.False(
-            ServiceWireConstants.ValidTerminalFailure(
-                (uint)RequestResult.Conflict,
-                (uint)FailureCode.ActorCreateRejected
-            )
-        );
+        Assert.NotNull(ValidateCompletion(
+            Pb.RequestTerminalResult.Conflict, FailureCode.ActorCreateRejected
+        ));
     }
 
     [Theory]
@@ -730,7 +689,7 @@ public sealed class RequestWireFailureTableTests
     [InlineData(
         ZLinkFrameworkErrorKind.ShuttingDown,
         RequestResult.Terminated,
-        (int)FailureCode.None
+        (int)FailureCode.Unspecified
     )]
     [InlineData(
         ZLinkFrameworkErrorKind.ProtocolError,
@@ -740,7 +699,7 @@ public sealed class RequestWireFailureTableTests
     [InlineData(
         ZLinkFrameworkErrorKind.InvalidOperation,
         RequestResult.InvalidState,
-        (int)FailureCode.None
+        (int)FailureCode.Unspecified
     )]
     [InlineData(
         ZLinkFrameworkErrorKind.DataLost,
@@ -809,21 +768,28 @@ public sealed class RequestWireFailureTableTests
             System.IO.File.ReadAllText(System.IO.Path.Combine(root!.FullName, relative))
         );
         Assert.Equal(25, fixture.RootElement.GetProperty("receive").GetArrayLength());
+        // The shared fixture uses legacy numeric IDs. Its receive rows also pin
+        // the semantic names used to resolve the protobuf codes.
+        var wireCodes = fixture.RootElement.GetProperty("receive").EnumerateArray().ToDictionary(
+            row => row.GetProperty("failureCode").GetInt32(),
+            row => Enum.Parse<FailureCode>(row.GetProperty("code").GetString()!, ignoreCase: true)
+        );
+        wireCodes.Add(0, FailureCode.Unspecified);
         foreach (var row in fixture.RootElement.GetProperty("receive").EnumerateArray())
         {
             var kind = Enum.Parse<ZLinkFrameworkErrorKind>(row.GetProperty("kind").GetString()!);
-            var code = row.GetProperty("failureCode").GetInt32();
+            var code = wireCodes[row.GetProperty("failureCode").GetInt32()];
             var terminal = (RequestResult)row.GetProperty("terminalResult").GetInt32();
-            Assert.Equal(kind, ZLinkRequestFailureMapper.ClassifyFineFailure(code));
-            Assert.Equal(kind, ZLinkRequestFailureMapper.RelocationFailureKind((FailureCode)code));
+            Assert.Equal(kind, ZLinkRequestFailureMapper.ClassifyFineFailure((int)code));
+            Assert.Equal(kind, ZLinkRequestFailureMapper.RelocationFailureKind(code));
             var incoming = Assert.IsType<ZLinkFrameworkException>(
-                ZLinkRequestFailureMapper.CreateCompletionException(terminal, code, "fixture")
+                ZLinkRequestFailureMapper.CreateCompletionException(terminal, (int)code, "fixture")
             );
             Assert.Equal(
-                (terminal, (FailureCode)code),
+                (terminal, code),
                 ZLinkRequestFailureMapper.TargetFailureReply(incoming)
             );
-            Assert.Equal((FailureCode)code, ZLinkRequestFailureMapper.TargetFailureCode(incoming));
+            Assert.Equal(code, ZLinkRequestFailureMapper.TargetFailureCode(incoming));
             foreach (var target in fixture.RootElement.GetProperty("send").EnumerateArray())
             {
                 var targetKind = Enum.Parse<ZLinkFrameworkErrorKind>(
@@ -831,10 +797,10 @@ public sealed class RequestWireFailureTableTests
                 );
                 var expected =
                     targetKind == kind
-                        ? (terminal, (FailureCode)code)
+                        ? (terminal, code)
                         : (
                             (RequestResult)target.GetProperty("terminalResult").GetInt32(),
-                            (FailureCode)target.GetProperty("failureCode").GetInt32()
+                            wireCodes[target.GetProperty("failureCode").GetInt32()]
                         );
                 Assert.Equal(
                     expected,
@@ -852,17 +818,15 @@ public sealed class RequestWireFailureTableTests
                 "fixture"
             );
             Assert.Equal(
-                (FailureCode)(
-                    row.TryGetProperty("codeOnlyFailureCode", out var codeOnly)
-                        ? codeOnly.GetInt32()
-                        : row.GetProperty("failureCode").GetInt32()
-                ),
+                wireCodes[row.TryGetProperty("codeOnlyFailureCode", out var codeOnly)
+                    ? codeOnly.GetInt32()
+                    : row.GetProperty("failureCode").GetInt32()],
                 ZLinkRequestFailureMapper.TargetFailureCode(error)
             );
             Assert.Equal(
                 (
                     (RequestResult)row.GetProperty("terminalResult").GetInt32(),
-                    (FailureCode)row.GetProperty("failureCode").GetInt32()
+                    wireCodes[row.GetProperty("failureCode").GetInt32()]
                 ),
                 ZLinkRequestFailureMapper.TargetFailureReply(
                     new ZLinkFrameworkException(

@@ -915,7 +915,7 @@ public sealed class ServiceRuntimeFoundationTests
         Assert.Equal(
             Convert.FromHexString("A2010A08081067180F22024200"),
             ZLinkServiceWireCodec.EncodeInstanceSpotReply(
-                8, RequestResult.NotFound, (uint)ServiceWireConstants.FrameworkErrorCode.RequestTargetNotFound, null)
+                8, RequestResult.NotFound, (uint)Pb.FrameworkErrorCode.RequestTargetNotFound, null)
         );
 
         var tail = new Pb.RequestSpecificTail
@@ -973,7 +973,7 @@ public sealed class ServiceRuntimeFoundationTests
             ZLinkMessageParts.DisposeAll(request);
         }
 
-        const uint workerTimedOut = (uint)ServiceWireConstants.FrameworkErrorCode.WorkerTimedOut;
+        const uint workerTimedOut = (uint)Pb.FrameworkErrorCode.WorkerTimedOut;
         byte[] legal = Convert.FromHexString("A2010A0829106A181422024200");
         Assert.Equal(legal, ZLinkServiceWireCodec.EncodeInstanceSpotReply(
             41, RequestResult.InternalError, workerTimedOut, null, Pb.MeshOperationKind.ChannelRequest));
@@ -1017,7 +1017,7 @@ public sealed class ServiceRuntimeFoundationTests
             ZLinkManagedMeshNode.DecodeDirectApplicationReply(
                 41, [Message.From(protocolError)], Pb.MeshOperationKind.ChannelRequest));
         Assert.Equal(RequestResult.ProtocolError, terminalError.Result);
-        Assert.Equal((int)ServiceWireConstants.FrameworkErrorCode.RequestProtocolError, terminalError.FailureErrno);
+        Assert.Equal((int)Pb.FrameworkErrorCode.RequestProtocolError, terminalError.FailureErrno);
     }
 
     [Fact]

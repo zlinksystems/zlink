@@ -172,7 +172,7 @@ internal static partial class ZLinkServiceWireCodec
     internal static byte[] EncodeUserSpotCreateReply(
         ulong correlation,
         RequestResult result,
-        ServiceWireConstants.FrameworkErrorCode failureCode,
+        Pb.FrameworkErrorCode failureCode,
         UserSpotCreateCompletion? completion,
         long? payloadBytes = null
     )
@@ -196,7 +196,7 @@ internal static partial class ZLinkServiceWireCodec
     internal static byte[] EncodeUserSpotCloseReply(
         ulong correlation,
         RequestResult result,
-        ServiceWireConstants.FrameworkErrorCode failureCode,
+        Pb.FrameworkErrorCode failureCode,
         UserSpotCloseCompletion? completion,
         long? payloadBytes = null
     ) =>
@@ -208,7 +208,7 @@ internal static partial class ZLinkServiceWireCodec
     internal static byte[] EncodeActorCreateReply(
         ulong correlation,
         RequestResult result,
-        ServiceWireConstants.FrameworkErrorCode failureCode,
+        Pb.FrameworkErrorCode failureCode,
         ActorCreateCompletion? completion,
         long? payloadBytes = null
     )
@@ -278,8 +278,8 @@ internal static partial class ZLinkServiceWireCodec
         }
         reply = new(
             body.Correlation,
-            (int)body.TerminalResult - 1,
-            body.HasFailureCode ? (uint)body.FailureCode - 1 : 0
+            (int)FromWireRequestResult(body.TerminalResult),
+            (uint)body.FailureCode
         );
         return true;
     }

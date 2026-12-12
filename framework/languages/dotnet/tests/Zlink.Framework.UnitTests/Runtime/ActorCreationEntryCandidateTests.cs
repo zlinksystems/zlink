@@ -1,3 +1,4 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using System.Text.Json;
 using Systems.Zlink.Framework.Runtime.Protocol;
 using Zlink.Framework.Contracts.Messaging;
@@ -358,7 +359,7 @@ public sealed partial class EntrySpotActorDispatchTests
                         ZLinkActorCreationTerminalCodec.Encode(
                             new ActorCreateOperationTerminal(
                                 RequestResult.Ok,
-                                ServiceWireConstants.FrameworkErrorCode.None,
+                                Pb.FrameworkErrorCode.Unspecified,
                                 new ActorCreateCompletion(ActorCreateResult.Created, actor)
                             )
                         ),

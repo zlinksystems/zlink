@@ -1,3 +1,4 @@
+using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Collections.Concurrent;
 using System.Diagnostics;
@@ -1373,7 +1374,7 @@ public sealed class MeshNodeShutdownSealTests(Xunit.Abstractions.ITestOutputHelp
             prepare.Target,
             prepare.Object,
             2,
-            ServiceWireConstants.FrameworkErrorCode.RelocationDataLost
+            Pb.FrameworkErrorCode.RelocationDataLost
         );
         var protocolErrors = monitor.Status().ProtocolErrors;
         using var rawTerminal = Message.From(

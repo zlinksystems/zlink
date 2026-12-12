@@ -423,7 +423,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
                     conflict.Target,
                     conflict.Object,
                     2,
-                    ServiceWireConstants.FrameworkErrorCode.RelocationDataLost
+                    Pb.FrameworkErrorCode.RelocationDataLost
                 ),
                 failed
             );
@@ -558,7 +558,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             Assert.Equal(prepare.RelocationId, failed.RelocationId);
             Assert.Equal(prepare.TargetAttemptGeneration, failed.TargetAttemptGeneration);
             Assert.Equal(
-                ServiceWireConstants.FrameworkErrorCode.WorkerTimedOut,
+                Pb.FrameworkErrorCode.WorkerTimedOut,
                 failed.FailureCode
             );
         }
@@ -719,7 +719,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             {
                 Assert.Equal((int)RequestResult.InternalError, failure.TerminalResult);
                 Assert.Equal(
-                    (int)ServiceWireConstants.FrameworkErrorCode.RouteNotConnected,
+                    (int)Pb.FrameworkErrorCode.RouteNotConnected,
                     failure.FailureErrno
                 );
                 var error = Assert.IsType<ZLinkFrameworkException>(
@@ -1026,7 +1026,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             SubmitResult.InvalidState,
             acceptedIngress.ReplyTerminal(
                 RequestResult.InternalError,
-                (uint)ServiceWireConstants.FrameworkErrorCode.RequestFailed
+                (uint)Pb.FrameworkErrorCode.RequestFailed
             )
         );
 
@@ -1054,7 +1054,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             SubmitResult.Ok,
             errorIngress.ReplyTerminal(
                 RequestResult.InternalError,
-                (uint)ServiceWireConstants.FrameworkErrorCode.RequestFailed
+                (uint)Pb.FrameworkErrorCode.RequestFailed
             )
         );
         Assert.Equal(
@@ -1068,7 +1068,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             var reply = DecodeJoinReply(errorReply, errorRequest.Correlation, out var completion);
             Assert.Equal((int)RequestResult.InternalError, reply.TerminalResult);
             Assert.Equal(
-                (uint)ServiceWireConstants.FrameworkErrorCode.RequestFailed,
+                (uint)Pb.FrameworkErrorCode.RequestFailed,
                 reply.FailureCode
             );
             Assert.Null(completion);
@@ -1090,7 +1090,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             var reply = DecodeJoinReply(rejectedReply, rejectedRequest.Correlation, out var completion);
             Assert.Equal((int)RequestResult.ProtocolError, reply.TerminalResult);
             Assert.Equal(
-                (uint)ServiceWireConstants.FrameworkErrorCode.RequestProtocolError,
+                (uint)Pb.FrameworkErrorCode.RequestProtocolError,
                 reply.FailureCode
             );
             Assert.Null(completion);
@@ -1196,7 +1196,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             SubmitResult.InvalidState,
             ingress.ReplyTerminal(
                 RequestResult.InternalError,
-                (uint)ServiceWireConstants.FrameworkErrorCode.RequestFailed
+                (uint)Pb.FrameworkErrorCode.RequestFailed
             )
         );
         var timeout = await Assert.ThrowsAsync<ZlinkRequestException>(() => replyTask);
@@ -1236,7 +1236,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             SubmitResult.Backpressured,
             pendingIngress.ReplyTerminal(
                 RequestResult.InternalError,
-                (uint)ServiceWireConstants.FrameworkErrorCode.RequestFailed
+                (uint)Pb.FrameworkErrorCode.RequestFailed
             )
         );
 
@@ -1253,7 +1253,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             SubmitResult.Terminated,
             staleIngress.ReplyTerminal(
                 RequestResult.InternalError,
-                (uint)ServiceWireConstants.FrameworkErrorCode.RequestFailed
+                (uint)Pb.FrameworkErrorCode.RequestFailed
             )
         );
         Assert.Equal(2, Volatile.Read(ref attempts));
@@ -1312,7 +1312,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             SubmitResult.Backpressured,
             staleIngress.ReplyTerminal(
                 RequestResult.InternalError,
-                (uint)ServiceWireConstants.FrameworkErrorCode.RequestFailed
+                (uint)Pb.FrameworkErrorCode.RequestFailed
             )
         );
 
@@ -1335,7 +1335,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             SubmitResult.InvalidState,
             staleIngress.ReplyTerminal(
                 RequestResult.InternalError,
-                (uint)ServiceWireConstants.FrameworkErrorCode.RequestFailed
+                (uint)Pb.FrameworkErrorCode.RequestFailed
             )
         );
         Assert.Equal(1, Volatile.Read(ref attempts));
@@ -1667,7 +1667,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
         operationTarget.Complete(
             new ActorCreateOperationTerminal(
                 RequestResult.Ok,
-                ServiceWireConstants.FrameworkErrorCode.None,
+                Pb.FrameworkErrorCode.Unspecified,
                 new ActorCreateCompletion(
                     ActorCreateResult.Created,
                     new ActorRef(
@@ -1734,7 +1734,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             SubmitResult.Backpressured,
             ingress.ReplyTerminal(
                 RequestResult.InternalError,
-                (uint)ServiceWireConstants.FrameworkErrorCode.RequestFailed
+                (uint)Pb.FrameworkErrorCode.RequestFailed
             )
         );
 
@@ -1785,7 +1785,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             await start.Task;
             return ingress.ReplyTerminal(
                 RequestResult.InternalError,
-                (uint)ServiceWireConstants.FrameworkErrorCode.RequestFailed
+                (uint)Pb.FrameworkErrorCode.RequestFailed
             );
         });
 
@@ -1809,7 +1809,7 @@ public sealed partial class CanonicalActorJoinIngressReplyTests
             {
                 Assert.Equal((int)RequestResult.InternalError, reply.TerminalResult);
                 Assert.Equal(
-                    (uint)ServiceWireConstants.FrameworkErrorCode.RequestFailed,
+                    (uint)Pb.FrameworkErrorCode.RequestFailed,
                     reply.FailureCode
                 );
             }

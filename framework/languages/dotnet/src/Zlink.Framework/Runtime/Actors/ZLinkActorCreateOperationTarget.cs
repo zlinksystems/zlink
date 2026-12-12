@@ -85,7 +85,7 @@ internal sealed class ZLinkActorOperationTarget(
             )
             {
                 FrameworkFailureCode = (int)
-                    ServiceWireConstants.FrameworkErrorCode.RouteNotConnected,
+                    Pb.FrameworkErrorCode.RouteNotConnected,
             };
         }
 
@@ -157,7 +157,7 @@ internal sealed class ZLinkActorOperationTarget(
                         Reservation(operation, key, snapshot),
                         new ActorCreateOperationTerminal(
                             RequestResult.Ok,
-                            ServiceWireConstants.FrameworkErrorCode.None,
+                            Pb.FrameworkErrorCode.Unspecified,
                             new ActorCreateCompletion(ActorCreateResult.Rejected, default),
                             EncodeReply(rejected.Reply)
                         ),
@@ -186,7 +186,7 @@ internal sealed class ZLinkActorOperationTarget(
             );
             var terminal = new ActorCreateOperationTerminal(
                 RequestResult.Ok,
-                ServiceWireConstants.FrameworkErrorCode.None,
+                Pb.FrameworkErrorCode.Unspecified,
                 new ActorCreateCompletion(ActorCreateResult.Created, published),
                 EncodeReply(prepared.Response?.Reply)
             );
@@ -344,7 +344,7 @@ internal sealed class ZLinkActorOperationTarget(
     {
         var terminal = new ActorCreateOperationTerminal(
             RequestResult.InternalError,
-            ServiceWireConstants.FrameworkErrorCode.ActorCreateFailed
+            Pb.FrameworkErrorCode.ActorCreateFailed
         );
         return await CompleteAsync(
                 operation,
