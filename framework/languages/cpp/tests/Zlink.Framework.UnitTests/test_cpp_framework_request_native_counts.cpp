@@ -464,7 +464,7 @@ TEST (RequestNativeCounts, NativeCountersDetectAnInjectedCopyAndItsLifecycle)
         EXPECT_EQ (injected.size (), 128u);
     }
     std::size_t index = 0;
-    for (const auto command : {wire::command::livenessProbe, wire::command::livenessAck}) {
+    for (const auto command : {wire::service_command_t::kLivenessProbe, wire::service_command_t::kLivenessAck}) {
         auto bytes = wire::encode_liveness (command, 1);
         zlink_msg_t control, borrowed;
         EXPECT_EQ (0, zlink_msg_init_data (

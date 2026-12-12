@@ -28,18 +28,8 @@
 #include <variant>
 #include <vector>
 
-namespace zlink::framework::service::v1
-{
-enum ReplyRelayAckStatus : int;
-enum MeshOperationKind : int;
-class FrozenRecordBody;
-}
-
 namespace zlink::framework::runtime::protocol
 {
-
-inline constexpr std::size_t prefix_size =
-  sizeof (magic) + sizeof (wire_major) + sizeof (command) + sizeof (flag);
 
 inline constexpr char message_follow_hop_count_metadata_key[] = "__zlink.messageFollowHopCount";
 
@@ -66,13 +56,13 @@ session_disconnected_identity_t decode_session_disconnected (std::span<const std
 
 struct liveness_record_t
 {
-    command kind;
+    service_command_t kind;
     std::uint64_t probe_id;
 };
 
 struct service_wire_header_t
 {
-    command kind;
+    service_command_t kind;
     std::uint8_t flags;
 };
 
@@ -903,9 +893,9 @@ zlink::message_t encode_bound_session_service_send (
 std::pmr::vector<std::span<const std::byte>> decode_service_multipart_views (
   std::span<const std::uint8_t> bytes, std::pmr::memory_resource *resource);
 std::vector<std::uint8_t> encode_route_mesh_reply (
-  command request, const reply_header_t &header, const application_payload_t *application = nullptr,
+  service_command_t request, const reply_header_t &header, const application_payload_t *application = nullptr,
   std::optional<std::size_t> payload_size = std::nullopt);
-reply_header_t decode_route_mesh_reply (command request, std::uint64_t correlation,
+reply_header_t decode_route_mesh_reply (service_command_t request, std::uint64_t correlation,
                                         std::span<const std::uint8_t> head,
                                         std::size_t frames, std::optional<std::size_t> payload_size,
   std::pair<std::string, std::string> *descriptor = nullptr);
@@ -983,22 +973,22 @@ std::size_t service_multipart_hwm_bytes (std::span<const std::uint8_t> bytes);
 // before mailbox admission so a full queue does not pay the decode cost.
 std::size_t application_payload_hwm_bytes (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t>
-encode_route_mesh_admission (command kind, const mesh::service_node_descriptor_t &descriptor);
+encode_route_mesh_admission (service_command_t kind, const mesh::service_node_descriptor_t &descriptor);
 mesh::service_node_descriptor_t
 decode_route_mesh_admission (std::span<const std::uint8_t> bytes,
-                             command expected_kind,
+                             service_command_t expected_kind,
                              std::vector<std::uint8_t> source_routing_id);
 std::vector<std::uint8_t>
-encode_client_server_client_admission (command kind,
+encode_client_server_client_admission (service_command_t kind,
                                        const client_server_client_admission_t &admission);
 client_server_client_admission_t
-decode_client_server_client_admission (std::span<const std::uint8_t> bytes, command expected_kind);
+decode_client_server_client_admission (std::span<const std::uint8_t> bytes, service_command_t expected_kind);
 std::vector<std::uint8_t>
-encode_client_server_server_admission (command kind,
+encode_client_server_server_admission (service_command_t kind,
                                        const client_server_server_admission_t &admission);
 client_server_server_admission_t
-decode_client_server_server_admission (std::span<const std::uint8_t> bytes, command expected_kind);
+decode_client_server_server_admission (std::span<const std::uint8_t> bytes, service_command_t expected_kind);
 
-std::vector<std::uint8_t> encode_liveness (command kind, std::uint64_t probe_id);
+std::vector<std::uint8_t> encode_liveness (service_command_t kind, std::uint64_t probe_id);
 
 } // namespace zlink::framework::runtime::protocol

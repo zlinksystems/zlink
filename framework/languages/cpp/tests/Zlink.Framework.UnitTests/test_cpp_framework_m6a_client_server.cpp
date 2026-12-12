@@ -248,7 +248,7 @@ void verify_client_server_plain_hello_is_rejected ()
     zlink::framework::detail::backend::raw_dealer_port_t port (dealer, nullptr, &dealer_poller);
     const zlink::framework::detail::backend::raw_message_t hello_message{
       protocol::encode_client_server_client_admission (
-        protocol::command::hello,
+        protocol::service_command_t::kHello,
         {server_descriptor.channel_name, "security-p", 16u * 1024u * 1024u})};
     const auto send_deadline = std::chrono::steady_clock::now () + 5s;
     bool sent = false;
@@ -296,7 +296,7 @@ void verify_client_server_independent_raw_path ()
     // can be parsed as a control message. That path owns the protocol error.
     zlink::received_t application_candidate;
     application_candidate.parts ().push_back (zlink::message_t::from (
-      protocol::encode_liveness (protocol::command::livenessProbe, 7)));
+      protocol::encode_liveness (protocol::service_command_t::kLivenessProbe, 7)));
     application_candidate.parts ().push_back (zlink::message_t::allocate (0));
     assert (!server.consume_control (application_candidate));
     zlink::received_t invalid_control;
@@ -632,7 +632,7 @@ void verify_client_server_weighted_selection ()
     weighted_route_b.state = mesh::service_node_state_t::retiring;
     assert (weighted_topology.admit (weighted_route_b, bytes ("weighted-route-connection-b"),
                                      mesh::service_liveness_registry_t::clock_t::now (),
-                                     protocol::command::update)
+                                     protocol::service_command_t::kUpdate)
             == mesh::peer_admission_result_t::admitted);
     for (std::size_t index = 0; index < 32; ++index) {
         const auto selected_route = weighted_topology.select ("alpha");

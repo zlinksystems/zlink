@@ -171,7 +171,7 @@ native_intake_fixture_t::native_intake_fixture_t (
     (void) source_reader.poll_mesh_sources (mesh_name).result ().value ();
     host->transport ().expect_peer (peer);
     EXPECT_EQ (host->transport ().topology ().admit (peer, {1}, std::chrono::steady_clock::now (),
-                                                     fw::runtime::protocol::command::admit),
+                                                     fw::runtime::protocol::service_command_t::kAdmit),
                fw::runtime::mesh::peer_admission_result_t::admitted);
     host->start ();
 }

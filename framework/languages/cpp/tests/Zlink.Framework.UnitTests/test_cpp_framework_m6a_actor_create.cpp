@@ -89,7 +89,7 @@ void verify_actor_create_command_49_roundtrip ()
         frames.push_back (zlink::message_t::from (encoded.front ()));
         return std::get<protocol::actor_create_reply_t> (
           protocol::complete_service_infrastructure_reply (
-            protocol::command::actorCreate, 19, std::move (frames), reply.node_routing_id)
+            protocol::service_command_t::kActorCreate, 19, std::move (frames), reply.node_routing_id)
             .value);
     };
     const auto created = project (

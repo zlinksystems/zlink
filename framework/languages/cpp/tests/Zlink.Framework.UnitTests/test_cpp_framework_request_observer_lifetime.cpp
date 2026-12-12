@@ -330,7 +330,7 @@ measurement_t verify_ready_native_failure (std::size_t iterations = 1, bool trac
     // no physical route. The binding must return its initial rejection.
     (void) requester.topology ().admit (missing, bytes ("logical-admission"),
                                         std::chrono::steady_clock::now (),
-                                        protocol::command::admit);
+                                        protocol::service_command_t::kAdmit);
     const auto peer = requester.topology ().peer (missing.node_routing_id);
     require (peer && peer->ready, "logical admission fixture failed");
     std::atomic_size_t completed{0};

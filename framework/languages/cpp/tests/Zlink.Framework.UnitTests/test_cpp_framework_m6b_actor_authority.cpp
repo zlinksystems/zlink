@@ -427,7 +427,7 @@ void verify_actor_calls_keep_selected_route_until_follow_notice ()
                      mesh::service_mailbox_domain_t::application, 16, 1024 * 1024)) {
                 for (const auto &slot : claim->records) {
                     const auto &record = *slot;
-                    if (record.service_header ().kind == protocol::command::actorSend) {
+                    if (record.service_header ().kind == protocol::service_command_t::kActorSend) {
                         ++count;
                     }
                 }
@@ -809,7 +809,7 @@ void verify_actor_calls_keep_selected_route_until_follow_notice ()
             for (const auto &slot : claim->records) {
                 const auto &record = *slot;
                 request_admitted |=
-                  record.service_header ().kind == protocol::command::actorRequest;
+                  record.service_header ().kind == protocol::service_command_t::kActorRequest;
             }
             assert (old_target->native_node ().transport ().mailbox ().release (*claim));
         }

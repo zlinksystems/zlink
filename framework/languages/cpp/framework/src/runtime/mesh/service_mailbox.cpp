@@ -64,7 +64,7 @@ const protocol::service_wire_header_t &service_mailbox_record_t::service_header 
             || parsed->record.has_spot_send () || parsed->record.has_spot_request ())
             application_route = std::make_shared<const service_application_route_t> (
               service_application_route_t::read (parsed->record));
-        classify ({static_cast<protocol::command> (protocol::service_record_command (parsed->record).id), 0});
+        classify ({parsed->record.command_case (), 0});
         service_control = std::move (parsed);
     }
     return *_service_header;
@@ -73,28 +73,28 @@ const protocol::service_wire_header_t &service_mailbox_record_t::service_header 
 void service_mailbox_record_t::classify (protocol::service_wire_header_t header) const
 {
     switch (header.kind) {
-        case protocol::command::nodeSend:
+        case protocol::service_command_t::kNodeSend:
             _application_kind = host::record_kind_t::node_send;
             break;
-        case protocol::command::nodeRequest:
+        case protocol::service_command_t::kNodeRequest:
             _application_kind = host::record_kind_t::node_request;
             break;
-        case protocol::command::channelSend:
+        case protocol::service_command_t::kChannelSend:
             _application_kind = host::record_kind_t::channel_send;
             break;
-        case protocol::command::channelRequest:
+        case protocol::service_command_t::kChannelRequest:
             _application_kind = host::record_kind_t::channel_request;
             break;
-        case protocol::command::spotSend:
+        case protocol::service_command_t::kSpotSend:
             _application_kind = host::record_kind_t::spot_send;
             break;
-        case protocol::command::spotRequest:
+        case protocol::service_command_t::kSpotRequest:
             _application_kind = host::record_kind_t::spot_request;
             break;
-        case protocol::command::actorSend:
+        case protocol::service_command_t::kActorSend:
             _application_kind = host::record_kind_t::actor_send;
             break;
-        case protocol::command::actorRequest:
+        case protocol::service_command_t::kActorRequest:
             _application_kind = host::record_kind_t::actor_request;
             break;
         default:

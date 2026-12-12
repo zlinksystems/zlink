@@ -457,7 +457,7 @@ void verify_raw_spot_and_actor_routing ()
             continue;
         for (const auto &slot : claim->records) {
             const auto &record = *slot;
-            if (record.service_header ().kind == protocol::command::messageFollow) {
+            if (record.service_header ().kind == protocol::service_command_t::kMessageFollow) {
                 assert (protocol::decode_message_follow (
                           protocol::message_bytes (record.parts ().front ()))
                         == follow_notice);

@@ -135,9 +135,9 @@ public_host_runtime_t::dispatch_user_spot_batch (
               try {
                   const auto kind = original.service_header ().kind;
                   // Only this infrastructure claim can take or release this original.
-                  if (kind == protocol::command::relocationPrepare)
+                  if (kind == protocol::service_command_t::kRelocationPrepare)
                       return retained_input_t{&original};
-                  if (kind != protocol::command::instanceSpot || !original.instance_spot
+                  if (kind != protocol::service_command_t::kInstanceSpot || !original.instance_spot
                       || original.instance_spot->activation.target.authority_owner_generation == 0)
                       return std::nullopt;
                   instance_input_t input{
@@ -172,10 +172,10 @@ public_host_runtime_t::dispatch_user_spot_batch (
         std::optional<std::pair<std::uint32_t, std::uint32_t>> dispatch_failure;
         try {
             const auto kind =
-              ready_input ? protocol::command::instanceSpot : original->service_header ().kind;
-            if (kind == protocol::command::instanceSpot
-                || kind == protocol::command::instanceSpotFollow) {
-                const bool followed = kind == protocol::command::instanceSpotFollow;
+              ready_input ? protocol::service_command_t::kInstanceSpot : original->service_header ().kind;
+            if (kind == protocol::service_command_t::kInstanceSpot
+                || kind == protocol::service_command_t::kInstanceSpotFollow) {
+                const bool followed = kind == protocol::service_command_t::kInstanceSpotFollow;
                 const auto *instance = ready_input
                                          ? &ready_input->instance
                                          : original->instance_spot.get ();
@@ -238,7 +238,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
             }
             auto &mailbox_record = *original;
             const auto wire = mailbox_record.service_header ();
-            if (wire.kind == protocol::command::actorLeft) {
+            if (wire.kind == protocol::service_command_t::kActorLeft) {
                 if (_actor_left_target) {
                     auto command = protocol::read_actor_left (
                       mailbox_record.service_control->record.actor_left ());
@@ -252,7 +252,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 }
                 continue;
             }
-            if (wire.kind == protocol::command::actorDestroy) {
+            if (wire.kind == protocol::service_command_t::kActorDestroy) {
                 if (actor_destroy_target) {
                     auto command = protocol::read_actor_destroy (
                       mailbox_record.service_control->record.actor_destroy ());
@@ -264,7 +264,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 }
                 continue;
             }
-            if (wire.kind == protocol::command::messageFollow) {
+            if (wire.kind == protocol::service_command_t::kMessageFollow) {
                 if (mailbox_record.source_node_generation == 0)
                     continue;
                 const auto notice = protocol::read_message_follow (
@@ -279,7 +279,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 }
                 continue;
             }
-            if (wire.kind == protocol::command::boundSessionBind) {
+            if (wire.kind == protocol::service_command_t::kBoundSessionBind) {
                 const auto bind = protocol::read_bound_session_bind (mailbox_record.service_control->record.bound_session_bind ());
                 const auto local = status ();
                 const auto actor = co_await _objects.find_async (stateful::object_kind_t::actor,
@@ -347,7 +347,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 }
                 continue;
             }
-            if (wire.kind == protocol::command::boundSessionClose) {
+            if (wire.kind == protocol::service_command_t::kBoundSessionClose) {
                 const auto request = protocol::read_bound_session_close (mailbox_record.service_control->record.bound_session_close ());
                 const auto local = status ();
                 // Session-Actor binding §4: compare with this host's current
@@ -376,7 +376,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                           : static_cast<std::uint32_t> (protocol::framework_error_code::none));
                 continue;
             }
-            if (wire.kind == protocol::command::boundSessionReplaced) {
+            if (wire.kind == protocol::service_command_t::kBoundSessionReplaced) {
                 const auto replacement = protocol::read_bound_session_replaced (
                   mailbox_record.service_control->record.bound_session_replaced ());
                 trace_mesh_host ("bound-session-replacement-received",
@@ -385,7 +385,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     bound_session_operations.replaced (replacement);
                 continue;
             }
-            if (wire.kind == protocol::command::relocationPrepare) {
+            if (wire.kind == protocol::service_command_t::kRelocationPrepare) {
                 if (!mailbox_record.reply_token () || !session_route_owner_resolver) {
                     (void) _transport->mailbox ().take (slot);
                     continue;
@@ -539,7 +539,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 }
                 continue;
             }
-            if (wire.kind == protocol::command::relocationState) {
+            if (wire.kind == protocol::service_command_t::kRelocationState) {
                 const auto *state = std::get_if<protocol::relocation_state_t> (
                   mailbox_record.relocation_control.get ());
                 if (!state || state->sender_role != protocol::relocation_role_t::source
@@ -586,7 +586,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     complete_relocation_assembly (key, std::move (completed));
                 continue;
             }
-            if (wire.kind == protocol::command::relocationCutover) {
+            if (wire.kind == protocol::service_command_t::kRelocationCutover) {
                 const auto *cutover = std::get_if<protocol::relocation_cutover_t> (
                   mailbox_record.relocation_control.get ());
                 if (!cutover || cutover->sender_role != protocol::relocation_role_t::source)
@@ -693,21 +693,21 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 }
                 continue;
             }
-            if (wire.kind == protocol::command::relocationData
-                || wire.kind == protocol::command::replyRelay
-                || wire.kind == protocol::command::replyRelayAck) {
+            if (wire.kind == protocol::service_command_t::kRelocationData
+                || wire.kind == protocol::service_command_t::kReplyRelay
+                || wire.kind == protocol::service_command_t::kReplyRelayAck) {
                 (void) co_await _relocation_wire->process (mailbox_record);
                 continue;
             }
-            if (wire.kind != protocol::command::sessionRelocationSeal
-                && wire.kind != protocol::command::sessionRelocationRoute
-                && wire.kind != protocol::command::userSpotCreate
-                && wire.kind != protocol::command::userSpotClose
-                && wire.kind != protocol::command::actorCreate
-                && wire.kind != protocol::command::actorJoin)
+            if (wire.kind != protocol::service_command_t::kSessionRelocationSeal
+                && wire.kind != protocol::service_command_t::kSessionRelocationRoute
+                && wire.kind != protocol::service_command_t::kUserSpotCreate
+                && wire.kind != protocol::service_command_t::kUserSpotClose
+                && wire.kind != protocol::service_command_t::kActorCreate
+                && wire.kind != protocol::service_command_t::kActorJoin)
                 throw protocol::service_wire_error_t ("unsupported infrastructure mailbox command");
 
-            if (wire.kind == protocol::command::sessionRelocationSeal) {
+            if (wire.kind == protocol::service_command_t::kSessionRelocationSeal) {
                 const auto seal = protocol::read_session_relocation_seal (
                   mailbox_record.service_control->record.session_relocation_seal ());
                 const auto owner =
@@ -733,7 +733,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 continue;
             }
 
-            if (wire.kind == protocol::command::sessionRelocationRoute) {
+            if (wire.kind == protocol::service_command_t::kSessionRelocationRoute) {
                 if (!session_route_owner_resolver) {
                     continue;
                 }
@@ -853,7 +853,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 continue;
             }
 
-            if (wire.kind == protocol::command::actorCreate) {
+            if (wire.kind == protocol::service_command_t::kActorCreate) {
                 const auto request = protocol::read_actor_create (mailbox_record.service_control->record.actor_create ());
                 if (!actor_create_target || request.deadline_unix_ms <= unix_milliseconds_now ()) {
                     actor_create_operation_result_t result;
@@ -899,7 +899,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 continue;
             }
 
-            if (wire.kind == protocol::command::actorJoin) {
+            if (wire.kind == protocol::service_command_t::kActorJoin) {
                 if (!mailbox_record.actor_join)
                     throw protocol::service_wire_error_t ("Actor Join ingress projection is missing");
                 const auto &request = mailbox_record.actor_join->request;
@@ -937,7 +937,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 continue;
             }
 
-            if (wire.kind == protocol::command::userSpotCreate) {
+            if (wire.kind == protocol::service_command_t::kUserSpotCreate) {
                 const auto request = protocol::read_user_spot_create (mailbox_record.service_control->record.user_spot_create ());
                 auto fingerprint_request = request;
                 fingerprint_request.correlation = 1;
@@ -962,7 +962,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                         cached = found->second;
                 });
                 if (cached) {
-                    if (cached->kind != protocol::command::userSpotCreate
+                    if (cached->kind != protocol::service_command_t::kUserSpotCreate
                         || cached->request_fingerprint != request_fingerprint)
                         throw protocol::service_wire_error_t (
                           "user spot operation identity was reused with a different request");
@@ -1003,7 +1003,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                         spot,
                         generation};
                       user_spot_terminal_record_t stored{
-                        protocol::command::userSpotCreate, request.deadline_unix_ms,
+                        protocol::service_command_t::kUserSpotCreate, request.deadline_unix_ms,
                         request_fingerprint,
                         outcome ? result_t<user_spot_terminal_record_t::reply_t>::success (reply)
                                 : detail::propagate_failure<user_spot_terminal_record_t::reply_t> (
@@ -1252,7 +1252,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 });
                 const auto found = _user_spot_terminals.find (operation_key);
                 if (found != _user_spot_terminals.end ()) {
-                    if (found->second.kind != protocol::command::userSpotClose
+                    if (found->second.kind != protocol::service_command_t::kUserSpotClose
                         || found->second.request_fingerprint != request_fingerprint)
                         throw protocol::service_wire_error_t (
                           "user spot operation identity was reused with a different "
@@ -1270,7 +1270,7 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     return admission_t::expired;
                 _user_spot_terminals.insert_or_assign (
                   operation_key,
-                  user_spot_terminal_record_t{.kind = protocol::command::userSpotClose,
+                  user_spot_terminal_record_t{.kind = protocol::service_command_t::kUserSpotClose,
                                               .deadline_unix_ms = request.deadline_unix_ms,
                                               .request_fingerprint = request_fingerprint,
                                               .application_reply = std::nullopt,

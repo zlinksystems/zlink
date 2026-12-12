@@ -386,7 +386,7 @@ TEST (CppFrameworkDecodeFailure, RepliesOnlyWithCompleteCorrelationAndRequestTok
     peer.advertised_endpoint = remote.options ().last_endpoint ();
     ASSERT_TRUE (port
                    .send (bytes ("decode-target"),
-                          {protocol::encode_route_mesh_admission (protocol::command::admit, peer)})
+                          {protocol::encode_route_mesh_admission (protocol::service_command_t::kAdmit, peer)})
                    .result ()
                    .value ());
     ASSERT_TRUE (pump_until ({&target}, [&] {
@@ -394,24 +394,24 @@ TEST (CppFrameworkDecodeFailure, RepliesOnlyWithCompleteCorrelationAndRequestTok
         return admitted && admitted->ready;
     }));
     namespace pb = zlink::framework::service::v1;
-    for (const auto command : {protocol::command::nodeRequest, protocol::command::channelRequest,
-                               protocol::command::spotRequest, protocol::command::actorRequest,
-                               protocol::command::actorJoin}) {
+    for (const auto command : {protocol::service_command_t::kNodeRequest, protocol::service_command_t::kChannelRequest,
+                               protocol::service_command_t::kSpotRequest, protocol::service_command_t::kActorRequest,
+                               protocol::service_command_t::kActorJoin}) {
         pb::ServiceRecord record;
         switch (command) {
-            case protocol::command::nodeRequest:
+            case protocol::service_command_t::kNodeRequest:
                 record.mutable_node_request ()->set_correlation (UINT64_MAX);
                 break;
-            case protocol::command::channelRequest:
+            case protocol::service_command_t::kChannelRequest:
                 record.mutable_channel_request ()->set_correlation (UINT64_MAX);
                 break;
-            case protocol::command::spotRequest:
+            case protocol::service_command_t::kSpotRequest:
                 record.mutable_spot_request ()->set_correlation (UINT64_MAX);
                 break;
-            case protocol::command::actorRequest:
+            case protocol::service_command_t::kActorRequest:
                 record.mutable_actor_request ()->set_correlation (UINT64_MAX);
                 break;
-            case protocol::command::actorJoin:
+            case protocol::service_command_t::kActorJoin:
                 record.mutable_actor_join ()->set_correlation (UINT64_MAX);
                 break;
             default:
@@ -517,7 +517,7 @@ TEST_P (CppFrameworkHelloExchange, RetainsFirstDescriptorUntilAdmit)
     ASSERT_TRUE (receive ());
     ASSERT_EQ (1u, received->parts ().size ());
     const auto first = received->parts ().front ().to_bytes ();
-    EXPECT_EQ (protocol::encode_route_mesh_admission (protocol::command::hello,
+    EXPECT_EQ (protocol::encode_route_mesh_admission (protocol::service_command_t::kHello,
                                                       source.topology ().local_descriptor ()),
                first);
     auto descriptor = options ("hello-target", 201).descriptor;
@@ -525,11 +525,11 @@ TEST_P (CppFrameworkHelloExchange, RetainsFirstDescriptorUntilAdmit)
     const auto receive_remote_hello = [&] {
         ASSERT_TRUE (port
                        .send (bytes ("hello-source"), {protocol::encode_route_mesh_admission (
-                                                        protocol::command::hello, descriptor)})
+                                                        protocol::service_command_t::kHello, descriptor)})
                        .result ()
                        .value ());
         ASSERT_TRUE (receive ());
-        EXPECT_EQ (protocol::encode_route_mesh_admission (protocol::command::admit, initial),
+        EXPECT_EQ (protocol::encode_route_mesh_admission (protocol::service_command_t::kAdmit, initial),
                    received->parts ().front ().to_bytes ());
         ASSERT_TRUE (source.topology ().peer (descriptor.node_routing_id));
         EXPECT_FALSE (source.topology ().peer (descriptor.node_routing_id)->ready);
@@ -553,12 +553,12 @@ TEST_P (CppFrameworkHelloExchange, RetainsFirstDescriptorUntilAdmit)
     if (GetParam () != remote_hello_t::none) {
         ASSERT_EQ (1u, tick.probes.size ());
         ASSERT_TRUE (receive ());
-        EXPECT_EQ (protocol::encode_liveness (protocol::command::livenessProbe,
+        EXPECT_EQ (protocol::encode_liveness (protocol::service_command_t::kLivenessProbe,
                                               tick.probes.front ().probe_id),
                    received->parts ().front ().to_bytes ());
         ASSERT_TRUE (port
                        .send (bytes ("hello-source"),
-                              {protocol::encode_liveness (protocol::command::livenessAck,
+                              {protocol::encode_liveness (protocol::service_command_t::kLivenessAck,
                                                           tick.probes.front ().probe_id)})
                        .result ()
                        .value ());
@@ -566,11 +566,11 @@ TEST_P (CppFrameworkHelloExchange, RetainsFirstDescriptorUntilAdmit)
 
     ASSERT_TRUE (port
                    .send (bytes ("hello-source"), {protocol::encode_route_mesh_admission (
-                                                    protocol::command::admit, descriptor)})
+                                                    protocol::service_command_t::kAdmit, descriptor)})
                    .result ()
                    .value ());
     ASSERT_TRUE (receive ());
-    EXPECT_EQ (protocol::encode_route_mesh_admission (protocol::command::update, latest),
+    EXPECT_EQ (protocol::encode_route_mesh_admission (protocol::service_command_t::kUpdate, latest),
                received->parts ().front ().to_bytes ());
     port.close ();
     remote.close ();
@@ -597,17 +597,17 @@ TEST (CppFrameworkMeshSelectedRoute, AdmissionRevisionIntegrity)
     auto immutable = higher;
     immutable.advertised_endpoint = "tcp://127.0.0.1:7071";
     for (const auto &[command, incoming, expected] :
-         std::vector<std::tuple<protocol::command, mesh::service_node_descriptor_t,
+         std::vector<std::tuple<protocol::service_command_t, mesh::service_node_descriptor_t,
                                 mesh::peer_admission_result_t>>{
-           {protocol::command::hello, higher, mesh::peer_admission_result_t::stale_descriptor},
-           {protocol::command::admit, higher, mesh::peer_admission_result_t::stale_descriptor},
-           {protocol::command::update, higher, mesh::peer_admission_result_t::admitted},
-           {protocol::command::hello, baseline,
+           {protocol::service_command_t::kHello, higher, mesh::peer_admission_result_t::stale_descriptor},
+           {protocol::service_command_t::kAdmit, higher, mesh::peer_admission_result_t::stale_descriptor},
+           {protocol::service_command_t::kUpdate, higher, mesh::peer_admission_result_t::admitted},
+           {protocol::service_command_t::kHello, baseline,
             mesh::peer_admission_result_t::duplicate_connection},
-           {protocol::command::hello, equal_mutated,
+           {protocol::service_command_t::kHello, equal_mutated,
             mesh::peer_admission_result_t::stale_descriptor},
-           {protocol::command::hello, lower, mesh::peer_admission_result_t::stale_descriptor},
-           {protocol::command::hello, immutable,
+           {protocol::service_command_t::kHello, lower, mesh::peer_admission_result_t::stale_descriptor},
+           {protocol::service_command_t::kHello, immutable,
             mesh::peer_admission_result_t::stale_descriptor}}) {
         SCOPED_TRACE (static_cast<int> (command));
         zlink::framework::runtime::state_lane_t topology_lane;
@@ -629,7 +629,7 @@ TEST (CppFrameworkMeshSelectedRoute, UpdateRequiresAdmittedLifecycle)
     const auto now = mesh::service_liveness_registry_t::clock_t::now ();
     for (const bool has_current : {false, true}) {
         for (const auto command :
-             {protocol::command::hello, protocol::command::admit, protocol::command::update}) {
+             {protocol::service_command_t::kHello, protocol::service_command_t::kAdmit, protocol::service_command_t::kUpdate}) {
             SCOPED_TRACE (has_current);
             SCOPED_TRACE (static_cast<int> (command));
             zlink::framework::runtime::state_lane_t topology_lane;
@@ -637,12 +637,12 @@ TEST (CppFrameworkMeshSelectedRoute, UpdateRequiresAdmittedLifecycle)
                                                         options ("guard-local", 101).descriptor);
             if (has_current)
                 ASSERT_EQ (mesh::peer_admission_result_t::admitted, topology.admit (baseline, {1}));
-            EXPECT_EQ (command == protocol::command::update
+            EXPECT_EQ (command == protocol::service_command_t::kUpdate
                          ? mesh::peer_admission_result_t::stale_descriptor
                          : mesh::peer_admission_result_t::admitted,
                        topology.admit (incoming, {2}, incoming, now, command));
             const auto peer = topology.peer (incoming.node_routing_id);
-            if (command == protocol::command::update) {
+            if (command == protocol::service_command_t::kUpdate) {
                 EXPECT_EQ (has_current, peer != nullptr);
                 if (has_current && peer) {
                     EXPECT_EQ (baseline, peer->descriptor);

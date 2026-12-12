@@ -8,6 +8,7 @@
 #include <zlink/Contracts/Sockets/connection_attempt.hpp>
 #include <zlink/framework/contracts/errors/result.hpp>
 
+#include "service-wire-v1.pb.h"
 #include <service_wire_constants.hpp>
 #include <opentelemetry/metrics/meter.h>
 #include <opentelemetry/metrics/async_instruments.h>
@@ -31,6 +32,11 @@
 namespace zlink::framework::service::v1
 {
 enum StatefulObjectKind : int;
+}
+
+namespace zlink::framework::runtime::protocol
+{
+using service_command_t = service::v1::ServiceRecord::CommandCase;
 }
 
 namespace zlink::framework::runtime::mesh
@@ -194,13 +200,13 @@ class service_topology_registry_t
                                    std::vector<std::uint8_t> connection_id,
                                    service_liveness_registry_t::clock_t::time_point now =
                                      service_liveness_registry_t::clock_t::now (),
-                                   protocol::command command = protocol::command::admit);
+                                   protocol::service_command_t command = protocol::service_command_t::kAdmit);
     peer_admission_result_t admit (service_node_descriptor_t descriptor,
                                    std::vector<std::uint8_t> connection_id,
                                    const service_node_descriptor_t &expected_descriptor,
                                    service_liveness_registry_t::clock_t::time_point now =
                                      service_liveness_registry_t::clock_t::now (),
-                                   protocol::command command = protocol::command::admit);
+                                   protocol::service_command_t command = protocol::service_command_t::kAdmit);
     bool disconnect (const std::vector<std::uint8_t> &node_routing_id,
                      const std::vector<std::uint8_t> &connection_id);
     std::vector<admitted_peer_t> peers () const;
@@ -235,7 +241,7 @@ class service_topology_registry_t
                    std::vector<std::uint8_t> connection_id,
                    const service_node_descriptor_t *expected_descriptor,
                    service_liveness_registry_t::clock_t::time_point now,
-                   protocol::command command);
+                   protocol::service_command_t command);
     enum class peer_disconnect_t
     {
         removal,
@@ -254,7 +260,7 @@ class service_topology_registry_t
                                         std::vector<std::uint8_t> connection_id,
                                         const service_node_descriptor_t *expected_descriptor,
                                         service_liveness_registry_t::clock_t::time_point now,
-                                        protocol::command command);
+                                        protocol::service_command_t command);
     std::function<void ()>
     publish_connection_attempts_on_lane (std::vector<zlink::connection_attempt_t> attempts);
     std::function<void ()> publish_topology (std::shared_ptr<topology_state_t> next,

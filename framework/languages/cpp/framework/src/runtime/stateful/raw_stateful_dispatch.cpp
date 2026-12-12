@@ -790,7 +790,7 @@ raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
     protocol::frozen_application_record_t frozen;
     protocol::application_payload_t payload;
     std::size_t application_payload_bytes = 0;
-    std::optional<protocol::command> application_command;
+    std::optional<protocol::service_command_t> application_command;
     std::optional<protocol::actor_message_header_t> actor_header;
     std::optional<protocol::spot_message_header_t> spot_header;
     std::optional<accepted_record_authority_t> accepted_authority;
@@ -809,8 +809,8 @@ raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
         const auto header = prepared->service_header.value ();
 
         if (validation.value () == stateful_error_t::none && owner.kind == object_kind_t::actor) {
-            if (header.kind != protocol::command::actorSend
-                && header.kind != protocol::command::actorRequest) {
+            if (header.kind != protocol::service_command_t::kActorSend
+                && header.kind != protocol::service_command_t::kActorRequest) {
                 validation = result_t<stateful_error_t>::success (stateful_error_t::invalid);
             } else {
                 auto actor =
@@ -827,8 +827,8 @@ raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
                 }
             }
         } else if (validation.value () == stateful_error_t::none) {
-            if (header.kind != protocol::command::spotSend
-                && header.kind != protocol::command::spotRequest) {
+            if (header.kind != protocol::service_command_t::kSpotSend
+                && header.kind != protocol::service_command_t::kSpotRequest) {
                 validation = result_t<stateful_error_t>::success (stateful_error_t::invalid);
             } else {
                 auto spot =
@@ -868,7 +868,7 @@ raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
                 actor_header->target = std::move (accepted_target);
                 frozen = accepted_actor_record (
                   *actor_header, accepted_authority->source, std::move (payload),
-                  *application_command == protocol::command::actorRequest);
+                  *application_command == protocol::service_command_t::kActorRequest);
             } else {
                 auto accepted_target = spot_header->target;
                 accepted_target.owner_lease_generation =
@@ -876,7 +876,7 @@ raw_stateful_dispatch_t::ingest_claimed (object_ref_t owner,
                 spot_header->target = std::move (accepted_target);
                 frozen = accepted_spot_record (
                   *spot_header, accepted_authority->source, std::move (payload),
-                  *application_command == protocol::command::spotRequest);
+                  *application_command == protocol::service_command_t::kSpotRequest);
             }
         }
         catch (const protocol::service_wire_error_t &) {
@@ -1804,16 +1804,16 @@ raw_relocation_replay_coordinator_t::process (const mesh::service_mailbox_record
         co_return raw_relocation_replay_result_t::invalid;
     try {
         const auto header = record.service_header ();
-        if (header.kind == protocol::command::relocationData) {
+        if (header.kind == protocol::service_command_t::kRelocationData) {
             const auto *data = std::get_if<protocol::relocation_data_t> (
               record.relocation_control.get ());
             co_return data ? process_data (record, *data) : raw_relocation_replay_result_t::invalid;
         }
-        if (header.kind == protocol::command::replyRelay)
+        if (header.kind == protocol::service_command_t::kReplyRelay)
             co_return co_await process_reply_relay (
               record,
               protocol::read_reply_relay (record.service_control->record.reply_relay ()));
-        if (header.kind == protocol::command::replyRelayAck)
+        if (header.kind == protocol::service_command_t::kReplyRelayAck)
             co_return co_await process_reply_relay_ack (
               record, protocol::read_reply_relay_ack (
                         record.service_control->record.reply_relay_ack ()));

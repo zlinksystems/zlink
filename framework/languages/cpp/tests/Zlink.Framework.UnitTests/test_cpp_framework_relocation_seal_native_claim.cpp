@@ -581,7 +581,7 @@ TEST (FrameworkRelocationSealContract,
     ASSERT_TRUE (claim);
     auto accepted = previous->transport ().mailbox ().take ({claim, 0});
     ASSERT_TRUE (accepted);
-    ASSERT_EQ (accepted->service_header ().kind, protocol::command::spotRequest);
+    ASSERT_EQ (accepted->service_header ().kind, protocol::service_command_t::kSpotRequest);
     ASSERT_TRUE (accepted->application_route);
     const auto &header =
       std::get<protocol::spot_message_header_t> (accepted->application_route->route);

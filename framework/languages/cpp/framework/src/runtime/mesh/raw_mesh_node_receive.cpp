@@ -126,17 +126,17 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
         const auto &control = service_ingress.record;
         const auto &command = protocol::service_record_command (control);
         const protocol::service_wire_header_t header{
-          static_cast<protocol::command> (command.id), 0};
+          control.command_case (), 0};
         if (mesh_trace_enabled ())
             trace_mesh ("receive kind=" + std::to_string (static_cast<int> (header.kind))
                         + " parts=" + std::to_string (received->parts ().size ()) + " replyToken="
                         + (received->reply_token () ? std::string ("present") : std::string ("-")));
         const auto &source_rid = *received->routing_id ();
         const auto route_generation = received->route_generation ();
-        const bool handshake = header.kind == protocol::command::hello
-                               || header.kind == protocol::command::admit
-                               || header.kind == protocol::command::reject;
-        if (handshake || header.kind == protocol::command::update) {
+        const bool handshake = header.kind == protocol::service_command_t::kHello
+                               || header.kind == protocol::service_command_t::kAdmit
+                               || header.kind == protocol::service_command_t::kReject;
+        if (handshake || header.kind == protocol::service_command_t::kUpdate) {
             // Receiving HELLO or ADMIT can race the turn's earlier route observation.
             if (handshake)
                 (void) apply_route_snapshot (zlink::poll_event_flag_t::pollroute);
@@ -160,13 +160,13 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
         received->source_routing_id = admitted->descriptor.node_routing_id;
         if (admitted->liveness)
             admitted->liveness->record_received (now);
-        if (header.kind == protocol::command::livenessProbe
-            || header.kind == protocol::command::livenessAck) {
+        if (header.kind == protocol::service_command_t::kLivenessProbe
+            || header.kind == protocol::service_command_t::kLivenessAck) {
             const auto record = protocol::service_liveness (control);
             std::array<std::uint8_t, sizeof (received->route_generation ())> connection_id;
             detail::backend::encode_route_connection_id (received->route_generation (),
                                                          connection_id);
-            if (record.kind == protocol::command::livenessProbe) {
+            if (record.kind == protocol::service_command_t::kLivenessProbe) {
                 const auto ack = _lane.run_sync ([this, &received, &connection_id, &record] {
                     return _liveness.acknowledge_probe_owned (received->source_routing_id,
                                                               connection_id, record.probe_id);
@@ -175,7 +175,7 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                     return reject ();
                 const auto submitted = submit_header_only (
                   received->source_routing_id,
-                  protocol::encode_liveness (protocol::command::livenessAck, record.probe_id));
+                  protocol::encode_liveness (protocol::service_command_t::kLivenessAck, record.probe_id));
                 if (submitted == send_start_state_t::terminated)
                     return reject ();
             } else {
@@ -361,7 +361,7 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
         }
         if (control.has_session_relocation_seal () || control.has_session_relocation_sealed ()) {
             const auto local = _topology.local_descriptor ();
-            if (header.kind == protocol::command::sessionRelocationSeal) {
+            if (header.kind == protocol::service_command_t::kSessionRelocationSeal) {
                 const auto seal = protocol::read_session_relocation_seal (
                   control.session_relocation_seal ());
                 const auto expected_source_rid =
@@ -389,7 +389,7 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
                                                          admitted->descriptor.lifecycle_generation),
                                          raw_mesh_pump_result_t::infrastructure);
             }
-            if (header.kind == protocol::command::sessionRelocationSealed) {
+            if (header.kind == protocol::service_command_t::kSessionRelocationSealed) {
                 const auto &sealed = control.session_relocation_sealed ();
                 const auto &sender = sealed.session_owner_node_rid ();
                 const auto sender_bytes = std::span (

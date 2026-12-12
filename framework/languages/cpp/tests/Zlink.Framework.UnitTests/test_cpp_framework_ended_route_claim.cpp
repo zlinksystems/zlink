@@ -127,7 +127,7 @@ class EndedRouteClaim : public testing::Test
 
     void admit (zlink::dealer_socket_t &source)
     {
-        send_admission (source, wire::command::admit);
+        send_admission (source, wire::service_command_t::kAdmit);
         ASSERT_EQ (receive (), mesh::raw_mesh_pump_result_t::infrastructure);
         ASSERT_TRUE (node.peer_route (remote.node_routing_id).second);
     }
@@ -240,7 +240,7 @@ TEST_F (EndedRouteClaim, ReplacementRequiresAdmission)
     send_order (replacement);
     EXPECT_EQ (receive (), mesh::raw_mesh_pump_result_t::infrastructure);
     EXPECT_EQ (node.mailbox ().pending_messages (mesh::service_mailbox_domain_t::application), 0u);
-    send_admission (replacement, wire::command::hello);
+    send_admission (replacement, wire::service_command_t::kHello);
     EXPECT_EQ (receive (), mesh::raw_mesh_pump_result_t::infrastructure);
     const auto pending = node.topology ().peer (remote.node_routing_id);
     ASSERT_TRUE (pending);
@@ -310,7 +310,7 @@ TEST_F (EndedRouteClaim, ExpiryOfPendingReplacementDiscardsEndedAdmission)
 
     zlink::dealer_socket_t replacement (*context);
     connect (replacement);
-    send_admission (replacement, wire::command::hello);
+    send_admission (replacement, wire::service_command_t::kHello);
     ASSERT_EQ (receive (), mesh::raw_mesh_pump_result_t::infrastructure);
     const auto pending = node.topology ().peer (remote.node_routing_id);
     ASSERT_TRUE (pending);
@@ -329,8 +329,8 @@ TEST_F (EndedRouteClaim, DropsHandshakeFromEndedRoute)
     zlink::dealer_socket_t source (*context);
     connect (source);
     ASSERT_NO_FATAL_FAILURE (admit (source));
-    send_admission (source, wire::command::hello);
-    send_admission (source, wire::command::admit);
+    send_admission (source, wire::service_command_t::kHello);
+    send_admission (source, wire::service_command_t::kAdmit);
     source.send ().message (zlink::message_t::from (wire::encode_service_reject (framework::service::v1::REJECT_REASON_TOPOLOGY_MISMATCH))).submit ();
     ASSERT_NO_FATAL_FAILURE (end (source));
 

@@ -581,7 +581,7 @@ client_server_pump_result_t raw_client_server_server_t::process_control_received
                 source, detail::backend::route_connection_id (received.route_generation ()), now));
 
             const detail::backend::raw_message_t admit_message{
-              protocol::encode_client_server_server_admission (protocol::command::admit,
+              protocol::encode_client_server_server_admission (protocol::service_command_t::kAdmit,
                                                                _options.descriptor)};
             const auto admitted = _port->reply (received, admit_message);
             if (!admitted) {
@@ -603,11 +603,11 @@ client_server_pump_result_t raw_client_server_server_t::process_control_received
         const auto connection = detail::backend::route_connection_id (received.route_generation ());
         if (control.has_liveness_probe () || control.has_liveness_ack ()) {
             const auto liveness = protocol::service_liveness (control);
-            if (liveness.kind == protocol::command::livenessProbe) {
+            if (liveness.kind == protocol::service_command_t::kLivenessProbe) {
                 const auto acknowledged =
                   _liveness.acknowledge_probe_owned (source, connection, liveness.probe_id);
                 const detail::backend::raw_message_t ack_message{
-                  protocol::encode_liveness (protocol::command::livenessAck, liveness.probe_id)};
+                  protocol::encode_liveness (protocol::service_command_t::kLivenessAck, liveness.probe_id)};
                 if (!acknowledged)
                     return client_server_pump_result_t::protocol_error;
                 //  A request-framed probe is acknowledged on its reply leg;
@@ -816,7 +816,7 @@ mesh::service_liveness_tick_t raw_client_server_server_t::tick_liveness_owned (
         _descriptor_update_pending = false;
         if (_port) {
             const detail::backend::raw_message_t update{
-              protocol::encode_client_server_server_admission (protocol::command::update,
+              protocol::encode_client_server_server_admission (protocol::service_command_t::kUpdate,
                                                                _options.descriptor)};
             for (const auto &[client, connection] : _connections)
                 if (connection)
@@ -827,7 +827,7 @@ mesh::service_liveness_tick_t raw_client_server_server_t::tick_liveness_owned (
     if (_port) {
         for (const auto &probe : tick.probes) {
             const detail::backend::raw_message_t message{
-              protocol::encode_liveness (protocol::command::livenessProbe, probe.probe_id)};
+              protocol::encode_liveness (protocol::service_command_t::kLivenessProbe, probe.probe_id)};
             observe_control_submission (_port->submit_send (probe.node_routing_id, message),
                                         _options.runtime_failures);
         }
@@ -1206,13 +1206,13 @@ raw_client_server_client_t::pump_one (mesh::service_liveness_registry_t::clock_t
         if (control.has_liveness_probe () || control.has_liveness_ack ()) {
             const auto connection = co_await _lane.run_task ([this] { return _connection_id; });
             const auto liveness = protocol::service_liveness (control);
-            if (liveness.kind == protocol::command::livenessProbe) {
+            if (liveness.kind == protocol::service_command_t::kLivenessProbe) {
                 const auto acknowledged = co_await _lane.run_task ([this, &connection, &liveness] {
                     return _liveness.acknowledge_probe_owned (
                       _options.expected_server.server_routing_id, connection, liveness.probe_id);
                 });
                 const detail::backend::raw_message_t ack_message{
-                  protocol::encode_liveness (protocol::command::livenessAck, liveness.probe_id)};
+                  protocol::encode_liveness (protocol::service_command_t::kLivenessAck, liveness.probe_id)};
                 if (!acknowledged)
                     co_return client_server_pump_result_t::protocol_error;
                 const auto ack_sent = co_await port->send (ack_message);
@@ -1352,7 +1352,7 @@ task_t<void> raw_client_server_client_t::begin_admission_request (
     trace_client_server_lazy ("client-admission-request",
                               [&] { return "channel=" + admission.channel_name; });
     detail::backend::raw_message_t hello_message{
-      protocol::encode_client_server_client_admission (protocol::command::hello, admission)};
+      protocol::encode_client_server_client_admission (protocol::service_command_t::kHello, admission)};
     auto running = std::make_shared<task_t<detail::backend::raw_request_completion_t>> (
       request_control_record (port, std::move (hello_message), client_server_admission_timeout));
     detail::observe_task_completion (
@@ -1393,7 +1393,7 @@ task_t<void> raw_client_server_client_t::begin_probe_request (
     if (connection.empty ())
         co_return;
     detail::backend::raw_message_t probe_message{
-      protocol::encode_liveness (protocol::command::livenessProbe, probe_id)};
+      protocol::encode_liveness (protocol::service_command_t::kLivenessProbe, probe_id)};
     auto running =
       std::make_shared<task_t<detail::backend::raw_request_completion_t>> (request_control_record (
         port, std::move (probe_message), client_server_probe_request_timeout, std::get<2> (state)));

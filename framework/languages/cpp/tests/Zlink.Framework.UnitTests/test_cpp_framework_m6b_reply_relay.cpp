@@ -317,7 +317,7 @@ void verify_raw_terminal_reply_relay ()
             continue;
         for (const auto &slot : claim->records) {
             const auto &record = *slot;
-            if (record.service_header ().kind != protocol::command::replyRelay)
+            if (record.service_header ().kind != protocol::service_command_t::kReplyRelay)
                 continue;
             const auto &wire = record.service_control->record.reply_relay ();
             assert (protocol::read_reply_relay (wire) == relay);
@@ -523,7 +523,7 @@ void verify_durable_reply_relay_single_winner ()
             continue;
         for (const auto &slot : claim->records) {
             const auto &record = *slot;
-            if (record.service_header ().kind == protocol::command::replyRelayAck) {
+            if (record.service_header ().kind == protocol::service_command_t::kReplyRelayAck) {
                 assert (::zlink::framework::test::decode_reply_relay_ack (
                           protocol::message_bytes (record.parts ().front ()))
                           .status

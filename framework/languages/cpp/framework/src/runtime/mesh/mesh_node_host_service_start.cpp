@@ -57,10 +57,10 @@ bool requires_location_owner_state (const mesh::service_mailbox_record_t &record
         return true;
     const auto header = record.service_header ();
     switch (header.kind) {
-        case protocol::command::nodeSend:
-        case protocol::command::nodeRequest:
-        case protocol::command::channelSend:
-        case protocol::command::channelRequest:
+        case protocol::service_command_t::kNodeSend:
+        case protocol::service_command_t::kNodeRequest:
+        case protocol::service_command_t::kChannelSend:
+        case protocol::service_command_t::kChannelRequest:
             return false;
         default:
             return true;

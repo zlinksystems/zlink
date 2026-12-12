@@ -334,7 +334,7 @@ void verify_liveness_propagates_binding_failure (bool missing)
     std::vector<std::future<foundation::operation_terminal_t>> terminals;
     for (const auto &peer : {remote, second, third}) {
         assert (
-          source.topology ().admit (peer, bytes ("terminated-route"), now, protocol::command::hello)
+          source.topology ().admit (peer, bytes ("terminated-route"), now, protocol::service_command_t::kHello)
           == mesh::peer_admission_result_t::admitted);
         auto terminal = std::make_shared<std::promise<foundation::operation_terminal_t>> ();
         terminals.push_back (terminal->get_future ());
