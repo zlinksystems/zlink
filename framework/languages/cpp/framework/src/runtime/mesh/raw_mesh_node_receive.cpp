@@ -544,6 +544,18 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
         }
     }
     catch (const protocol::service_wire_validation_error_t &) {
+        if (service_ingress.record.has_session_relocation_seal ()) {
+            detail::dispatch_error_reporter_t (_options.dispatch).report_lazy ([&] {
+                message_dispatch_error_event_t event{
+                  dispatch_error_surface_t::stream_session, dispatch_message_kind_t::control,
+                  dispatch_error_reason_t::invalid_frame, dispatch_error_action_t::drop};
+                event.packet_name = "sessionRelocationSeal";
+                if (reply_source)
+                    event.source_rid = reply_source->to_string ();
+                event.exception = std::current_exception ();
+                return event;
+            });
+        }
         if (protocol::unsupported_service_hello_version (service_ingress.record) && reply_source) {
             const auto source = reply_source->to_bytes ();
             const auto generation = received->route_generation ();
