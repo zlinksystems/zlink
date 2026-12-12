@@ -1339,7 +1339,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
             auto begin = [this, target = request.target] { return begin_user_spot_close (target); };
             auto done = [terminal] (result_t<bool> result) {
                 if (result) {
-                    terminal (0, 0, result.value ());
+                    terminal (protocol::pb::REQUEST_TERMINAL_RESULT_OK,
+                              protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED, result.value ());
                     return;
                 }
                 const auto failure =
