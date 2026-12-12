@@ -4,10 +4,14 @@ set -eo pipefail
 # other RIDs run the tests against the verified Core release archive.
 # The binding package version and the Core release it embeds differ; VERSION owns Core.
 core_version=$(sed -n 's/^LIBZLINK_VERSION=//p' VERSION)
-core_prefix=$(bash scripts/local-package/core/fetch-release.sh \
-  --version "${core_version}" \
-  --platform "${1}" \
-  --cache-dir "${ZLINK_CORE_CACHE_DIR:-.artifacts/core-release}")
+if [ "${1}" = "macos-x64" ]; then
+  core_prefix=$(bash scripts/ci/core-macos-x64-from-checkout.sh)
+else
+  core_prefix=$(bash scripts/local-package/core/fetch-release.sh \
+    --version "${core_version}" \
+    --platform "${1}" \
+    --cache-dir "${ZLINK_CORE_CACHE_DIR:-.artifacts/core-release}")
+fi
 case "${1}" in
   windows-*) library="${core_prefix}/bin/zlink.dll" ;;
   macos-*) library="${core_prefix}/lib/libzlink.dylib" ;;

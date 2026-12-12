@@ -263,7 +263,6 @@ zlink::pipe_t::pipe_t (object_t *parent_,
     _out_owner_message_start_pending (false),
     _remote_flow_epoch (0),
     _remote_flow_pause_started_ms (0),
-    _waiting_for_byte_credit (false),
     _request_correlation_recovery (false),
     _waiting_for_flow_resume (false),
     _hwm (outhwm_),
@@ -984,12 +983,11 @@ void zlink::pipe_t::apply_physical_queue_hwm_plan ()
 {
     scoped_lock_t lock (_out_sync);
     if (_transport_lane == transport_lane_completion) {
-        _hwm.store (0, std::memory_order_release);
+        set_out_hwm_unlocked (0);
         _inhwm.store (0, std::memory_order_relaxed);
         _lwm.store (0, std::memory_order_relaxed);
         return;
     }
-    _hwm.store (planned_out_hwm (), std::memory_order_release);
     const uint64_t applied_in = applied_in_hwm ();
     const uint64_t planned_in = planned_in_hwm ();
     _inhwm.store (applied_in, std::memory_order_relaxed);
@@ -1000,6 +998,7 @@ void zlink::pipe_t::apply_physical_queue_hwm_plan ()
     _lwm.store (apply_lwm_hint (planned_in, compute_lwm (planned_in),
                                 _lwm_hint),
                 std::memory_order_relaxed);
+    set_out_hwm_unlocked (planned_out_hwm ());
 }
 
 uint64_t zlink::pipe_t::get_oversize_message_admission_count () const
@@ -1039,20 +1038,15 @@ void zlink::pipe_t::refresh_write_credit (uint64_t peer_msgs_read_, uint64_t pee
 {
     scoped_lock_t lock (_out_sync);
 
-    if (peer_msgs_read_
-        > _peers_msgs_read.load (std::memory_order_acquire))
-        _peers_msgs_read.store (peer_msgs_read_, std::memory_order_release);
-    if (peer_bytes_read_
-        > _peers_bytes_read.load (std::memory_order_acquire))
-        _peers_bytes_read.store (peer_bytes_read_, std::memory_order_release);
+    apply_peer_credit_unlocked (peer_msgs_read_, peer_bytes_read_);
 
     bool expected = false;
     if (!_transport_pair_write_held && _state == active
-        && check_hwm_unlocked ()
+        && credit_wait_ready_unlocked ()
         && _out_active.compare_exchange_strong (
           expected, true, std::memory_order_acq_rel,
           std::memory_order_acquire)) {
-        _waiting_for_byte_credit.store (false, std::memory_order_release);
+        discard_credit_wait_unlocked ();
     }
 }
 

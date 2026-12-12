@@ -445,8 +445,7 @@ int zlink::pipe_t::reserve_inbound_decoder_frame (
         if (_out_active.compare_exchange_strong (
               expected, true, std::memory_order_acq_rel,
               std::memory_order_acquire)) {
-            _waiting_for_byte_credit.store (false,
-                                             std::memory_order_release);
+            discard_credit_wait_unlocked ();
         }
         return 0;
     }
@@ -791,21 +790,16 @@ void zlink::pipe_t::account_inbound_frame (
     const bool lwm_reached = lwm > 0 && credit_delta >= lwm;
     bool waiter_lwm_reached = false;
     bool blocked_writer_drained = false;
-    bool writer_waiting = false;
+    bool record_credit_reached = false;
+    uint64_t required = credit_wait_none;
     pipe_t *const peer = get_peer ();
     if (credit_delta > 0 && peer) {
-        writer_waiting =
-          peer->_waiting_for_byte_credit.load (std::memory_order_acquire);
-        if (!writer_waiting
-            && (lwm_reached || prefetched_batch_exhausted_)) {
-            // Close the credit-boundary race against the writer's matching
-            // waiter-before-credit fence. Either this second load observes
-            // the waiter or the writer's credit recheck observes our update.
-            std::atomic_thread_fence (std::memory_order_seq_cst);
-            writer_waiting = peer->_waiting_for_byte_credit.load (
-              std::memory_order_acquire);
-        }
-        if (writer_waiting) {
+        // A record can become admissible on any read. Pair the publication
+        // above with the waiter observation even below the LWM.
+        std::atomic_thread_fence (std::memory_order_seq_cst);
+        required =
+          peer->_byte_credit_wait.required.load (std::memory_order_acquire);
+        if (required == credit_wait_batched) {
             // A deferred physical-queue shrink intentionally leaves applied
             // accounting above the planned HWM, and endpoint plan application
             // can race a later replan. The peer already enforces the planned
@@ -831,21 +825,26 @@ void zlink::pipe_t::account_inbound_frame (
                   && !_in_pipe->probe_if_published (&probe_normalized_head,
                                                     &next_head);
             }
+        } else if (required != credit_wait_none) {
+            record_credit_reached = _last_credit_bytes_read < required
+                                    && _bytes_read >= required;
         }
     }
     const bool credit_boundary =
       credit_delta > 0
-      && (lwm_reached || waiter_lwm_reached || blocked_writer_drained);
+      && (lwm_reached || waiter_lwm_reached || blocked_writer_drained
+          || record_credit_reached);
     if (credit_boundary) {
         _last_credit_bytes_read = _bytes_read;
         // Active writers sample published credit when their cached window
-        // fills. Only a writer that parked for credit needs an owner-thread
-        // activation; periodic credit snapshots must not schedule I/O work.
+        // fills. Only an armed waiter needs an owner-thread activation.
+        const bool activate_writer =
+          required == credit_wait_batched || record_credit_reached;
 #ifdef ZLINK_BUILD_TESTS
-        if (writer_waiting)
+        if (activate_writer)
             observe_decoder_credit (this, pipe_decoder_before_activate_write);
 #endif
-        if (writer_waiting)
+        if (activate_writer)
             send_activate_write (peer, _in_generation, _msgs_read,
                                  _bytes_read);
     }
