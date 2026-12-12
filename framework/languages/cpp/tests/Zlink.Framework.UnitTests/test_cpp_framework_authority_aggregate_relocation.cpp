@@ -247,6 +247,21 @@ TEST (AuthorityAggregateRelocation, AuthorityReadCasesUseCommittedAggregateAutho
           provider.write (std::move (seed)).result ().value ()))
           << "could not seed the authority read case";
 
+        const auto unreadable = repository.read_authority (authority_key).result ();
+        ASSERT_FALSE (unreadable);
+        EXPECT_EQ (unreadable.error_kind (), framework_error_kind_t::data_lost);
+
+        // Java preparedSourceReadyHex from actor-authority-storage-java.json.
+        const auto source_payload = zlink::framework::tests::from_hex (
+          "5a4c41550100000000004d0001001d046368617407757365723a34320105656e7472790000000000000001"
+          "01076f776e65722d610000000000000005046d61696e040102030400000000000000010000000000000000"
+          "000077d3ba6c");
+        auto source_record = participant_row.at ("record");
+        source_record["payload"] = base64_encode (source_payload);
+        ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
+          provider.write ({{}, {store_put_t{{original_key}, bytes (source_record.dump ()), {}}}})
+            .result ().value ()));
+
         const auto read = repository.read_authority (authority_key).result ().value ();
         const auto *snapshot = std::get_if<authority_snapshot_t> (&read);
         ASSERT_NE (snapshot, nullptr) << "authority read returned a missing row";
