@@ -602,7 +602,7 @@ void verify_unadmitted_route (bool repeat_hello)
         assert (!received.parts ().empty ());
         assert (protocol::parse_service_record_head (
           protocol::message_bytes (received.parts ().front ()), record));
-        return static_cast<protocol::service_command_t> (record.command_case ());
+        return record.command_case ();
     };
     if (repeat_hello) {
         const auto receive_hello = [&] {
