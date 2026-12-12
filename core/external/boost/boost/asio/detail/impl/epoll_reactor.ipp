@@ -31,6 +31,9 @@
 #endif // defined(BOOST_ASIO_HAS_TIMERFD)
 
 #include <boost/asio/detail/push_options.hpp>
+#ifdef ZLINK_WAKE_TRACE_PROBE
+# include "core/wake_trace.hpp"
+#endif
 
 namespace boost {
 namespace asio {
@@ -250,7 +253,14 @@ void epoll_reactor::start_op(int op_type, socket_type descriptor,
     return;
   }
 
+#ifdef ZLINK_WAKE_TRACE_PROBE
+  const ::zlink::wake_trace::reactor_lock_probe_t wake_lock(
+      descriptor_data, descriptor, ::zlink::wake_trace::reactor_start_op);
+#endif
   mutex::scoped_lock descriptor_lock(descriptor_data->mutex_);
+#ifdef ZLINK_WAKE_TRACE_PROBE
+  wake_lock.acquired();
+#endif
 
   if (descriptor_data->shutdown_)
   {
@@ -765,7 +775,19 @@ epoll_reactor::descriptor_state::descriptor_state(bool locking)
 
 operation* epoll_reactor::descriptor_state::perform_io(uint32_t events)
 {
+#ifdef ZLINK_WAKE_TRACE_PROBE
+  const uint64_t ready_id = ::zlink::wake_trace::next_operation_id();
+  ZLINK_WAKE_RECORD ("epoll_ready ready_id descriptor events", ready_id, this, events);
+  const ::zlink::wake_trace::operation_scope_t wake_ready(
+      &::zlink::wake_trace::reactor_ready_id, ready_id);
+  // descriptor_ is protected by mutex_; use the state pointer before locking.
+  const ::zlink::wake_trace::reactor_lock_probe_t wake_lock(
+      this, -1, ::zlink::wake_trace::reactor_ready);
+#endif
   mutex_.lock();
+#ifdef ZLINK_WAKE_TRACE_PROBE
+  wake_lock.acquired();
+#endif
   perform_io_cleanup_on_block_exit io_cleanup(reactor_);
   mutex::scoped_lock descriptor_lock(mutex_, mutex::scoped_lock::adopt_lock);
 

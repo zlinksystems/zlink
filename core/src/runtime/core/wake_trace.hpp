@@ -153,6 +153,18 @@ inline uint64_t &composed_write_id ()
     return id;
 }
 
+inline uint64_t &write_submit_id ()
+{
+    static thread_local uint64_t id = 0;
+    return id;
+}
+
+inline uint64_t &reactor_ready_id ()
+{
+    static thread_local uint64_t id = 0;
+    return id;
+}
+
 class io_thread_registration_t
 {
   public:
@@ -179,10 +191,14 @@ struct operation_scope_t
         if (current)
             *current = id_;
     }
-    ~operation_scope_t ()
+    ~operation_scope_t () { restore (); }
+
+    void restore ()
     {
-        if (current)
+        if (current) {
             *current = saved;
+            current = nullptr;
+        }
     }
     uint64_t *current;
     uint64_t saved;
@@ -219,6 +235,35 @@ namespace zlink
 {
 namespace wake_trace
 {
+enum reactor_lock_phase_t
+{
+    reactor_start_op,
+    reactor_ready
+};
+
+struct reactor_lock_probe_t
+{
+    reactor_lock_probe_t (const void *descriptor_, int fd_, reactor_lock_phase_t phase_) :
+        id (next_operation_id ()), descriptor (descriptor_), fd (fd_), phase (phase_)
+    {
+        if (id)
+            ZLINK_WAKE_RECORD ("reactor_lock_wait lock_id descriptor fd phase submit_id ready_id",
+                               id, descriptor, fd, phase, write_submit_id (), reactor_ready_id ());
+    }
+
+    void acquired () const
+    {
+        if (id)
+            ZLINK_WAKE_RECORD ("reactor_lock_acquired lock_id descriptor fd phase submit_id ready_id",
+                               id, descriptor, fd, phase, write_submit_id (), reactor_ready_id ());
+    }
+
+    const uint64_t id;
+    const void *const descriptor;
+    const int fd;
+    const reactor_lock_phase_t phase;
+};
+
 struct composed_write_step_t
 {
     composed_write_step_t (uint64_t id_, size_t bytes_, int error_, size_t previous_) :

@@ -41,6 +41,15 @@
 #endif // defined(BOOST_ASIO_WINDOWS) || defined(__CYGWIN__)
        // || defined(__MACH__) && defined(__APPLE__)
 
+#ifdef ZLINK_WAKE_TRACE_PROBE
+# include "core/wake_trace.hpp"
+# include <fcntl.h>
+# if defined(__linux__)
+#  include <linux/sockios.h>
+#  include <sys/ioctl.h>
+# endif
+#endif
+
 #include <boost/asio/detail/push_options.hpp>
 
 namespace boost {
@@ -1424,6 +1433,70 @@ bool non_blocking_recvmsg(socket_type s,
 
 #endif // defined(BOOST_ASIO_HAS_IOCP)
 
+#ifdef ZLINK_WAKE_TRACE_PROBE
+namespace {
+
+enum send_syscall_t { send_single, send_gather };
+
+struct send_syscall_probe
+{
+  send_syscall_probe(socket_type fd, size_t size, int flags,
+      send_syscall_t syscall, const buf* bufs = nullptr, size_t count = 0)
+    : id_(::zlink::wake_trace::next_operation_id()),
+      fd_(fd), size_(size), flags_(flags), syscall_(syscall),
+      submit_id_(id_ ? ::zlink::wake_trace::write_submit_id() : 0),
+      ready_id_(id_ ? ::zlink::wake_trace::reactor_ready_id() : 0)
+  {
+    if (!id_)
+      return;
+
+    for (size_t i = 0; i < count; ++i)
+      size_ += bufs[i].iov_len;
+
+    const int saved_errno = errno;
+    const int file_flags = ::fcntl(fd_, F_GETFL);
+    const int nonblock = file_flags < 0 ? -1 : ((file_flags & O_NONBLOCK) != 0);
+    int outq = -1;
+#if defined(__APPLE__)
+    socklen_t outq_len = sizeof(outq);
+    if (::getsockopt(fd_, SOL_SOCKET, SO_NWRITE, &outq, &outq_len) != 0)
+      outq = -1;
+#elif defined(__linux__)
+    if (::ioctl(fd_, SIOCOUTQ, &outq) != 0)
+      outq = -1;
+#endif
+    int sndbuf = -1;
+    socklen_t sndbuf_len = sizeof(sndbuf);
+    if (::getsockopt(fd_, SOL_SOCKET, SO_SNDBUF, &sndbuf, &sndbuf_len) != 0)
+      sndbuf = -1;
+    errno = saved_errno;
+
+    ZLINK_WAKE_RECORD (
+        "send_syscall_enter attempt_id fd size flags syscall submit_id ready_id nonblock outq sndbuf",
+        id_, fd_, size_, flags_, syscall_, submit_id_, ready_id_, nonblock, outq, sndbuf);
+  }
+
+  void returned(signed_size_type result) const
+  {
+    const int send_errno = result < 0 ? errno : 0;
+    if (id_)
+      ZLINK_WAKE_RECORD (
+          "send_syscall_return attempt_id fd size flags syscall submit_id ready_id ret errno",
+          id_, fd_, size_, flags_, syscall_, submit_id_, ready_id_, result, send_errno);
+  }
+
+  const uint64_t id_;
+  const socket_type fd_;
+  size_t size_;
+  const int flags_;
+  const send_syscall_t syscall_;
+  const uint64_t submit_id_;
+  const uint64_t ready_id_;
+};
+
+} // namespace
+#endif
+
 signed_size_type send(socket_type s, const buf* bufs, size_t count,
     int flags, boost::system::error_code& ec)
 {
@@ -1450,7 +1523,13 @@ signed_size_type send(socket_type s, const buf* bufs, size_t count,
 #if defined(BOOST_ASIO_HAS_MSG_NOSIGNAL)
   flags |= MSG_NOSIGNAL;
 #endif // defined(BOOST_ASIO_HAS_MSG_NOSIGNAL)
+#ifdef ZLINK_WAKE_TRACE_PROBE
+  const send_syscall_probe wake_send(s, 0, flags, send_gather, bufs, count);
+#endif
   signed_size_type result = ::sendmsg(s, &msg, flags);
+#ifdef ZLINK_WAKE_TRACE_PROBE
+  wake_send.returned(result);
+#endif
   get_last_error(ec, result < 0);
   return result;
 #endif // defined(BOOST_ASIO_WINDOWS) || defined(__CYGWIN__)
@@ -1481,8 +1560,14 @@ signed_size_type send1(socket_type s, const void* data, size_t size,
 #if defined(BOOST_ASIO_HAS_MSG_NOSIGNAL)
   flags |= MSG_NOSIGNAL;
 #endif // defined(BOOST_ASIO_HAS_MSG_NOSIGNAL)
+#ifdef ZLINK_WAKE_TRACE_PROBE
+  const send_syscall_probe wake_send(s, size, flags, send_single);
+#endif
   signed_size_type result = ::send(s,
       static_cast<const char*>(data), size, flags);
+#ifdef ZLINK_WAKE_TRACE_PROBE
+  wake_send.returned(result);
+#endif
   get_last_error(ec, result < 0);
   return result;
 #endif // defined(BOOST_ASIO_WINDOWS) || defined(__CYGWIN__)
@@ -1680,7 +1765,13 @@ signed_size_type sendto(socket_type s, const buf* bufs,
 #if defined(BOOST_ASIO_HAS_MSG_NOSIGNAL)
   flags |= MSG_NOSIGNAL;
 #endif // defined(BOOST_ASIO_HAS_MSG_NOSIGNAL)
+#ifdef ZLINK_WAKE_TRACE_PROBE
+  const send_syscall_probe wake_send(s, 0, flags, send_gather, bufs, count);
+#endif
   signed_size_type result = ::sendmsg(s, &msg, flags);
+#ifdef ZLINK_WAKE_TRACE_PROBE
+  wake_send.returned(result);
+#endif
   get_last_error(ec, result < 0);
   return result;
 #endif // defined(BOOST_ASIO_WINDOWS) || defined(__CYGWIN__)

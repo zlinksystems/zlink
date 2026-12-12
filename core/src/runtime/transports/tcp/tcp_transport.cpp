@@ -58,6 +58,16 @@ size_t tcp_write_request_size (const boost::asio::const_buffer *buffers_, size_t
 #define ZLINK_WAKE_TCP_WRITE(...) ((void) 0)
 #endif
 
+#define ZLINK_WAKE_TCP_SUBMIT_ENTER(write_, bytes_, error_)                   \
+    ZLINK_WAKE_ONLY (wake_trace::operation_scope_t wake_submit                \
+                      (&wake_trace::write_submit_id, (write_).id);)            \
+    ZLINK_WAKE_TCP_WRITE ("submit_enter", write_, bytes_, error_)
+#define ZLINK_WAKE_TCP_SUBMIT_RETURN(write_, bytes_, error_)                  \
+    do {                                                                     \
+        ZLINK_WAKE_TCP_WRITE ("submit_return", write_, bytes_, error_);       \
+        ZLINK_WAKE_ONLY (wake_submit.restore ();)                            \
+    } while (false)
+
 std::atomic<uint64_t> tcp_async_read_calls (0);
 std::atomic<uint64_t> tcp_async_read_bytes (0);
 std::atomic<uint64_t> tcp_async_read_errors (0);
@@ -597,17 +607,17 @@ void tcp_transport_t::async_write_some (const unsigned char *buffer,
                 ZLINK_WAKE_TCP_WRITE ("handler_return", wake_write, bytes, ec.value ());
             };
             if (tcp_use_async_write_some_on) {
-                ZLINK_WAKE_TCP_WRITE ("submit_enter", wake_write, 0, 0);
+                ZLINK_WAKE_TCP_SUBMIT_ENTER (wake_write, 0, 0);
                 socket->async_write_some (boost::asio::buffer (buffer, buffer_size),
                                           std::move (stats_handler));
-                ZLINK_WAKE_TCP_WRITE ("submit_return", wake_write, 0, 0);
+                ZLINK_WAKE_TCP_SUBMIT_RETURN (wake_write, 0, 0);
             } else {
                 ZLINK_WAKE_ONLY (wake_trace::operation_scope_t wake_composed (
                   &wake_trace::composed_write_id, wake_write.id);)
-                ZLINK_WAKE_TCP_WRITE ("submit_enter", wake_write, 0, 0);
+                ZLINK_WAKE_TCP_SUBMIT_ENTER (wake_write, 0, 0);
                 boost::asio::async_write (*socket, boost::asio::buffer (buffer, buffer_size),
                                           std::move (stats_handler));
-                ZLINK_WAKE_TCP_WRITE ("submit_return", wake_write, 0, 0);
+                ZLINK_WAKE_TCP_SUBMIT_RETURN (wake_write, 0, 0);
             }
         } else {
             auto wrapped_handler = [handler = std::move (handler),
@@ -620,17 +630,17 @@ void tcp_transport_t::async_write_some (const unsigned char *buffer,
                 ZLINK_WAKE_TCP_WRITE ("handler_return", wake_write, bytes, ec.value ());
             };
             if (tcp_use_async_write_some_on) {
-                ZLINK_WAKE_TCP_WRITE ("submit_enter", wake_write, 0, 0);
+                ZLINK_WAKE_TCP_SUBMIT_ENTER (wake_write, 0, 0);
                 socket->async_write_some (boost::asio::buffer (buffer, buffer_size),
                                           std::move (wrapped_handler));
-                ZLINK_WAKE_TCP_WRITE ("submit_return", wake_write, 0, 0);
+                ZLINK_WAKE_TCP_SUBMIT_RETURN (wake_write, 0, 0);
             } else {
                 ZLINK_WAKE_ONLY (wake_trace::operation_scope_t wake_composed (
                   &wake_trace::composed_write_id, wake_write.id);)
-                ZLINK_WAKE_TCP_WRITE ("submit_enter", wake_write, 0, 0);
+                ZLINK_WAKE_TCP_SUBMIT_ENTER (wake_write, 0, 0);
                 boost::asio::async_write (*socket, boost::asio::buffer (buffer, buffer_size),
                                           std::move (wrapped_handler));
-                ZLINK_WAKE_TCP_WRITE ("submit_return", wake_write, 0, 0);
+                ZLINK_WAKE_TCP_SUBMIT_RETURN (wake_write, 0, 0);
             }
         }
     } else if (handler) {
@@ -710,10 +720,10 @@ void tcp_transport_t::async_writev (const boost::asio::const_buffer *buffers,
             };
             ZLINK_WAKE_ONLY (wake_trace::operation_scope_t wake_composed (
               &wake_trace::composed_write_id, wake_write.id);)
-            ZLINK_WAKE_TCP_WRITE ("submit_enter", wake_write, 0, 0);
+            ZLINK_WAKE_TCP_SUBMIT_ENTER (wake_write, 0, 0);
             boost::asio::async_write (*socket, buffer_sequence,
                                       std::move (stats_handler));
-            ZLINK_WAKE_TCP_WRITE ("submit_return", wake_write, 0, 0);
+            ZLINK_WAKE_TCP_SUBMIT_RETURN (wake_write, 0, 0);
         } else {
             auto wrapped_handler = [handler = std::move (handler),
                                     socket ZLINK_WAKE_ONLY (, wake_write)] (const boost::system::error_code &ec,
@@ -726,10 +736,10 @@ void tcp_transport_t::async_writev (const boost::asio::const_buffer *buffers,
             };
             ZLINK_WAKE_ONLY (wake_trace::operation_scope_t wake_composed (
               &wake_trace::composed_write_id, wake_write.id);)
-            ZLINK_WAKE_TCP_WRITE ("submit_enter", wake_write, 0, 0);
+            ZLINK_WAKE_TCP_SUBMIT_ENTER (wake_write, 0, 0);
             boost::asio::async_write (*socket, buffer_sequence,
                                       std::move (wrapped_handler));
-            ZLINK_WAKE_TCP_WRITE ("submit_return", wake_write, 0, 0);
+            ZLINK_WAKE_TCP_SUBMIT_RETURN (wake_write, 0, 0);
         }
         return;
     }
@@ -741,10 +751,10 @@ void tcp_transport_t::async_writev (const boost::asio::const_buffer *buffers,
       static_cast<const unsigned char *> (buffers[1].data ());
     const size_t body_size = buffers[1].size ();
     tcp_native_writev_cursor_t cursor = {header, header_size, 0, body, body_size, 0};
-    ZLINK_WAKE_TCP_WRITE ("submit_enter", wake_write, 0, 0);
+    ZLINK_WAKE_TCP_SUBMIT_ENTER (wake_write, 0, 0);
     const tcp_native_writev_result_t result = tcp_run_native_writev (socket, cursor);
     if (result.status != tcp_native_writev_result_t::pending) {
-        ZLINK_WAKE_TCP_WRITE ("submit_return", wake_write, cursor.bytes_sent (),
+        ZLINK_WAKE_TCP_SUBMIT_RETURN (wake_write, cursor.bytes_sent (),
                               result.status == tcp_native_writev_result_t::closed
                                 ? boost::asio::error::bad_descriptor : result.error.value ());
         tcp_finish_native_writev (handler, cursor, result ZLINK_WAKE_ONLY (, wake_write));
@@ -759,14 +769,14 @@ void tcp_transport_t::async_writev (const boost::asio::const_buffer *buffers,
     catch (const std::bad_alloc &) {
         if (tcp_stats_on)
             ++tcp_async_write_errors;
-        ZLINK_WAKE_TCP_WRITE ("submit_return", wake_write, cursor.bytes_sent (), ENOMEM);
+        ZLINK_WAKE_TCP_SUBMIT_RETURN (wake_write, cursor.bytes_sent (), ENOMEM);
         tcp_invoke_writev_completion (
           handler, boost::system::error_code (ENOMEM, boost::system::system_category ()),
           cursor.bytes_sent () ZLINK_WAKE_ONLY (, wake_write));
         return;
     }
     tcp_wait_native_writev (state);
-    ZLINK_WAKE_TCP_WRITE ("submit_return", wake_write, cursor.bytes_sent (), 0);
+    ZLINK_WAKE_TCP_SUBMIT_RETURN (wake_write, cursor.bytes_sent (), 0);
 }
 
 std::size_t tcp_transport_t::write_some (const std::uint8_t *data, std::size_t len)

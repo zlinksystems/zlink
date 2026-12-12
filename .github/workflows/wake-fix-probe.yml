@@ -3,18 +3,17 @@ name: wake fix probe (macOS Intel)
 # Runs on push to the probe branch only (a workflow not on the default branch cannot be dispatched).
 on:
   push:
-    branches: [probe/wake15-macos]
+    branches: [probe/wake16-macos]
 permissions:
   contents: read
 jobs:
   first-run:
-    name: kqueue / ${{ matrix.write_mode }} / fresh runner ${{ matrix.sample }}
+    name: kqueue / A-default / fresh runner ${{ matrix.sample }}
     runs-on: macos-15-intel
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        write_mode: [A-default, B-write-some]
         sample: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v5
@@ -30,7 +29,7 @@ jobs:
             sysctl machdep.cpu.brand_string hw.ncpu kern.boottime
             sysctl net.inet.tcp.sendspace net.inet.tcp.recvspace || true
             printf 'sha=%s run_attempt=%s image=%s sample=%s mode=%s\n' \
-              "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT" "${ImageVersion:-unknown}" "${{ matrix.sample }}" "${{ matrix.write_mode }}"
+              "$GITHUB_SHA" "$GITHUB_RUN_ATTEMPT" "${ImageVersion:-unknown}" "${{ matrix.sample }}" "A-default"
           } > probe-logs/runner.log
           cmake -S core -B build -DCMAKE_OSX_ARCHITECTURES=x86_64 -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DBUILD_SHARED=ON -DBUILD_STATIC=ON -DBUILD_TESTS=ON \
@@ -45,11 +44,7 @@ jobs:
           ZLINK_WAKE_DUMP_DIR: ${{ github.workspace }}/probe-logs
         run: |
           set -uo pipefail
-          if [[ "${{ matrix.write_mode }}" == B-write-some ]]; then
-            export ZLINK_ASIO_TCP_ASYNC_WRITE_SOME=1
-          else
-            unset ZLINK_ASIO_TCP_ASYNC_WRITE_SOME
-          fi
+          unset ZLINK_ASIO_TCP_ASYNC_WRITE_SOME
           rc=0
           ctest --test-dir build -R '^test_wake_invariants$' -V > probe-logs/run-1-first-process.log 2>&1 || rc=$?
           prc=0
@@ -61,6 +56,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: wake-fix-${{ matrix.write_mode }}-${{ matrix.sample }}-attempt-${{ github.run_attempt }}
+          name: wake-fix-A-default-${{ matrix.sample }}-attempt-${{ github.run_attempt }}
           path: probe-logs/
           retention-days: 7

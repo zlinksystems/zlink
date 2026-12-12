@@ -214,7 +214,14 @@ void kqueue_reactor::start_op(int op_type, socket_type descriptor,
     return;
   }
 
+#ifdef ZLINK_WAKE_TRACE_PROBE
+  const ::zlink::wake_trace::reactor_lock_probe_t wake_lock(
+      descriptor_data, descriptor, ::zlink::wake_trace::reactor_start_op);
+#endif
   mutex::scoped_lock descriptor_lock(descriptor_data->mutex_);
+#ifdef ZLINK_WAKE_TRACE_PROBE
+  wake_lock.acquired();
+#endif
 
   if (descriptor_data->shutdown_)
   {
@@ -488,9 +495,10 @@ void kqueue_reactor::run(long usec, op_queue<operation>& ops)
   {
     void* ptr = reinterpret_cast<void*>(events[i].udata);
 #ifdef ZLINK_WAKE_TRACE_PROBE
-    ZLINK_WAKE_RECORD ("kevent_ready reactor fd filter flags data interrupted",
+    const uint64_t ready_id = ::zlink::wake_trace::next_operation_id();
+    ZLINK_WAKE_RECORD ("kevent_ready reactor fd filter flags data interrupted ready_id",
                        this, events[i].ident, events[i].filter, events[i].flags,
-                       events[i].data, ptr == &interrupter_);
+                       events[i].data, ptr == &interrupter_, ready_id);
 #endif
     if (ptr == &interrupter_)
     {
@@ -499,7 +507,16 @@ void kqueue_reactor::run(long usec, op_queue<operation>& ops)
     else
     {
       descriptor_state* descriptor_data = static_cast<descriptor_state*>(ptr);
+#ifdef ZLINK_WAKE_TRACE_PROBE
+      const ::zlink::wake_trace::operation_scope_t wake_ready(
+          &::zlink::wake_trace::reactor_ready_id, ready_id);
+      const ::zlink::wake_trace::reactor_lock_probe_t wake_lock(
+          descriptor_data, events[i].ident, ::zlink::wake_trace::reactor_ready);
+#endif
       mutex::scoped_lock descriptor_lock(descriptor_data->mutex_);
+#ifdef ZLINK_WAKE_TRACE_PROBE
+      wake_lock.acquired();
+#endif
 
       if (events[i].filter == EVFILT_WRITE
           && descriptor_data->num_kevents_ == 2
