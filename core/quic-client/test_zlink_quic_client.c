@@ -8,6 +8,7 @@
 #include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
@@ -21,6 +22,10 @@ static const zlink_quic_client_config valid = {
     .size = sizeof(valid), .host = "127.0.0.1", .port = 1
 };
 static const uint8_t token[ZLINK_QUIC_CONNECT_TOKEN_BYTES + 1];
+
+void zlink_quic_test_mark_connected(zlink_quic_client *client);
+void zlink_quic_test_ack(zlink_quic_client *client, uint64_t offset, uint64_t len);
+int zlink_quic_test_split_receive(zlink_quic_client *client, const uint8_t *wire, size_t len);
 
 static void expect_bad_config(const zlink_quic_client_config *config)
 {
@@ -57,6 +62,8 @@ static void test_input(void)
     extended.config.size = sizeof(extended);
     zlink_quic_client *client = zlink_quic_client_create(&extended.config);
     CHECK(client);
+    CHECK(zlink_quic_client_send(client, token, 1) == -1 && errno == ENOTCONN);
+    CHECK(zlink_quic_client_poll_packet(client, NULL, 1) == (size_t)-1 && errno == EINVAL);
     CHECK(zlink_quic_client_connect(client, token, sizeof(token)) == -1 && errno == EINVAL);
     CHECK(zlink_quic_client_connect(client, token, sizeof(token) - 2) == -1 && errno == EINVAL);
     CHECK(zlink_quic_client_connect(client, NULL, sizeof(token) - 1) == -1 && errno == EINVAL);
@@ -74,6 +81,8 @@ static void check_invalid_handle(zlink_quic_client *stale)
     CHECK(zlink_quic_client_close(stale) == -1 && errno == EFAULT);
     errno = 0;
     CHECK(zlink_quic_client_poll(stale, NULL, 0) == (size_t)-1 && errno == EFAULT);
+    CHECK(zlink_quic_client_poll_packet(stale, NULL, 0) == (size_t)-1 && errno == EFAULT);
+    CHECK(zlink_quic_client_send(stale, token, 1) == -1 && errno == EFAULT);
 }
 
 static void test_aba(void)
@@ -94,11 +103,22 @@ static void test_aba(void)
     zlink_quic_client_destroy(&next);
 }
 
-static pthread_barrier_t poll_acquired;
-static pthread_barrier_t release_poll;
+static pthread_barrier_t call_acquired;
+static pthread_barrier_t release_call;
 static pthread_barrier_t destroy_waiting;
-static _Thread_local int pause_poll;
+static _Thread_local int pause_call;
 static atomic_bool destroy_returned;
+static pthread_mutex_t event_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t event_changed = PTHREAD_COND_INITIALIZER;
+static unsigned event_count;
+
+void zlink_quic_test_event_published(void)
+{
+    pthread_mutex_lock(&event_mutex);
+    ++event_count;
+    pthread_cond_signal(&event_changed);
+    pthread_mutex_unlock(&event_mutex);
+}
 
 static void wait_barrier(pthread_barrier_t *barrier)
 {
@@ -106,11 +126,11 @@ static void wait_barrier(pthread_barrier_t *barrier)
     CHECK(result == 0 || result == PTHREAD_BARRIER_SERIAL_THREAD);
 }
 
-void zlink_quic_test_poll_acquired(void)
+void zlink_quic_test_call_acquired(void)
 {
-    if (pause_poll) {
-        wait_barrier(&poll_acquired);
-        wait_barrier(&release_poll);
+    if (pause_call) {
+        wait_barrier(&call_acquired);
+        wait_barrier(&release_call);
     }
 }
 
@@ -121,8 +141,15 @@ void zlink_quic_test_destroy_waiting(void)
 
 static void *inflight_poll(void *client)
 {
-    pause_poll = 1;
+    pause_call = 1;
     CHECK(zlink_quic_client_poll(client, NULL, 0) == 0);
+    return NULL;
+}
+
+static void *inflight_send(void *client)
+{
+    pause_call = 1;
+    CHECK(zlink_quic_client_send(client, token, 1) == -1 && errno == ENOTCONN);
     return NULL;
 }
 
@@ -133,30 +160,128 @@ static void *destroy_client(void *handle)
     return NULL;
 }
 
-static void test_poll_destroy(void)
+static void test_inflight_destroy(void *(*call)(void *))
 {
     zlink_quic_client *client = zlink_quic_client_create(&valid);
     CHECK(client);
     zlink_quic_client *copy = client;
-    pthread_t poller, destroyer;
-    CHECK(pthread_barrier_init(&poll_acquired, NULL, 2) == 0);
-    CHECK(pthread_barrier_init(&release_poll, NULL, 2) == 0);
+    pthread_t caller, destroyer;
+    atomic_store(&destroy_returned, 0);
+    CHECK(pthread_barrier_init(&call_acquired, NULL, 2) == 0);
+    CHECK(pthread_barrier_init(&release_call, NULL, 2) == 0);
     CHECK(pthread_barrier_init(&destroy_waiting, NULL, 2) == 0);
 
-    CHECK(pthread_create(&poller, NULL, inflight_poll, client) == 0);
-    wait_barrier(&poll_acquired);
+    CHECK(pthread_create(&caller, NULL, call, client) == 0);
+    wait_barrier(&call_acquired);
     CHECK(pthread_create(&destroyer, NULL, destroy_client, &client) == 0);
     wait_barrier(&destroy_waiting);
     check_invalid_handle(copy);
     CHECK(!atomic_load(&destroy_returned));
-    wait_barrier(&release_poll);
+    wait_barrier(&release_call);
 
-    CHECK(pthread_join(poller, NULL) == 0);
+    CHECK(pthread_join(caller, NULL) == 0);
     CHECK(pthread_join(destroyer, NULL) == 0);
     CHECK(!client);
     CHECK(pthread_barrier_destroy(&destroy_waiting) == 0);
-    CHECK(pthread_barrier_destroy(&release_poll) == 0);
-    CHECK(pthread_barrier_destroy(&poll_acquired) == 0);
+    CHECK(pthread_barrier_destroy(&release_call) == 0);
+    CHECK(pthread_barrier_destroy(&call_acquired) == 0);
+}
+
+static void *advance_ack(void *client)
+{
+    wait_barrier(&call_acquired);
+    zlink_quic_test_ack(client, 1024 * 1024 + 5, 1);
+    wait_barrier(&release_call);
+    return NULL;
+}
+
+static void test_send_budget(void)
+{
+    zlink_quic_client *client = zlink_quic_client_create(&valid);
+    CHECK(client);
+    zlink_quic_test_mark_connected(client);
+    const size_t size = 1024 * 1024 + 6;
+    uint8_t *wire = calloc(1, size);
+    CHECK(wire);
+    uint32_t body = htonl((uint32_t)(size - 6));
+    memcpy(wire + 2, &body, sizeof(body));
+    CHECK(zlink_quic_client_send(client, NULL, size) == -1 && errno == EINVAL);
+    CHECK(zlink_quic_client_send(client, wire, 5) == -1 && errno == EINVAL);
+    CHECK(zlink_quic_client_send(client, wire, size - 1) == -1 && errno == EINVAL);
+    CHECK(zlink_quic_client_send(client, wire, size + 1) == -1 && errno == EINVAL);
+    CHECK(zlink_quic_client_send(client, wire, SIZE_MAX) == -1 && errno == EINVAL);
+    for (unsigned i = 0; i < 3; ++i)
+        CHECK(zlink_quic_client_send(client, wire, size) == 0);
+    errno = 0;
+    CHECK(zlink_quic_client_send(client, wire, size) == ZLINK_QUIC_SEND_BUSY && errno == 0);
+    zlink_quic_test_ack(client, 0, size - 1);
+    CHECK(zlink_quic_client_send(client, wire, size) == ZLINK_QUIC_SEND_BUSY);
+
+    pthread_t acknowledger;
+    CHECK(pthread_barrier_init(&call_acquired, NULL, 2) == 0);
+    CHECK(pthread_barrier_init(&release_call, NULL, 2) == 0);
+    CHECK(pthread_create(&acknowledger, NULL, advance_ack, client) == 0);
+    wait_barrier(&call_acquired);
+    wait_barrier(&release_call);
+    CHECK(zlink_quic_client_send(client, wire, size) == 0);
+    CHECK(pthread_join(acknowledger, NULL) == 0);
+    CHECK(pthread_barrier_destroy(&release_call) == 0);
+    CHECK(pthread_barrier_destroy(&call_acquired) == 0);
+    zlink_quic_test_ack(client, size, 3 * size);
+    zlink_quic_client_destroy(&client);
+    free(wire);
+}
+
+static void test_send_oversized_frame(void)
+{
+    /* No client frame size limit: a PACKET above the 4,096,000-byte budget is
+     * accepted when nothing is pending, and the next send waits for room. */
+    zlink_quic_client *client = zlink_quic_client_create(&valid);
+    CHECK(client);
+    zlink_quic_test_mark_connected(client);
+    const size_t size = 5 * 1024 * 1024 + 6;
+    uint8_t *wire = calloc(1, size);
+    CHECK(wire);
+    uint32_t body = htonl((uint32_t)(size - 6));
+    memcpy(wire + 2, &body, sizeof(body));
+    CHECK(zlink_quic_client_send(client, wire, size) == 0);
+    errno = 0;
+    static const uint8_t empty_packet[6] = {0};
+    CHECK(zlink_quic_client_send(client, empty_packet, sizeof(empty_packet)) == ZLINK_QUIC_SEND_BUSY && errno == 0);
+    free(wire);
+    zlink_quic_client_destroy(&client);
+}
+
+static void test_split_receive(void)
+{
+    zlink_quic_client *client = zlink_quic_client_create(&valid);
+    CHECK(client);
+    zlink_quic_test_mark_connected(client);
+    const size_t sizes[] = {64 * 1024, 1024 * 1024};
+    for (unsigned i = 0; i < sizeof(sizes) / sizeof(*sizes); ++i) {
+        size_t size = sizes[i];
+        uint8_t *wire = malloc(size + 6);
+        CHECK(wire);
+        const uint32_t body = htonl((uint32_t)size);
+        memset(wire, 0, 2);
+        memcpy(wire + 2, &body, sizeof(body));
+        for (size_t j = 0; j < size; ++j)
+            wire[j + 6] = (uint8_t)(j * 13 + j / 256);
+        CHECK(zlink_quic_test_split_receive(client, wire, size + 6) == 0);
+        zlink_quic_packet_event packet;
+        memset(&packet, 0xff, sizeof(packet));
+        CHECK(zlink_quic_client_poll_packet(client, &packet, 1) == 1);
+        CHECK(packet.event.type == ZLINK_QUIC_MESSAGE && packet.event.len == size + 6);
+        CHECK(packet.event.channel == 0 && packet.event.reason == 0 && !packet.event.denied);
+        CHECK(!packet.info.sequence && !packet.info.binding_generation &&
+              !packet.info.channel && !packet.info.unreliable);
+        CHECK(memcmp(wire, packet.event.data, size + 6) == 0);
+        zlink_quic_event_release(&packet.event);
+        CHECK(!packet.event.data && !packet.event.len);
+        CHECK(zlink_quic_client_poll(client, &packet.event, 1) == 0);
+        free(wire);
+    }
+    zlink_quic_client_destroy(&client);
 }
 
 static void test_close_once(void)
@@ -176,20 +301,25 @@ static void test_close_once(void)
     /* Hold a silent endpoint open until the worker has sent a QUIC Initial. */
     struct pollfd endpoint = {.fd = fd, .events = POLLIN};
     CHECK(poll(&endpoint, 1, 3000) == 1 && (endpoint.revents & POLLIN));
+    pthread_mutex_lock(&event_mutex);
+    unsigned previous = event_count;
+    pthread_mutex_unlock(&event_mutex);
+    CHECK(zlink_quic_client_send(client, token, 1) == -1 && errno == ENOTCONN);
     CHECK(zlink_quic_client_close(client) == 0);
     CHECK(zlink_quic_client_close(client) == 0);
 
-    const struct timespec pause = {.tv_nsec = 1000000};
+    struct timespec deadline;
+    CHECK(clock_gettime(CLOCK_REALTIME, &deadline) == 0);
+    deadline.tv_sec += 5;
+    pthread_mutex_lock(&event_mutex);
+    while (previous == event_count)
+        CHECK(pthread_cond_timedwait(&event_changed, &event_mutex, &deadline) == 0);
+    pthread_mutex_unlock(&event_mutex);
     zlink_quic_event event;
-    size_t count = 0;
-    for (unsigned i = 0; i < 5000 && !count; ++i) {
-        count = zlink_quic_client_poll(client, &event, 1);
-        if (!count)
-            nanosleep(&pause, NULL);
-    }
-    CHECK(count == 1);
+    CHECK(zlink_quic_client_poll(client, &event, 1) == 1);
     CHECK(event.type == ZLINK_QUIC_DISCONNECTED && event.reason == ZLINK_QUIC_CLOSED_BY_APP);
     zlink_quic_event_release(&event);
+    CHECK(zlink_quic_client_send(client, token, 1) == -1 && errno == ENOTCONN);
     CHECK(zlink_quic_client_close(client) == 0);
     CHECK(zlink_quic_client_poll(client, &event, 1) == 0);
     zlink_quic_client_destroy(&client);
@@ -202,8 +332,15 @@ int main(void)
     puts("PASS config and token validation");
     test_aba();
     puts("PASS retired handle and ABA");
-    test_poll_destroy();
+    test_inflight_destroy(inflight_poll);
     puts("PASS poll/destroy barrier");
+    test_inflight_destroy(inflight_send);
+    puts("PASS send/destroy barrier");
+    test_send_budget();
+    test_send_oversized_frame();
+    puts("PASS full budget, partial ACK and retry after full ACK");
+    test_split_receive();
+    puts("PASS split reliable PACKETs at 64 KiB and 1 MiB");
     test_close_once();
     puts("PASS single DISCONNECTED");
     return 0;
