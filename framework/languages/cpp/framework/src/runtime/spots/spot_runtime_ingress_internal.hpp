@@ -98,25 +98,6 @@ report_handoff_terminal_drop (const std::shared_ptr<detail::spot_node_builder_st
         std::cerr << "zlink-cpp-handoff-terminal dropped reason=" << reason << '\n';
 }
 
-inline void stamp_handoff_actor_route (std::map<std::string, std::string> &metadata,
-                                       const runtime::protocol::actor_route_fence_t &route,
-                                       std::optional<std::uint64_t> hop_count = std::nullopt)
-{
-    metadata[std::string (detail::actor_handoff_route_actor_id_key)] = route.actor_id;
-    metadata[std::string (detail::actor_handoff_route_object_generation_key)] =
-      std::to_string (route.object_generation);
-    metadata[std::string (detail::actor_handoff_route_target_node_key)] =
-      zlink::routing_id_t::from (route.target_node_routing_id).to_hex ();
-    metadata[std::string (detail::actor_handoff_route_target_node_generation_key)] =
-      std::to_string (route.target_node_generation);
-    metadata[std::string (detail::actor_handoff_route_authority_generation_key)] =
-      std::to_string (route.authority_owner_generation);
-    metadata[std::string (detail::actor_handoff_route_lease_generation_key)] =
-      std::to_string (route.owner_lease_generation);
-    if (hop_count)
-        metadata[std::string (detail::actor_handoff_hop_count_key)] = std::to_string (*hop_count);
-}
-
 inline std::optional<std::string> actor_type_from_authority (runtime::live_location_reader_t &store,
                                                              std::string_view actor_id)
 {

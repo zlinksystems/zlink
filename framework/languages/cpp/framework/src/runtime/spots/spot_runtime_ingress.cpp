@@ -115,22 +115,75 @@ std::optional<std::uint64_t> handoff_u64 (const std::map<std::string, std::strin
     return value;
 }
 
-std::optional<handoff_terminal_route_t>
-handoff_terminal_route (const std::map<std::string, std::string> &metadata)
+namespace
 {
-    const auto parking = handoff_routing_id (metadata, detail::actor_handoff_parking_node_key);
-    const auto source = handoff_routing_id (metadata, detail::actor_handoff_source_node_key);
-    const auto high = handoff_u64 (metadata, detail::actor_handoff_operation_high_key);
-    const auto low = handoff_u64 (metadata, detail::actor_handoff_operation_low_key);
-    const auto reply_route = handoff_u64 (metadata, detail::actor_handoff_reply_route_key);
-    const auto source_fence =
-      handoff_actor_route (metadata).value_or (runtime::protocol::actor_route_fence_t{});
-    /* Clean-break policy: a terminal without the recording parking-node key
-     * is explicitly dropped. It must never be redirected to the requester. */
-    if (!parking || !source || !high || !low || (!*high && !*low) || !reply_route)
+bool valid_handoff_rid (const zlink::routing_id_t &rid) noexcept
+{
+    return std::any_of (rid.data (), rid.data () + rid.size (),
+                        [] (auto byte) { return byte != 0; });
+}
+
+std::optional<zlink::routing_id_t>
+handoff_routing_id (const std::map<std::string, std::string> &metadata, const std::string &key)
+{
+    const auto found = metadata.find (key);
+    if (found == metadata.end () || found->second.empty ())
+        return std::nullopt;
+    try {
+        auto value = zlink::routing_id_t::from_hex (found->second);
+        if (!valid_handoff_rid (value)) {
+            return std::nullopt;
+        }
+        return value;
+    }
+    catch (...) {
+        return std::nullopt;
+    }
+}
+} // namespace
+
+const zlink::routing_id_t *handoff_identity_t::requester () const noexcept
+{
+    return source_owner_node && valid_handoff_rid (*source_owner_node) ? &*source_owner_node
+                                                                       : nullptr;
+}
+
+bool handoff_identity_t::can_forward () const noexcept
+{
+    return request && requester ();
+}
+
+bool handoff_identity_t::can_settle () const noexcept
+{
+    return can_forward () && parking_node && valid_handoff_rid (*parking_node)
+           && (request->operation.high != 0 || request->operation.low != 0);
+}
+
+handoff_identity_t read_handoff_identity (const handoff_metadata_t &metadata)
+{
+    handoff_identity_t identity;
+    identity.source_owner_node = handoff_routing_id (metadata, actor_handoff_source_node_key);
+    if (!identity.source_owner_node)
+        return identity;
+    identity.parking_node =
+      handoff_routing_id (metadata, std::string (actor_handoff_parking_node_key));
+    const auto high = handoff_u64 (metadata, actor_handoff_operation_high_key);
+    const auto low = handoff_u64 (metadata, actor_handoff_operation_low_key);
+    const auto reply_id = handoff_u64 (metadata, actor_handoff_reply_route_key);
+    if (high && low && reply_id)
+        identity.request = handoff_identity_t::request_t{{*high, *low}, *reply_id};
+    return identity;
+}
+
+std::optional<handoff_terminal_route_t> handoff_terminal_route (const handoff_identity_t &identity,
+                                                                const handoff_metadata_t &metadata)
+{
+    if (!identity.can_settle ())
         return std::nullopt;
     return handoff_terminal_route_t{
-      *parking, *source, {*high, *low}, *reply_route, std::move (source_fence), *parking};
+      *identity.parking_node, *identity.source_owner_node, identity.request->operation,
+      identity.request->reply_route_id,
+      handoff_actor_route (metadata).value_or (runtime::protocol::actor_route_fence_t{})};
 }
 
 void settle_pending_handoff_request (
@@ -151,7 +204,7 @@ task_t<bool> send_handoff_terminal (std::shared_ptr<detail::spot_node_builder_st
     }
     const auto local_node_rid = co_await state->lane.run_task (
       [&] { return detail::effective_spot_node_rid (state->snapshot); });
-    if (route->source_node.to_string () == local_node_rid) {
+    if (route->parking_node.to_string () == local_node_rid) {
         const auto pending = co_await state->lane.run_task (
           [&] () -> std::optional<detail::spot_node_builder_state_t::pending_handoff_request_t> {
               const auto found = state->pending_handoff_requests.find (handoff_pending_key (
@@ -175,7 +228,7 @@ task_t<bool> send_handoff_terminal (std::shared_ptr<detail::spot_node_builder_st
       co_await state->lane.run_task ([&] { return state->actor_handoff_terminal_sender; });
     if (!terminal_sender)
         co_return false;
-    co_return co_await terminal_sender (route->source_node, route->source_owner_node,
+    co_return co_await terminal_sender (route->parking_node, route->source_owner_node,
                                         route->operation, route->reply_route_id,
                                         route->source_fence, completed);
 }
@@ -220,8 +273,7 @@ task_t<void> fail_handoff_backlog (std::shared_ptr<detail::spot_node_builder_sta
             report_actor_packet_rejection (
               *state, sealed_actor->actor_id ().value (), packet.packet_name, packet.is_request,
               failure.exception (), [&] (message_dispatch_error_event_t &event) {
-                  if (const auto rid =
-                        handoff_routing_id (packet.metadata, actor_handoff_source_node_key))
+                  if (const auto *rid = packet.identity.requester ())
                       event.source_rid = rid->to_hex ();
                   else if (const auto *record = packet.application_record
                                                   ? packet.application_record->identity ()
@@ -239,9 +291,9 @@ task_t<void> fail_handoff_backlog (std::shared_ptr<detail::spot_node_builder_sta
                       event.correlation_id = corr->second;
               });
         }
-        auto terminal =
-          settle_handoff_packet (state, std::move (packet.application_record), packet.is_request,
-                                 handoff_terminal_route (packet.metadata), std::move (failure));
+        auto terminal = settle_handoff_packet (
+          state, std::move (packet.application_record), packet.is_request,
+          handoff_terminal_route (packet.identity, packet.metadata), std::move (failure));
         if (terminal.await_ready ())
             report (detail::task_result_access_t::read (terminal));
         else
@@ -252,32 +304,12 @@ task_t<void> fail_handoff_backlog (std::shared_ptr<detail::spot_node_builder_sta
         co_await terminal;
 }
 
-std::optional<zlink::routing_id_t>
-handoff_routing_id (const std::map<std::string, std::string> &metadata, std::string_view key)
-{
-    const auto found = metadata.find (std::string (key));
-    if (found == metadata.end () || found->second.empty ())
-        return std::nullopt;
-    try {
-        auto value = zlink::routing_id_t::from_hex (found->second);
-        const auto bytes = value.to_bytes ();
-        if (bytes.empty ()
-            || std::all_of (bytes.begin (), bytes.end (), [] (auto byte) { return byte == 0; })) {
-            return std::nullopt;
-        }
-        return value;
-    }
-    catch (...) {
-        return std::nullopt;
-    }
-}
-
 std::optional<runtime::protocol::actor_route_fence_t>
 handoff_actor_route (const std::map<std::string, std::string> &metadata)
 {
     const auto actor_id = metadata.find (std::string (detail::actor_handoff_route_actor_id_key));
     const auto target_node =
-      handoff_routing_id (metadata, detail::actor_handoff_route_target_node_key);
+      handoff_routing_id (metadata, std::string (detail::actor_handoff_route_target_node_key));
     const auto object_generation =
       handoff_u64 (metadata, detail::actor_handoff_route_object_generation_key);
     const auto target_node_generation =
@@ -398,7 +430,8 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
   std::size_t transferred_owner_byte_cost,
   std::shared_ptr<actor_dispatch_admission_token_t> admission_token,
   std::shared_ptr<runtime::serial_application_record_t> application_record,
-  spot_handler_registry_t::actor_queue_dispatch_t actor_queue_dispatch)
+  spot_handler_registry_t::actor_queue_dispatch_t actor_queue_dispatch,
+  std::optional<handoff_identity_t> accepted_handoff)
 {
     // This member coroutine can be entered through a short-lived runtime
     // wrapper. Keep the node state in the frame for the terminal path below:
@@ -407,6 +440,11 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
     const auto state_owner = _state;
     if (application_record && before_application_handler)
         application_record->admission.retain_initial (std::move (before_application_handler));
+    if (!accepted_handoff)
+        accepted_handoff = read_handoff_identity (metadata.values);
+    if (application_record && message_kind == stream_message_kind_t::request)
+        application_record->actor_handoff_identity =
+          std::make_shared<const handoff_identity_t> (*accepted_handoff);
     if (::zlink::framework::detail::actor_ref_access_t::empty (actor_ref)) {
         co_return result_t<std::optional<zlink::message_t>>::failure (
           framework_error_kind_t::not_found, "actor ref is empty");
@@ -632,7 +670,9 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
         header.channel_name = "actor";
         header.message_name = packet.packet_name;
         header.content_type = packet.content_type;
-        header.metadata = packet.metadata;
+        auto wire_metadata = packet.metadata;
+        write_handoff_identity (wire_metadata, packet.identity);
+        header.metadata = std::move (wire_metadata);
         header.deadline = std::move (inbound_deadline);
         co_return co_await relay (actor_ref, header, message, std::chrono::seconds (30),
                                   inbound_source_node_rid, source_fence, incoming_hop_count,
@@ -688,10 +728,11 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
         const bool is_request = message_kind == stream_message_kind_t::request;
         auto packet_admission = _state->actor_transfer_coordinator->admit_dispatch_packet (
           key, admitted_message_follow_target, targets_current_authority,
-          detail::handoff_packet_t{
-            std::string (packet_name),
-            application_record ? std::vector<std::uint8_t>{} : message.to_bytes (),
-            metadata.content_type, metadata.values, is_request, application_record});
+          detail::handoff_packet_t{std::string (packet_name),
+                                   application_record ? std::vector<std::uint8_t>{}
+                                                      : message.to_bytes (),
+                                   metadata.content_type, metadata.values, is_request,
+                                   application_record, *accepted_handoff});
         const auto targets_committed_source = !targets_current_authority
                                               && admitted_message_follow_target != nullptr
                                               && packet_admission.matches_message_follow_source;
@@ -1091,11 +1132,10 @@ task_t<std::optional<zlink::message_t>> spot_node_runtime_t::relay_actor_packet 
                                 ? spot_handler_kind_t::actor_send
                                 : spot_handler_kind_t::actor_request;
     // Submit §6: terminal identity is the complete original OperationId.
-    const auto terminal_route = message_kind == stream_message_kind_t::request
-                                  ? handoff_terminal_route (metadata.values)
-                                  : std::nullopt;
     const auto dedup_operation =
-      terminal_route ? std::make_optional (terminal_route->operation) : std::nullopt;
+      message_kind == stream_message_kind_t::request && accepted_handoff->can_settle ()
+        ? std::make_optional (accepted_handoff->request->operation)
+        : std::nullopt;
     auto request_claim = runtime::exactly_once_claim_state::pending;
     auto claim_request =
       [&] (const zlink::message_t &,

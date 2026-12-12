@@ -11,6 +11,11 @@
 #include <optional>
 #include <variant>
 
+namespace zlink::framework::detail
+{
+struct handoff_identity_t;
+}
+
 namespace zlink::framework::runtime
 {
 // The FIFO owns payload, position and the single current supply lease.
@@ -231,6 +236,9 @@ struct serial_application_record_t
         }
         return std::get<frozen_t> (_storage);
     }
+    // Retained across invocation materialization and same-node suffix replay.
+    // The original application header and canonical journal keep their existing encoding.
+    std::shared_ptr<const detail::handoff_identity_t> actor_handoff_identity;
     std::shared_ptr<serial_application_target_t> target;
     serial_application_admission_t admission;
     std::function<void (result_t<void>)> retire_invocation;

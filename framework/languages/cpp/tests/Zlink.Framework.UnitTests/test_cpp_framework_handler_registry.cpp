@@ -1072,7 +1072,9 @@ int main ()
 
     zlink::framework::spot_inbound_message_t spot_inbound;
     spot_inbound.content_type = "application/json";
-    spot_inbound.values = {{"trace-id", "trace-spot"}};
+    spot_inbound.values = {{"$zlink.probe", "client"},
+                           {"__zlink.actorHandoffSourceNode", "client"},
+                           {"trace-id", "trace-spot"}};
     spot_inbound.mesh_name = "rooms";
     spot_inbound.correlation_id = "corr-spot";
     spot_inbound.source = "node-b";
@@ -1097,6 +1099,11 @@ int main ()
         || projected_packet_context.correlation_id.value_or ("") != "corr-spot"
         || projected_packet_context.metadata.find ("trace-id").value_or ("") != "trace-spot") {
         return 44;
+    }
+    // Spec 05-message-model §6: Framework-reserved keys never reach the handler snapshot.
+    if (projected_packet_context.metadata.find ("$zlink.probe").has_value ()
+        || projected_packet_context.metadata.find ("__zlink.actorHandoffSourceNode").has_value ()) {
+        return 151;
     }
 
     const auto projected_publish_context =

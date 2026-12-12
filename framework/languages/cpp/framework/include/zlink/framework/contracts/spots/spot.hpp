@@ -378,12 +378,7 @@ struct spot_inbound_message_t
         context.mesh_name = mesh_name;
         context.packet_name = std::move (packet_name);
         context.content_type = content_type;
-        std::map<std::string, std::string> application_metadata;
-        for (const auto &[key, value] : values) {
-            if (!key.starts_with ("__zlink."))
-                application_metadata.emplace (key, value);
-        }
-        context.metadata = message_metadata_t (std::move (application_metadata));
+        context.metadata = detail::application_metadata_snapshot (values);
         context.correlation_id = correlation_id;
         return context;
     }

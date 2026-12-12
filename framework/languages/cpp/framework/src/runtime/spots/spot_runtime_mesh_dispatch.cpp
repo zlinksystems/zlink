@@ -140,7 +140,9 @@ bool spot_node_runtime_t::dispatch_mesh_record (
 
         if (node_record && record.kind == service::record_kind_t::node_send
             && header.message_name == actor_handoff_terminal_packet) {
-            const auto terminal_route = handoff_terminal_route (header.metadata.values ());
+            const auto &metadata = header.metadata.values ();
+            const auto terminal_route =
+              handoff_terminal_route (read_handoff_identity (metadata), metadata);
             const auto success =
               handoff_u64 (header.metadata.values (), actor_handoff_terminal_success_key);
             if (!terminal_route || !success || *success > 1) {
@@ -863,15 +865,27 @@ bool spot_node_runtime_t::dispatch_mesh_record (
             : actor_gateway.actor_context (actor, record.source_binding_generation);
         const auto handoff_operation =
           runtime::protocol::wire_operation_id_t{record.operation_id.high, record.operation_id.low};
-        const auto handoff_source_fence =
-          record.actor_route.value_or (runtime::protocol::actor_route_fence_t{});
-        const auto handoff_pending =
-          handoff_pending_key (record.source_node_rid, handoff_operation, handoff_source_fence);
+        // A nonzero requested operation fixes the handoff identity. Stateful redelivery reuses
+        // an application record's accepted typed identity; otherwise this transport record
+        // supplies it (source node, operation, reply route; this node parks it). A legacy header
+        // marker still prevents a second pending registration.
+        const bool stamp_handoff = record.kind == service::record_kind_t::actor_request
+                                   && (handoff_operation.high != 0 || handoff_operation.low != 0);
+        auto accepted_handoff = [&] {
+            if (!stamp_handoff)
+                return read_handoff_identity (header.metadata.values ());
+            if (record.application_record && record.application_record->actor_handoff_identity
+                && record.application_record->actor_handoff_identity->project_to_wire)
+                return *record.application_record->actor_handoff_identity;
+            return handoff_identity_t{
+              record.source_node_rid, zlink::routing_id_t::from (relay_parking_node_rid),
+              handoff_identity_t::request_t{handoff_operation, record.reply_route_id}, true};
+        }();
+        std::optional<spot_node_builder_state_t::pending_handoff_request_key_t> handoff_pending;
         bool deferred_handoff_request = false;
         /* Native accepted records carry their original reply terminal. For
          * records without that owner, a request operation travels with a handoff
-         * terminal route naming THIS node as the parking node (see the relay
-         * metadata below), so its reply may return as a handoff terminal
+         * terminal route naming THIS node as the parking node, so its reply may return as a handoff terminal
          * whenever any downstream hop parks it — during the local transfer,
          * or on the follow target while its join is still completing. The
          * pending entry that restores the original reply token must exist
@@ -884,20 +898,24 @@ bool spot_node_runtime_t::dispatch_mesh_record (
          * a local requester on the current owner) parks and replays exactly
          * like a fenced one; requiring the fence here silently orphaned its
          * terminal, leaving the requester waiting forever. */
-        if (record.kind == service::record_kind_t::actor_request
+        if (stamp_handoff
             && (!record.application_record || !record.application_record->native_reply)
-            && (record.operation_id.high != 0 || record.operation_id.low != 0)
-            && !header.metadata.contains (std::string (detail::actor_handoff_source_node_key))) {
+            && !header.metadata.contains (detail::actor_handoff_source_node_key)) {
             const auto now = std::chrono::steady_clock::now ();
+            auto handoff_source_fence =
+              record.actor_route.value_or (runtime::protocol::actor_route_fence_t{});
+            handoff_pending =
+              handoff_pending_key (*accepted_handoff.source_owner_node,
+                                   accepted_handoff.request->operation, handoff_source_fence);
             auto pending_request = spot_node_builder_state_t::pending_handoff_request_t{
               actor,
-              handoff_source_fence,
-              record.reply_route_id,
+              std::move (handoff_source_fence),
+              accepted_handoff.request->reply_route_id,
               record.reply_token,
               header,
               now + spot_node_builder_state_t::pending_handoff_request_t::default_timeout};
             if (admission_token) {
-                admission_token->reserve_handoff_reply (handoff_pending,
+                admission_token->reserve_handoff_reply (*handoff_pending,
                                                         std::move (pending_request));
             } else {
                 _state->lane
@@ -905,7 +923,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                       if (_state->pending_handoff_requests.size ()
                           < detail::max_pending_handoff_requests) {
                           const auto [_, inserted] = _state->pending_handoff_requests.emplace (
-                            handoff_pending, std::move (pending_request));
+                            *handoff_pending, std::move (pending_request));
                           _state->management_next_due.store (
                             spot_node_builder_state_t::management_due_now,
                             std::memory_order_release);
@@ -940,19 +958,6 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                 relay_metadata.values.insert_or_assign (detail::actor_request_id_key,
                                                         header.correlation_id);
             }
-            if (record.kind == service::record_kind_t::actor_request
-                && (record.operation_id.high != 0 || record.operation_id.low != 0)) {
-                relay_metadata.values[std::string (detail::actor_handoff_source_node_key)] =
-                  record.source_node_rid.to_hex ();
-                relay_metadata.values[std::string (detail::actor_handoff_parking_node_key)] =
-                  zlink::routing_id_t::from (relay_parking_node_rid).to_hex ();
-                relay_metadata.values[std::string (detail::actor_handoff_operation_high_key)] =
-                  std::to_string (record.operation_id.high);
-                relay_metadata.values[std::string (detail::actor_handoff_operation_low_key)] =
-                  std::to_string (record.operation_id.low);
-                relay_metadata.values[std::string (detail::actor_handoff_reply_route_key)] =
-                  std::to_string (record.reply_route_id);
-            }
             if (record.actor_route) {
                 stamp_handoff_actor_route (relay_metadata.values, *record.actor_route,
                                            record.message_follow_hop_count);
@@ -968,18 +973,20 @@ bool spot_node_runtime_t::dispatch_mesh_record (
               record.release_mailbox_reservation, record.transferred_owner_byte_cost,
               admission_token, record.application_record,
               application_completed ? spot_handler_registry_t::actor_queue_dispatch_t::current_turn
-                                    : spot_handler_registry_t::actor_queue_dispatch_t::acquire);
+                                    : spot_handler_registry_t::actor_queue_dispatch_t::acquire,
+              std::move (accepted_handoff));
         }();
         if (!*terminal_owner && record.kind != service::record_kind_t::actor_request) {
             parts = std::move (encoded).take_items ();
             return false;
         }
         detail::observe_task_completion (
-          relayed, [state = _state, admission_token, deferred_handoff_request, handoff_pending,
-                    request_header, record_kind = record.kind, reply_token = record.reply_token,
-                    terminal_claimed, terminal_owner, application_completed,
-                    application_record = record.application_record] (
-                     const result_t<std::optional<zlink::message_t>> &result) mutable {
+          relayed,
+          [state = _state, admission_token, deferred_handoff_request,
+           handoff_pending = std::move (handoff_pending), request_header, record_kind = record.kind,
+           reply_token = record.reply_token, terminal_claimed, terminal_owner,
+           application_completed, application_record = record.application_record] (
+            const result_t<std::optional<zlink::message_t>> &result) mutable {
               /* An empty relay result retains the existing native reply owner
                * or the legacy pending entry while handoff replay owns the request.
                * For the legacy path, the reply token stays
@@ -1005,7 +1012,7 @@ bool spot_node_runtime_t::dispatch_mesh_record (
               if (!parked && handoff_reserved) {
                   try {
                       state->lane
-                        .run ([&] { state->pending_handoff_requests.erase (handoff_pending); })
+                        .run ([&] { state->pending_handoff_requests.erase (*handoff_pending); })
                         .get ();
                   }
                   catch (...) {
