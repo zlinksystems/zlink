@@ -1,5 +1,4 @@
 using Microsoft.Extensions.DependencyInjection;
-using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.Contracts.Dispatch;
 using Zlink.Framework.Runtime.Backend.Contracts;
