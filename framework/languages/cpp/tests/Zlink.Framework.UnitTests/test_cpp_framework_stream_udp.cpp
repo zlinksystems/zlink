@@ -3,6 +3,7 @@
 #include "runtime_failure_fixture.hpp"
 #include "../support/telemetry_observation.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
+#include "runtime/execution/task_result.hpp"
 #include "runtime/stateful/stream_session_registry.hpp"
 #include "runtime/streams/stream_host_service.hpp"
 #include "runtime/streams/stream_runtime.hpp"
@@ -67,8 +68,10 @@ class session_t : public packet_stream_session_t
 class reliable_session_t final : public session_t
 {
   public:
-    explicit reliable_session_t (actor_gateway_runtime_t &gateway, bool backpressure) :
-        _gateway (gateway), _backpressure (backpressure)
+    reliable_session_t (actor_gateway_runtime_t &gateway,
+                        const stream_runtime_t &runtime,
+                        bool backpressure) :
+        _gateway (gateway), _runtime (runtime), _backpressure (backpressure)
     {
     }
 
@@ -105,7 +108,22 @@ class reliable_session_t final : public session_t
               .packet_name ("UnreliablePush")
               .unreliable (7)
               .async ();
-            co_await stream.reply_packet (message_t::from (std::string ("ok"))).async ();
+            const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("node"), "player",
+                                                         "wire-actor", 1);
+            // A direct stream can have a writer without a Core receive hook.
+            // Send through the accepted TCP peer to verify the resulting wire frame.
+            auto direct = _runtime.open_session ("reliable");
+            _runtime.attach_transport_writer (
+              direct,
+              [peer = stream] (const stream_header_t &header, const zlink::message_t &body) {
+                  return stream_runtime_t::submit_bound_session_push (peer, header, body, nullptr);
+              });
+            _gateway.bind_session_stream ("wire-actor", direct, stream_codec_t::json,
+                                          direct.session_id (), 1, actor, 1);
+            const auto bound = co_await zlink::framework::runtime::await_result (
+              _gateway.actor_context (actor).bound_session ().send (42).unreliable (9).async ());
+            const auto reply = bound ? "ok" : bound.error ()->what ();
+            co_await stream.reply_packet (message_t::from (std::string (reply))).async ();
             co_return;
         }
         const auto actor = actor_ref_access_t::make (node_rid_t::from_string ("node"), "player",
@@ -210,6 +228,7 @@ class reliable_session_t final : public session_t
 
   private:
     actor_gateway_runtime_t &_gateway;
+    const stream_runtime_t &_runtime;
     bool _backpressure;
     std::shared_ptr<zlink::framework::runtime::stateful::stream_session_registry_t> _registry;
 };
@@ -250,8 +269,8 @@ void reliable_send (std::string_view scheme,
           dispatch, [observed] (const auto &event) { observed->record (event); });
         gateway.set_dispatch (std::move (dispatch));
     }
-    reliable_session_t session (gateway, backpressure);
     auto runtime = stream_runtime_t::from (builder);
+    reliable_session_t session (gateway, runtime, backpressure);
     auto statuses = std::make_shared<zlink::framework::runtime::listener_status_registry_t> ();
     zlink::framework::runtime::stream_host_service_t host (
       std::make_shared<zlink::framework::runtime::runtime_failure_collector_t> (), runtime,
@@ -402,9 +421,9 @@ void reliable_send (std::string_view scheme,
             .value ();
         boost::asio::write (socket, boost::asio::buffer (frame));
         bool saw_unreliable = false;
+        bool saw_bound_unreliable = false;
         bool saw_response = false;
-        bool saw_compressed = false;
-        while (!saw_unreliable || !saw_response) {
+        while (!saw_unreliable || !saw_bound_unreliable || !saw_response) {
             std::array<std::uint8_t, 6> prefix{};
             boost::asio::read (socket, boost::asio::buffer (prefix));
             const auto header_size = (std::size_t (prefix[0]) << 8) | prefix[1];
@@ -415,37 +434,29 @@ void reliable_send (std::string_view scheme,
             require (header_size >= 5, "complete STREAM header");
             const auto kind = bytes[1];
             if (kind == 3) {
+                const std::string response (bytes.begin () + header_size, bytes.end ());
+                if (response != "\"ok\"")
+                    throw std::runtime_error ("TCP direct bound push failed: " + response);
                 saw_response = true;
-                break;
+            } else if (kind != 5) {
+                require (kind == 6 && header_size >= 8 && !(bytes[3] & 0x04),
+                         "TCP unreliable push must be an uncompressed kind-6 frame");
+                const auto decoded = stream_runtime_t::decode_header (
+                  std::span<const std::uint8_t> (bytes).first (header_size), false);
+                require (decoded && decoded.value ().unreliable, "decode TCP kind-6 header");
+                const auto &header = decoded.value ();
+                if (header.unreliable->channel == 7) {
+                    require (!header.actor_slot (), "Session push has no Actor slot");
+                    saw_unreliable = true;
+                } else {
+                    require (header.unreliable->channel == 9 && header.actor_slot (),
+                             "bound push preserves its unreliable channel and Actor slot");
+                    saw_bound_unreliable = true;
+                }
             }
-            if (bytes[3] & 0x04) {
-                saw_compressed = true;
-                continue;
-            }
-            saw_unreliable =
-              kind == 6 && header_size >= 8 && bytes[4] == 7 && bytes[5] == 0 && bytes[6] == 0;
-            std::cout << "TCP push kind: " << unsigned (kind) << '\n';
-            if (kind == 1)
-                break;
-            require (saw_unreliable, "unexpected TCP wire frame");
         }
-        if (saw_response && !saw_unreliable) {
-            std::array<std::uint8_t, 6> prefix{};
-            boost::asio::read (socket, boost::asio::buffer (prefix));
-            const auto header_size = (std::size_t (prefix[0]) << 8) | prefix[1];
-            const auto body_size = (std::size_t (prefix[2]) << 24) | (std::size_t (prefix[3]) << 16)
-                                   | (prefix[4] << 8) | prefix[5];
-            std::vector<std::uint8_t> bytes (header_size + body_size);
-            boost::asio::read (socket, boost::asio::buffer (bytes));
-            saw_unreliable =
-              header_size >= 8 && bytes[1] == 6 && bytes[4] == 7 && bytes[5] == 0 && bytes[6] == 0;
-        }
-        std::cout << "TCP wire kind 6: " << saw_unreliable
-                  << "; compression rejected: " << session.rejected_compression
-                  << "; compressed frame: " << saw_compressed << '\n';
-        if (const auto checked = saw_unreliable && session.rejected_compression && !saw_compressed;
-            !checked)
-            throw std::runtime_error ("TCP unreliable wire and submission contract failed");
+        require (session.rejected_compression, "TCP rejects unreliable compression");
+        std::cout << "TCP Session and bound Actor pushes arrived as kind 6\n";
         return;
     }
     connector::connector_options_t options;

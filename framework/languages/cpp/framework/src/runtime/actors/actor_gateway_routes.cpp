@@ -638,7 +638,7 @@ actor_session_binding_snapshot_t actor_gateway_runtime_t::bind_session_stream_ow
     found->second.disconnected.reset ();
     found->second.bound_session_codec = codec;
     found->second.bound_session_stream_sink = true;
-    found->second.bound_session_supports_unreliable = stream._state->udp;
+    found->second.bound_session_supports_unreliable = true;
     found->second.binding_session_id = session_id;
     found->second.binding_token = binding_token;
     found->second.next_session_relay_sequence = 1;
