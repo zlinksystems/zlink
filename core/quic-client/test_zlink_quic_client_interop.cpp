@@ -59,6 +59,10 @@ using token_t = std::array<uint8_t, ZLINK_QUIC_CONNECT_TOKEN_BYTES>;
 using bytes_t = std::vector<uint8_t>;
 constexpr size_t packet_prefix = 6;
 constexpr size_t mib = 1024 * 1024;
+constexpr size_t receive_window = 8192000;
+// Expected queue cost on the Linux test ABI: 48-byte node plus 42 bytes
+// for the two allocation headers and size-class padding.
+constexpr size_t reliable_frame_overhead = 90;
 
 tls_test_files_t certificates;
 void *context;
@@ -745,8 +749,9 @@ void report_rss (const char *phase_, size_t baseline_, size_t retained_wire_)
 
 void test_receive_window_rss ()
 {
-    constexpr size_t receive_window = 8192000;
-    constexpr size_t frame_size = receive_window / 8;
+    constexpr size_t reliable_frames = 8;
+    constexpr size_t frame_size = receive_window / reliable_frames - reliable_frame_overhead;
+    constexpr size_t reliable_wire = reliable_frames * frame_size;
     constexpr size_t slots = 4096;
     const auto wire = packet_for (payload (frame_size - packet_prefix, 31));
     const auto body = payload (890, 32);
@@ -754,11 +759,11 @@ void test_receive_window_rss ()
     const auto baseline = resident_bytes ();
     report_rss ("baseline", baseline, 0);
     // The ninth admission requires the first eight frames to have been ACKed.
-    for (unsigned i = 0; i < 9; ++i)
+    for (size_t i = 0; i < reliable_frames + 1; ++i)
         send_server_frame (rid, wire);
     zlink_completion_id_t id = 0;
     TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED, send_server_wire (rid, wire, &id));
-    report_rss ("reliable-full", baseline, receive_window);
+    report_rss ("reliable-full", baseline, reliable_wire);
 
     const auto deadline = clock_type::now () + std::chrono::milliseconds (2 * wait_ms);
     unsigned submissions = 0;
@@ -776,13 +781,13 @@ void test_receive_window_rss ()
     TEST_ASSERT_GREATER_THAN_UINT64 (0, drops);
     printf ("V9 datagram submissions=%u receive_queue_full=%llu\n", submissions,
             static_cast<unsigned long long> (drops));
-    report_rss ("both-full", baseline, receive_window + slots * (packet_prefix + body.size ()));
+    report_rss ("both-full", baseline, reliable_wire + slots * (packet_prefix + body.size ()));
 
     // One poll drains the existing FIFO under the client mutex. Anything
     // enabled by its credit update can only arrive after this snapshot.
     std::vector<zlink_quic_packet_event> queued (slots + 16);
     const auto count = zlink_quic_client_poll_packet (client, queued.data (), queued.size ());
-    TEST_ASSERT_EQUAL_UINT64 (slots + 8, count);
+    TEST_ASSERT_EQUAL_UINT64 (slots + reliable_frames, count);
     size_t reliable_bytes = 0, datagrams = 0;
     for (size_t i = 0; i < count; ++i) {
         auto &entry = queued[i];
@@ -793,7 +798,7 @@ void test_receive_window_rss ()
             reliable_bytes += entry.event.len;
         zlink_quic_event_release (&entry.event);
     }
-    TEST_ASSERT_EQUAL_UINT64 (receive_window, reliable_bytes);
+    TEST_ASSERT_EQUAL_UINT64 (reliable_wire, reliable_bytes);
     TEST_ASSERT_EQUAL_UINT64 (slots, datagrams);
     wait_server_writable (rid, id);
     const auto resume_deadline = clock_type::now () + std::chrono::milliseconds (wait_ms);
@@ -821,7 +826,7 @@ void test_receive_window_rss ()
 void test_empty_frame_rss ()
 {
     constexpr size_t batch_size = 96000; // Concatenated six-byte empty PACKETs.
-    constexpr size_t frame_count = 8192000 / packet_prefix;
+    constexpr size_t frame_count = receive_window / (packet_prefix + reliable_frame_overhead);
     constexpr size_t window_bytes = frame_count * packet_prefix;
     const bytes_t batch (batch_size, 0);
     const auto rid = connect_reliable (bind_core_listener (0, 0, batch_size + 4096));
@@ -835,6 +840,9 @@ void test_empty_frame_rss ()
     send_server_frame (rid, batch);
     zlink_completion_id_t id = 0;
     TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_BACKPRESSURED, send_server_wire (rid, batch, &id));
+    // The rejected submission alone does not prove the client blocked
+    // the admitted probe. Give the probe time to advance on loopback.
+    msleep (50);
     report_rss ("empty-full", baseline, window_bytes);
     // Allocate the output after sampling. One call snapshots the exact
     // number that fit before returning any credit.
@@ -921,7 +929,18 @@ void test_unpolled_status_rss ()
         next_server_event (ZLINK_EVENT_ACCEPTED, true);
         const auto rid = next_server_event (ZLINK_EVENT_CONNECTION_READY, true).routing_id;
         receive_server_packet (rid, packet_for (bytes_t (token.begin (), token.end ())));
-        TEST_ASSERT_EQUAL_INT (0, zlink_quic_client_send (client, wire.data (), wire.size ()));
+        // Core can see the token before the client publishes CONNECTED.
+        // Wait for client send admission while leaving the status events queued.
+        const auto admission_deadline = clock_type::now () + std::chrono::milliseconds (wait_ms);
+        do {
+            result = zlink_quic_client_send (client, wire.data (), wire.size ());
+            if (result == 0)
+                break;
+            TEST_ASSERT_EQUAL_INT (-1, result);
+            TEST_ASSERT_EQUAL_INT (ENOTCONN, errno);
+            msleep (1);
+        } while (clock_type::now () < admission_deadline);
+        TEST_ASSERT_EQUAL_INT (0, result);
         receive_server_packet (rid, wire);
         TEST_ASSERT_EQUAL_INT (0, zlink_quic_client_close (client));
         next_server_event (ZLINK_EVENT_DISCONNECTED, true);
@@ -1168,9 +1187,10 @@ int main (int argc, char **argv)
     }
 #endif
     if (argc == 2) {
-        if (strcmp (argv[1], "--rss") == 0)
+        if (strcmp (argv[1], "--rss") == 0) {
             RUN_TEST (test_receive_window_rss);
-        else if (strcmp (argv[1], "--empty-rss") == 0)
+            RUN_TEST (test_empty_frame_rss);
+        } else if (strcmp (argv[1], "--empty-rss") == 0)
             RUN_TEST (test_empty_frame_rss);
         else if (strcmp (argv[1], "--status-rss") == 0)
             RUN_TEST (test_unpolled_status_rss);
