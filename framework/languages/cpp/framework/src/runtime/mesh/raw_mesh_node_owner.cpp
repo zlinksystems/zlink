@@ -1258,8 +1258,13 @@ raw_mesh_node_owner_t::send_start_state_t raw_mesh_node_owner_t::submit_header_o
 task_t<bool> raw_mesh_node_owner_t::send_control (std::vector<std::uint8_t> target_routing_id,
                                                   detail::backend::raw_message_t parts)
 {
-    auto wire = detail::backend::materialize_binding_parts (std::move (parts));
-    co_return co_await send_control_parts (std::move (target_routing_id), std::move (wire));
+    try {
+        auto wire = detail::backend::materialize_binding_parts (std::move (parts));
+        return send_control_parts (std::move (target_routing_id), std::move (wire));
+    }
+    catch (...) {
+        return task_t<bool> (detail::current_exception_result<bool> ());
+    }
 }
 
 task_t<bool> raw_mesh_node_owner_t::send_control_parts (
