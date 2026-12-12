@@ -18,6 +18,15 @@ class service_wire_validation_error_t : public service_wire_error_t
     const std::string_view rule;
 };
 
+namespace service_wire
+{
+struct command_info_t;
+enum class command_transfer : std::uint8_t;
+}
+const service_wire::command_info_t &service_record_command (const service::v1::ServiceRecord &record);
+service_wire::command_transfer service_record_transfer (const service::v1::ServiceRecord &record,
+                                                       const service_wire::command_info_t &info);
+
 bool parse_service_record_head (std::span<const std::uint8_t> head,
                                 service::v1::ServiceRecord &record);
 void validate_service_record (const service::v1::ServiceRecord &record, std::size_t frame_count,
