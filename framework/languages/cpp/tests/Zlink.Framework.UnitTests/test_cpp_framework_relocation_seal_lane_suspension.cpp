@@ -112,7 +112,7 @@ TEST (FrameworkRelocationSealContract, relocated_stage_returns_before_owner_lane
     auto release = stateful::stateful_object_runtime_test_access_t::hold_lane (objects);
     auto returned = std::async (std::launch::async, [&] {
         return as_task (dispatch.stage_relocated (
-          spot, {0, ::zlink::framework::tests::make_saved_application_fixture (accepted).canonical_bytes},
+          spot, {0, ::zlink::framework::tests::encode_saved_turn_fixture (accepted)},
           [] (const auto &) { return true; }));
     });
     EXPECT_EQ (returned.wait_for (100ms), std::future_status::ready);

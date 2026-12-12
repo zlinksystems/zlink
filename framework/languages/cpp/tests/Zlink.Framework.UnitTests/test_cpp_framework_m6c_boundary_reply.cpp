@@ -216,7 +216,7 @@ void test_boundary_application_preserves_original_reply (test_context_t &test,
           {"ActorPacket", "application/json", {static_cast<std::uint8_t> (id)}}};
         return destination
           .stage_relocated (
-            relocated, {0, ::zlink::framework::tests::make_saved_application_fixture (record).canonical_bytes},
+            relocated, {0, ::zlink::framework::tests::encode_saved_turn_fixture (record)},
             [] (const auto &) { return true; })
           .result ()
           .value ();

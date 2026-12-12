@@ -510,7 +510,6 @@ struct frozen_record_t
     // Infrastructure bodies replay as the same validated protobuf oneof.
     frozen_control_body_t control_body;
     std::optional<application_payload_t> application;
-    std::vector<std::uint8_t> canonical_bytes;
     join_relocation_saved_work_t join_relocation;
     friend bool operator== (const frozen_record_t &, const frozen_record_t &) = default;
 };
