@@ -604,7 +604,7 @@ void verify_request_metrics_all_surfaces_and_late_reply ()
     const auto failed_activation_result = activation_failure.get ();
     require (failed_activation_result.first == foundation::operation_terminal_t::completed,
              "instance activation reply changed its callback terminal");
-    require (!failed_activation_result.second.application,
+    require (!failed_activation_result.second.application (),
              "failed instance activation reply carried an invalid payload");
     const auto *failed_activation_header = failed_activation_result.second.reply_status ();
     require (failed_activation_header && failed_activation_header->terminal_result == 104

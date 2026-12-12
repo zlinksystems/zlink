@@ -325,9 +325,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
                 .value ();
             const auto *authority_snapshot = std::get_if<authority_snapshot_t> (&authority);
             assert (authority_snapshot);
-            assert (metadata
-                    == std::optional<std::vector<std::uint8_t>> (
-                      {{1, 1, 5, 't', 'r', 'a', 'c', 'e', 0, 3, 'a', 'b', 'c'}}));
+            assert ((metadata == std::map<std::string, std::string>{{"trace", "abc"}}));
             assert (application.packet_name () == "quest.start");
             if (activation.target.spot_id == "instance-recover" && fail_recovery_dispatch_once) {
                 fail_recovery_dispatch_once = false;
@@ -397,7 +395,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     assert (source
               ->activate_instance_spot_remote (
                 target->status ().routing_id (), std::move (instance_request),
-                std::vector<std::uint8_t>{1, 1, 5, 't', 'r', 'a', 'c', 'e', 0, 3, 'a', 'b', 'c'},
+                std::map<std::string, std::string>{{"trace", "abc"}},
                 {"quest.start", "application/json", {'{', '}'}}, 5s,
                 [&] (foundation::operation_terminal_t terminal, protocol::reply_header_t header,
                      std::optional<protocol::application_payload_t> reply_payload) {
@@ -481,9 +479,9 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
           }
           auto completion = std::make_shared<task_completion_source_t<zlink::message_t>> ();
           auto output = completion->task ();
+          std::map<std::string, std::string> metadata{{"trace", "abc"}};
           const auto submitted = co_await source->activate_instance_spot_remote (
-            target->status ().routing_id (), std::move (header),
-            std::vector<std::uint8_t>{1, 1, 5, 't', 'r', 'a', 'c', 'e', 0, 3, 'a', 'b', 'c'},
+            target->status ().routing_id (), std::move (header), std::move (metadata),
             {"quest.start", "application/json", {'{', '}'}}, timeout,
             [completion] (foundation::operation_terminal_t terminal, protocol::reply_header_t reply,
                           std::optional<protocol::application_payload_t> payload) {
@@ -716,7 +714,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     assert (source
               ->activate_instance_spot_remote (
                 target->status ().routing_id (), replay_instance_request,
-                std::vector<std::uint8_t>{1, 1, 5, 't', 'r', 'a', 'c', 'e', 0, 3, 'a', 'b', 'c'},
+                std::map<std::string, std::string>{{"trace", "abc"}},
                 {"quest.start", "application/json", {'{', '}'}}, 5s,
                 [&] (foundation::operation_terminal_t terminal, protocol::reply_header_t header,
                      std::optional<protocol::application_payload_t> reply_payload) {
@@ -742,7 +740,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     assert (source
               ->activate_instance_spot_remote (
                 target->status ().routing_id (), replay_instance_request,
-                std::vector<std::uint8_t>{1, 1, 5, 't', 'r', 'a', 'c', 'e', 0, 3, 'a', 'b', 'c'},
+                std::map<std::string, std::string>{{"trace", "abc"}},
                 {"quest.start", "application/json", {'[', ']'}}, 5s,
                 [&] (foundation::operation_terminal_t terminal, protocol::reply_header_t header,
                      std::optional<protocol::application_payload_t> reply_payload) {
@@ -776,7 +774,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     assert (source
               ->activate_instance_spot_remote (
                 target->status ().routing_id (), recovery_request,
-                std::vector<std::uint8_t>{1, 1, 5, 't', 'r', 'a', 'c', 'e', 0, 3, 'a', 'b', 'c'},
+                std::map<std::string, std::string>{{"trace", "abc"}},
                 {"quest.start", "application/json", {'{', '}'}}, 5s,
                 [&] (foundation::operation_terminal_t terminal, protocol::reply_header_t header,
                      std::optional<protocol::application_payload_t> reply_payload) {
@@ -854,7 +852,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     assert (source
               ->activate_instance_spot_remote (
                 target->status ().routing_id (), recovery_request,
-                std::vector<std::uint8_t>{1, 1, 5, 't', 'r', 'a', 'c', 'e', 0, 3, 'a', 'b', 'c'},
+                std::map<std::string, std::string>{{"trace", "abc"}},
                 {"quest.start", "application/json", {'{', '}'}}, 5s,
                 [&] (foundation::operation_terminal_t terminal, protocol::reply_header_t header,
                      std::optional<protocol::application_payload_t> reply_payload) {
@@ -903,7 +901,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
     assert (source
               ->activate_instance_spot_remote (
                 target->status ().routing_id (), closing_instance_request,
-                std::vector<std::uint8_t>{1, 1, 5, 't', 'r', 'a', 'c', 'e', 0, 3, 'a', 'b', 'c'},
+                std::map<std::string, std::string>{{"trace", "abc"}},
                 {"quest.start", "application/json", {'{', '}'}}, 5s,
                 [&] (foundation::operation_terminal_t terminal, protocol::reply_header_t header,
                      std::optional<protocol::application_payload_t> reply_payload) {
@@ -960,7 +958,7 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
           source
             ->activate_instance_spot_remote (
               target->status ().routing_id (), request,
-              std::vector<std::uint8_t>{1, 1, 5, 't', 'r', 'a', 'c', 'e', 0, 3, 'a', 'b', 'c'},
+              std::map<std::string, std::string>{{"trace", "abc"}},
               {"quest.start", "application/json", {'{', '}'}}, 5s,
               [&] (foundation::operation_terminal_t terminal, protocol::reply_header_t header,
                    std::optional<protocol::application_payload_t> payload) {
