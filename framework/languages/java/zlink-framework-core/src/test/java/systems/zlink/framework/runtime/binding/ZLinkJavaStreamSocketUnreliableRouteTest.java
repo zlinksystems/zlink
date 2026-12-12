@@ -356,6 +356,26 @@ final class ZLinkJavaStreamSocketUnreliableRouteTest {
     }
 
     @Test
+    void aHigherReadyRidDoesNotRejectAnEarlierPendingRoute() throws Exception {
+        var earlier = RoutingId.from(5L);
+        var later = RoutingId.from(6L);
+        try (var context = Zlink.createContext();
+                var stream =
+                        new ZLinkJavaStreamSocket(
+                                context.createStreamSocket(),
+                                new ZLinkStateLane(),
+                                new Admission())) {
+            ready(stream, later, "wss://127.0.0.1:1");
+            var pending =
+                    stream.routeReady(earlier, new CompletableFuture<>()).toCompletableFuture();
+            assertFalse(pending.isDone(), "RID 5 must wait for its own Ready report");
+            ready(stream, earlier, "tls://127.0.0.1:1");
+            assertTrue(pending.get(5, TimeUnit.SECONDS));
+            assertEquals(Optional.of(ZLinkStreamRoute.BYTE_STREAM), stream.route(earlier));
+        }
+    }
+
+    @Test
     void aLateRouteWaitDoesNotReopenADisconnectedPeer() {
         var disconnected = RoutingId.from(0xffff_ffffL);
         var next = RoutingId.from(1L);
