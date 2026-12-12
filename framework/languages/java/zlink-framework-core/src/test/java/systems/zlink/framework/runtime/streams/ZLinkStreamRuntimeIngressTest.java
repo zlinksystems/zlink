@@ -2454,7 +2454,11 @@ final class ZLinkStreamRuntimeIngressTest {
                 new Handler() {
                     @Override
                     public void publish(LogRecord record) {
-                        flowLines.add(record.getMessage());
+                        String message = record.getMessage();
+                        if (!message.matches(".* session=[^ ]+.*")
+                                || message.contains(" session=" + testPeer.toHex())) {
+                            flowLines.add(message);
+                        }
                     }
 
                     @Override
