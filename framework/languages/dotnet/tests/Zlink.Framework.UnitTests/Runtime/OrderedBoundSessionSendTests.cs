@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Diagnostics;
 using Zlink.Framework.Runtime.Actors;
 using Google.Protobuf;
 using Pb = Zlink.Framework.Runtime.Protocol.ServiceWireV1;
@@ -187,6 +188,24 @@ public sealed class OrderedBoundSessionSendTests
     {
         await WithActorRouteAsync(async (target, source, actor, route, token) =>
         {
+            var failureFlow = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var listener = new ActivityListener
+            {
+                ShouldListenTo = static activitySource => activitySource.Name == "Zlink.Framework",
+                Sample = static (ref ActivityCreationOptions<ActivityContext> _) =>
+                    ActivitySamplingResult.AllData,
+                ActivityStopped = activity =>
+                {
+                    if (activity.OperationName == "zlink.dispatch_error"
+                        && Equals(activity.GetTagItem("actor_id"), actor.ActorId)
+                        && Equals(activity.GetTagItem("reason"), "stale_target")
+                        && activity.GetTagItem("error_message") is string message
+                        && message.Contains("session relay authority identity is stale", StringComparison.Ordinal))
+                        failureFlow.TrySetResult();
+                },
+            };
+            ActivitySource.AddActivityListener(listener);
+
             var operationId = source.AllocateOperationId();
             using var header = RequestHeader();
             using var body = Message.From("{}");
@@ -225,6 +244,7 @@ public sealed class OrderedBoundSessionSendTests
                     frame.AsMemory(6, BinaryPrimitives.ReadUInt16BigEndian(frame))
                 ).Kind);
             Assert.Contains("unavailable", System.Text.Encoding.UTF8.GetString(frame));
+            await failureFlow.Task.WaitAsync(token);
         });
     }
 
