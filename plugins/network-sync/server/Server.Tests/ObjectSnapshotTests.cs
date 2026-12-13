@@ -25,6 +25,42 @@ public sealed class ObjectSnapshotTests
     }
 
     [Fact]
+    public async Task RejectedRemovalIsRetriedAtNextOpportunity()
+    {
+        var game = await Game.Start();
+        game.Tick();
+        game.Values.Remove(1);
+        game.Transport.RejectNextReliable = true;
+        game.Tick();
+        Assert.DoesNotContain(game.Transport.Packets, packet => packet.Message is NetworkSyncObjectsV2 objects
+            && objects.Packet.Removed.Contains(1u));
+
+        game.Tick();
+
+        Assert.Contains(game.Transport.Packets, packet => packet.Message is NetworkSyncObjectsV2 objects
+            && objects.Packet.Tick == 3 && objects.Packet.Removed.Contains(1u));
+    }
+
+    [Fact]
+    public async Task RejectedRemovalIsNotRetriedAfterObjectReappears()
+    {
+        var game = await Game.Start();
+        game.Tick();
+        game.Values.Remove(1);
+        game.Transport.RejectNextReliable = true;
+        game.Tick();
+        game.Values[1] = "returned";
+        game.Transport.Packets.Clear();
+
+        game.Tick();
+
+        Assert.DoesNotContain(game.Transport.Packets, packet => packet.Message is NetworkSyncObjectsV2 objects
+            && objects.Packet.Removed.Contains(1u));
+        Assert.Contains(game.Transport.Packets, packet => packet.Channel.HasValue
+            && packet.Message is NetworkSyncObjectsV2 objects && objects.Packet.Records.Any(record => record.Id == 1u));
+    }
+
+    [Fact]
     public async Task OnlyReliableSnapshotPacketsCarryTheReliableFlag()
     {
         var game = await Game.Start();
@@ -59,11 +95,12 @@ public sealed class ObjectSnapshotTests
     [InlineData("weight-zero", typeof(ArgumentOutOfRangeException))]
     [InlineData("weight-infinity", typeof(ArgumentOutOfRangeException))]
     [InlineData("weight-negative-infinity", typeof(ArgumentOutOfRangeException))]
+    [InlineData("weight-and-id", typeof(ArgumentOutOfRangeException))]
     public async Task InvalidPutPropagatesAndClosesSpot(string invalid, Type exception)
     {
         var game = await Game.Start();
         game.Invalid = invalid;
-        if (invalid.StartsWith("weight-", StringComparison.Ordinal))
+        if (invalid.StartsWith("weight-", StringComparison.Ordinal) || invalid == "weight-and-id")
             game.Values[1] = "weighted";
         Assert.IsType(exception, Record.Exception(() => game.Tick()));
         Assert.Contains("CloseAsync", FakeProxy.CallsOf(game.Context));
@@ -99,6 +136,41 @@ public sealed class ObjectSnapshotTests
                 Assert.Equal(9UL, message.Packet.Feedback.Input?.T1Us);
             }
         }
+    }
+
+    [Fact]
+    public async Task EqualScoresAreOrderedByObjectId()
+    {
+        var game = await Game.Start(2);
+        game.Values[2] = new string('b', 500);
+        game.Visible[2] = 1;
+        game.Visible[1] = 1;
+        game.Tick();
+        game.Transport.Packets.Clear();
+
+        game.Tick();
+
+        Assert.Equal(new uint[] { 1, 2 }, game.PeriodicPackets().SelectMany(packet => packet.Records).Select(record => record.Id));
+    }
+
+    [Fact]
+    public async Task NewlyVisibleObjectsContinueIntoTheNextFragment()
+    {
+        var game = await Game.Start(2);
+        game.Values[1] = new string('a', 500);
+        game.Visible[1] = 1;
+        game.Tick();
+        game.Values[2] = new string('b', 500);
+        game.Values[3] = new string('c', 500);
+        game.Visible.Remove(1);
+        game.Visible[2] = 1;
+        game.Visible[3] = 1;
+        game.Transport.Packets.Clear();
+
+        game.Tick();
+
+        Assert.Equal(new uint[] { 2, 3 }, game.PeriodicPackets()
+            .SelectMany(packet => packet.Records).Select(record => record.Id));
     }
 
     [Theory]
@@ -617,6 +689,8 @@ public sealed class ObjectSnapshotTests
                     interest.Show(new(id), score);
             if (Invalid?.StartsWith("weight-", StringComparison.Ordinal) == true)
                 interest.Show(new(1), InvalidValue(Invalid));
+            if (Invalid == "weight-and-id")
+                interest.Show(new(999), float.NaN);
         }
 
         private static float InvalidValue(string invalid) => invalid switch

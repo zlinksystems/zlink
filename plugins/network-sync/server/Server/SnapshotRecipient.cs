@@ -123,7 +123,10 @@ internal sealed class SnapshotRecipient(
     {
         var canSelect = !NeedsBinding && _tail is null;
         var exits = _selector.Update(captured, interest, _candidates, canSelect);
-        if (NeedsBinding || !canSelect && exits.Count == 0 && deleted.Count == 0)
+        var retries = deletions.Where(pair => !captured.ContainsKey(pair.Key)
+                && pair.Value.Any(send => ReferenceEquals(send.Recipient, this) && send.CanRetry))
+            .Select(pair => pair.Key).ToArray();
+        if (NeedsBinding || !canSelect && exits.Count == 0 && deleted.Count == 0 && retries.Length == 0)
             return;
 
         var opportunity = new SnapshotFragmenter.Opportunity(
@@ -142,16 +145,18 @@ internal sealed class SnapshotRecipient(
             _tail = _selection;
         }
 
-        if (exits.Count != 0 || deleted.Count != 0)
+        if (exits.Count != 0 || deleted.Count != 0 || retries.Length != 0)
         {
             // A queued reliable send owns these IDs until admission completes.
-            var removals = new uint[deleted.Count + exits.Count];
+            var removals = new uint[deleted.Count + exits.Count + retries.Length];
             var length = 0;
             foreach (var id in deleted)
                 removals[length++] = id.Value;
             foreach (var id in exits)
                 if (captured.ContainsKey(id))
                     removals[length++] = id.Value;
+            foreach (var id in retries)
+                removals[length++] = id.Value;
 
             if (length != 0)
             {
@@ -162,10 +167,15 @@ internal sealed class SnapshotRecipient(
                     var pending = new DeletionSend(this);
                     _tail = _fragmenter.SendRemovalsAsync(opportunity, _tail, sameOpportunity,
                         new ArraySegment<uint>(removals, offset, count), pending);
-                    pending.Completion = _tail;
                     sameOpportunity = true;
-                    for (var i = offset; i < Math.Min(offset + count, deleted.Count); i++)
-                        deletions[deleted[i]].Add(pending);
+                    for (var i = offset; i < offset + count; i++)
+                    {
+                        var id = new NetworkSyncObjectId(removals[i]);
+                        if (!deletions.TryGetValue(id, out var sends))
+                            continue;
+                        sends.RemoveAll(send => ReferenceEquals(send.Recipient, this) && send.CanRetry);
+                        sends.Add(pending);
+                    }
                     offset += count;
                 }
             }
@@ -206,12 +216,22 @@ internal sealed class SnapshotRecipient(
         (ulong)(clock.GetElapsedTime(start, end).Ticks / TimeSpan.TicksPerMicrosecond);
 }
 
-internal sealed class DeletionSend(SnapshotRecipient recipient)
+internal sealed class DeletionSend
 {
+    private readonly SnapshotRecipient _recipient;
     private Task? _submission;
-    public Task Completion { private get; set; } = null!;
-    public bool IsComplete => recipient.IsRetired || Volatile.Read(ref _submission)?.IsCompleted == true
-        || Completion.IsCompleted;
+    private int _state; // 0 queued, 1 submitting, 2 accepted, 3 rejected
+    public DeletionSend(SnapshotRecipient recipient) => _recipient = recipient;
+    public SnapshotRecipient Recipient => _recipient;
+    public bool CanRetry => Volatile.Read(ref _state) == 3;
+    public bool IsComplete => _recipient.IsRetired || Volatile.Read(ref _state) == 2;
+    public bool BlocksReuse => !_recipient.IsRetired && Volatile.Read(ref _submission)?.IsCompleted != true;
 
-    public void RecordSubmission(Task submission) => Volatile.Write(ref _submission, submission);
+    public void RecordSubmission(Task submission)
+    {
+        Volatile.Write(ref _submission, submission);
+        Volatile.Write(ref _state, 1);
+    }
+
+    public void RecordResult(bool accepted) => Volatile.Write(ref _state, accepted ? 2 : 3);
 }

@@ -211,6 +211,7 @@ internal sealed class SnapshotFragmenter(
         var sample = index == 0 ? Feedback : null;
         var accepted = await SubmitAsync(opportunity, index, Array.Empty<SnapshotRecord>(), removed,
             null, index == 0 ? MakeFeedback(opportunity, sample) : null, sample, deletion).ConfigureAwait(false);
+        deletion.RecordResult(accepted);
         return new((ushort)(index + 1), sameOpportunity && preceding.FirstAccepted || index == 0 && accepted);
     }
 
