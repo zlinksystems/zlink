@@ -96,6 +96,8 @@ if(ZLINK_STREAM_CONNECTOR_WITH_QUIC)
     if(NOT EXISTS "${_quic_runtime}")
       message(FATAL_ERROR "Set ZLINK_STREAM_CONNECTOR_QUIC_RUNTIME to the Core QUIC client DLL")
     endif()
+    set(ZLINK_STREAM_CONNECTOR_QUIC_RESOLVED_RUNTIME "${_quic_runtime}" CACHE INTERNAL
+      "Resolved Core QUIC client DLL for packaging")
     set_property(TARGET zlink_stream_connector PROPERTY ZLINK_QUIC_RUNTIME "${_quic_runtime}")
     add_custom_command(TARGET zlink_stream_connector POST_BUILD
       COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_quic_runtime}"
@@ -111,7 +113,7 @@ if(ZLINK_STREAM_CONNECTOR_WITH_QUIC)
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY}"
           "$<TARGET_FILE_DIR:zlink_stream_connector>")
     endif()
-  elseif(NOT WIN32 AND NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  elseif(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
     message(FATAL_ERROR "QUIC connector packages support Windows, Linux, Android and iOS")
   endif()
   # The packaged iOS archive includes ngtcp2 and symbol-isolated OpenSSL.
