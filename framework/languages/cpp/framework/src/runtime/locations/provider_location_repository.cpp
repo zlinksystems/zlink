@@ -1973,7 +1973,7 @@ provider_location_repository_t::read_inventory (const aggregate_fence_t &fence,
     // Verification reads are sequential; retained payload bytes are at most one record (≤ 1 MiB).
     const auto read_record =
       [cancellation] (provider_location_repository_t *repository, cleanup_validation_t *cleanup,
-          const store_key_t &key) -> task_t<std::optional<std::vector<std::byte>>> {
+                      const store_key_t &key) -> task_t<std::optional<std::vector<std::byte>>> {
         if (cleanup) {
             const auto found = std::ranges::lower_bound (
               cleanup->records, key.value, {},

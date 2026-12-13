@@ -1436,8 +1436,7 @@ in_memory_location_repository_t::user_membership_commit_failure (
         const auto spot = _authorities.find (spot_authority_key (member->current_spot_id).value);
         if (spot == _authorities.end ())
             return framework_error_kind_t::not_found;
-        const auto ready =
-          decode_ready_user_spot_authority_payload (spot->second.payload);
+        const auto ready = decode_ready_user_spot_authority_payload (spot->second.payload);
         if (authority_mutation_locked_on_lane (spot->first) || !ready
             || ready->spot_id != member->current_spot_id
             || spot->second.allocation.object_kind != placement_object_kind_t::user_spot
@@ -1516,8 +1515,7 @@ bool in_memory_location_repository_t::release_ended_reservation_on_lane (
             throw framework_exception_t (framework_error_kind_t::unavailable,
                                          "Actor is not steady Ready");
         if (!discarded && snapshot.allocation.object_kind == placement_object_kind_t::user_spot) {
-            const auto spot =
-              decode_ready_user_spot_authority_payload (snapshot.payload);
+            const auto spot = decode_ready_user_spot_authority_payload (snapshot.payload);
             if (!spot || spot->spot_id != request->key.global_id
                 || spot->stable_type != request->intent.stable_type)
                 throw framework_exception_t (framework_error_kind_t::unavailable,

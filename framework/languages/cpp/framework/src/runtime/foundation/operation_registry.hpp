@@ -129,8 +129,7 @@ class completion_sink_t
 {
     using frame_callback_t =
       detail::request_callback_t<operation_terminal_t, result_t<zlink::message_t>>;
-    using reply_callback_t =
-      detail::request_callback_t<operation_terminal_t, completion_payload_t>;
+    using reply_callback_t = detail::request_callback_t<operation_terminal_t, completion_payload_t>;
 
   public:
     completion_sink_t () = default;
@@ -232,9 +231,8 @@ class operation_registry_t
                    operation_terminal_t request_terminal = operation_terminal_t::completed);
     bool complete_async (const call_id_t &id, std::function<task_t<void> ()> before_dispatch);
     bool cancel (const call_id_t &id);
-    bool fail (const call_id_t &id,
-               operation_terminal_t terminal,
-               completion_payload_t payload = {});
+    bool
+    fail (const call_id_t &id, operation_terminal_t terminal, completion_payload_t payload = {});
     bool fail (const call_id_t &id,
                operation_terminal_t terminal,
                completion_payload_t payload,

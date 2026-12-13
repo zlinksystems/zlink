@@ -91,11 +91,10 @@ void expect_cleanup3462_capacity_returned (bool active)
         if (active) {
             const auto &reservation = std::get<object_reserved_t> (result);
             ASSERT_TRUE (std::holds_alternative<object_committed_t> (
-              repository.commit ({request.key, reservation.fence,
-                                  ready_actor_record (request.key.global_id,
-                                                      request.intent.stable_type,
-                                                      descriptor.entry_spot_id.value (),
-                                                      request.target)})
+              repository
+                .commit ({request.key, reservation.fence,
+                          ready_actor_record (request.key.global_id, request.intent.stable_type,
+                                              descriptor.entry_spot_id.value (), request.target)})
                 .result ()
                 .value ()));
         }

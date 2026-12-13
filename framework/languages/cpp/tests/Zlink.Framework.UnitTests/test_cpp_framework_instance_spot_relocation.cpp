@@ -116,11 +116,14 @@ void check_codec (test_context_t &test, bool request)
     const auto decoded = wire::decode_frozen_record (bytes);
     const wire::wire_operation_id_t operation =
       request ? wire::wire_operation_id_t{0x8000000000000000ULL, 37} : wire::wire_operation_id_t{};
-    test.require (decoded.operation == operation && decoded.operation_kind == (request ? ::zlink::framework::service::v1::MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST
-                                               : ::zlink::framework::service::v1::MESH_OPERATION_KIND_UNSPECIFIED)
-                    && decoded.reply_route_id
-                         == (request ? std::optional<std::uint64_t>{41} : std::nullopt),
-                  "kind 14 codec must retain the Java operation and reply route");
+    test.require (
+      decoded.operation == operation
+        && decoded.operation_kind
+             == (request
+                   ? ::zlink::framework::service::v1::MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST
+                   : ::zlink::framework::service::v1::MESH_OPERATION_KIND_UNSPECIFIED)
+        && decoded.reply_route_id == (request ? std::optional<std::uint64_t>{41} : std::nullopt),
+      "kind 14 codec must retain the Java operation and reply route");
     test.require (
       decoded.target && decoded.target->kind == wire::relocation_object_kind_t::instance_spot
         && decoded.target->object_id == "room" && decoded.target->object_generation == 17
@@ -150,8 +153,9 @@ void check_codec (test_context_t &test, bool request)
         typed.source_spot_id = decoded.source_spot_id;
         typed.metadata = decoded.instance_metadata;
         typed.operation = operation;
-        typed.operation_kind = request ? ::zlink::framework::service::v1::MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST
-                                               : ::zlink::framework::service::v1::MESH_OPERATION_KIND_UNSPECIFIED;
+        typed.operation_kind =
+          request ? ::zlink::framework::service::v1::MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST
+                  : ::zlink::framework::service::v1::MESH_OPERATION_KIND_UNSPECIFIED;
         typed.reply_route_id = decoded.reply_route_id;
         typed.body = wire::frozen_instance_spot_application_body_t{*decoded.instance_route, request,
                                                                    *decoded.application};
@@ -162,7 +166,8 @@ void check_codec (test_context_t &test, bool request)
 
         const auto require_writer_rejected = [&] (auto invalid, const char *description) {
             try {
-                (void) ::zlink::framework::tests::make_saved_application_fixture (std::move (invalid));
+                (void) ::zlink::framework::tests::make_saved_application_fixture (
+                  std::move (invalid));
                 test.require (false, description);
             }
             catch (const wire::service_wire_error_t &) {
@@ -175,7 +180,8 @@ void check_codec (test_context_t &test, bool request)
                                  "typed kind 14 writer must reject the reversed operation ID");
         if (request) {
             auto wrong_kind = typed;
-            wrong_kind.operation_kind = ::zlink::framework::service::v1::MESH_OPERATION_KIND_UNSPECIFIED;
+            wrong_kind.operation_kind =
+              ::zlink::framework::service::v1::MESH_OPERATION_KIND_UNSPECIFIED;
             require_writer_rejected (
               std::move (wrong_kind),
               "typed kind 14 writer must reject request with none operation");
@@ -222,18 +228,27 @@ void check_codec (test_context_t &test, bool request)
                     == store_version,
                   "encoded kind 14 record must contain the StoreVersion field");
     invalid = header;
-    invalid.mutable_body ()->mutable_case_14 ()->mutable_route ()->mutable_case_1 ()
-      ->mutable_authority ()->clear_store_version ();
+    invalid.mutable_body ()
+      ->mutable_case_14 ()
+      ->mutable_route ()
+      ->mutable_case_1 ()
+      ->mutable_authority ()
+      ->clear_store_version ();
     require_rejected (fw::tests::frame_saved_turn (invalid, payload),
                       "kind 14 decoder must reject empty authority StoreVersion");
     invalid = header;
-    invalid.mutable_body ()->mutable_case_14 ()->mutable_route ()->mutable_case_1 ()
+    invalid.mutable_body ()
+      ->mutable_case_14 ()
+      ->mutable_route ()
+      ->mutable_case_1 ()
       ->clear_instance_intent ();
     require_rejected (fw::tests::frame_saved_turn (invalid, payload),
                       "kind 14 decoder must reject a missing Instance intent");
     invalid = header;
     invalid.mutable_body ()->clear_selected_case ();
-    invalid.mutable_body ()->GetReflection ()->MutableUnknownFields (invalid.mutable_body ())
+    invalid.mutable_body ()
+      ->GetReflection ()
+      ->MutableUnknownFields (invalid.mutable_body ())
       ->AddLengthDelimited (16, "");
     require_rejected (fw::tests::frame_saved_turn (invalid, payload),
                       "kind 14 decoder must reject an unknown tag in place of the body");
@@ -249,7 +264,8 @@ void check_codec (test_context_t &test, bool request)
        {{1, 1, wire::decode_saved_record (bytes)}},
        {},
        {},
-       {}}, &expected_checksum);
+       {}},
+      &expected_checksum);
     auto invalid_intent = envelope;
     const auto intent_field = std::search (invalid_intent.begin (), invalid_intent.end (),
                                            store_version.begin (), store_version.end ());
@@ -266,7 +282,8 @@ void check_codec (test_context_t &test, bool request)
             wire::relocation_stream_reader_t reader (envelope.size (), expected_checksum);
             reader.push (invalid_intent);
             (void) reader.finish ();
-            test.require (false, "relocation decoder must reject a truncated Instance intent varint");
+            test.require (false,
+                          "relocation decoder must reject a truncated Instance intent varint");
         }
         catch (const wire::service_wire_error_t &) {
         }
@@ -276,12 +293,14 @@ void check_codec (test_context_t &test, bool request)
 void check_boundary_values (test_context_t &test)
 {
     const auto relay_head = bytes_from_hex (relay_head_hex[0]);
-    const auto relay = fw::tests::fixture_message_field (
-      fw::tests::fixture_byte_view (relay_head), fw::service::v1::ServiceRecord::kRelocationDataFieldNumber);
-    const auto frozen = fw::tests::fixture_message_field (
-      relay, fw::service::v1::RelocationData::kRecordFieldNumber);
+    const auto relay =
+      fw::tests::fixture_message_field (fw::tests::fixture_byte_view (relay_head),
+                                        fw::service::v1::ServiceRecord::kRelocationDataFieldNumber);
+    const auto frozen =
+      fw::tests::fixture_message_field (relay, fw::service::v1::RelocationData::kRecordFieldNumber);
     stateful::relocation_boundary_checksum_t boundary_checksum;
-    boundary_checksum.add ({reinterpret_cast<const std::uint8_t *> (frozen.data ()), frozen.size ()});
+    boundary_checksum.add (
+      {reinterpret_cast<const std::uint8_t *> (frozen.data ()), frozen.size ()});
     const auto expected = fw::tests::reference_boundary_crc32c (
       fw::tests::saved_turn_record_bytes (instance_saved_turn (false)));
     test.require (boundary_checksum.value () == expected,
@@ -347,8 +366,8 @@ void test_instance_spot_relocation (test_context_t &test)
         wire::validate_service_record (header, frames.size (), frames.at (1).size ());
         auto mailbox = mesh::service_mailbox_record_t::from_parts (
           "target", mesh::service_mailbox_domain_t::infrastructure,
-          fw::detail::backend::materialize_binding_parts (std::move (frames)), sender,
-          std::nullopt, generation);
+          fw::detail::backend::materialize_binding_parts (std::move (frames)), sender, std::nullopt,
+          generation);
         auto control = wire::relocation_service_record (
           header, wire::message_bytes (mailbox.parts ().front ()), &mailbox.parts ().at (1));
         const auto &data_record = std::get<wire::relocation_data_t> (control);
@@ -368,7 +387,7 @@ void test_instance_spot_relocation (test_context_t &test)
       wire::relocation_data_t{relocation, 1, fence, wire::pb::RELOCATION_ROLE_SOURCE, object, send};
     const auto send_frames = fw::tests::relocation_frame_bytes (data);
     const std::vector<std::uint8_t> expected_payload (instance_payload.begin (),
-                                                       instance_payload.end ());
+                                                      instance_payload.end ());
     test.require (send_frames == std::vector{bytes_from_hex (relay_head_hex[0]), expected_payload},
                   "Command 31 send must match the v2 fixture and separate raw payload");
     test.require (receive (data) == replay_result::applied,
@@ -384,9 +403,9 @@ void test_instance_spot_relocation (test_context_t &test)
                   "Command 31 must reject a different sender incarnation");
     fw::tests::frozen_pb::ServiceRecord target_sender;
     const auto request_head = bytes_from_hex (relay_head_hex[1]);
-    test.require (target_sender.ParseFromArray (request_head.data (),
-                                                 static_cast<int> (request_head.size ())),
-                  "Command 31 sender-role fixture must parse");
+    test.require (
+      target_sender.ParseFromArray (request_head.data (), static_cast<int> (request_head.size ())),
+      "Command 31 sender-role fixture must parse");
     target_sender.mutable_relocation_data ()->set_sender_role (
       fw::tests::frozen_pb::RELOCATION_ROLE_TARGET);
     bool rejected_target_sender = false;
@@ -402,18 +421,24 @@ void test_instance_spot_relocation (test_context_t &test)
                   "Command 31 must reject a different target attempt");
     --data.target_attempt_generation;
     auto other_generation = fw::tests::saved_turn_header (instance_saved_turn (true));
-    other_generation.mutable_body ()->mutable_case_14 ()->mutable_route ()->mutable_case_1 ()
-      ->mutable_authority ()->set_object_generation (18);
-    data.record = wire::decode_saved_record (
-      fw::tests::frame_saved_turn (other_generation, instance_payload));
+    other_generation.mutable_body ()
+      ->mutable_case_14 ()
+      ->mutable_route ()
+      ->mutable_case_1 ()
+      ->mutable_authority ()
+      ->set_object_generation (18);
+    data.record =
+      wire::decode_saved_record (fw::tests::frame_saved_turn (other_generation, instance_payload));
     const auto projected = wire::project_saved_record_header (data.record.record);
     test.require (projected.target && projected.target->object_generation == 18,
                   "the mismatched record must target a different Spot generation");
     test.require (receive (data) == replay_result::stale_fence,
                   "Command 31 must reject a different Spot incarnation");
     test.require (staged.size () == 2
-                    && ::zlink::framework::tests::encode_saved_turn_fixture (staged[0]) == instance_saved_turn (false)
-                    && ::zlink::framework::tests::encode_saved_turn_fixture (staged[1]) == instance_saved_turn (true),
+                    && ::zlink::framework::tests::encode_saved_turn_fixture (staged[0])
+                         == instance_saved_turn (false)
+                    && ::zlink::framework::tests::encode_saved_turn_fixture (staged[1])
+                         == instance_saved_turn (true),
                   "only the ordered pair of matching records may enter the boundary batch");
 
     auto fixture = wire::project_saved_record (send);
@@ -422,8 +447,8 @@ void test_instance_spot_relocation (test_context_t &test)
     follow.source_kind = fixture.source_kind;
     follow.source = fixture.source;
     follow.source_spot_id = fixture.source_spot_id;
-    follow.body = wire::frozen_instance_spot_application_body_t{
-      *fixture.instance_route, false, *fixture.application};
+    follow.body = wire::frozen_instance_spot_application_body_t{*fixture.instance_route, false,
+                                                                *fixture.application};
     auto invalid_follow = follow;
     invalid_follow.source.owner_id.clear ();
     test.require (await_task (dispatch.stage_relocated (
@@ -460,7 +485,8 @@ void test_instance_spot_relocation (test_context_t &test)
     for (const auto &record : {send, request}) {
         const auto projection = wire::project_saved_record (record);
         const auto claimed = await_task (dispatch.try_claim_async (target));
-        test.require (claimed.delivery && claimed.delivery->frozen.operation == projection.operation,
+        test.require (claimed.delivery
+                        && claimed.delivery->frozen.operation == projection.operation,
                       "Instance Spot replay must claim the accepted records in order");
         if (claimed.delivery)
             test.require (
@@ -519,9 +545,11 @@ void test_handoff_native_reply (test_context_t &test)
                       "native handoff reply must contain the backlog failure");
     }
     const auto &restored = record->payload ();
-    test.require (restored && restored->frozen_record
-                    && ::zlink::framework::tests::encode_saved_turn_fixture (*restored->frozen_record) == canonical,
-                  "preparing a dispatch invocation must preserve the accepted wire record");
+    test.require (
+      restored && restored->frozen_record
+        && ::zlink::framework::tests::encode_saved_turn_fixture (*restored->frozen_record)
+             == canonical,
+      "preparing a dispatch invocation must preserve the accepted wire record");
 }
 
 void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace_attempt = false)
@@ -663,8 +691,7 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
               record.application_record ? record.application_record->identity () : nullptr;
             test.require (
               record.kind == host::record_kind_t::spot_request && identity
-                && identity->frozen_record
-                && identity->frozen_record->record.body ().has_case_14 ()
+                && identity->frozen_record && identity->frozen_record->record.body ().has_case_14 ()
                 && record.application_record->native_reply,
               "Spot ingress must receive the accepted kind 14 request and its terminal");
             auto header = runtime::decode_mesh_record_header (record, parts, false);
@@ -862,15 +889,19 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
         sender.set_source_node_generation (send_source.node_generation);
         sender.set_source_owner_id (send_source.owner_id);
         sender.set_source_owner_lease_generation (send_source.lease_generation);
-        auto &authority = *turn.mutable_body ()->mutable_case_14 ()->mutable_route ()
-                             ->mutable_case_1 ()->mutable_authority ();
+        auto &authority = *turn.mutable_body ()
+                             ->mutable_case_14 ()
+                             ->mutable_route ()
+                             ->mutable_case_1 ()
+                             ->mutable_authority ();
         authority.set_object_generation (source_spot.object_generation);
         authority.set_authority_owner_generation (source_spot.authority_owner_generation);
         authority.set_lease_generation (target_lease.lease_generation);
         authority.set_store_version (original.ready.store_version);
         const auto saved = fw::tests::frame_saved_turn (turn, instance_payload);
         expected.insert (expected.end (), saved.begin (), saved.end ());
-        test.require (payload == expected, "saved-work stream must match independently framed bytes");
+        test.require (payload == expected,
+                      "saved-work stream must match independently framed bytes");
     }
     const auto manifest = stateful::plan_relocation_payload (payload.size (), 1024, checksum);
     const wire::relocation_prepare_t prepare{
@@ -944,17 +975,20 @@ void test_host_replay (test_context_t &test, bool use_spot_ingress, bool replace
     test.require (
       requester.operation_registry ()->register_operation (
         slot, std::chrono::steady_clock::now () + relocation_wait_budget,
-        runtime::foundation::completion_sink_t::with_reply ([&] (runtime::foundation::operation_terminal_t terminal,
-             runtime::foundation::completion_payload_t reply) {
-            ++replies;
-            test.require (terminal == runtime::foundation::operation_terminal_t::completed && reply.frame () && reply.application (),
-                          "host must deliver a successful terminal with an application reply");
-            if (reply.application ()) {
-                const auto response = wire::decode_application_parts (*reply.application ());
-                test.require (response.size () == 2 && response.back ().to_string () == "one reply",
-                              "host must deliver the original request's application reply");
-            }
-        }),
+        runtime::foundation::completion_sink_t::with_reply (
+          [&] (runtime::foundation::operation_terminal_t terminal,
+               runtime::foundation::completion_payload_t reply) {
+              ++replies;
+              test.require (terminal == runtime::foundation::operation_terminal_t::completed
+                              && reply.frame () && reply.application (),
+                            "host must deliver a successful terminal with an application reply");
+              if (reply.application ()) {
+                  const auto response = wire::decode_application_parts (*reply.application ());
+                  test.require (response.size () == 2
+                                  && response.back ().to_string () == "one reply",
+                                "host must deliver the original request's application reply");
+              }
+          }),
         {}, {},
         runtime::foundation::operation_registry_t::request_identity_t{
           {request.operation.high, request.operation.low}, requester_lease}),

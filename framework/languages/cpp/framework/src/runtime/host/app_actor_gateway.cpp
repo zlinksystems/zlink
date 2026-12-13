@@ -193,9 +193,8 @@ void configure_app_actor_gateway (
     actor_gateway_runtime.on_join_entry_spot (
       [weak_application_mesh = std::weak_ptr (application_mesh),
        weak_actor_gateway_runtime = actor_gateway_runtime.weak_state (), mesh_node_service] (
-        actor_ref_t actor, zlink::message_t request,
-        std::chrono::milliseconds timeout, bool completion_requested)
-        -> task_t<detail::actor_join_reply_t> {
+        actor_ref_t actor, zlink::message_t request, std::chrono::milliseconds timeout,
+        bool completion_requested) -> task_t<detail::actor_join_reply_t> {
           const auto application_mesh = detail::lock_runtime_owner (weak_application_mesh);
           const auto gateway = detail::actor_gateway_runtime_t (
             detail::lock_runtime_owner (weak_actor_gateway_runtime));

@@ -818,17 +818,18 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                       std::chrono::steady_clock::time_point operation_deadline,
                                       session_relocation_journal_capture_t capture_journal,
                                       session_relocation_seal_completion_t completion);
-    task_t<bool> activate_instance_spot_remote (const zlink::routing_id_t &target_node,
-                                                protocol::instance_spot_activation_header_t request,
-                                                std::optional<std::map<std::string, std::string>> metadata,
-                                                protocol::application_payload_t application_payload,
-                                                std::chrono::milliseconds timeout,
-                                                instance_spot_activation_completion_t completion);
     task_t<bool>
-    send_instance_spot_activation_remote (const zlink::routing_id_t &target_node,
-                                          protocol::instance_spot_activation_header_t request,
-                                          std::optional<std::map<std::string, std::string>> metadata,
-                                          protocol::application_payload_t application_payload);
+    activate_instance_spot_remote (const zlink::routing_id_t &target_node,
+                                   protocol::instance_spot_activation_header_t request,
+                                   std::optional<std::map<std::string, std::string>> metadata,
+                                   protocol::application_payload_t application_payload,
+                                   std::chrono::milliseconds timeout,
+                                   instance_spot_activation_completion_t completion);
+    task_t<bool> send_instance_spot_activation_remote (
+      const zlink::routing_id_t &target_node,
+      protocol::instance_spot_activation_header_t request,
+      std::optional<std::map<std::string, std::string>> metadata,
+      protocol::application_payload_t application_payload);
     // failure_kind, when non-null, is set only for an exact-identity-fenced
     // explicit relocationFailed(53) reply (mapped from its wire failure_code
     // via the framework's typed classification) — left untouched for a
@@ -1275,12 +1276,12 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     struct relocation_target_attempt_t;
     task_t<bool> try_finalize_relocation_target (relocation_attempt_key_t key);
     void start_relocation_target_finalize (relocation_attempt_key_t key);
-    task_t<bool>
-    accept_relocated_instance_spot_send (const protocol::instance_spot_activation_header_t &header,
-                                         const std::optional<std::map<std::string, std::string>> &metadata,
-                                         const protocol::application_payload_t &payload,
-                                         const std::vector<std::uint8_t> &peer,
-                                         std::uint64_t peer_generation);
+    task_t<bool> accept_relocated_instance_spot_send (
+      const protocol::instance_spot_activation_header_t &header,
+      const std::optional<std::map<std::string, std::string>> &metadata,
+      const protocol::application_payload_t &payload,
+      const std::vector<std::uint8_t> &peer,
+      std::uint64_t peer_generation);
     static protocol::frozen_application_record_t
     freeze_ready_instance_spot (const protocol::instance_activation_recovery_t &command,
                                 protocol::request_source_fence_t source,

@@ -49,8 +49,8 @@ struct raw_mesh_node_owner_test_access_t
                                                 zlink::message_t head,
                                                 protocol::application_payload_t payload)
     {
-        return source.send_with_header_result (
-          target, std::move (head), protocol::encode_service_payload_frame (payload));
+        return source.send_with_header_result (target, std::move (head),
+                                               protocol::encode_service_payload_frame (payload));
     }
 };
 }
@@ -303,13 +303,14 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
             assert (received && received->front ().size () == 1);
             auto &record = received->front ().front ();
             assert (record.parts ().size () == 2);
-            assert (record.service_header ().kind == protocol::service_command_t::kBoundSessionSend);
+            assert (record.service_header ().kind
+                    == protocol::service_command_t::kBoundSessionSend);
             auto wire_parts = protocol::decode_service_multipart_views (
               protocol::message_bytes (record.parts ().back ()), std::pmr::get_default_resource ());
             assert (wire_parts.size () == 1);
-            const auto frame = std::span (
-              reinterpret_cast<const std::uint8_t *> (wire_parts.front ().data ()),
-              wire_parts.front ().size ());
+            const auto frame =
+              std::span (reinterpret_cast<const std::uint8_t *> (wire_parts.front ().data ()),
+                         wire_parts.front ().size ());
             wire_stream_payload = wire_parts.front ().data ()
                                   + detail::stream_runtime_t::frame_prefix_size
                                   + detail::stream_runtime_t::frame_header_length (frame);
@@ -349,10 +350,9 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
                                ? std::optional<std::uint8_t>{}
                                : std::optional<std::uint8_t>{static_cast<std::uint8_t> (
                                    name == "unreliableChannel0" ? 0 : 255)};
-        const protocol::bound_session_send_t send{
-          {"actor-a", 1, source_rid, 2, 3, 4}, 5, channel};
-        const auto application = protocol::application_payload_t::from_parts (
-          {zlink::message_t::from (frame_bytes)});
+        const protocol::bound_session_send_t send{{"actor-a", 1, source_rid, 2, 3, 4}, 5, channel};
+        const auto application =
+          protocol::application_payload_t::from_parts ({zlink::message_t::from (frame_bytes)});
         const auto body = protocol::encode_service_payload_frame (application);
         return protocol::encode_bound_session_service_send (send, application, body.size ())
           .to_bytes ();
@@ -378,8 +378,8 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
     };
     const auto submit = [&] (const nlohmann::json &sample, bool valid, bool should_deliver = true) {
         const auto name = sample.at ("name").get<std::string> ();
-        const bool canonical = name == "reliable" || name == "unreliableChannel0"
-                               || name == "unreliableChannel255";
+        const bool canonical =
+          name == "reliable" || name == "unreliableChannel0" || name == "unreliableChannel255";
         const auto head = canonical ? canonical_head (sample) : golden_head (sample);
         const auto ingress = send_frame (head);
         if (!valid) {
@@ -726,8 +726,9 @@ void verify_bound_session_push_source_does_not_prejudge_current_binding ()
       detail::actor_ref_access_t::make (other_node, "player", "fw06-source-actor", 7);
     const auto submitted =
       actor_owner
-        ->send_bound_session (actor, zlink::routing_id_t::from ("fw06-session-owner"), 3, 11, 13,
-                              protocol::application_payload_t::from_parts ({zlink::message_t::from ("{}")}))
+        ->send_bound_session (
+          actor, zlink::routing_id_t::from ("fw06-session-owner"), 3, 11, 13,
+          protocol::application_payload_t::from_parts ({zlink::message_t::from ("{}")}))
         .result ();
     assert (!submitted || submitted.value () != zlink::submit_result_t::not_found);
 }

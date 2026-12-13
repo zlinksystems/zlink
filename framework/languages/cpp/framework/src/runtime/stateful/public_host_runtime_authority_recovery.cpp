@@ -44,15 +44,16 @@ using public_host_runtime_detail::stateful_failure_pair;
 using public_host_runtime_detail::trace_mesh_host_enabled;
 using ::zlink::framework::detail::mesh_trace_enabled;
 
-protocol::instance_activation_recovery_t read_stored_instance_activation (
-  const std::optional<std::vector<std::uint8_t>> &payload, std::size_t expected_size,
-  const std::array<std::byte, 32> &expected_hash, std::string_view spot_id,
-  const authority_key_t &key)
+protocol::instance_activation_recovery_t
+read_stored_instance_activation (const std::optional<std::vector<std::uint8_t>> &payload,
+                                 std::size_t expected_size,
+                                 const std::array<std::byte, 32> &expected_hash,
+                                 std::string_view spot_id,
+                                 const authority_key_t &key)
 {
     const auto unreadable = [&] (const char *reason) {
-        std::osyncstream (std::clog)
-          << "DataLost: Instance Spot activation recovery id=" << spot_id
-          << " store_key=" << key.value << " reason=" << reason << '\n';
+        std::osyncstream (std::clog) << "DataLost: Instance Spot activation recovery id=" << spot_id
+                                     << " store_key=" << key.value << " reason=" << reason << '\n';
         return framework_exception_t (framework_error_kind_t::data_lost, reason);
     };
     if (!payload || payload->size () != expected_size

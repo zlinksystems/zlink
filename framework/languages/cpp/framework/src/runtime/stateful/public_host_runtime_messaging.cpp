@@ -72,9 +72,10 @@ struct local_completion_sink_t
         if (terminal == foundation::operation_terminal_t::completed
             && (completion_payload.application () || !payload.is_empty ())) {
             try {
-                result->parts = completion_payload.application ()
-                  ? protocol::decode_application_parts (*completion_payload.application ())
-                  : protocol::decode_service_multipart (std::move (payload));
+                result->parts =
+                  completion_payload.application ()
+                    ? protocol::decode_application_parts (*completion_payload.application ())
+                    : protocol::decode_service_multipart (std::move (payload));
             }
             catch (const protocol::service_wire_error_t &error) {
                 terminal = foundation::operation_terminal_t::transport_failed;
@@ -379,40 +380,40 @@ public_host_runtime_t::request_to_spot_from (std::string source_spot_id,
           target_node_rid.to_bytes (), source_spot_id, target, encode_application (parts, metadata),
           timeout,
           foundation::completion_sink_t::with_reply (
-          [host, operation, completion = std::move (completion), direct_completion] (
-            foundation::operation_terminal_t terminal,
-            foundation::completion_payload_t completion_payload) mutable {
-              if (!direct_completion) {
-                  operation.completion->complete (host->decode_operation_completion (
-                    operation, operation_kind_t::none, terminal, std::move (completion_payload)));
-                  return;
-              }
-              result_t<std::vector<zlink::message_t>> decoded =
-                result_t<std::vector<zlink::message_t>>::failure (
-                  framework_error_kind_t::internal_failure,
-                  "SPOT request completion was not decoded");
-              if (terminal == foundation::operation_terminal_t::completed) {
-                  try {
-                      decoded = result_t<std::vector<zlink::message_t>>::success (
-                        protocol::decode_application_parts (*completion_payload.application ()));
-                  }
-                  catch (const protocol::service_wire_error_t &error) {
-                      decoded = result_t<std::vector<zlink::message_t>>::failure (
-                        framework_error_kind_t::protocol_error, error.what ());
-                  }
-                  catch (const std::exception &error) {
-                      decoded = result_t<std::vector<zlink::message_t>>::failure (
-                        framework_error_kind_t::internal_failure, error.what ());
-                  }
-              }
+            [host, operation, completion = std::move (completion),
+             direct_completion] (foundation::operation_terminal_t terminal,
+                                 foundation::completion_payload_t completion_payload) mutable {
+                if (!direct_completion) {
+                    operation.completion->complete (host->decode_operation_completion (
+                      operation, operation_kind_t::none, terminal, std::move (completion_payload)));
+                    return;
+                }
+                result_t<std::vector<zlink::message_t>> decoded =
+                  result_t<std::vector<zlink::message_t>>::failure (
+                    framework_error_kind_t::internal_failure,
+                    "SPOT request completion was not decoded");
+                if (terminal == foundation::operation_terminal_t::completed) {
+                    try {
+                        decoded = result_t<std::vector<zlink::message_t>>::success (
+                          protocol::decode_application_parts (*completion_payload.application ()));
+                    }
+                    catch (const protocol::service_wire_error_t &error) {
+                        decoded = result_t<std::vector<zlink::message_t>>::failure (
+                          framework_error_kind_t::protocol_error, error.what ());
+                    }
+                    catch (const std::exception &error) {
+                        decoded = result_t<std::vector<zlink::message_t>>::failure (
+                          framework_error_kind_t::internal_failure, error.what ());
+                    }
+                }
 
-              try {
-                  completion (terminal, std::move (decoded));
-              }
-              catch (...) {
-                  host->_options.mesh.runtime_failures->report (std::current_exception ());
-              }
-          }),
+                try {
+                    completion (terminal, std::move (decoded));
+                }
+                catch (...) {
+                    host->_options.mesh.runtime_failures->report (std::current_exception ());
+                }
+            }),
           protocol::wire_operation_id_t{operation.id.high, operation.id.low}, std::nullopt);
         co_return submitted (accepted);
     }
@@ -727,7 +728,8 @@ task_t<zlink::submit_result_t> public_host_runtime_t::request_to_actor (
                 payload.frame ()
                   ? host->decode_operation_record (public_operation.id, operation_kind_t::none,
                                                    terminal, payload.reply_status ())
-                  : detail::result_access_t::failure<receive_record_t> (payload.frame ().exception ());
+                  : detail::result_access_t::failure<receive_record_t> (
+                      payload.frame ().exception ());
               public_operation.completion->complete (
                 record
                   ? result_t<operation_completion_t>::success ({record.value (), {}})

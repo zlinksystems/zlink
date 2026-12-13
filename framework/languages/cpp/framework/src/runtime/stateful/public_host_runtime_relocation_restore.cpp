@@ -73,8 +73,9 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
                                                        staging->targets.front ().mesh_name,
                                                        staging->targets.front ().node_id};
         auto restored_state = staging->frozen;
-        std::vector<std::tuple<stateful::object_ref_t, protocol::relocation_data_t,
-                               std::uint64_t, std::optional<std::size_t>>> saved_application;
+        std::vector<std::tuple<stateful::object_ref_t, protocol::relocation_data_t, std::uint64_t,
+                               std::optional<std::size_t>>>
+          saved_application;
         for (std::size_t index = 0; index < restored_state.size (); ++index) {
             const auto &target = staging->targets[index];
             if (!_stateful_dispatch && target.kind != stateful::object_kind_t::actor)
@@ -89,8 +90,7 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
                 }
                 if (target.kind == stateful::object_kind_t::instance_spot
                     && !stateful::frozen_matches_relocation_participant (
-                      turn.frozen_record->record,
-                      staging->wire_objects[index]))
+                      turn.frozen_record->record, staging->wire_objects[index]))
                     throw framework_exception_t (framework_error_kind_t::protocol_error,
                                                  "Saved Instance Spot participant is stale");
                 saved_application.emplace_back (
@@ -105,8 +105,9 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
         }
         if (staging->targets.size () == 1) {
             restored = co_await _objects.restore_relocation (
-              std::move (restored_state.front ()), staging->targets.front (), staging->restore_identity,
-              pending->cancellation->get_token (), std::move (actor_target_spot));
+              std::move (restored_state.front ()), staging->targets.front (),
+              staging->restore_identity, pending->cancellation->get_token (),
+              std::move (actor_target_spot));
         } else {
             restored = co_await _objects.restore_relocation_aggregate (
               std::move (restored_state), staging->targets, staging->restore_identity,
@@ -116,8 +117,8 @@ task_t<bool> public_host_runtime_t::restore_relocation_assembly (
         // saved payload together with its original terminal, before Ready.
         if (restored == stateful::stateful_error_t::none)
             for (auto &[target, data, participant_id, payload_bytes] : saved_application)
-                if (!co_await stage_relocation_record (
-                      target, data, participant_id, writer, *staging->replies, payload_bytes))
+                if (!co_await stage_relocation_record (target, data, participant_id, writer,
+                                                       *staging->replies, payload_bytes))
                     throw framework_exception_t (framework_error_kind_t::internal_failure,
                                                  "Restored application intake failed");
         if (restored == stateful::stateful_error_t::none

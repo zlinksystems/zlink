@@ -146,7 +146,8 @@ bool service_descriptor_registry_t::unwatch (std::uint64_t watch_id)
 
 bool service_descriptor_registry_t::valid (const service_descriptor_record_t &record)
 {
-    constexpr auto unspecified_bound = protocol::service_wire::CONSTANTS.unspecified_complete_message_bound;
+    constexpr auto unspecified_bound =
+      protocol::service_wire::CONSTANTS.unspecified_complete_message_bound;
     constexpr auto maximum_bound = protocol::service_wire::BOUNDS.uint32Max;
     static_assert (maximum_bound == std::numeric_limits<std::uint32_t>::max ());
     return !record.key.scope.empty () && !record.key.routing_id.empty ()

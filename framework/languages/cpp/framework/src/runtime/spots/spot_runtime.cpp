@@ -659,7 +659,9 @@ void spot_context_state_t::request_close (runtime::host::spot_close_begin_t begi
      * discards the item before it runs reports ShuttingDown once. */
     struct close_report_t
     {
-        explicit close_report_t (runtime::host::spot_close_done_t value) : done (std::move (value)) {}
+        explicit close_report_t (runtime::host::spot_close_done_t value) : done (std::move (value))
+        {
+        }
         ~close_report_t ()
         {
             if (!reported.exchange (true))
@@ -751,10 +753,9 @@ runtime::host::spot_close_begin_t spot_context_state_t::local_close_step ()
 {
     return [] {
         return task_t<runtime::host::spot_close_commit_t> (
-          result_t<runtime::host::spot_close_commit_t>::success (
-            runtime::host::spot_close_commit_t{result_t<bool>::success (true), [] {
-                                             return task_t<bool> (result_t<bool>::success (true));
-                                         }}));
+          result_t<runtime::host::spot_close_commit_t>::success (runtime::host::spot_close_commit_t{
+            result_t<bool>::success (true),
+            [] { return task_t<bool> (result_t<bool>::success (true)); }}));
     };
 }
 

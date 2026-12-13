@@ -983,20 +983,19 @@ bool verify_remote_user_spot_create_close_terminal_once (bool cleanup_only)
         request.operation = {123, ready_case_operation++};
         instance_reply_header.reset ();
         instance_reply_payload.reset ();
-        assert (
-          source
-            ->activate_instance_spot_remote (
-              target->status ().routing_id (), request,
-              std::map<std::string, std::string>{{"trace", "abc"}},
-              {"quest.start", "application/json", {'{', '}'}}, 5s,
-              [&] (foundation::operation_terminal_t terminal, protocol::reply_header_t header,
-                   std::optional<protocol::application_payload_t> payload) {
-                  assert (terminal == foundation::operation_terminal_t::completed);
-                  instance_reply_header = header;
-                  instance_reply_payload = std::move (payload);
-              })
-            .result ()
-            .value ());
+        assert (source
+                  ->activate_instance_spot_remote (
+                    target->status ().routing_id (), request,
+                    std::map<std::string, std::string>{{"trace", "abc"}},
+                    {"quest.start", "application/json", {'{', '}'}}, 5s,
+                    [&] (foundation::operation_terminal_t terminal, protocol::reply_header_t header,
+                         std::optional<protocol::application_payload_t> payload) {
+                        assert (terminal == foundation::operation_terminal_t::completed);
+                        instance_reply_header = header;
+                        instance_reply_payload = std::move (payload);
+                    })
+                  .result ()
+                  .value ());
         const auto until = std::chrono::steady_clock::now () + 5s;
         while (!instance_reply_header && std::chrono::steady_clock::now () < until) {
             (void) target->dispatch_ready (dispatch);

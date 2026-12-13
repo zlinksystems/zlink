@@ -227,32 +227,30 @@ TEST (ZLinkFrameworkStoreLocationResolvers, CorruptActiveSpotAuthorityIsDataLost
 {
     using namespace zlink::framework;
     using namespace zlink::framework::runtime;
-    for (const auto kind : {placement_object_kind_t::user_spot,
-                            placement_object_kind_t::instance_spot}) {
+    for (const auto kind :
+         {placement_object_kind_t::user_spot, placement_object_kind_t::instance_spot}) {
         SCOPED_TRACE (static_cast<int> (kind));
         test_location_repository_t store;
         const auto owner = claim_test_owner (store, "owner-spot");
         const auto node = node_rid_t::from_string ("node-spot");
         const auto generation = static_cast<std::uint64_t> (owner.lease_generation);
-        auto payload =
-          kind == placement_object_kind_t::user_spot
-            ? encode_user_spot_authority_payload (
-                {user_spot_authority_state_t::ready, "room", "spot-a", owner.owner_id,
-                 generation, "mesh-a", node, 1})
-            : encode_instance_spot_authority_payload (
-                {instance_spot_authority_state_t::ready, "room", "spot-a", owner.owner_id,
-                 generation, "mesh-a", node, 1, std::nullopt});
+        auto payload = kind == placement_object_kind_t::user_spot
+                         ? encode_user_spot_authority_payload ({user_spot_authority_state_t::ready,
+                                                                "room", "spot-a", owner.owner_id,
+                                                                generation, "mesh-a", node, 1})
+                         : encode_instance_spot_authority_payload (
+                             {instance_spot_authority_state_t::ready, "room", "spot-a",
+                              owner.owner_id, generation, "mesh-a", node, 1, std::nullopt});
         const auto key = spot_authority_key ("spot-a");
-        authority_snapshot_t snapshot{
-          .store_version = "1",
-          .payload = std::move (payload),
-          .object_generation = 1,
-          .authority_owner_generation = 1,
-          .owner = owner,
-          .allocation = {.state = placement_allocation_state_t::active,
-                         .object_kind = kind,
-                         .stable_type = "room",
-                         .target = {"mesh-a", node, 1, owner}}};
+        authority_snapshot_t snapshot{.store_version = "1",
+                                      .payload = std::move (payload),
+                                      .object_generation = 1,
+                                      .authority_owner_generation = 1,
+                                      .owner = owner,
+                                      .allocation = {.state = placement_allocation_state_t::active,
+                                                     .object_kind = kind,
+                                                     .stable_type = "room",
+                                                     .target = {"mesh-a", node, 1, owner}}};
         store.set_authority (key.value, snapshot);
         store_location_resolvers_t resolver (store);
         ASSERT_TRUE (resolver.resolve_spot_address ({}, "spot-a").result ().value ());
@@ -594,7 +592,8 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ReadySpotMissCountsRawProviderReadsB
     ASSERT_NE (reservation, nullptr);
     ASSERT_TRUE (std::holds_alternative<fw::object_committed_t> (
       repository
-        .commit ({request.key, reservation->fence, zlink::framework::test::spot_authority_fixture (request, false)})
+        .commit ({request.key, reservation->fence,
+                  zlink::framework::test::spot_authority_fixture (request, false)})
         .result ()
         .value ()));
 
@@ -621,7 +620,8 @@ TEST (ZLinkFrameworkStoreLocationResolvers, ReadySpotMissCountsRawProviderReadsB
       fw::location_write_status_t::stored);
     auto unrelated_request = request;
     unrelated_request.key.global_id = "spot-noise";
-    unrelated_request.creating_payload = zlink::framework::test::spot_authority_fixture (unrelated_request, true);
+    unrelated_request.creating_payload =
+      zlink::framework::test::spot_authority_fixture (unrelated_request, true);
     const auto unrelated_reserved = repository.reserve (unrelated_request).result ().value ();
     const auto *unrelated_reservation = std::get_if<fw::object_reserved_t> (&unrelated_reserved);
     ASSERT_NE (unrelated_reservation, nullptr);

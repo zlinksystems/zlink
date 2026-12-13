@@ -468,7 +468,8 @@ void from_json (const nlohmann::json &json, spot_actor_packet_route_request_t &v
       json.value (packet_field::contentType, zlink::detail::json_profile::content_type);
     value.message_follow_hop_count =
       json.value (packet_field::messageFollowHopCount, std::uint8_t{0});
-    if (value.message_follow_hop_count > runtime::protocol::service_wire::BOUNDS.messageFollowHopCount)
+    if (value.message_follow_hop_count
+        > runtime::protocol::service_wire::BOUNDS.messageFollowHopCount)
         throw std::invalid_argument ("Actor packet Message Follow hop count exceeds 8");
     const bool has_any_target_fence = value.actor_node_generation != 0
                                       || value.actor_authority_owner_generation != 0

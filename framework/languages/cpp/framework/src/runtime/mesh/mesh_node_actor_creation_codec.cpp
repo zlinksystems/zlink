@@ -59,11 +59,11 @@ actor_terminal_envelope (service::v1::RequestTerminalResult terminal_result,
     return result;
 }
 
-actor_create_result_t actor_result_from_terminal (
-  const creation_terminal_record_t &terminal,
-  const node_rid_t &target_node_rid,
-  const std::string &stable_type,
-  const std::function<message_t (zlink::message_t)> &wrap_message)
+actor_create_result_t
+actor_result_from_terminal (const creation_terminal_record_t &terminal,
+                            const node_rid_t &target_node_rid,
+                            const std::string &stable_type,
+                            const std::function<message_t (zlink::message_t)> &wrap_message)
 {
     const auto &bytes = terminal.terminal_envelope;
     proto::CreationOperationTerminalV2 decoded;
@@ -72,8 +72,7 @@ actor_create_result_t actor_result_from_terminal (
         throw framework_exception_t (framework_error_kind_t::data_lost,
                                      "creation terminal protobuf parsing failed");
     if (const auto error = wire::validate (decoded))
-        throw framework_exception_t (framework_error_kind_t::data_lost,
-                                     std::string (error->rule));
+        throw framework_exception_t (framework_error_kind_t::data_lost, std::string (error->rule));
     if (decoded.terminal_result () != proto::REQUEST_TERMINAL_RESULT_OK)
         throw framework_exception_t (framework_error_kind_t::internal_failure,
                                      "Actor creation operation previously failed");
@@ -136,9 +135,9 @@ decode_actor_creation_terminal_reply (const std::vector<std::byte> &envelope,
     if (!decoded)
         return std::nullopt;
     host::actor_create_operation_result_t result;
-    result.reply.header = {request.correlation, static_cast<std::uint32_t> (decoded->terminal_result ()),
-                           decoded->has_failure_code ()
-                             ? static_cast<std::uint32_t> (decoded->failure_code ()) : 0};
+    result.reply.header = {
+      request.correlation, static_cast<std::uint32_t> (decoded->terminal_result ()),
+      decoded->has_failure_code () ? static_cast<std::uint32_t> (decoded->failure_code ()) : 0};
     if (decoded->terminal_result () == proto::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR
         && decoded->failure_code () == proto::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED
         && !decoded->has_creation ())
@@ -170,9 +169,9 @@ decode_user_spot_creation_terminal (const std::vector<std::byte> &envelope,
     if (!decoded)
         return std::nullopt;
     user_spot_creation_terminal_t result;
-    result.reply.header = {request.correlation, static_cast<std::uint32_t> (decoded->terminal_result ()),
-                           decoded->has_failure_code ()
-                             ? static_cast<std::uint32_t> (decoded->failure_code ()) : 0};
+    result.reply.header = {
+      request.correlation, static_cast<std::uint32_t> (decoded->terminal_result ()),
+      decoded->has_failure_code () ? static_cast<std::uint32_t> (decoded->failure_code ()) : 0};
     if (decoded->terminal_result () == proto::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR
         && decoded->failure_code () == proto::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED
         && !decoded->has_creation ())

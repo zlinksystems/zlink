@@ -120,8 +120,8 @@ class observed_inventory_store_t final : public location_store_t
                 }
                 if (!repeat_inventory_delete_injection)
                     inject_before_inventory_delete = false;
+            }
         }
-    }
         if (before_first_write)
             std::exchange (before_first_write, nullptr) ();
         if (!seeded && (seed_identical_on_first_write || seed_different_on_first_write)) {

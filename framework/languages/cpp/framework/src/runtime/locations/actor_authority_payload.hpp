@@ -896,8 +896,7 @@ inline std::optional<actor_authority_payload_t> decode_direct_actor_authority_pa
         const auto spot_generation = actor_reader.u64be ();
         const auto spot_kind = static_cast<actor_authority_spot_kind_t> (actor_reader.u8 ());
         if (!actor_reader.done () || (expected_actor && actor_id != *expected_actor)
-            || spot_generation == 0
-            || actor_authority_operation (state) != operation
+            || spot_generation == 0 || actor_authority_operation (state) != operation
             || (spot_kind != actor_authority_spot_kind_t::entry
                 && spot_kind != actor_authority_spot_kind_t::user))
             return std::nullopt;
@@ -945,8 +944,8 @@ inline std::optional<actor_authority_payload_t> decode_direct_actor_authority_pa
 
 [[noreturn]] void unreadable_actor_authority (std::string_view actor_id);
 
-inline actor_authority_payload_t
-read_actor_authority_payload (std::span<const std::byte> bytes, std::string_view actor_id)
+inline actor_authority_payload_t read_actor_authority_payload (std::span<const std::byte> bytes,
+                                                               std::string_view actor_id)
 {
     auto payload = decode_direct_actor_authority_payload (bytes, nullptr, actor_id);
     if (!payload)

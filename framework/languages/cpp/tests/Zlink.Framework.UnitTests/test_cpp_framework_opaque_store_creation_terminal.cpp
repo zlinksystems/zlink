@@ -200,8 +200,9 @@ class CreationTerminalTest : public ::testing::TestWithParam<completion_kind_t>
 
     std::vector<std::byte> ready_payload () const
     {
-        return ready_actor_record (reserve_request.key.global_id, reserve_request.intent.stable_type,
-                                   "entry", reserve_request.target);
+        return ready_actor_record (reserve_request.key.global_id,
+                                   reserve_request.intent.stable_type, "entry",
+                                   reserve_request.target);
     }
 
     object_complete_creation_request_t request () const
@@ -353,7 +354,8 @@ void CreationTerminalTest::prepare_user_spot ()
       repository.abort ({reserve_request.key, fence}).result ().value ()));
     const auto kind = placement_object_kind_t::user_spot;
     reserve_request.key.kind = kind;
-    reserve_request.creating_payload = zlink::framework::test::spot_authority_fixture (reserve_request, true);
+    reserve_request.creating_payload =
+      zlink::framework::test::spot_authority_fixture (reserve_request, true);
     reserve_request.capacity_bundle = {0, 1, spot_type_capacity_delta_t{kind, "player", 1}};
     const auto reserved = repository.reserve (reserve_request).result ().value ();
     ASSERT_TRUE (std::holds_alternative<object_reserved_t> (reserved));
@@ -493,8 +495,8 @@ void CreationTerminalTest::verify_creation_descriptor_conflict (bool user_spot)
                 .commit ({reserve_request.key, fence,
                           user_spot ? zlink::framework::test::spot_authority_fixture (
                                         reserve_request, false)
-                                    : ready_payload ()}, {},
-                         publication.operation_deadline)
+                                    : ready_payload ()},
+                         {}, publication.operation_deadline)
                 .result ()
                 .value ()));
         EXPECT_EQ (provider.creation_writes.size (), 2u);
@@ -882,9 +884,12 @@ TEST_P (CreationTerminalTest, LoweredCapacityLimitKeepsExistingReservations)
     EXPECT_EQ (capacity_count (provider, capacity_key (descriptor)),
                GetParam () == completion_kind_t::created ? 1u : 0u);
     EXPECT_TRUE (std::holds_alternative<object_committed_t> (
-      repository.commit ({second.key, pending->fence,
-                          ready_actor_record (second.key.global_id, second.intent.stable_type,
-                                              "entry", second.target)}).result ().value ()));
+      repository
+        .commit ({second.key, pending->fence,
+                  ready_actor_record (second.key.global_id, second.intent.stable_type, "entry",
+                                      second.target)})
+        .result ()
+        .value ()));
     EXPECT_EQ (capacity_count (provider, capacity_key (descriptor, "actors", "pending")), 0u);
     EXPECT_EQ (capacity_count (provider, capacity_key (descriptor)),
                GetParam () == completion_kind_t::created ? 2u : 1u);

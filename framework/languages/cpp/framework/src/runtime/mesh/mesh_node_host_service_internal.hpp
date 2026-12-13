@@ -92,12 +92,12 @@ std::optional<user_spot_creation_terminal_t>
 decode_user_spot_creation_terminal (const std::vector<std::byte> &envelope,
                                     const protocol::user_spot_create_header_t &request);
 
-std::vector<std::byte> actor_terminal_envelope (
-  service::v1::RequestTerminalResult terminal_result,
-  std::optional<service::v1::FrameworkErrorCode> failure_code,
-  std::optional<protocol::actor_create_result_t> creation_result,
-  const std::optional<actor_ref_t> &actor,
-  const std::optional<protocol::application_payload_t> &reply);
+std::vector<std::byte>
+actor_terminal_envelope (service::v1::RequestTerminalResult terminal_result,
+                         std::optional<service::v1::FrameworkErrorCode> failure_code,
+                         std::optional<protocol::actor_create_result_t> creation_result,
+                         const std::optional<actor_ref_t> &actor,
+                         const std::optional<protocol::application_payload_t> &reply);
 
 task_t<object_complete_creation_result_t>
 complete_actor_creation (std::shared_ptr<host::public_host_runtime_t> node,

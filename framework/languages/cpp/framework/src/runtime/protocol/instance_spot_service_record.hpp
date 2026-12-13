@@ -13,7 +13,8 @@ namespace instance_spot_wire
 {
 namespace pb = ::zlink::framework::service::v1;
 
-inline void write_instance_route (const instance_spot_activation_target_t &target, pb::InstanceRouteV1 &wire)
+inline void write_instance_route (const instance_spot_activation_target_t &target,
+                                  pb::InstanceRouteV1 &wire)
 {
     const auto set_route = [&] (auto &route) {
         route.set_target_node_rid (target.target_node_routing_id.data (),
@@ -84,8 +85,8 @@ void write_metadata (const std::optional<std::map<std::string, std::string>> &me
     }
 }
 
-inline std::optional<std::map<std::string, std::string>> read_metadata (
-  const pb::MetadataFrame &metadata)
+inline std::optional<std::map<std::string, std::string>>
+read_metadata (const pb::MetadataFrame &metadata)
 {
     if (metadata.items ().empty ())
         return std::nullopt;
@@ -118,7 +119,8 @@ void read_instance_source (const Record &record, instance_spot_activation_header
 template <typename Record>
 void write_application (Record &record,
                         const std::optional<std::map<std::string, std::string>> &metadata,
-                        std::string_view packet_name, std::string_view content_type)
+                        std::string_view packet_name,
+                        std::string_view content_type)
 {
     write_metadata (metadata, record);
     auto &descriptor = *record.mutable_payload_descriptor ();
@@ -126,7 +128,8 @@ void write_application (Record &record,
     descriptor.set_content_type (content_type);
 }
 
-inline std::vector<std::uint8_t> serialize (const pb::ServiceRecord &record, std::size_t payload_bytes)
+inline std::vector<std::uint8_t> serialize (const pb::ServiceRecord &record,
+                                            std::size_t payload_bytes)
 {
     validate_service_record (record, 2, payload_bytes);
     const auto head_size = record.ByteSizeLong ();
@@ -139,10 +142,11 @@ inline std::vector<std::uint8_t> serialize (const pb::ServiceRecord &record, std
 }
 } // namespace instance_spot_wire
 
-inline service::v1::ServiceRecord
-make_instance_spot_service_record (const instance_spot_activation_header_t &activation,
-                                   const std::optional<std::map<std::string, std::string>> &metadata,
-                                   std::string_view packet_name, std::string_view content_type)
+inline service::v1::ServiceRecord make_instance_spot_service_record (
+  const instance_spot_activation_header_t &activation,
+  const std::optional<std::map<std::string, std::string>> &metadata,
+  std::string_view packet_name,
+  std::string_view content_type)
 {
     using namespace instance_spot_wire;
     pb::ServiceRecord record;
@@ -150,7 +154,7 @@ make_instance_spot_service_record (const instance_spot_activation_header_t &acti
     write_instance_route (activation.target, *instance.mutable_route ());
     write_instance_source (activation, instance);
     instance.set_operation_kind (activation.request ? pb::INSTANCE_OPERATION_KIND_REQUEST
-                                                      : pb::INSTANCE_OPERATION_KIND_SEND);
+                                                    : pb::INSTANCE_OPERATION_KIND_SEND);
     if (activation.operation != wire_operation_id_t{}) {
         auto &operation = *instance.mutable_operation ();
         operation.set_high (activation.operation.high);
@@ -162,11 +166,12 @@ make_instance_spot_service_record (const instance_spot_activation_header_t &acti
     return record;
 }
 
-inline std::vector<std::uint8_t>
-encode_instance_spot_service_record (const instance_spot_activation_header_t &activation,
-                                     const std::optional<std::map<std::string, std::string>> &metadata,
-                                     std::string_view packet_name, std::string_view content_type,
-                                     std::size_t payload_bytes)
+inline std::vector<std::uint8_t> encode_instance_spot_service_record (
+  const instance_spot_activation_header_t &activation,
+  const std::optional<std::map<std::string, std::string>> &metadata,
+  std::string_view packet_name,
+  std::string_view content_type,
+  std::size_t payload_bytes)
 {
     return instance_spot_wire::serialize (
       make_instance_spot_service_record (activation, metadata, packet_name, content_type),
@@ -174,9 +179,13 @@ encode_instance_spot_service_record (const instance_spot_activation_header_t &ac
 }
 
 inline std::vector<std::uint8_t> encode_instance_spot_follow_service_record (
-  const instance_spot_activation_header_t &source, const spot_route_fence_t &target,
-  std::uint8_t hop, const std::optional<std::map<std::string, std::string>> &metadata,
-  std::string_view packet_name, std::string_view content_type, std::size_t payload_bytes)
+  const instance_spot_activation_header_t &source,
+  const spot_route_fence_t &target,
+  std::uint8_t hop,
+  const std::optional<std::map<std::string, std::string>> &metadata,
+  std::string_view packet_name,
+  std::string_view content_type,
+  std::size_t payload_bytes)
 {
     using namespace instance_spot_wire;
     pb::ServiceRecord record;
@@ -187,7 +196,7 @@ inline std::vector<std::uint8_t> encode_instance_spot_follow_service_record (
     route.set_spot_id (target.spot_id);
     route.set_spot_object_generation (target.object_generation);
     route.set_target_node_rid (target.target_node_routing_id.data (),
-                                target.target_node_routing_id.size ());
+                               target.target_node_routing_id.size ());
     route.set_target_node_generation (target.target_node_generation);
     route.set_expected_authority_owner_generation (target.authority_owner_generation);
     route.set_expected_owner_lease_generation (target.owner_lease_generation);
@@ -211,7 +220,8 @@ read_instance_spot_service_record (const instance_spot_wire::pb::ServiceRecord &
         const auto &instance = record.instance_spot ();
         read_application (instance);
         result.activation.target = read_instance_route (instance.route ());
-        result.activation.request = instance.operation_kind () == pb::INSTANCE_OPERATION_KIND_REQUEST;
+        result.activation.request =
+          instance.operation_kind () == pb::INSTANCE_OPERATION_KIND_REQUEST;
         result.activation.operation = {instance.operation ().high (), instance.operation ().low ()};
         result.activation.reply_route_id = instance.reply_route ().reply_route_id ();
     } else if (record.has_instance_spot_follow ()) {
@@ -219,7 +229,8 @@ read_instance_spot_service_record (const instance_spot_wire::pb::ServiceRecord &
         read_application (follow);
         const auto &route = follow.target_spot ();
         result.activation.target = {
-          .target_node_routing_id = {route.target_node_rid ().begin (), route.target_node_rid ().end ()},
+          .target_node_routing_id = {route.target_node_rid ().begin (),
+                                     route.target_node_rid ().end ()},
           .target_node_generation = route.target_node_generation (),
           .spot_id = route.spot_id (),
           .object_generation = route.spot_object_generation (),

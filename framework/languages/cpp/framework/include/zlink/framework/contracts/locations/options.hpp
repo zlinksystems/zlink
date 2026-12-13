@@ -37,7 +37,8 @@ struct location_options_t
     std::chrono::milliseconds store_failure_grace{30000};
     std::chrono::milliseconds owner_lease_fencing_margin{
       detail::default_owner_lease_fencing_margin ()};
-    std::chrono::milliseconds owner_lease_renew_timeout{detail::default_owner_lease_renew_timeout ()};
+    std::chrono::milliseconds owner_lease_renew_timeout{
+      detail::default_owner_lease_renew_timeout ()};
     std::chrono::milliseconds route_cache_max_age{15000};
     std::chrono::milliseconds message_follow_duration{30000};
     /* Startup-only upper bound for an exact Session relocation route update.

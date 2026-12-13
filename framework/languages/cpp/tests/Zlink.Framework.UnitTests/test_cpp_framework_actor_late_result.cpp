@@ -122,9 +122,9 @@ struct raw_mesh_node_owner_test_access_t
                          result_t<detail::backend::raw_request_completion_t> result,
                          raw_mesh_node_owner_t::physical_receiver_t receiver)
     {
-        raw_mesh_node_owner_t::observe_request (std::move (registry), operation, 17,
-                                                std::move (result), protocol::service_command_t::kActorRequest,
-                                                std::move (receiver));
+        raw_mesh_node_owner_t::observe_request (
+          std::move (registry), operation, 17, std::move (result),
+          protocol::service_command_t::kActorRequest, std::move (receiver));
     }
 };
 }
@@ -213,9 +213,9 @@ class submitted_actor_receiver_t : public testing::Test
         descriptor.node_routing_id = fence.target_node_routing_id;
         descriptor.lifecycle_generation = fence.target_node_generation;
         descriptor.advertised_endpoint = "tcp://127.0.0.1:1";
-        EXPECT_EQ (raw.topology ().admit (descriptor, descriptor.node_routing_id,
-                                          std::chrono::steady_clock::now (),
-                                          ready ? wire::service_command_t::kAdmit : wire::service_command_t::kHello),
+        EXPECT_EQ (raw.topology ().admit (
+                     descriptor, descriptor.node_routing_id, std::chrono::steady_clock::now (),
+                     ready ? wire::service_command_t::kAdmit : wire::service_command_t::kHello),
                    rt::mesh::peer_admission_result_t::admitted);
         if (!ready)
             raw.expect_peer (descriptor);
@@ -1447,11 +1447,10 @@ TEST (ActorRequestOperationOwner, CanonicalReplyKeepsTheOriginalRegistryAcrossPh
     const auto deadline = fd::operation_registry_t::clock_t::now () + 30s;
     ASSERT_TRUE (original.register_prepared_local_operation (
       *reservation, deadline,
-      fd::completion_sink_t::with_reply (
-        [terminal, calls] (auto ended, fd::completion_payload_t) {
-            ++*calls;
-            terminal->set_value (ended);
-        }),
+      fd::completion_sink_t::with_reply ([terminal, calls] (auto ended, fd::completion_payload_t) {
+          ++*calls;
+          terminal->set_value (ended);
+      }),
       rt::mesh_request_surface_t::actor));
     const auto id = reservation->first;
     const wire::wire_operation_id_t wire_id{id.high, id.low};

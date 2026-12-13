@@ -311,14 +311,14 @@ void verify_liveness_without_selected_route ()
         assert (claim && claim->records.size () == 1);
         const auto &frames = claim->records.front ()->parts ();
         protocol::route_mesh_ingress_t ingress;
-        protocol::read_route_mesh_ingress (
-          protocol::message_bytes (frames.front ()), frames.size (), frames.at (1).size (),
-          false, ingress);
+        protocol::read_route_mesh_ingress (protocol::message_bytes (frames.front ()),
+                                           frames.size (), frames.at (1).size (), false, ingress);
         assert (ingress.record.has_node_send ());
         const auto &descriptor = ingress.record.node_send ().payload_descriptor ();
         assert (descriptor.packet_name () == payload.packet_name ());
         assert (descriptor.content_type () == payload.content_type ());
-        assert (std::ranges::equal (protocol::message_bytes (frames.at (1)), payload.payload_view ()));
+        assert (
+          std::ranges::equal (protocol::message_bytes (frames.at (1)), payload.payload_view ()));
         assert (receiver->mailbox ().release (*claim));
     }
     survivor.close ();
@@ -341,9 +341,9 @@ void verify_liveness_propagates_binding_failure (bool missing)
     std::vector<zlink::framework::task_t<bool>> pending;
     std::vector<std::future<foundation::operation_terminal_t>> terminals;
     for (const auto &peer : {remote, second, third}) {
-        assert (
-          source.topology ().admit (peer, bytes ("terminated-route"), now, protocol::service_command_t::kHello)
-          == mesh::peer_admission_result_t::admitted);
+        assert (source.topology ().admit (peer, bytes ("terminated-route"), now,
+                                          protocol::service_command_t::kHello)
+                == mesh::peer_admission_result_t::admitted);
         auto terminal = std::make_shared<std::promise<foundation::operation_terminal_t>> ();
         terminals.push_back (terminal->get_future ());
         pending.push_back (source.request_to_node (

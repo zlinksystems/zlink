@@ -54,10 +54,17 @@ int main ()
         reject (record, 1, "wire-major");
 
         const protocol::client_server_server_admission_t server{
-          "alpha", {'s', 'r', 'v'}, 3, 7, 100,
+          "alpha",
+          {'s', 'r', 'v'},
+          3,
+          7,
+          100,
           zlink::framework::runtime::mesh::service_node_state_t::serving,
-          "none", 1048576, "tcp://127.0.0.1:7002"};
-        for (const auto kind : {protocol::service_command_t::kAdmit, protocol::service_command_t::kUpdate}) {
+          "none",
+          1048576,
+          "tcp://127.0.0.1:7002"};
+        for (const auto kind :
+             {protocol::service_command_t::kAdmit, protocol::service_command_t::kUpdate}) {
             const auto head = protocol::encode_client_server_server_admission (kind, server);
             auto admission = decode_service_control (head);
             require (static_cast<int> (admission.command_case ()) == static_cast<int> (kind),
@@ -65,9 +72,10 @@ int main ()
             require (protocol::client_server_descriptor (admission) == server,
                      "wrong server descriptor values");
         }
-        const auto rejected = decode_service_control (protocol::encode_service_reject (
-          wire::pb::REJECT_REASON_PROTOCOL_VERSION_UNSUPPORTED));
-        require (rejected.reject ().reason () == wire::pb::REJECT_REASON_PROTOCOL_VERSION_UNSUPPORTED,
+        const auto rejected = decode_service_control (
+          protocol::encode_service_reject (wire::pb::REJECT_REASON_PROTOCOL_VERSION_UNSUPPORTED));
+        require (rejected.reject ().reason ()
+                   == wire::pb::REJECT_REASON_PROTOCOL_VERSION_UNSUPPORTED,
                  "wrong REJECT reason");
 
         namespace mesh = zlink::framework::runtime::mesh;
@@ -79,11 +87,13 @@ int main ()
         node.advertised_endpoint = "tcp://127.0.0.1:7002";
         node.channels = {{"jobs", 100}};
         node.spot_types = {"Worker"};
-        node.stateful_capabilities = {{zlink::framework::service::v1::STATEFUL_OBJECT_KIND_USER_SPOT, "Worker",
-                                      zlink::framework::maintenance_policy_kind_t::snapshot}};
+        node.stateful_capabilities = {
+          {zlink::framework::service::v1::STATEFUL_OBJECT_KIND_USER_SPOT, "Worker",
+           zlink::framework::maintenance_policy_kind_t::snapshot}};
         node.maintenance_wave = "wave";
         for (const auto kind :
-             {protocol::service_command_t::kHello, protocol::service_command_t::kAdmit, protocol::service_command_t::kUpdate}) {
+             {protocol::service_command_t::kHello, protocol::service_command_t::kAdmit,
+              protocol::service_command_t::kUpdate}) {
             const auto mesh_head = protocol::encode_route_mesh_admission (kind, node);
             auto admission = decode_service_control (mesh_head);
             require (static_cast<int> (admission.command_case ()) == static_cast<int> (kind),
@@ -91,7 +101,8 @@ int main ()
             require (protocol::route_mesh_descriptor (admission, node.node_routing_id) == node,
                      "wrong RouteMesh descriptor values");
             if (admission.has_hello ()) {
-                const auto &extension = admission.hello ().admission ().case_1 ().route_mesh ().extension ();
+                const auto &extension =
+                  admission.hello ().admission ().case_1 ().route_mesh ().extension ();
                 require (admission.hello ().wire_major () == 2, "wrong RouteMesh HELLO version");
                 require (extension.protocol_capabilities ().items (0) == "framework-service-v15",
                          "wrong RouteMesh capability");

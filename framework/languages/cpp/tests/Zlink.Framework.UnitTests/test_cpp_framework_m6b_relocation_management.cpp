@@ -318,8 +318,12 @@ void verify_failed_relay_persistence_rearms_dispatch_wait ()
           {relay, source, std::nullopt,
            [&] (protocol::reply_relay_ack_status_t) { return fail_persist (); }, fail_persist}));
         const protocol::reply_relay_ack_t ack{
-          relay.relocation,     coordinator, relay.operation,
-          relay.reply_route_id, source,      ::zlink::framework::service::v1::REPLY_RELAY_ACK_STATUS_TERMINAL_RECEIVED};
+          relay.relocation,
+          coordinator,
+          relay.operation,
+          relay.reply_route_id,
+          source,
+          ::zlink::framework::service::v1::REPLY_RELAY_ACK_STATUS_TERMINAL_RECEIVED};
         const auto record = mesh::service_mailbox_record_t::from_parts (
           "relay", mesh::service_mailbox_domain_t::infrastructure,
           zlink::framework::detail::backend::materialize_binding_parts (
@@ -367,7 +371,8 @@ void verify_relocation_assembly_rejects_mismatched_identity_chunk ()
       relocation, object, 1, {{1, true, bytes ("assembly-payload")}}};
     std::uint32_t checksum = 0;
     const auto payload = protocol::encode_relocation_envelope (envelope, &checksum);
-    const auto manifest = stateful::plan_relocation_payload (payload.size (), payload.size (), checksum);
+    const auto manifest =
+      stateful::plan_relocation_payload (payload.size (), payload.size (), checksum);
     assert (manifest.chunk_count == 1);
 
     stateful::relocation_state_assembly_t assembly (relocation, 31, coordinator, object, manifest);

@@ -225,7 +225,8 @@ class raw_mesh_node_owner_t
     send_to_node_result (std::span<const std::uint8_t> target_routing_id,
                          protocol::application_payload_t application_payload);
     static std::array<zlink::message_t, 2>
-    prepare_logical_multicast (const std::string &channel_name, const std::string &topic,
+    prepare_logical_multicast (const std::string &channel_name,
+                               const std::string &topic,
                                const std::string &source_spot_id,
                                const protocol::application_payload_t &application_payload,
                                const std::map<std::string, std::string> &metadata);
@@ -351,8 +352,8 @@ class raw_mesh_node_owner_t
         std::nullopt,
       std::optional<protocol::wire_operation_id_t> operation = std::nullopt,
       std::uint8_t message_follow_hop_count = 0);
-    using physical_receiver_t =
-      std::function<void (foundation::operation_terminal_t, foundation::completion_payload_t, bool)>;
+    using physical_receiver_t = std::function<void (
+      foundation::operation_terminal_t, foundation::completion_payload_t, bool)>;
     task_t<bool> request_to_actor (
       const std::vector<std::uint8_t> &target_routing_id,
       const std::optional<std::pair<std::string, std::uint64_t>> &source_actor,
@@ -407,9 +408,10 @@ class raw_mesh_node_owner_t
                                       protocol::application_payload_t application_payload,
                                       std::chrono::milliseconds timeout,
                                       foundation::operation_registry_t::callback_t callback);
-    task_t<bool> relay_instance_spot_send (protocol::instance_spot_activation_header_t header,
-                                           std::optional<std::map<std::string, std::string>> metadata,
-                                           protocol::application_payload_t application);
+    task_t<bool>
+    relay_instance_spot_send (protocol::instance_spot_activation_header_t header,
+                              std::optional<std::map<std::string, std::string>> metadata,
+                              protocol::application_payload_t application);
     task_t<bool>
     send_instance_spot_follow (const protocol::instance_spot_activation_header_t &source,
                                const protocol::spot_route_fence_t &target,
@@ -463,9 +465,8 @@ class raw_mesh_node_owner_t
     task_t<bool>
     send_session_relocation_sealed (const std::vector<std::uint8_t> &target_routing_id,
                                     const protocol::session_relocation_sealed_t &sealed);
-    task_t<bool> send_reply_relay_frames (
-      const std::vector<std::uint8_t> &target_routing_id,
-      const std::vector<std::vector<std::uint8_t>> &frames);
+    task_t<bool> send_reply_relay_frames (const std::vector<std::uint8_t> &target_routing_id,
+                                          const std::vector<std::vector<std::uint8_t>> &frames);
     task_t<bool> send_reply_relay (
       const std::vector<std::uint8_t> &target_routing_id,
       const protocol::reply_relay_t &relay,
@@ -642,7 +643,8 @@ class raw_mesh_node_owner_t
     submit_owned_send_result (std::span<const std::uint8_t> target_routing_id,
                               std::span<zlink::message_t> parts,
                               detail::backend::raw_send_stage_trace_t trace);
-    using application_send_header_t = std::function<zlink::message_t (const protocol::application_payload_t &, std::size_t)>;
+    using application_send_header_t =
+      std::function<zlink::message_t (const protocol::application_payload_t &, std::size_t)>;
     task_t<zlink::submit_result_t> send_with_header_result (
       std::span<const std::uint8_t> target_routing_id,
       std::variant<zlink::message_t, application_send_header_t> header,
@@ -705,8 +707,8 @@ class raw_mesh_node_owner_t
     task_t<bool> request_infrastructure (
       const std::vector<std::uint8_t> &target_routing_id,
       const std::function<std::vector<std::uint8_t> (std::uint64_t)> &header,
-      const std::function<protocol::operation_reply_t (std::vector<zlink::message_t>, std::uint64_t)>
-        &decode_reply,
+      const std::function<protocol::operation_reply_t (std::vector<zlink::message_t>,
+                                                       std::uint64_t)> &decode_reply,
       foundation::operation_registry_t::clock_t::time_point deadline,
       foundation::operation_registry_t::callback_t callback,
       std::uint64_t target_lifecycle_generation = 0,

@@ -162,7 +162,8 @@ class HandlerEntryPermit : public ::testing::Test
         const auto payload = protocol::application_payload_t::from_parts (std::move (parts));
         auto body = protocol::encode_service_payload_frame (payload);
         record.replace_parts (
-          {protocol::encode_route_mesh_send (std::nullopt, payload, body.size ()), std::move (body)});
+          {protocol::encode_route_mesh_send (std::nullopt, payload, body.size ()),
+           std::move (body)});
         record.source_routing_id = {'p', 'e', 'e', 'r'};
         ASSERT_TRUE (mailbox.try_enqueue (std::move (record)));
         auto waiter = jobs->wait_for_supply (

@@ -219,7 +219,8 @@ TEST_P (JoinMembershipFailure, StorePreservesCommitFailureKind)
         request.intent.stable_type = kind == placement_object_kind_t::actor ? "player" : "room";
         request.target = {"join-mesh", node_rid_t::from_string (node), 1, owner};
         if (kind != placement_object_kind_t::actor)
-            request.creating_payload = zlink::framework::test::spot_authority_fixture (request, true);
+            request.creating_payload =
+              zlink::framework::test::spot_authority_fixture (request, true);
         if (kind == placement_object_kind_t::actor)
             request.capacity_bundle.actor_slots = 1;
         else {

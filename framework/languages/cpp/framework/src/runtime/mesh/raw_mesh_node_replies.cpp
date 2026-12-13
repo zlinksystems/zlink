@@ -96,8 +96,8 @@ bool raw_mesh_node_owner_t::reply_user_spot_create (
     if (local_source) {
         const auto id = operation_id (local.lifecycle_generation, *request.correlation);
         if (!outcome)
-            return _operations->complete (
-              id, detail::propagate_failure<zlink::message_t> (outcome, "User Spot creation failed"));
+            return _operations->complete (id, detail::propagate_failure<zlink::message_t> (
+                                                outcome, "User Spot creation failed"));
         const auto &reply = outcome.value ();
         return _operations->complete (
           id, protocol::operation_reply_t{reply, std::move (application_reply)});
@@ -182,8 +182,11 @@ bool raw_mesh_node_owner_t::reply_actor_join (
         body.emplace (protocol::encode_service_payload_frame (*application_reply));
     std::vector<zlink::message_t> parts;
     parts.push_back (protocol::encode_actor_join_service_reply (
-      {{*request.correlation, terminal_result, failure_code}, join_result, spot,
-       membership_epoch, receive_chunk_limit_bytes},
+      {{*request.correlation, terminal_result, failure_code},
+       join_result,
+       spot,
+       membership_epoch,
+       receive_chunk_limit_bytes},
       application_reply ? &*application_reply : nullptr,
       body ? std::optional{body->size ()} : std::nullopt));
     if (body)
@@ -221,7 +224,8 @@ bool raw_mesh_node_owner_t::reply_instance_spot_activation (
         payload = protocol::encode_service_payload_frame (*application_reply);
     std::vector<zlink::message_t> parts;
     parts.push_back (zlink::message_t::from (protocol::encode_route_mesh_reply (
-      protocol::service_command_t::kInstanceSpot, terminal, application_reply ? &*application_reply : nullptr,
+      protocol::service_command_t::kInstanceSpot, terminal,
+      application_reply ? &*application_reply : nullptr,
       payload ? std::optional{payload->size ()} : std::nullopt)));
     if (payload)
         parts.push_back (std::move (*payload));

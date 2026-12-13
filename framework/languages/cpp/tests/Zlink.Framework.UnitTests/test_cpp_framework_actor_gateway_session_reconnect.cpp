@@ -212,12 +212,12 @@ int reconnect_push_reaches_new_session_across_two_hosts ()
               {std::string (actor.actor_id ().value ()), actor.object_generation (), source_rid, 19,
                current->authority_owner_generation, current->owner_lease_generation},
               current->binding_generation};
-            const auto application = protocol::application_payload_t::from_parts (
-              {std::move (encoded.value ())});
+            const auto application =
+              protocol::application_payload_t::from_parts ({std::move (encoded.value ())});
             auto queued = mesh::service_mailbox_record_t::from_parts (
               "bound-session:two-host-reconnect", mesh::service_mailbox_domain_t::application,
-              zlink::framework::test::stateful_route_frames (send, application),
-              source_rid, std::nullopt, 19);
+              zlink::framework::test::stateful_route_frames (send, application), source_rid,
+              std::nullopt, 19);
             if (!session_owner->transport ().mailbox ().try_enqueue (std::move (queued)))
                 throw framework_exception_t (framework_error_kind_t::protocol_error,
                                              "record 36 reconnect push was not queued");
@@ -359,8 +359,8 @@ int command_38_rebind_is_owned_only_by_new_connection ()
     const auto session_owner = zlink::routing_id_t::from ("session-owner");
 
     const auto receive_command_38 = [&] (const protocol::bound_session_bind_t &outbound) {
-        const auto received =
-          ::zlink::framework::test::decode_bound_session_bind (protocol::encode_bound_session_bind (outbound));
+        const auto received = ::zlink::framework::test::decode_bound_session_bind (
+          protocol::encode_bound_session_bind (outbound));
         const auto session_rid = zlink::routing_id_t::from (received.session_routing_id);
         return gateway.record_bound_session_route (
           actor, session_owner, session_rid, 11, received.actor.authority_owner_generation,

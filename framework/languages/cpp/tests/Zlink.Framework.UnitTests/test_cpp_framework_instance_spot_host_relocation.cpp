@@ -147,10 +147,11 @@ TEST_F (InstanceSpotHostRelocation, MovesAnInstanceOnlyHost)
         .request_to_spot (old_rid, caller_spot, old_fence,
                           encode (messaging::message_kind_t::request, request_t{}), wait_budget,
                           fw::runtime::foundation::completion_sink_t::with_reply (
-                          [response] (terminal_t terminal, fw::runtime::foundation::completion_payload_t payload) {
-                              response->complete (fw::result_t<response_t>::success (
-                                {terminal, std::move (payload)}));
-                          }))
+                            [response] (terminal_t terminal,
+                                        fw::runtime::foundation::completion_payload_t payload) {
+                                response->complete (fw::result_t<response_t>::success (
+                                  {terminal, std::move (payload)}));
+                            }))
         .result ();
     ASSERT_TRUE (submitted && submitted.value ())
       << (submitted.error () ? submitted.error ()->what () : "");
@@ -158,7 +159,8 @@ TEST_F (InstanceSpotHostRelocation, MovesAnInstanceOnlyHost)
     ASSERT_TRUE (received && *received);
     const auto &[terminal, payload] = received->value ();
     ASSERT_EQ (terminal, terminal_t::completed);
-    ASSERT_TRUE (payload.frame ()) << (payload.frame ().error () ? payload.frame ().error ()->what () : "");
+    ASSERT_TRUE (payload.frame ())
+      << (payload.frame ().error () ? payload.frame ().error ()->what () : "");
     ASSERT_TRUE (payload.application ());
     const auto parts = wire::decode_application_parts (*payload.application ());
     const auto reply = codec.decode_envelope_reply<reply_t> (messaging::message_parts_t (parts),
@@ -323,7 +325,8 @@ TEST_F (InstanceSpotHostRelocation, SkipsAnInstanceWhoseClosingFenceCommittedFir
     ASSERT_TRUE (observe ([&] { return closing_started->task ().await_ready (); }));
     const auto reads_before_observation = locations->authority_reads.load ();
     const auto current = std::get<fw::authority_snapshot_t> (read_authority ());
-    const auto closing_payload = fw::runtime::decode_instance_spot_authority_payload (current.payload);
+    const auto closing_payload =
+      fw::runtime::decode_instance_spot_authority_payload (current.payload);
     ASSERT_TRUE (closing_payload);
     ASSERT_EQ (closing_payload->state, fw::runtime::instance_spot_authority_state_t::closing);
     const auto reads_after_closing_observed = locations->authority_reads.load ();

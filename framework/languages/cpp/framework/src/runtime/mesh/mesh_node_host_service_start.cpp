@@ -409,8 +409,8 @@ task_t<void> mesh_node_host_service_t::start (service_provider_t &services)
                               std::string (decoded_header.message_name),
                               std::string (decoded_header.content_type),
                               std::move (decoded_application.value ().body),
-                              metadata.value_or (std::map<std::string, std::string>{}),
-                              request, services, *_serializers, std::move (accept_activation),
+                              metadata.value_or (std::map<std::string, std::string>{}), request,
+                              services, *_serializers, std::move (accept_activation),
                               std::move (flow_id), decoded_header.flow_origin, terminal.get (),
                               original, decoded_header.flow_id ? nullptr : &terminal_flow));
                         detail::observe_task_completion (

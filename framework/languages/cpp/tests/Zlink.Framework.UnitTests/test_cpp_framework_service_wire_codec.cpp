@@ -52,11 +52,11 @@ void verify_service_record_transfer_catalog ()
 {
     using transfer = protocol::service_wire::command_transfer;
     constexpr std::array<std::string_view, 11> requests{
-      "node_request", "channel_request", "spot_request", "actor_request", "actor_join",
-      "bound_session_bind", "bound_session_close", "relocation_prepare", "user_spot_create",
-      "user_spot_close", "actor_create"};
-    constexpr std::array<std::string_view, 3> replies{
-      "reply", "relocation_ready", "relocation_failed"};
+      "node_request",     "channel_request",    "spot_request",        "actor_request",
+      "actor_join",       "bound_session_bind", "bound_session_close", "relocation_prepare",
+      "user_spot_create", "user_spot_close",    "actor_create"};
+    constexpr std::array<std::string_view, 3> replies{"reply", "relocation_ready",
+                                                      "relocation_failed"};
     const auto *command = frozen_pb::ServiceRecord::descriptor ()->FindOneofByName ("command");
     assert (static_cast<std::size_t> (command->field_count ())
             == protocol::service_wire::COMMANDS.size ());
@@ -77,10 +77,10 @@ void verify_service_record_transfer_catalog ()
             assert (protocol::service_record_transfer (record, info) == transfer::request);
             continue;
         }
-        const auto expected = std::ranges::find (requests, info.field) != requests.end ()
-                                ? transfer::request
-                              : std::ranges::find (replies, info.field) != replies.end ()
-                                ? transfer::reply : transfer::send;
+        const auto expected =
+          std::ranges::find (requests, info.field) != requests.end () ? transfer::request
+          : std::ranges::find (replies, info.field) != replies.end () ? transfer::reply
+                                                                      : transfer::send;
         assert (protocol::service_record_transfer (record, info) == expected);
     }
 }
@@ -248,16 +248,15 @@ int main (int argc, char **argv)
           {.correlation = 9,
            .actor = bound_actor,
            .session_routing_id = {'s'},
-           .binding = {.state = protocol::bound_session_binding_state_t::active,
-                       .generation = 7}});
+           .binding = {.state = protocol::bound_session_binding_state_t::active, .generation = 7}});
         zlink::framework::service::v1::ServiceRecord record;
         assert (record.ParseFromArray (encoded.data (), static_cast<int> (encoded.size ())));
         record.mutable_bound_session_bind ()->mutable_binding ()->clear_case_1 ();
         const auto malformed = record.SerializeAsString ();
         bool rejected = false;
         try {
-            static_cast<void> (::zlink::framework::test::decode_bound_session_bind ({
-              reinterpret_cast<const std::uint8_t *> (malformed.data ()), malformed.size ()}));
+            static_cast<void> (::zlink::framework::test::decode_bound_session_bind (
+              {reinterpret_cast<const std::uint8_t *> (malformed.data ()), malformed.size ()}));
         }
         catch (const protocol::service_wire_error_t &) {
             rejected = true;
@@ -365,18 +364,24 @@ int main (int argc, char **argv)
     admission_descriptor.application_version = 42;
     // Text fixtures encoded by protoc with the pinned zlink-wire schema.
     const std::array admission_golden{
-      std::pair{protocol::service_command_t::kHello, std::string_view{
-                  "0a79080212750a730a710a0a636f6465632d6d65736812047465737419010000000000000020072a14"
-                  "7463703a2f2f3132372e302e302e313a37303030320b0a090a05616c70686110643a2f080210541a00"
-                  "220032170a156672616d65776f726b2d736572766963652d7631353801406448904e50800158006000"}},
-      std::pair{protocol::service_command_t::kAdmit, std::string_view{
-                  "12770a750a730a710a0a636f6465632d6d65736812047465737419010000000000000020072a147463"
-                  "703a2f2f3132372e302e302e313a37303030320b0a090a05616c70686110643a2f080210541a002200"
-                  "32170a156672616d65776f726b2d736572766963652d7631353801406448904e50800158006000"}},
-      std::pair{protocol::service_command_t::kUpdate, std::string_view{
-                  "22770a750a730a710a0a636f6465632d6d65736812047465737419010000000000000020072a147463"
-                  "703a2f2f3132372e302e302e313a37303030320b0a090a05616c70686110643a2f080210541a002200"
-                  "32170a156672616d65776f726b2d736572766963652d7631353801406448904e50800158006000"}}};
+      std::pair{
+        protocol::service_command_t::kHello,
+        std::string_view{
+          "0a79080212750a730a710a0a636f6465632d6d65736812047465737419010000000000000020072a14"
+          "7463703a2f2f3132372e302e302e313a37303030320b0a090a05616c70686110643a2f080210541a00"
+          "220032170a156672616d65776f726b2d736572766963652d7631353801406448904e50800158006000"}},
+      std::pair{
+        protocol::service_command_t::kAdmit,
+        std::string_view{
+          "12770a750a730a710a0a636f6465632d6d65736812047465737419010000000000000020072a147463"
+          "703a2f2f3132372e302e302e313a37303030320b0a090a05616c70686110643a2f080210541a002200"
+          "32170a156672616d65776f726b2d736572766963652d7631353801406448904e50800158006000"}},
+      std::pair{
+        protocol::service_command_t::kUpdate,
+        std::string_view{
+          "22770a750a730a710a0a636f6465632d6d65736812047465737419010000000000000020072a147463"
+          "703a2f2f3132372e302e302e313a37303030320b0a090a05616c70686110643a2f080210541a002200"
+          "32170a156672616d65776f726b2d736572766963652d7631353801406448904e50800158006000"}}};
     for (const auto &[kind, golden] : admission_golden) {
         const auto encoded = protocol::encode_route_mesh_admission (kind, admission_descriptor);
         assert (encoded == from_hex (golden));
@@ -388,9 +393,10 @@ int main (int argc, char **argv)
     const auto rejected_admission = protocol::encode_service_reject (reject_reason);
     const auto rejected_record = read_ingress_head (rejected_admission, 1, false);
     assert (rejected_record.has_reject () && rejected_record.reject ().reason () == reject_reason);
-    auto wrong_major = read_ingress_head (
-      protocol::encode_route_mesh_admission (protocol::service_command_t::kHello, admission_descriptor), 1,
-      false);
+    auto wrong_major =
+      read_ingress_head (protocol::encode_route_mesh_admission (protocol::service_command_t::kHello,
+                                                                admission_descriptor),
+                         1, false);
     wrong_major.mutable_hello ()->set_wire_major (1);
     expect_wire_rejection (
       [&] {
@@ -478,7 +484,8 @@ int main (int argc, char **argv)
     assert (golden_empty_tail_reply.size () == 11);
     // zlink-wire golden/protobuf-operation-boundaries-v2.json, boundary-runtime-predicate-accept.
     const auto golden_reply_without_payload = from_hex ("a201080801100122024200");
-    for (const auto request : {protocol::service_command_t::kNodeRequest, protocol::service_command_t::kChannelRequest}) {
+    for (const auto request : {protocol::service_command_t::kNodeRequest,
+                               protocol::service_command_t::kChannelRequest}) {
         std::pair<std::string, std::string> descriptor;
         const auto decoded = protocol::decode_route_mesh_reply (
           request, 1, golden_reply_without_payload, 1, std::nullopt, &descriptor);
@@ -735,12 +742,13 @@ int main (int argc, char **argv)
         auto *route =
           ready_ingress.record.mutable_instance_spot ()->mutable_route ()->mutable_case_1 ();
         route->clear_instance_intent ();
-        const auto invalid_intent = zlink::message_t::from (ready_ingress.record.SerializeAsString ());
+        const auto invalid_intent =
+          zlink::message_t::from (ready_ingress.record.SerializeAsString ());
         bool rejected_intent = false;
         try {
             protocol::route_mesh_ingress_t decoded;
-            protocol::read_route_mesh_ingress (protocol::message_bytes (invalid_intent), 2, 3,
-                                               true, decoded);
+            protocol::read_route_mesh_ingress (protocol::message_bytes (invalid_intent), 2, 3, true,
+                                               decoded);
         }
         catch (const protocol::service_wire_error_t &) {
             rejected_intent = true;
@@ -761,8 +769,8 @@ int main (int argc, char **argv)
       instance_activation,
       instance_metadata,
       {"quest.start", "application/json", {'{', '"', 'x', '"', ':', '1', '}'}}};
-    const auto recovery_fixture = nlohmann::json::parse (
-      std::ifstream (ZLINK_INSTANCE_ACTIVATION_RECOVERY_GOLDEN_PATH));
+    const auto recovery_fixture =
+      nlohmann::json::parse (std::ifstream (ZLINK_INSTANCE_ACTIVATION_RECOVERY_GOLDEN_PATH));
     const auto golden_instance_recovery =
       from_hex (recovery_fixture.at ("canonical").at (0).at ("hex").get<std::string> ());
     assert (protocol::encode_instance_activation_recovery (instance_recovery)
@@ -807,7 +815,8 @@ int main (int argc, char **argv)
     const auto create = [correlation] (protocol::user_spot_create_reply_t value) {
         const auto frames = protocol::encode_service_infrastructure_reply (value, nullptr);
         return std::get<protocol::user_spot_create_reply_t> (
-          project_reply (protocol::service_command_t::kUserSpotCreate, correlation, frames.front ()).value);
+          project_reply (protocol::service_command_t::kUserSpotCreate, correlation, frames.front ())
+            .value);
     };
     const auto close = [correlation] (protocol::user_spot_close_reply_t value) {
         return std::get<protocol::user_spot_close_reply_t> (
@@ -980,7 +989,8 @@ int main (int argc, char **argv)
     const auto encoded_reply_relay_ack = protocol::encode_reply_relay_ack (reply_relay_ack);
     assert (encoded_reply_relay_ack
             == canonical_head ("reply-relay-v2.json", "replyRelayAlreadyTerminalAck"));
-    assert (::zlink::framework::test::decode_reply_relay_ack (encoded_reply_relay_ack) == reply_relay_ack);
+    assert (::zlink::framework::test::decode_reply_relay_ack (encoded_reply_relay_ack)
+            == reply_relay_ack);
     const auto reject_trailing_byte = [] (auto bytes, const auto &decode) {
         bytes.push_back (0);
         bool rejected = false;
@@ -993,7 +1003,8 @@ int main (int argc, char **argv)
         assert (rejected);
     };
     reject_trailing_byte (encoded_reply_relay, decode_relay);
-    reject_trailing_byte (encoded_reply_relay_ack, ::zlink::framework::test::decode_reply_relay_ack);
+    reject_trailing_byte (encoded_reply_relay_ack,
+                          ::zlink::framework::test::decode_reply_relay_ack);
     {
         auto invalid = reply_relay;
         invalid.terminal_result = protocol::pb::REQUEST_TERMINAL_RESULT_NOT_FOUND;
@@ -1054,9 +1065,8 @@ int main (int argc, char **argv)
 
     auto unknown_seal_result = session_sealed;
     unknown_seal_result.seal_result = static_cast<protocol::pb::SessionSealResult> (4);
-    expect_wire_rejection ([&] {
-        return protocol::encode_session_relocation_sealed (unknown_seal_result);
-    });
+    expect_wire_rejection (
+      [&] { return protocol::encode_session_relocation_sealed (unknown_seal_result); });
 
     const protocol::session_relocation_route_t session_route{
       {1, 2},
@@ -1111,7 +1121,8 @@ int main (int argc, char **argv)
           golden_seal.binding_generation,
           result};
         const auto sealed_head = canonical_head ("session-relocation-barrier-v2.json", name);
-        assert (::zlink::framework::test::decode_session_relocation_sealed (sealed_head) == golden_sealed);
+        assert (::zlink::framework::test::decode_session_relocation_sealed (sealed_head)
+                == golden_sealed);
         assert (protocol::encode_session_relocation_sealed (golden_sealed) == sealed_head);
     }
     const auto barrier = load_service_golden ("session-relocation-barrier-v2.json");
@@ -1167,17 +1178,19 @@ int main (int argc, char **argv)
         std::optional<zlink::message_t> body;
         if (frames.size () == 2)
             body = zlink::message_t::from (frames[1]);
-        protocol::validate_service_record (
-          record, frames.size (), body ? std::optional{body->size ()} : std::nullopt);
-        return protocol::relocation_service_record (record, frames.front (), body ? &*body : nullptr);
+        protocol::validate_service_record (record, frames.size (),
+                                           body ? std::optional{body->size ()} : std::nullopt);
+        return protocol::relocation_service_record (record, frames.front (),
+                                                    body ? &*body : nullptr);
     };
     std::vector<protocol::relocation_control_t> decoded_controls;
-    for (const auto *name : {"relocationReady", "relocationDataPostCaptureIngress",
-                             "relocationCutover", "relocationPrepareRestore", "relocationStateChunk",
-                             "relocationStateFinalChunk"}) {
+    for (const auto *name :
+         {"relocationReady", "relocationDataPostCaptureIngress", "relocationCutover",
+          "relocationPrepareRestore", "relocationStateChunk", "relocationStateFinalChunk"}) {
         const auto &entries = control_fixture.at ("canonical");
-        const auto entry = std::find_if (entries.begin (), entries.end (),
-                                         [name] (const auto &value) { return value.at ("name") == name; });
+        const auto entry =
+          std::find_if (entries.begin (), entries.end (),
+                        [name] (const auto &value) { return value.at ("name") == name; });
         assert (entry != entries.end ());
         auto frames = golden_frames (*entry);
         const auto decoded = decode_control (frames);
@@ -1223,7 +1236,7 @@ int main (int argc, char **argv)
             const auto &phase = value.at ("phase");
             assert (phase == "preparing" || phase == "captured");
             const auto expected_phase = phase == "preparing" ? stored::relocation_phase_t::preparing
-                                                               : stored::relocation_phase_t::captured;
+                                                             : stored::relocation_phase_t::captured;
             const auto &decoded = std::get<state_t::case_1_t> (state.value.value);
             assert (decoded.phase == expected_phase);
             assert (decoded.relocationChecksumCrc32c.value == expected_crc);
@@ -1262,7 +1275,8 @@ int main (int argc, char **argv)
         assert (std::get<protocol::relocation_failed_t> (decoded) == failure);
     }
     assert (data.sender_role == protocol::pb::RELOCATION_ROLE_SOURCE);
-    assert (data.record.record.body ().selected_case_case () == frozen_pb::FrozenRecordBody::kCase6);
+    assert (data.record.record.body ().selected_case_case ()
+            == frozen_pb::FrozenRecordBody::kCase6);
     assert (cutover.sender_role == protocol::pb::RELOCATION_ROLE_SOURCE);
     assert (prepare.initiator_role == protocol::pb::RELOCATION_ROLE_SOURCE);
     assert (prepare.deadline_unix_ms != 0);
@@ -1312,11 +1326,11 @@ int main (int argc, char **argv)
         assert (::zlink::framework::tests::reference_boundary_crc32c ("123456789") == 0xe3069283u);
     }
     for (const auto *name : {"relocationStateZeroTargetAttemptGeneration",
-                             "relocationStateTruncatedChunkData",
-                             "relocationStateTrailingByte"}) {
+                             "relocationStateTruncatedChunkData", "relocationStateTrailingByte"}) {
         const auto &entries = control_fixture.at ("reject");
-        const auto entry = std::find_if (entries.begin (), entries.end (),
-                                         [name] (const auto &value) { return value.at ("name") == name; });
+        const auto entry =
+          std::find_if (entries.begin (), entries.end (),
+                        [name] (const auto &value) { return value.at ("name") == name; });
         assert (entry != entries.end ());
         bool rejected = false;
         try {
@@ -1378,8 +1392,11 @@ int main (int argc, char **argv)
     add (saved_multicast);
     auto saved_spot_control = frozen_source (1);
     set_frozen_operation (saved_spot_control, frozen_pb::MESH_OPERATION_KIND_ACTOR_JOIN, 5);
-    *saved_spot_control.mutable_body ()->mutable_case_8 ()->mutable_control ()
-       ->mutable_case_1 ()->mutable_current () = frozen_membership ();
+    *saved_spot_control.mutable_body ()
+       ->mutable_case_8 ()
+       ->mutable_control ()
+       ->mutable_case_1 ()
+       ->mutable_current () = frozen_membership ();
     add (saved_spot_control, false);
     auto saved_actor_send = frozen_source (3);
     set_frozen_operation (saved_actor_send, frozen_pb::MESH_OPERATION_KIND_UNSPECIFIED, 6);
@@ -1402,11 +1419,15 @@ int main (int argc, char **argv)
     *completion_body.mutable_payload_descriptor () = frozen_descriptor ();
     add (saved_completion);
     auto saved_send_ready = frozen_source (1);
-    saved_send_ready.mutable_body ()->mutable_case_12 ()->mutable_destination ()
-      ->mutable_case_1 ()->set_target_node_rid ("node-t");
+    saved_send_ready.mutable_body ()
+      ->mutable_case_12 ()
+      ->mutable_destination ()
+      ->mutable_case_1 ()
+      ->set_target_node_rid ("node-t");
     add (saved_send_ready, false);
     auto saved_relocation_control = frozen_source (1);
-    auto &control = *saved_relocation_control.mutable_body ()->mutable_case_13 ()->mutable_control ();
+    auto &control =
+      *saved_relocation_control.mutable_body ()->mutable_case_13 ()->mutable_control ();
     control.set_phase (frozen_pb::RELOCATION_PHASE_COMMITTED);
     control.set_role (frozen_pb::RELOCATION_ROLE_SOURCE);
     control.mutable_relocation ()->set_high (4);
@@ -1418,8 +1439,8 @@ int main (int argc, char **argv)
     control.set_terminal_result (frozen_pb::REQUEST_TERMINAL_RESULT_OK);
     add (saved_relocation_control, false);
     auto saved_instance_request = frozen_source (2);
-    set_frozen_operation (saved_instance_request, frozen_pb::MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST,
-                          9);
+    set_frozen_operation (saved_instance_request,
+                          frozen_pb::MESH_OPERATION_KIND_INSTANCE_SPOT_REQUEST, 9);
     saved_instance_request.mutable_reply_route ()->mutable_case_5 ()->set_reply_route_id (17);
     auto &instance_body = *saved_instance_request.mutable_body ()->mutable_case_14 ();
     auto &cold = *instance_body.mutable_route ()->mutable_case_2 ();
@@ -1446,7 +1467,8 @@ int main (int argc, char **argv)
     for (std::size_t index = 0; index < frozen_records.size (); ++index) {
         const auto decoded = protocol::decode_frozen_record (frozen_records[index]);
         assert (static_cast<int> (decoded.kind) == expected_kinds[index]);
-        assert (::zlink::framework::tests::encode_saved_turn_fixture (decoded) == frozen_records[index]);
+        assert (::zlink::framework::tests::encode_saved_turn_fixture (decoded)
+                == frozen_records[index]);
         auto truncated = frozen_records[index];
         truncated.pop_back ();
         bool rejected = false;
@@ -1459,7 +1481,8 @@ int main (int argc, char **argv)
         assert (rejected);
     }
     {
-        const auto expected_header = [] (frozen_pb::MeshOperationKind operation, std::uint64_t route) {
+        const auto expected_header = [] (frozen_pb::MeshOperationKind operation,
+                                         std::uint64_t route) {
             frozen_pb::FrozenRecord wire;
             auto &source = *wire.mutable_source ()->mutable_case_3 ();
             source.set_source_owner_id ("source-owner");
@@ -1508,12 +1531,15 @@ int main (int argc, char **argv)
           .expected_owner_lease_generation = 7,
           .application = {"Packet", "application/json", {0x7b, 0x7d}}};
         for (const auto &[kind, operation_kind] :
-             std::array{std::pair{protocol::frozen_record_kind_t::spot_send, frozen_pb::MESH_OPERATION_KIND_UNSPECIFIED},
-                        std::pair{protocol::frozen_record_kind_t::spot_request, frozen_pb::MESH_OPERATION_KIND_SPOT_REQUEST}}) {
+             std::array{std::pair{protocol::frozen_record_kind_t::spot_send,
+                                  frozen_pb::MESH_OPERATION_KIND_UNSPECIFIED},
+                        std::pair{protocol::frozen_record_kind_t::spot_request,
+                                  frozen_pb::MESH_OPERATION_KIND_SPOT_REQUEST}}) {
             typed.kind = kind;
             typed.operation_kind = operation_kind;
-            typed.reply_route_id =
-              operation_kind == frozen_pb::MESH_OPERATION_KIND_SPOT_REQUEST ? std::make_optional<std::uint64_t> (44) : std::nullopt;
+            typed.reply_route_id = operation_kind == frozen_pb::MESH_OPERATION_KIND_SPOT_REQUEST
+                                     ? std::make_optional<std::uint64_t> (44)
+                                     : std::nullopt;
             auto wire = expected_header (operation_kind, 44);
             const auto write_body = [&] (auto &body) {
                 auto &target = *body.mutable_target_spot ();
@@ -1542,12 +1568,15 @@ int main (int argc, char **argv)
                      .owner_lease_generation = 7},
           .application = {"Packet", "application/json", {0x7b, 0x7d}}};
         for (const auto &[kind, operation_kind] :
-             std::array{std::pair{protocol::frozen_record_kind_t::actor_send, frozen_pb::MESH_OPERATION_KIND_UNSPECIFIED},
-                        std::pair{protocol::frozen_record_kind_t::actor_request, frozen_pb::MESH_OPERATION_KIND_ACTOR_REQUEST}}) {
+             std::array{std::pair{protocol::frozen_record_kind_t::actor_send,
+                                  frozen_pb::MESH_OPERATION_KIND_UNSPECIFIED},
+                        std::pair{protocol::frozen_record_kind_t::actor_request,
+                                  frozen_pb::MESH_OPERATION_KIND_ACTOR_REQUEST}}) {
             typed.kind = kind;
             typed.operation_kind = operation_kind;
-            typed.reply_route_id =
-              operation_kind == frozen_pb::MESH_OPERATION_KIND_ACTOR_REQUEST ? std::make_optional<std::uint64_t> (45) : std::nullopt;
+            typed.reply_route_id = operation_kind == frozen_pb::MESH_OPERATION_KIND_ACTOR_REQUEST
+                                     ? std::make_optional<std::uint64_t> (45)
+                                     : std::nullopt;
             auto wire = expected_header (operation_kind, 45);
             const auto write_body = [&] (auto &body) {
                 auto &target = *body.mutable_target_actor ();
@@ -1634,7 +1663,8 @@ int main (int argc, char **argv)
             auto record = frozen_source (1);
             *record.mutable_body ()->mutable_case_8 ()->mutable_control () = control_case;
             const auto bytes = fixture::frame_saved_turn (record);
-            assert (::zlink::framework::tests::encode_saved_turn_fixture (protocol::decode_frozen_record (bytes))
+            assert (::zlink::framework::tests::encode_saved_turn_fixture (
+                      protocol::decode_frozen_record (bytes))
                     == bytes);
         };
         frozen_pb::ActorControlData lifecycle;
@@ -1657,7 +1687,8 @@ int main (int argc, char **argv)
             auto record = frozen_source (1);
             *record.mutable_body ()->mutable_case_12 ()->mutable_destination () = destination;
             const auto bytes = fixture::frame_saved_turn (record);
-            assert (::zlink::framework::tests::encode_saved_turn_fixture (protocol::decode_frozen_record (bytes))
+            assert (::zlink::framework::tests::encode_saved_turn_fixture (
+                      protocol::decode_frozen_record (bytes))
                     == bytes);
         };
         frozen_pb::SendReadyDestination destination;
@@ -1691,7 +1722,9 @@ int main (int argc, char **argv)
         body.set_operation_kind (frozen_pb::INSTANCE_OPERATION_KIND_SEND);
         *body.mutable_payload_descriptor () = frozen_descriptor ();
         const auto bytes = fixture::frame_saved_turn (record, frozen_payload);
-        assert (::zlink::framework::tests::encode_saved_turn_fixture (protocol::decode_frozen_record (bytes)) == bytes);
+        assert (::zlink::framework::tests::encode_saved_turn_fixture (
+                  protocol::decode_frozen_record (bytes))
+                == bytes);
     }
     {
         auto data = std::get<protocol::relocation_data_t> (decoded_controls[1]);
@@ -1705,18 +1738,22 @@ int main (int argc, char **argv)
         auto large = data;
         large.record.payload = zlink::message_t (4096);
         const auto native_parts = protocol::encode_relocation_data_parts (large);
-        assert (native_parts.size () == 2 && native_parts[1].size () == large.record.payload.size ());
+        assert (native_parts.size () == 2
+                && native_parts[1].size () == large.record.payload.size ());
         assert (native_parts[1].data () == std::as_const (large.record.payload).data ());
 
         // Protobuf merges repeated scalar fields. The CRC still covers both wire occurrences.
         frozen_pb::ServiceRecord duplicate_field;
         assert (protocol::parse_service_record_head (encoded.front (), duplicate_field));
         auto *frozen_wire = duplicate_field.mutable_relocation_data ()->mutable_record ();
-        frozen_wire->GetReflection ()->MutableUnknownFields (frozen_wire)->AddVarint (
-          frozen_pb::FrozenRecord::kOperationKindFieldNumber, frozen_wire->operation_kind ());
+        frozen_wire->GetReflection ()
+          ->MutableUnknownFields (frozen_wire)
+          ->AddVarint (frozen_pb::FrozenRecord::kOperationKindFieldNumber,
+                       frozen_wire->operation_kind ());
         const auto noncanonical = zlink::message_t::from (duplicate_field.SerializeAsString ());
         const auto head = protocol::message_bytes (noncanonical);
-        const auto parsed = read_ingress_head (head, encoded.size (), false, encoded.at (1).size ());
+        const auto parsed =
+          read_ingress_head (head, encoded.size (), false, encoded.at (1).size ());
         const auto payload = zlink::message_t::from (encoded.at (1));
         const auto received = std::get<protocol::relocation_data_t> (
           protocol::relocation_service_record (parsed, head, &payload));
@@ -1726,8 +1763,9 @@ int main (int argc, char **argv)
         zlink::framework::runtime::stateful::relocation_boundary_checksum_t crc;
         crc.add (received.frozen_wire_bytes);
         assert (crc.value () == fixture::reference_boundary_crc32c (received_bytes));
-        assert (crc.value () != fixture::reference_boundary_crc32c (
-                                  fixture::received_frozen_record (encoded.front ())));
+        assert (crc.value ()
+                != fixture::reference_boundary_crc32c (
+                  fixture::received_frozen_record (encoded.front ())));
     }
     {
         auto invalid = saved_node_send;
@@ -2009,7 +2047,8 @@ int main (int argc, char **argv)
                 assert (result.membership_epoch == expected.membership_epoch);
                 assert (result.receive_chunk_limit_bytes == expected.receive_chunk_limit_bytes);
                 assert (protocol::encode_actor_join_service_reply (result, nullptr, std::nullopt)
-                          .to_bytes () == head);
+                          .to_bytes ()
+                        == head);
             } else {
                 const auto join = read_request (frames);
                 const protocol::actor_join_request_t expected_request{
@@ -2037,7 +2076,8 @@ int main (int argc, char **argv)
                 assert (protocol::encode_actor_join_service_record (
                           join.request, join.payload ? &*join.payload : nullptr,
                           join.payload ? std::optional{frames[1].size ()} : std::nullopt)
-                          .to_bytes () == head);
+                          .to_bytes ()
+                        == head);
             }
         }
         for (const auto &row : fixture.at ("reject")) {

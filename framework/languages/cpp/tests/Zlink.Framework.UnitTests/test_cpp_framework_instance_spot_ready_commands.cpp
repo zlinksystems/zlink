@@ -109,10 +109,11 @@ class ready_request_peer_t
           .request = true,
           .operation = {17, 29},
           .reply_route_id = reply_route};
-        auto application = messaging::encode_instance_spot_application (
-          {.kind = messaging::message_kind_t::request,
-           .message_name = request_t::packet_name, .content_type = "application/json"},
-          zlink::message_t::from (R"({"value":0})"));
+        auto application =
+          messaging::encode_instance_spot_application ({.kind = messaging::message_kind_t::request,
+                                                        .message_name = request_t::packet_name,
+                                                        .content_type = "application/json"},
+                                                       zlink::message_t::from (R"({"value":0})"));
         auto body = wire::encode_service_payload_frame (application);
         auto encoded = zlink::message_t::from (wire::encode_instance_spot_service_record (
           header, {}, application.packet_name (), application.content_type (), body.size ()));

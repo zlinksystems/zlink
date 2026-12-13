@@ -2298,8 +2298,9 @@ TEST (RoutePayloadOwnership, ServiceWirePartsRetainTheTransferredFrame)
 TEST (RoutePayloadOwnership, ServiceWireRejectsTruncatedTransferredFrame)
 {
     namespace protocol = runtime::protocol;
-    auto frame = protocol::encode_raw_application_payload (protocol::application_payload_t::from_parts (
-      std::vector<zlink::message_t>{zlink::message_t::from (std::string ("payload"))}));
+    auto frame =
+      protocol::encode_raw_application_payload (protocol::application_payload_t::from_parts (
+        std::vector<zlink::message_t>{zlink::message_t::from (std::string ("payload"))}));
     frame.pop_back ();
     detail::backend::raw_message_t input;
     input.push_back (std::move (frame));

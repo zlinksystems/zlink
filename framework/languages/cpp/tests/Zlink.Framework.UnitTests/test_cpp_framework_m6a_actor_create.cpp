@@ -82,7 +82,8 @@ void verify_actor_create_command_49_roundtrip ()
       "player",
       {"reservation-1", "store-1", 23, 24, bytes ("target"), 25, "owner-1", 26, 1},
       27};
-    assert (::zlink::framework::test::decode_actor_create_header (protocol::encode_actor_create_header (request))
+    assert (::zlink::framework::test::decode_actor_create_header (
+              protocol::encode_actor_create_header (request))
             == request);
 
     const auto project = [] (const protocol::actor_create_reply_t &reply) {
@@ -91,7 +92,8 @@ void verify_actor_create_command_49_roundtrip ()
         frames.push_back (zlink::message_t::from (encoded.front ()));
         return std::get<protocol::actor_create_reply_t> (
           protocol::complete_service_infrastructure_reply (
-            protocol::service_command_t::kActorCreate, 19, std::move (frames), reply.node_routing_id)
+            protocol::service_command_t::kActorCreate, 19, std::move (frames),
+            reply.node_routing_id)
             .value);
     };
     const auto created = project (
@@ -157,8 +159,8 @@ void verify_actor_create_retries_until_route_is_admitted ()
     }
     assert (claim && claim->records.size () == 1);
     const auto &record = (*claim->records.front ());
-    const auto decoded =
-      ::zlink::framework::test::decode_actor_create_header (protocol::message_bytes (record.parts ().front ()));
+    const auto decoded = ::zlink::framework::test::decode_actor_create_header (
+      protocol::message_bytes (record.parts ().front ()));
     assert (decoded.actor_id == "startup-actor");
     assert (target.reply_actor_create (
       record,

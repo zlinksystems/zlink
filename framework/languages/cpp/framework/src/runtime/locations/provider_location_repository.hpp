@@ -394,7 +394,8 @@ class provider_location_repository_t final : public location_repository_t
                              location_store_cancellation_t cancellation = {});
 
     task_t<std::optional<resolved_authority_t>>
-    project_authority_async (const store_key_t &key, const store_found_t &row,
+    project_authority_async (const store_key_t &key,
+                             const store_found_t &row,
                              location_store_cancellation_t cancellation = {});
 
     task_t<store_write_result_t>

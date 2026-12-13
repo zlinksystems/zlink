@@ -89,7 +89,8 @@ class EndedRouteClaim : public testing::Test
         header.message_name = "Order";
         auto parts = messaging::envelope_codec_t{}.encode_raw_body_parts (
           header, zlink::message_t::from ("1"));
-        auto application = wire::application_payload_t::from_parts (std::move (parts).take_items ());
+        auto application =
+          wire::application_payload_t::from_parts (std::move (parts).take_items ());
         auto payload = wire::encode_service_payload_frame (application);
         source.send ()
           .message (wire::encode_route_mesh_send ("orders", application, payload.size ()))
@@ -330,7 +331,10 @@ TEST_F (EndedRouteClaim, DropsHandshakeFromEndedRoute)
     ASSERT_NO_FATAL_FAILURE (admit (source));
     send_admission (source, wire::service_command_t::kHello);
     send_admission (source, wire::service_command_t::kAdmit);
-    source.send ().message (zlink::message_t::from (wire::encode_service_reject (framework::service::v1::REJECT_REASON_TOPOLOGY_MISMATCH))).submit ();
+    source.send ()
+      .message (zlink::message_t::from (
+        wire::encode_service_reject (framework::service::v1::REJECT_REASON_TOPOLOGY_MISMATCH)))
+      .submit ();
     ASSERT_NO_FATAL_FAILURE (end (source));
 
     for (int i = 0; i < 3; ++i) {

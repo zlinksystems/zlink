@@ -254,8 +254,8 @@ void verify_route_internal_packets_precede_application_dispatch ()
       runtime::protocol::application_payload_t::from_parts ({make_route_multicast_frame (
         "Rel358MulticastPayload", "rel-358-topic", "multicast-through-host")}),
       multicast_metadata);
-    std::vector<zlink::message_t> multicast_parts{
-      std::move (multicast_frames[0]), std::move (multicast_frames[1])};
+    std::vector<zlink::message_t> multicast_parts{std::move (multicast_frames[0]),
+                                                  std::move (multicast_frames[1])};
     auto multicast_record = runtime::mesh::service_mailbox_record_t::from_parts (
       multicast_owner, runtime::mesh::service_mailbox_domain_t::application,
       std::move (multicast_parts), multicast_source, std::nullopt, 0, {}, {},

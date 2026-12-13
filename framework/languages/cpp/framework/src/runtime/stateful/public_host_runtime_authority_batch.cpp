@@ -184,9 +184,10 @@ public_host_runtime_t::dispatch_user_spot_batch (
                   if (kind != protocol::service_command_t::kInstanceSpot || !original.instance_spot
                       || original.instance_spot->activation.target.authority_owner_generation == 0)
                       return std::nullopt;
-                  instance_input_t input{
-                    {}, original.reply_source (), original.source_node_generation,
-                    *original.instance_spot};
+                  instance_input_t input{{},
+                                         original.reply_source (),
+                                         original.source_node_generation,
+                                         *original.instance_spot};
                   input.parts.reserve (original.parts ().size ());
                   for (const auto &part : original.parts ())
                       input.parts.push_back (part.copy ());
@@ -217,16 +218,16 @@ public_host_runtime_t::dispatch_user_spot_batch (
         const messaging::request_failure_mapper_t failure_mapper;
         std::optional<protocol::command> kind;
         try {
-            const auto kind =
-              ready_input ? protocol::service_command_t::kInstanceSpot : original->service_header ().kind;
+            const auto kind = ready_input ? protocol::service_command_t::kInstanceSpot
+                                          : original->service_header ().kind;
             if (kind == protocol::service_command_t::kInstanceSpot
                 || kind == protocol::service_command_t::kInstanceSpotFollow) {
                 const bool followed = kind == protocol::service_command_t::kInstanceSpotFollow;
-                const auto *instance = ready_input
-                                         ? &ready_input->instance
-                                         : original->instance_spot.get ();
+                const auto *instance =
+                  ready_input ? &ready_input->instance : original->instance_spot.get ();
                 if (!instance)
-                    throw protocol::service_wire_error_t ("Instance Spot ingress projection is missing");
+                    throw protocol::service_wire_error_t (
+                      "Instance Spot ingress projection is missing");
                 auto request = instance->activation;
                 auto metadata = instance->metadata;
                 auto application = protocol::application_payload_t::from_service_frame (
@@ -234,8 +235,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 if (ready_input && !request.request) {
                     const auto &peer = ready_input->reply->source_routing_id;
                     const auto peer_generation = ready_input->peer_generation;
-                    if (co_await accept_relocated_instance_spot_send (request, metadata, application,
-                                                                      peer, peer_generation)) {
+                    if (co_await accept_relocated_instance_spot_send (
+                          request, metadata, application, peer, peer_generation)) {
                         (void) _transport->mailbox ().take (slot);
                         continue;
                     }
@@ -326,7 +327,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 continue;
             }
             if (wire.kind == protocol::service_command_t::kBoundSessionBind) {
-                const auto bind = protocol::read_bound_session_bind (mailbox_record.service_control->record.bound_session_bind ());
+                const auto bind = protocol::read_bound_session_bind (
+                  mailbox_record.service_control->record.bound_session_bind ());
                 const auto local = status ();
                 const auto actor = co_await _objects.find_async (stateful::object_kind_t::actor,
                                                                  bind.actor.actor_id);
@@ -398,7 +400,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 continue;
             }
             if (wire.kind == protocol::service_command_t::kBoundSessionClose) {
-                const auto request = protocol::read_bound_session_close (mailbox_record.service_control->record.bound_session_close ());
+                const auto request = protocol::read_bound_session_close (
+                  mailbox_record.service_control->record.bound_session_close ());
                 const auto local = status ();
                 // Session-Actor binding §4: compare with this host's current
                 // descriptor identity.
@@ -712,8 +715,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                     bool staged = true;
                     try {
                         for (auto &[target, data, participant_id] : *verified) {
-                            if (!co_await stage_relocation_record (
-                                  target, data, participant_id, writer, *replies)) {
+                            if (!co_await stage_relocation_record (target, data, participant_id,
+                                                                   writer, *replies)) {
                                 staged = false;
                                 break;
                             }
@@ -905,7 +908,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
             }
 
             if (wire.kind == protocol::service_command_t::kActorCreate) {
-                const auto request = protocol::read_actor_create (mailbox_record.service_control->record.actor_create ());
+                const auto request = protocol::read_actor_create (
+                  mailbox_record.service_control->record.actor_create ());
                 if (!actor_create_target || request.deadline_unix_ms <= unix_milliseconds_now ()) {
                     actor_create_operation_result_t result;
                     result.reply.header.correlation = request.correlation;
@@ -955,7 +959,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
 
             if (wire.kind == protocol::service_command_t::kActorJoin) {
                 if (!mailbox_record.actor_join)
-                    throw protocol::service_wire_error_t ("Actor Join ingress projection is missing");
+                    throw protocol::service_wire_error_t (
+                      "Actor Join ingress projection is missing");
                 const auto &request = mailbox_record.actor_join->request;
                 auto payload = std::move (mailbox_record.actor_join->payload);
                 if (!actor_join_target) {
@@ -992,7 +997,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
             }
 
             if (wire.kind == protocol::service_command_t::kUserSpotCreate) {
-                const auto request = protocol::read_user_spot_create (mailbox_record.service_control->record.user_spot_create ());
+                const auto request = protocol::read_user_spot_create (
+                  mailbox_record.service_control->record.user_spot_create ());
                 auto fingerprint_request = request;
                 fingerprint_request.correlation = 1;
                 const auto request_fingerprint =
@@ -1227,11 +1233,11 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 }
                 auto local = co_await _objects.begin_reserved_object_async (
                   exact_ref, request.stable_type, [&] {
-                      std::vector<std::uint8_t> bytes;
-                      bytes.reserve (creation_payload->size ());
-                      for (const auto value : *creation_payload)
-                          bytes.push_back (std::to_integer<std::uint8_t> (value));
-                      return bytes;
+                    std::vector<std::uint8_t> bytes;
+                    bytes.reserve (creation_payload->size ());
+                    for (const auto value : *creation_payload)
+                        bytes.push_back (std::to_integer<std::uint8_t> (value));
+                    return bytes;
                   }()));
                 if (!preparing) {
                     if (const auto interrupted =
@@ -1366,7 +1372,8 @@ public_host_runtime_t::dispatch_user_spot_batch (
                 continue;
             }
 
-            const auto request = protocol::read_user_spot_close (mailbox_record.service_control->record.user_spot_close ());
+            const auto request = protocol::read_user_spot_close (
+              mailbox_record.service_control->record.user_spot_close ());
             auto fingerprint_request = request;
             fingerprint_request.correlation = 1;
             const auto request_fingerprint =

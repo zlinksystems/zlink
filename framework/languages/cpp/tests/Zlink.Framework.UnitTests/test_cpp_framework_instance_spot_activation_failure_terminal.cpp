@@ -71,7 +71,8 @@ namespace zlink::framework::runtime
 {
 struct in_memory_location_repository_test_access_t
 {
-    static void seed (in_memory_location_repository_t &store, const authority_key_t &key,
+    static void seed (in_memory_location_repository_t &store,
+                      const authority_key_t &key,
                       const authority_snapshot_t &record)
     {
         store._lane.run_sync ([&] { store._authorities.insert_or_assign (key.value, record); });
@@ -88,7 +89,8 @@ TEST (InstanceSpotActivationFailureTerminal, UnreadableActiveAuthorityIsDataLost
     const auto rid = zlink::routing_id_t::from ("data-lost-target");
     auto store = std::make_shared<rt::in_memory_location_repository_t> ();
     const auto owner = std::get<fw::owner_lease_claimed_t> (
-      store->claim_owner_lease ("data-lost-owner", 60s).result ().value ()).token;
+                         store->claim_owner_lease ("data-lost-owner", 60s).result ().value ())
+                         .token;
     rt::in_memory_relocation_store_t blob_store;
     auto blobs = std::make_shared<rt::provider_relocation_repository_t> (blob_store);
     auto relocations = std::make_shared<rt::stateful::public_relocation_store_adapter_t> (blobs);
@@ -128,11 +130,11 @@ TEST (InstanceSpotActivationFailureTerminal, UnreadableActiveAuthorityIsDataLost
           .object_generation = 1,
           .authority_owner_generation = 2,
           .owner = owner,
-          .allocation = {.state = fw::placement_allocation_state_t::active,
-                         .object_kind = fw::placement_object_kind_t::instance_spot,
-                         .stable_type = "room-type",
-                         .target = {"data-lost", fw::node_rid_t::from_string (rid.to_string ()), 1,
-                                    owner}}};
+          .allocation = {
+            .state = fw::placement_allocation_state_t::active,
+            .object_kind = fw::placement_object_kind_t::instance_spot,
+            .stable_type = "room-type",
+            .target = {"data-lost", fw::node_rid_t::from_string (rid.to_string ()), 1, owner}}};
         rt::in_memory_location_repository_test_access_t::seed (*store, key, stored);
         rt::protocol::instance_spot_activation_header_t request{
           .target = {.target_node_routing_id = rid.to_bytes (),

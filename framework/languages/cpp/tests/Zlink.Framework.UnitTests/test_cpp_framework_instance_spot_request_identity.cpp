@@ -65,8 +65,8 @@ void test_instance_spot_request_identity (test_context_t &test)
     request.source_node_routing_id = local.node_routing_id;
     request.request = true;
     request.operation = {local.lifecycle_generation, 1};
-    using completion_t =
-      std::pair<fw::runtime::foundation::operation_terminal_t, fw::runtime::foundation::completion_payload_t>;
+    using completion_t = std::pair<fw::runtime::foundation::operation_terminal_t,
+                                   fw::runtime::foundation::completion_payload_t>;
     std::promise<completion_t> completion;
     auto completed = completion.get_future ();
     const auto submitted = await_task (requester.request_instance_spot_activation (
@@ -97,7 +97,8 @@ void test_instance_spot_request_identity (test_context_t &test)
     bool has_infrastructure_reply = false;
     if (completed.wait_for (1s) == std::future_status::ready) {
         const auto [terminal, payload] = completed.get ();
-        if (terminal == fw::runtime::foundation::operation_terminal_t::completed && payload.frame ()) {
+        if (terminal == fw::runtime::foundation::operation_terminal_t::completed
+            && payload.frame ()) {
             const auto *header = payload.reply_status ();
             has_infrastructure_reply =
               header && header->correlation == 1 && payload.application ()
@@ -112,8 +113,8 @@ void test_instance_spot_request_identity (test_context_t &test)
     const auto reservation = await_task (requester.prepare_local_operation_async ());
     bool actor_keeps_application_payload = false;
     if (reservation) {
-        using actor_completion_t =
-          std::pair<fw::runtime::foundation::operation_terminal_t, fw::runtime::foundation::completion_payload_t>;
+        using actor_completion_t = std::pair<fw::runtime::foundation::operation_terminal_t,
+                                             fw::runtime::foundation::completion_payload_t>;
         std::promise<actor_completion_t> actor_completion;
         auto actor_completed = actor_completion.get_future ();
         const auto deadline = fw::runtime::foundation::operation_registry_t::clock_t::now () + 2s;

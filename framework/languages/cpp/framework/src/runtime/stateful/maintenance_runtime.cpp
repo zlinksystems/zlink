@@ -1126,7 +1126,8 @@ maintenance_runtime_t::relocate_encode (std::shared_ptr<relocation_terminal_stat
         try {
             if (state->context.augment_frozen
                 && !state->context.augment_frozen (state->seal_attempt.seal.participants)) {
-                failed.emplace (relocation_terminal_t::blocked, relocation_reason_t::restore_failed);
+                failed.emplace (relocation_terminal_t::blocked,
+                                relocation_reason_t::restore_failed);
                 return {};
             }
         }
@@ -1141,9 +1142,8 @@ maintenance_runtime_t::relocate_encode (std::shared_ptr<relocation_terminal_stat
     try {
         state->payload = encode ();
         if (!state->payload.empty () && state->payload.size () <= state->encoded_upper_bound)
-            state->manifest =
-              plan_relocation_payload (state->payload.size (), state->effective_chunk_limit,
-                                       checksum);
+            state->manifest = plan_relocation_payload (state->payload.size (),
+                                                       state->effective_chunk_limit, checksum);
     }
     catch (...) {
         failed.emplace (relocation_terminal_t::store_failed,
@@ -1764,9 +1764,8 @@ try {
         auto &participant = participants[static_cast<std::size_t> (entry.participant_id) - 1];
         auto &record = std::get<protocol::stored_frozen_record_t> (entry.record);
         const auto application_payload_bytes = protocol::saved_application_payload_bytes (record);
-        participant.pending_application.push_back (
-          turn_record_t{entry.order, {}, application_payload_bytes, std::nullopt,
-                        std::move (record)});
+        participant.pending_application.push_back (turn_record_t{
+          entry.order, {}, application_payload_bytes, std::nullopt, std::move (record)});
     }
 
     /* Rebuild the runtime timer model. A schema registration whose handler

@@ -98,12 +98,14 @@ int main ()
     const auto envelope = reader.finish ();
     require (envelope == expected, "v2 decoder must preserve every golden field");
     require (envelope.saved_work.size () == 1
-               && protocol::project_saved_record (
-                    std::get<protocol::stored_frozen_record_t> (envelope.saved_work.front ().record)) == saved,
+               && protocol::project_saved_record (std::get<protocol::stored_frozen_record_t> (
+                    envelope.saved_work.front ().record))
+                    == saved,
              "v2 saved work must project every golden execution field");
     require (protocol::encode_relocation_envelope (envelope) == stream,
              "restored v2 saved work must retain every golden header and payload byte");
-    google::protobuf::io::CodedInputStream coded (stream.data (), static_cast<int> (stream.size ()));
+    google::protobuf::io::CodedInputStream coded (stream.data (),
+                                                  static_cast<int> (stream.size ()));
     // The golden has a Root and three ApplicationState entries before SavedWork.
     for (int index = 0; index < 4; ++index) {
         int header_size = 0;
@@ -126,9 +128,8 @@ int main ()
     require (coded.Skip (static_cast<int> (saved_header.payload_length ())),
              "golden SavedWork must carry its declared payload");
     auto saved_source = expected;
-    saved_source.saved_work.front ().record =
-      std::vector<std::uint8_t> (stream.begin () + saved_offset,
-                                 stream.begin () + coded.CurrentPosition ());
+    saved_source.saved_work.front ().record = std::vector<std::uint8_t> (
+      stream.begin () + saved_offset, stream.begin () + coded.CurrentPosition ());
     require (protocol::encode_relocation_envelope (saved_source) == stream,
              "stored SavedWork must match the independent v2 golden bytes");
     const auto payload = std::span<const std::uint8_t> (stream).subspan (

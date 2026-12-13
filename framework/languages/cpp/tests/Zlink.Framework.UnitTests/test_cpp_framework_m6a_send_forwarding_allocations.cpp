@@ -97,8 +97,7 @@ void verify_node_send_forwarding_allocations ()
             == mesh::peer_admission_result_t::admitted);
     // The admitted path reaches the submit boundary even before the port starts.
     // Account for the two wire frames and the ready result without copying the RID.
-    protocol::application_payload_t admitted_payload{"Forwarding", "application/octet-stream",
-                                                      {}};
+    protocol::application_payload_t admitted_payload{"Forwarding", "application/octet-stream", {}};
     std::optional<zlink::message_t> head;
     std::optional<zlink::message_t> body;
     std::optional<fw::task_t<zlink::submit_result_t>> ready;

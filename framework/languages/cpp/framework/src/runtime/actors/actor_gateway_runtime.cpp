@@ -1478,8 +1478,8 @@ actor_context_t::join_entry_spot_erased (std::shared_ptr<actor_context_t> contex
             }
         }
     });
-    auto joined = co_await dispatcher (*context->_actor_ref, request, timeout,
-                                       completion_requested);
+    auto joined =
+      co_await dispatcher (*context->_actor_ref, request, timeout, completion_requested);
     co_return co_await complete_actor_join (context->_state, context->_actor_ref,
                                             std::move (joined));
 }

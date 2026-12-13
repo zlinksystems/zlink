@@ -11,8 +11,7 @@ namespace zlink::framework::runtime::stateful
 // The consumer sees the accepted payload only for this call. Canonical bytes
 // remain with the turn; reading a dispatch view does not rebuild its metadata.
 template <typename Consumer>
-auto with_accepted_application (const turn_record_t &turn,
-                                Consumer &&consumer)
+auto with_accepted_application (const turn_record_t &turn, Consumer &&consumer)
 {
     if (turn.application_record) {
         const auto &record = *turn.application_record;

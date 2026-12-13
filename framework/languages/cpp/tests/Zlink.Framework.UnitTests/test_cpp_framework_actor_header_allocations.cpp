@@ -170,14 +170,11 @@ TEST (ActorHeaderAllocations, BoundSessionStreamFrameDoesNotAllocateCppStorage)
 
 TEST (ActorHeaderAllocations, BoundSessionStreamFrameKeepsSenderFlowWhenRequested)
 {
-    detail::stream_header_t header (detail::stream_message_kind_t::send,
-                                    fw::stream_codec_t::raw,
-                                    detail::stream_header_flags_t::none,
-                                    std::nullopt, "push");
-    header.with_flow ("01890a5d-ac96-774b-bcce-b302099a8057",
-                      fw::flow_origin_t::application);
-    const auto frame = detail::stream_runtime_t::encode_frame_message (
-      header, zlink::message_t::from ("body"));
+    detail::stream_header_t header (detail::stream_message_kind_t::send, fw::stream_codec_t::raw,
+                                    detail::stream_header_flags_t::none, std::nullopt, "push");
+    header.with_flow ("01890a5d-ac96-774b-bcce-b302099a8057", fw::flow_origin_t::application);
+    const auto frame =
+      detail::stream_runtime_t::encode_frame_message (header, zlink::message_t::from ("body"));
     ASSERT_TRUE (frame);
     for (const bool capture_flow : {true, false}) {
         const auto [decoded, body] = detail::stream_runtime_t::decode_frame (

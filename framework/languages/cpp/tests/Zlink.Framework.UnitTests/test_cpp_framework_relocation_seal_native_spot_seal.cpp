@@ -164,7 +164,8 @@ void verify_native_spot_seal (bool fail_second,
             EXPECT_FALSE (protocol::message_bytes (turn.frozen_record->payload).empty ());
             EXPECT_EQ (protocol::project_saved_record (*turn.frozen_record).source, source);
         }
-        EXPECT_EQ (protocol::project_saved_record (*saved.back ().frozen_record).reply_route_id, 77u);
+        EXPECT_EQ (protocol::project_saved_record (*saved.back ().frozen_record).reply_route_id,
+                   77u);
         std::vector<std::uint64_t> forwarded;
         if (detached) {
             const protocol::request_source_fence_t retained{"source-owner", 3, {1}, 1};

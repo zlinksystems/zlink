@@ -508,8 +508,9 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::admit_remote_application_actor_j
     if (outcome.application_reply)
         s->admission_payload = std::move (application_reply_payload);
     s->admission_reply_content_type =
-      outcome.application_reply ? std::string (runtime::protocol::framework_multipart_content_type_text ())
-                                : std::string{};
+      outcome.application_reply
+        ? std::string (runtime::protocol::framework_multipart_content_type_text ())
+        : std::string{};
     co_return co_await seal_remote_application_actor_join (std::move (s));
 }
 
@@ -747,9 +748,9 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
     metadata.set_actor_node_generation (s->source_node_generation);
     metadata.set_expected_owner_lease_generation (s->source_owner_lease_generation);
     metadata.set_relocation_content_type (s->relocation_content_type);
-    metadata.set_request_content_type (
-      s->application_content_type.empty () ? std::string (stream_content_type (stream_codec_t::raw))
-                                           : s->application_content_type);
+    metadata.set_request_content_type (s->application_content_type.empty ()
+                                         ? std::string (stream_content_type (stream_codec_t::raw))
+                                         : s->application_content_type);
     metadata.set_reservation_token (s->transfer_id);
     metadata.set_reserved_payload_bytes (runtime::protocol::actor_join_reserved_payload_bytes (
       s->request.size (), s->relocation_content_type));
@@ -767,11 +768,13 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
         recovery.payload.set_reply (s->admission_payload.data (), s->admission_payload.size ());
     const runtime::protocol::relocation_object_t object{
       runtime::protocol::relocation_object_kind_t::actor, metadata.actor_type (),
-      metadata.actor_id (), metadata.actor_generation (), metadata.actor_authority_owner_generation ()};
+      metadata.actor_id (), metadata.actor_generation (),
+      metadata.actor_authority_owner_generation ()};
     runtime::protocol::frozen_record_t recovery_frozen;
     std::string recovery_encode_error;
     try {
-        recovery_frozen = runtime::protocol::encode_actor_join_recovery_saved_work (std::move (recovery));
+        recovery_frozen =
+          runtime::protocol::encode_actor_join_recovery_saved_work (std::move (recovery));
     }
     catch (const std::exception &error) {
         recovery_encode_error = error.what ();
@@ -821,9 +824,12 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
                                     : actor->pending_application.back ().sequence + 1;
             if (sequence == 0)
                 return false;
-            actor->pending_application.push_back (
-              runtime::stateful::turn_record_t{sequence, {}, std::nullopt, std::nullopt,
-                                               runtime::protocol::freeze_saved_record (recovery_frozen)});
+            actor->pending_application.push_back (runtime::stateful::turn_record_t{
+              sequence,
+              {},
+              std::nullopt,
+              std::nullopt,
+              runtime::protocol::freeze_saved_record (recovery_frozen)});
             return true;
         },
       .abort_session_routes = [this, s] () -> task_t<void> {
@@ -938,8 +944,8 @@ task_t<actor_join_reply_t> mesh_node_runtime_t::prepare_remote_application_actor
                       const actor_join_failed_t completion{source->completion_operation_id_high,
                                                            source->completion_operation_id_low,
                                                            unsettled_error};
-                      auto delivery = spot.deliver_actor_join_completion (
-                        source->actor, completion, unsettled_message);
+                      auto delivery = spot.deliver_actor_join_completion (source->actor, completion,
+                                                                          unsettled_message);
                       detail::observe_task_terminal (
                         delivery, [failures] (const result_t<result_t<void>> &result) {
                             if (auto failure =

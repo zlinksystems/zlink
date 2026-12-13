@@ -351,7 +351,8 @@ TEST (ZLinkFrameworkStoreLocationResolvers,
     ASSERT_NE (reservation, nullptr);
     const auto committed =
       repository
-        .commit ({request.key, reservation->fence, zlink::framework::test::spot_authority_fixture (request, false)})
+        .commit ({request.key, reservation->fence,
+                  zlink::framework::test::spot_authority_fixture (request, false)})
         .result ()
         .value ();
     ASSERT_TRUE (std::holds_alternative<fw::object_committed_t> (committed));

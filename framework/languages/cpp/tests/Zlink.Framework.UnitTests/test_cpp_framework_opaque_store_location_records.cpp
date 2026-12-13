@@ -123,9 +123,9 @@ TEST (ProviderLocationRepositoryTest, ActorCreateReservationLookupReportsClosedA
         EXPECT_EQ (reply->terminal_result, protocol::pb::REQUEST_TERMINAL_RESULT_TERMINATED);
         EXPECT_EQ (reply->failure_code, protocol::pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED);
     }
-    EXPECT_EQ (repository->read_authority (actor_authority_key (request.actor_id))
-                 .result ().error_kind (),
-               framework_error_kind_t::unavailable);
+    EXPECT_EQ (
+      repository->read_authority (actor_authority_key (request.actor_id)).result ().error_kind (),
+      framework_error_kind_t::unavailable);
 }
 
 TEST (ProviderLocationRepositoryTest, CorruptActiveActorFailsLookupAndIsIsolatedInScan)
@@ -143,17 +143,19 @@ TEST (ProviderLocationRepositoryTest, CorruptActiveActorFailsLookupAndIsIsolated
           {"objectGeneration", "1"},
           {"authorityOwnerGeneration", "2"},
           {"payload", base64_encode (payload)},
-          {"allocation", {{"state", "active"},
-                          {"objectKind", "actor"},
-                          {"stableType", "player"},
-                          {"descriptor", {{"meshName", "mesh"}, {"routingIdHex", "6e6f6465"}}},
-                          {"descriptorLifecycleGeneration", "3"},
-                          {"capacity", {{"actors", 1}, {"spots", 0}, {"spotType", nullptr}}}}},
+          {"allocation",
+           {{"state", "active"},
+            {"objectKind", "actor"},
+            {"stableType", "player"},
+            {"descriptor", {{"meshName", "mesh"}, {"routingIdHex", "6e6f6465"}}},
+            {"descriptorLifecycleGeneration", "3"},
+            {"capacity", {{"actors", 1}, {"spots", 0}, {"spotType", nullptr}}}}},
           {"pendingCreation", nullptr}};
         const store_key_t key{std::string ("authority\0actor\0", 16) + std::string (id)};
         EXPECT_TRUE (std::holds_alternative<store_write_applied_t> (
           store.inner.write ({{}, {store_put_t{key, bytes (row.dump ()), std::nullopt}}})
-            .result ().value ()));
+            .result ()
+            .value ()));
         return key;
     };
     auto corrupt = ready_actor_record ("actor-a", "player", "entry", target);
@@ -171,8 +173,10 @@ TEST (ProviderLocationRepositoryTest, CorruptActiveActorFailsLookupAndIsIsolated
     EXPECT_FALSE (failed);
     if (!failed)
         EXPECT_EQ (failed.error_kind (), framework_error_kind_t::data_lost);
-    const auto cas = repository.compare_exchange_authority (
-      actor_authority_key ("actor-c"), mismatched.version.value, authority_delete_t{}).result ();
+    const auto cas = repository
+                       .compare_exchange_authority (actor_authority_key ("actor-c"),
+                                                    mismatched.version.value, authority_delete_t{})
+                       .result ();
     ASSERT_FALSE (cas);
     EXPECT_EQ (cas.error_kind (), framework_error_kind_t::data_lost);
     const auto scan = repository.list_authorities ("zla1:a:", std::nullopt, 10).result ().value ();
@@ -212,20 +216,23 @@ TEST (ProviderLocationRepositoryTest, SpotAuthorityCrcFailurePreventsMutations)
         placement_object_kind_t kind;
         instance_spot_authority_state_t state;
     };
-    for (const auto [kind, state] : {
-           spot_state_t{placement_object_kind_t::user_spot, instance_spot_authority_state_t::ready},
-           spot_state_t{placement_object_kind_t::instance_spot, instance_spot_authority_state_t::ready},
-           spot_state_t{placement_object_kind_t::instance_spot, instance_spot_authority_state_t::closing}}) {
+    for (const auto [kind, state] :
+         {spot_state_t{placement_object_kind_t::user_spot, instance_spot_authority_state_t::ready},
+          spot_state_t{placement_object_kind_t::instance_spot,
+                       instance_spot_authority_state_t::ready},
+          spot_state_t{placement_object_kind_t::instance_spot,
+                       instance_spot_authority_state_t::closing}}) {
         const bool instance = kind == placement_object_kind_t::instance_spot;
         const auto *kind_name = instance ? "instanceSpot" : "userSpot";
-        SCOPED_TRACE (std::string (kind_name) + " state=" + std::to_string (static_cast<int> (state)));
-        auto payload = instance
-          ? encode_instance_spot_authority_payload (
-              {state, "room", "spot", owner.owner_id,
-               static_cast<std::uint64_t> (owner.lease_generation), "mesh", node, 3})
-          : encode_user_spot_authority_payload (
-              {user_spot_authority_state_t::ready, "room", "spot", owner.owner_id,
-               static_cast<std::uint64_t> (owner.lease_generation), "mesh", node, 3});
+        SCOPED_TRACE (std::string (kind_name)
+                      + " state=" + std::to_string (static_cast<int> (state)));
+        auto payload =
+          instance ? encode_instance_spot_authority_payload (
+                       {state, "room", "spot", owner.owner_id,
+                        static_cast<std::uint64_t> (owner.lease_generation), "mesh", node, 3})
+                   : encode_user_spot_authority_payload (
+                       {user_spot_authority_state_t::ready, "room", "spot", owner.owner_id,
+                        static_cast<std::uint64_t> (owner.lease_generation), "mesh", node, 3});
         const auto ready = payload;
         payload.back () ^= std::byte{1};
         const nlohmann::json row = {
@@ -235,20 +242,24 @@ TEST (ProviderLocationRepositoryTest, SpotAuthorityCrcFailurePreventsMutations)
           {"objectGeneration", "1"},
           {"authorityOwnerGeneration", "2"},
           {"payload", base64_encode (payload)},
-          {"allocation", {{"state", "active"},
-                          {"objectKind", kind_name},
-                          {"stableType", "room"},
-                          {"descriptor", {{"meshName", "mesh"}, {"routingIdHex", "6e6f6465"}}},
-                          {"descriptorLifecycleGeneration", "3"},
-                          {"capacity", {{"actors", 0}, {"spots", 1},
-                                        {"spotType", {{"objectKind", kind_name},
-                                                      {"stableType", "room"}, {"count", 1}}}}}}},
+          {"allocation",
+           {{"state", "active"},
+            {"objectKind", kind_name},
+            {"stableType", "room"},
+            {"descriptor", {{"meshName", "mesh"}, {"routingIdHex", "6e6f6465"}}},
+            {"descriptorLifecycleGeneration", "3"},
+            {"capacity",
+             {{"actors", 0},
+              {"spots", 1},
+              {"spotType", {{"objectKind", kind_name}, {"stableType", "room"}, {"count", 1}}}}}}},
           {"pendingCreation", nullptr}};
         const store_key_t physical{std::string ("authority") + '\0' + "spot" + '\0' + "spot"};
         ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
           store.inner.write ({{}, {store_put_t{physical, bytes (row.dump ()), std::nullopt}}})
-            .result ().value ()));
-        const auto before = std::get<store_found_t> (store.read (physical).result ().value ()).value;
+            .result ()
+            .value ()));
+        const auto before =
+          std::get<store_found_t> (store.read (physical).result ().value ()).value;
         const auto original_writes = store.writes;
         object_reserve_request_t reserve;
         reserve.key = {kind, "spot"};
@@ -259,12 +270,15 @@ TEST (ProviderLocationRepositoryTest, SpotAuthorityCrcFailurePreventsMutations)
         reserve.capacity_bundle.spot_type = {kind, "room", 1};
 
         expect_data_lost (repository.reserve (reserve).result ());
-        expect_data_lost (
-          repository.compare_exchange_authority (spot_authority_key ("spot"), before.version.value,
-                                                 authority_delete_t{}).result ());
-        expect_data_lost (
-          repository.compare_exchange_authority (spot_authority_key ("spot"), before.version.value,
-                                                 authority_retarget_t{ready, target}).result ());
+        expect_data_lost (repository
+                            .compare_exchange_authority (spot_authority_key ("spot"),
+                                                         before.version.value, authority_delete_t{})
+                            .result ());
+        expect_data_lost (repository
+                            .compare_exchange_authority (spot_authority_key ("spot"),
+                                                         before.version.value,
+                                                         authority_retarget_t{ready, target})
+                            .result ());
 
         EXPECT_EQ (store.writes, original_writes);
         const auto after = std::get<store_found_t> (store.read (physical).result ().value ()).value;
@@ -568,9 +582,12 @@ TEST (CppFrameworkOpaqueLocationStore, MissingRecordVersionFailsClosed)
     const auto *reservation = std::get_if<object_reserved_t> (&reserved);
     ASSERT_NE (reservation, nullptr);
     const auto ready =
-      repository.commit ({request.key, reservation->fence,
-                          ready_actor_record (request.key.global_id, request.intent.stable_type,
-                                              "entry", request.target)}).result ().value ();
+      repository
+        .commit ({request.key, reservation->fence,
+                  ready_actor_record (request.key.global_id, request.intent.stable_type, "entry",
+                                      request.target)})
+        .result ()
+        .value ();
     ASSERT_NE (std::get_if<object_committed_t> (&ready), nullptr);
 
     // Sanity: intact rows read fine before the corruption.

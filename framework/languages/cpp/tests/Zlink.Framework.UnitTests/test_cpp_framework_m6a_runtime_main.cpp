@@ -42,7 +42,8 @@ int main (int argc, char **argv)
             return 2;
         for (int i = 0; i < repetitions; ++i) {
             if (name == "pre-bind")
-                verify_durable_attempt_waits_for_admit (protocol::service_command_t::kBoundSessionBind);
+                verify_durable_attempt_waits_for_admit (
+                  protocol::service_command_t::kBoundSessionBind);
             else if (name == "pre-create")
                 verify_durable_attempt_waits_for_admit (protocol::service_command_t::kActorCreate);
             else if (name == "pre-join")

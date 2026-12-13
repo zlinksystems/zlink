@@ -23,15 +23,16 @@
 namespace zlink::framework::detail
 {
 
-runtime::protocol::application_payload_t encode_bound_session_frame (const stream_header_t &header,
-                                             const zlink::message_t &payload)
+runtime::protocol::application_payload_t
+encode_bound_session_frame (const stream_header_t &header, const zlink::message_t &payload)
 {
     auto encoded_frame = stream_runtime_t::encode_frame_message (header, payload);
     if (!encoded_frame)
         throw framework_exception_t (encoded_frame.error_kind (),
                                      encoded_frame.error () ? encoded_frame.error ()->what ()
                                                             : "bound Session frame encode failed");
-    return runtime::protocol::application_payload_t::from_parts ({std::move (encoded_frame.value ())});
+    return runtime::protocol::application_payload_t::from_parts (
+      {std::move (encoded_frame.value ())});
 }
 
 zlink::framework::task_t<zlink::framework::runtime::host::bound_session_bind_operation_result_t>

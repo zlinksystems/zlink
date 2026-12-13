@@ -272,8 +272,8 @@ class scenario_client_t final : public zf::hosted_service_t
                     return "Closing";
             }
         }
-        if (const auto instance = zf::runtime::decode_instance_spot_authority_payload (
-              snapshot->payload)) {
+        if (const auto instance =
+              zf::runtime::decode_instance_spot_authority_payload (snapshot->payload)) {
             switch (instance->state) {
                 case zf::runtime::instance_spot_authority_state_t::cold_activating:
                     return "Creating";

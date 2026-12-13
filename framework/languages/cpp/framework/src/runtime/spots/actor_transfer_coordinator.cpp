@@ -842,7 +842,8 @@ actor_transfer_coordinator_t::try_acquire_message_follow (
   std::size_t hop_count,
   const runtime::protocol::actor_route_fence_t &source_fence)
 {
-    constexpr std::size_t max_hops = zlink::framework::runtime::protocol::service_wire::BOUNDS.messageFollowHopCount;
+    constexpr std::size_t max_hops =
+      zlink::framework::runtime::protocol::service_wire::BOUNDS.messageFollowHopCount;
     return _lane
       .run ([&, this] {
           const auto found = _message_follow_routes.find (actor_key);

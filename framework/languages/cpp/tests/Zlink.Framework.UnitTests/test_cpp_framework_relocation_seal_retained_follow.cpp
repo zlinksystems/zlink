@@ -227,7 +227,8 @@ TEST (FrameworkRelocationSealContract, native_follow_increments_wire_hop_and_sto
         ASSERT_TRUE (received.application_route);
         if (actor) {
             ASSERT_EQ (received.service_header ().kind,
-                       request ? protocol::service_command_t::kActorRequest : protocol::service_command_t::kActorSend);
+                       request ? protocol::service_command_t::kActorRequest
+                               : protocol::service_command_t::kActorSend);
             const auto &header =
               std::get<protocol::actor_message_header_t> (received.application_route->route);
             EXPECT_EQ (header.message_follow_hop_count, 8);
@@ -235,7 +236,8 @@ TEST (FrameworkRelocationSealContract, native_follow_increments_wire_hop_and_sto
             EXPECT_EQ (header.target.object_generation, 7u);
         } else {
             ASSERT_EQ (received.service_header ().kind,
-                       request ? protocol::service_command_t::kSpotRequest : protocol::service_command_t::kSpotSend);
+                       request ? protocol::service_command_t::kSpotRequest
+                               : protocol::service_command_t::kSpotSend);
             const auto &header =
               std::get<protocol::spot_message_header_t> (received.application_route->route);
             EXPECT_EQ (header.message_follow_hop_count, 8);
@@ -498,11 +500,11 @@ TEST (FrameworkRelocationSealContract, ReadyInstanceOneWayKeepsTheOriginalSender
 
     routes.at (route_key) = locations->ready.authority_owner_generation;
     ASSERT_TRUE (from
-                   .send_instance_spot_follow (
-                     first,
-                     {owner.key, owner.object_generation, old.node_routing_id,
-                      old.lifecycle_generation, owner.authority_owner_generation, lease},
-                     8, metadata, payload)
+                   .send_instance_spot_follow (first,
+                                               {owner.key, owner.object_generation,
+                                                old.node_routing_id, old.lifecycle_generation,
+                                                owner.authority_owner_generation, lease},
+                                               8, metadata, payload)
                    .result ()
                    .value ());
     drop_once ();
@@ -591,10 +593,9 @@ TEST (FrameworkRelocationSealContract, accepted_follow_preserves_actor_and_spot_
                       protocol::service_wire_error_t);
         auto invalid = record;
         invalid.message_follow_hop_count = 9;
-        EXPECT_THROW (
-          (void) protocol::decode_frozen_record (
-            ::zlink::framework::tests::encode_saved_turn_fixture (invalid)),
-          protocol::service_wire_error_t);
+        EXPECT_THROW ((void) protocol::decode_frozen_record (
+                        ::zlink::framework::tests::encode_saved_turn_fixture (invalid)),
+                      protocol::service_wire_error_t);
         auto saved = protocol::freeze_saved_record (record);
         protocol::pb::RelocationRecordHeader header;
         header.set_payload_length (saved.payload.size ());

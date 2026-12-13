@@ -309,8 +309,8 @@ task_t<bool> public_host_runtime_test_access_t::restore_accepted_spot (
     staging->sources.push_back (owner);
     staging->targets.push_back (target);
     staging->wire_objects.push_back ({protocol::relocation_object_kind_t::user_spot, "room",
-                                     owner.key, owner.object_generation,
-                                     owner.authority_owner_generation});
+                                      owner.key, owner.object_generation,
+                                      owner.authority_owner_generation});
     staging->restore_identity.reference = "accepted-source-boundary";
     return host.restore_relocation_assembly (pending, staging, std::nullopt);
 }

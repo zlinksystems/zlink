@@ -963,8 +963,9 @@ bool spot_node_runtime_t::dispatch_mesh_record (
             }
             return relay_actor_packet (
               actor, std::move (actor_context),
-              record.kind == runtime::host::record_kind_t::actor_send ? stream_message_kind_t::send
-                                                                : stream_message_kind_t::request,
+              record.kind == runtime::host::record_kind_t::actor_send
+                ? stream_message_kind_t::send
+                : stream_message_kind_t::request,
               header.message_name, body.value (), services, serializers, std::move (relay_metadata),
               admitted_message_follow_route && record.actor_route ? &*record.actor_route : nullptr,
               std::move (before_application_handler), std::move (after_application_admission),
@@ -1141,12 +1142,12 @@ bool spot_node_runtime_t::dispatch_mesh_record (
                 joined.value ().reply.to_string ().empty ()
                   ? std::vector<zlink::message_t>{}
                   : std::vector<zlink::message_t>{joined.value ().reply};
-              (void) runtime::host::actor_join_reply (reply_token,
-                                                result_t<runtime::host::actor_join_result_t>::success (
-                                                  joined.value ().result_code == 0
-                                                    ? runtime::host::actor_join_result_t::accepted
-                                                    : runtime::host::actor_join_result_t::rejected),
-                                                reply_parts);
+              (void) runtime::host::actor_join_reply (
+                reply_token,
+                result_t<runtime::host::actor_join_result_t>::success (
+                  joined.value ().result_code == 0 ? runtime::host::actor_join_result_t::accepted
+                                                   : runtime::host::actor_join_result_t::rejected),
+                reply_parts);
           }
           if (deferred_terminal)
               deferred_terminal ();

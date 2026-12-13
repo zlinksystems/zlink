@@ -830,8 +830,7 @@ public_host_runtime_t::dispatch_bound_session_send (mesh::service_mailbox_record
     if (!payload.empty ()) {
         auto owner = std::make_unique<protocol::application_payload_t> (std::move (application));
         retained = zlink::advanced::external_message_t::from (
-          std::span<std::uint8_t> (const_cast<std::uint8_t *> (payload.data ()),
-                                   payload.size ()),
+          std::span<std::uint8_t> (const_cast<std::uint8_t *> (payload.data ()), payload.size ()),
           [] (void *, void *hint) { delete static_cast<protocol::application_payload_t *> (hint); },
           owner.get ());
         if (!retained.valid ())
@@ -1223,9 +1222,8 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
             return parts;
         };
         auto parts = with_accepted_application (
-          delivery->turn,
-          [&] (protocol::frozen_record_kind_t kind,
-               const protocol::application_payload_t &application) {
+          delivery->turn, [&] (protocol::frozen_record_kind_t kind,
+                               const protocol::application_payload_t &application) {
               if (kind != protocol::frozen_record_kind_t::instance_spot_activation)
                   return adopt ([&] { return protocol::decode_application_parts (application); },
                                 [&] (auto &accepted, const auto &) {
@@ -1246,10 +1244,10 @@ bool public_host_runtime_t::dispatch_stateful_delivery (
                       .take_items ();
                 },
                 [&] (auto &accepted, const auto &parts) {
-                    auto original_header =
-                      application.packet_name () == protocol::framework_multipart_packet_name_text ()
-                        ? protocol::decode_application_header (application)
-                        : parts.front ().copy ();
+                    auto original_header = application.packet_name ()
+                                               == protocol::framework_multipart_packet_name_text ()
+                                             ? protocol::decode_application_header (application)
+                                             : parts.front ().copy ();
                     accepted.set_frozen_invocation (std::move (delivery->turn),
                                                     std::move (original_header),
                                                     {parts.back ().copy (), {}});
@@ -1902,8 +1900,8 @@ public_host_runtime_t::dispatch_application_claim (
                 auto pending = std::make_shared<task_t<void>> (enqueue_local_multicast (
                   std::move (targets), std::move (mailbox_record.service_channel),
                   std::move (mailbox_record.multicast_topic), std::move (parts),
-                  std::move (mailbox_record.service_metadata),
-                  mailbox_record.source_rid (), std::move (before),
+                  std::move (mailbox_record.service_metadata), mailbox_record.source_rid (),
+                  std::move (before),
                   mailbox_record.application_permit ? std::move (*mailbox_record.application_permit)
                                                     : application_job_queue_t::permit_t{}));
                 detail::observe_task_completion (

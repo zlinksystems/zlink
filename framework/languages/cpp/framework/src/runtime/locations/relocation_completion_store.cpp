@@ -19,8 +19,8 @@ using json_t = authority::json_t;
 
 constexpr std::chrono::hours active_retention{24};
 constexpr std::chrono::minutes terminal_retention{5};
-constexpr std::array<std::string_view, 5> states{
-  "accepted", "pending", "terminalReceived", "alreadyTerminal", "sourceLeaseExpired"};
+constexpr std::array<std::string_view, 5> states{"accepted", "pending", "terminalReceived",
+                                                 "alreadyTerminal", "sourceLeaseExpired"};
 
 [[noreturn]] void data_lost (const char *message)
 {

@@ -99,7 +99,8 @@ void enqueue (mesh::service_mailbox_t &mailbox,
     if (raw_request) {
         protocol::application_payload_t::multipart_t payload_parts;
         payload_parts.push_back (zlink::message_t::from (std::vector<std::uint8_t>{'o', 'k'}));
-        const auto payload = protocol::application_payload_t::from_parts (std::move (payload_parts));
+        const auto payload =
+          protocol::application_payload_t::from_parts (std::move (payload_parts));
         auto frame = protocol::encode_service_payload_frame (payload);
         parts.push_back (protocol::encode_route_mesh_send (
           channel ? std::optional<std::string_view>{"c"} : std::nullopt, payload, frame.size (),
@@ -112,7 +113,9 @@ void enqueue (mesh::service_mailbox_t &mailbox,
       claim_owner (channel), domain, std::move (parts), std::move (source), correlation, 0, {}, {},
       std::move (before));
     if (raw_request) {
-        record.classify ({channel ? protocol::service_command_t::kChannelRequest : protocol::service_command_t::kNodeRequest, 0});
+        record.classify ({channel ? protocol::service_command_t::kChannelRequest
+                                  : protocol::service_command_t::kNodeRequest,
+                          0});
         if (channel)
             record.service_channel = "c";
     }

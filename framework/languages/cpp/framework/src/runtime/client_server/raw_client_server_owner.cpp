@@ -536,9 +536,8 @@ task_t<client_server_pump_result_t> raw_client_server_server_t::pump_one (
         }
         co_return client_server_pump_result_t::protocol_error;
     }
-    co_return co_await _lane.run_task ([this, &received, now] {
-        return process_control_received (*received, now);
-    });
+    co_return co_await _lane.run_task (
+      [this, &received, now] { return process_control_received (*received, now); });
 }
 
 std::optional<client_server_pump_result_t>
@@ -622,8 +621,8 @@ client_server_pump_result_t raw_client_server_server_t::process_control_received
             if (liveness.kind == protocol::service_command_t::kLivenessProbe) {
                 const auto acknowledged =
                   _liveness.acknowledge_probe_owned (source, connection, liveness.probe_id);
-                const detail::backend::raw_message_t ack_message{
-                  protocol::encode_liveness (protocol::service_command_t::kLivenessAck, liveness.probe_id)};
+                const detail::backend::raw_message_t ack_message{protocol::encode_liveness (
+                  protocol::service_command_t::kLivenessAck, liveness.probe_id)};
                 if (!acknowledged)
                     return client_server_pump_result_t::protocol_error;
                 //  A request-framed probe is acknowledged on its reply leg;
@@ -646,9 +645,8 @@ client_server_pump_result_t raw_client_server_server_t::process_control_received
     }
     catch (const protocol::service_wire_validation_error_t &) {
         if (protocol::unsupported_service_hello_version (control) && received.reply_token ()) {
-            const detail::backend::raw_message_t reject{
-              protocol::encode_service_reject (
-                service::v1::REJECT_REASON_PROTOCOL_VERSION_UNSUPPORTED)};
+            const detail::backend::raw_message_t reject{protocol::encode_service_reject (
+              service::v1::REJECT_REASON_PROTOCOL_VERSION_UNSUPPORTED)};
             (void) _port->reply (received, reject);
         }
         return client_server_pump_result_t::protocol_error;
@@ -833,8 +831,8 @@ mesh::service_liveness_tick_t raw_client_server_server_t::tick_liveness_owned (
     send_descriptor_update_owned ();
     if (_port) {
         for (const auto &probe : tick.probes) {
-            const detail::backend::raw_message_t message{
-              protocol::encode_liveness (protocol::service_command_t::kLivenessProbe, probe.probe_id)};
+            const detail::backend::raw_message_t message{protocol::encode_liveness (
+              protocol::service_command_t::kLivenessProbe, probe.probe_id)};
             observe_control_submission (_port->submit_send (probe.node_routing_id, message),
                                         _options.runtime_failures);
         }
@@ -1263,8 +1261,8 @@ raw_client_server_client_t::pump_one (mesh::service_liveness_registry_t::clock_t
                     return _liveness.acknowledge_probe_owned (
                       _options.expected_server.server_routing_id, connection, liveness.probe_id);
                 });
-                const detail::backend::raw_message_t ack_message{
-                  protocol::encode_liveness (protocol::service_command_t::kLivenessAck, liveness.probe_id)};
+                const detail::backend::raw_message_t ack_message{protocol::encode_liveness (
+                  protocol::service_command_t::kLivenessAck, liveness.probe_id)};
                 if (!acknowledged)
                     co_return client_server_pump_result_t::protocol_error;
                 const auto ack_sent = co_await port->send (ack_message);
@@ -1331,7 +1329,9 @@ task_t<client_server_pump_result_t> raw_client_server_client_t::accept_server_ad
                                             && _options.expected_server.lifecycle_generation == 0;
         const auto &previous = _options.expected_server;
         value.invalid =
-          (update && (!_ready || server.effective_max_message_bytes != previous.effective_max_message_bytes))
+          (update
+           && (!_ready
+               || server.effective_max_message_bytes != previous.effective_max_message_bytes))
           || (_ready && server.descriptor_revision == previous.descriptor_revision
               && server != previous)
           || server.channel_name != _options.expected_server.channel_name
@@ -1403,8 +1403,8 @@ task_t<void> raw_client_server_client_t::begin_admission_request (
     }
     trace_client_server_lazy ("client-admission-request",
                               [&] { return "channel=" + admission.channel_name; });
-    detail::backend::raw_message_t hello_message{
-      protocol::encode_client_server_client_admission (protocol::service_command_t::kHello, admission)};
+    detail::backend::raw_message_t hello_message{protocol::encode_client_server_client_admission (
+      protocol::service_command_t::kHello, admission)};
     auto running = std::make_shared<task_t<detail::backend::raw_request_completion_t>> (
       request_control_record (port, std::move (hello_message), client_server_admission_timeout));
     detail::observe_task_completion (
@@ -1568,13 +1568,15 @@ task_t<bool> raw_client_server_client_t::apply_pending_control_replies (
                   protocol::message_bytes (completion.parts.front ()), control))
                 throw protocol::service_wire_error_t ("invalid ClientServer probe reply");
             protocol::validate_service_record (control, completion.parts.size ());
-            if (!control.has_liveness_ack () || control.liveness_ack ().probe_id () != probe.first) {
+            if (!control.has_liveness_ack ()
+                || control.liveness_ack ().probe_id () != probe.first) {
                 continue;
             }
-            (void) co_await _lane.run_task ([this, &current_connection, probe_id = probe.first, now] {
-                return _liveness.acknowledge_owned (_options.expected_server.server_routing_id,
-                                                    current_connection, probe_id, now);
-            });
+            (void) co_await _lane.run_task (
+              [this, &current_connection, probe_id = probe.first, now] {
+                  return _liveness.acknowledge_owned (_options.expected_server.server_routing_id,
+                                                      current_connection, probe_id, now);
+              });
         }
         catch (const protocol::service_wire_error_t &) {
             trace_client_server ("client-probe-malformed-reply");

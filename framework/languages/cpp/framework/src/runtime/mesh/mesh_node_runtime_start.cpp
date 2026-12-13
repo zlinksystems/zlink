@@ -70,14 +70,13 @@ task_t<void> mesh_node_runtime_t::start (
         spot_state->instance_spot_idle_timeout = instance_idle_timeout;
         const auto &snapshot = spot_state->snapshot;
         std::vector<runtime::mesh::service_stateful_capability_t> capabilities;
-        const auto record = [&] (::zlink::framework::service::v1::StatefulObjectKind kind, const std::string &type,
-                                 factory_relocation_kind_t relocation) {
-            const auto policy =
-              relocation == factory_relocation_kind_t::preserve_state
-                ? maintenance_policy_kind_t::snapshot
-                : relocation == factory_relocation_kind_t::recreate
-                    ? maintenance_policy_kind_t::recreate
-                    : maintenance_policy_kind_t::disabled;
+        const auto record = [&] (::zlink::framework::service::v1::StatefulObjectKind kind,
+                                 const std::string &type, factory_relocation_kind_t relocation) {
+            const auto policy = relocation == factory_relocation_kind_t::preserve_state
+                                  ? maintenance_policy_kind_t::snapshot
+                                : relocation == factory_relocation_kind_t::recreate
+                                  ? maintenance_policy_kind_t::recreate
+                                  : maintenance_policy_kind_t::disabled;
             capabilities.push_back ({kind, type, policy});
         };
         for (const auto &type : snapshot.actor_types) {
@@ -95,8 +94,10 @@ task_t<void> mesh_node_runtime_t::start (
             const auto factory = spot_state->spot_factory_relocations.find (type);
             record (instance ? ::zlink::framework::service::v1::STATEFUL_OBJECT_KIND_INSTANCE_SPOT
                              : ::zlink::framework::service::v1::STATEFUL_OBJECT_KIND_USER_SPOT,
-                    type, factory == spot_state->spot_factory_relocations.end ()
-                            ? factory_relocation_kind_t::disabled : factory->second.kind);
+                    type,
+                    factory == spot_state->spot_factory_relocations.end ()
+                      ? factory_relocation_kind_t::disabled
+                      : factory->second.kind);
         }
         std::ranges::sort (capabilities, [] (const auto &left, const auto &right) {
             return std::tie (left.kind, left.type) < std::tie (right.kind, right.type);

@@ -36,7 +36,8 @@ void test_application_payload_wire_bytes ()
                 }
                 protocol::application_payload_t payload{
                   multipart ? protocol::framework_multipart_packet_name_text () : "Packet",
-                  multipart ? protocol::framework_multipart_content_type_text () : "application/x-protobuf",
+                  multipart ? protocol::framework_multipart_content_type_text ()
+                            : "application/x-protobuf",
                   bytes};
                 if (traced) {
                     payload.flow_id = "019fc5b9-9df3-786b-bb69-d55358f6d48b";
@@ -240,8 +241,9 @@ void test_native_service_headers ()
         request.set_channel_name ("alpha");
         request.mutable_payload_descriptor ()->set_packet_name ("p");
         request.mutable_payload_descriptor ()->set_content_type ("c");
-        assert (protocol::encode_route_mesh_send ("alpha", inline_payload, 0, correlation)
-                  .to_string () == expected.SerializeAsString ());
+        assert (
+          protocol::encode_route_mesh_send ("alpha", inline_payload, 0, correlation).to_string ()
+          == expected.SerializeAsString ());
         auto &send = *expected.mutable_channel_send ();
         send.set_channel_name ("alpha");
         send.mutable_payload_descriptor ()->set_packet_name ("p");
@@ -351,8 +353,7 @@ void test_native_service_wire_length_boundaries_and_goldens ()
         assert (protocol::encode_route_mesh_send (name255, payload, 0).to_string ()
                 == expected.SerializeAsString ());
         const auto name256 = repeated (256, 'c');
-        assert_rejected (
-          [&] { return protocol::encode_route_mesh_send (name256, payload, 0, 9); });
+        assert_rejected ([&] { return protocol::encode_route_mesh_send (name256, payload, 0, 9); });
         assert_rejected ([&] { return protocol::encode_route_mesh_send (name256, payload, 0); });
     }
 
@@ -448,9 +449,8 @@ void test_native_service_wire_length_boundaries_and_goldens ()
         assert (frames.size () == 3 && frames[1].size () == metadata_size);
         assert (frames.front ().to_bytes () == send_header_expected);
         assert (frames.back ().to_bytes () == from_hex ("1122"));
-        assert_rejected ([&] {
-            return read_ingress_head (send_header_expected, frames.size (), false, 2);
-        });
+        assert_rejected (
+          [&] { return read_ingress_head (send_header_expected, frames.size (), false, 2); });
     }
 
     // Flow version 2 inline and multipart envelopes have test-authored golden bytes.
@@ -575,12 +575,12 @@ void test_moved_multipart_ownership ()
 // layout. Include empty parts and both small-message and heap storage sizes.
 void test_retained_multipart_wire_bytes ()
 {
-    const auto request_head = from_hex (
-      "8a014408888e98a8c0e08081011a380a175a4c696e6b4672616d65776f726b4d756c746970617274121d6170706c6963"
-      "6174696f6e2f782d7a6c696e6b2d6d756c746970617274");
-    const auto send_head = from_hex (
-      "82013a12380a175a4c696e6b4672616d65776f726b4d756c746970617274121d6170706c69636174696f6e2f782d7a6c"
-      "696e6b2d6d756c746970617274");
+    const auto request_head = from_hex ("8a014408888e98a8c0e08081011a380a175a4c696e6b4672616d65776f"
+                                        "726b4d756c746970617274121d6170706c6963"
+                                        "6174696f6e2f782d7a6c696e6b2d6d756c746970617274");
+    const auto send_head = from_hex ("82013a12380a175a4c696e6b4672616d65776f726b4d756c7469706172741"
+                                     "21d6170706c69636174696f6e2f782d7a6c"
+                                     "696e6b2d6d756c746970617274");
     const auto reply_head = from_hex ("a2011008888e98a8c0e0808101100122024200");
     const auto durable_descriptor = from_hex (
       "175a4c696e6b4672616d65776f726b4d756c7469706172741d6170706c69636174696f6e2f782d7a6c696e6b2d6d"
@@ -603,10 +603,12 @@ void test_retained_multipart_wire_bytes ()
                 return protocol::application_payload_t::from_parts (parts);
             }();
             const auto request = protocol::encode_route_mesh_send (
-              std::nullopt, retained, frozen_parts.size (), 0x0102030405060708).to_bytes ();
+                                   std::nullopt, retained, frozen_parts.size (), 0x0102030405060708)
+                                   .to_bytes ();
             assert (request == request_head);
-            const auto send = protocol::encode_route_mesh_send (
-              std::nullopt, retained, frozen_parts.size ()).to_bytes ();
+            const auto send =
+              protocol::encode_route_mesh_send (std::nullopt, retained, frozen_parts.size ())
+                .to_bytes ();
             assert (send == send_head);
             const auto reply = protocol::encode_route_mesh_reply (
               protocol::service_command_t::kBoundSessionClose,
@@ -616,22 +618,24 @@ void test_retained_multipart_wire_bytes ()
             assert (zlink::framework::detail::backend::materialize_binding_part (reply).to_bytes ()
                     == reply);
             const auto projected = std::get<protocol::reply_header_t> (
-              project_reply (protocol::service_command_t::kBoundSessionClose, 0x0102030405060708, reply)
+              project_reply (protocol::service_command_t::kBoundSessionClose, 0x0102030405060708,
+                             reply)
                 .value);
             assert (projected.correlation == 0x0102030405060708);
             assert (projected.terminal_result == wire_pb::REQUEST_TERMINAL_RESULT_OK);
             assert (projected.failure_code == wire_pb::FRAMEWORK_ERROR_CODE_UNSPECIFIED);
-            assert (protocol::encode_route_mesh_reply (protocol::service_command_t::kBoundSessionClose,
-                                                       projected) == reply);
+            assert (protocol::encode_route_mesh_reply (
+                      protocol::service_command_t::kBoundSessionClose, projected)
+                    == reply);
             const auto native_payload = protocol::encode_service_payload_frame (retained);
             assert (native_payload.to_bytes () == frozen_parts);
             const std::array encoded_heads{&request, &reply, &send};
             const std::array fixture_heads{&request_head, &reply_head, &send_head};
             for (std::size_t index = 0; index < encoded_heads.size (); ++index) {
                 const std::vector<std::vector<std::uint8_t>> expected_wire{*fixture_heads[index],
-                                                                          frozen_parts};
+                                                                           frozen_parts};
                 std::vector<std::vector<std::uint8_t>> actual_wire{*encoded_heads[index],
-                                                                 native_payload.to_bytes ()};
+                                                                   native_payload.to_bytes ()};
                 assert (actual_wire == expected_wire);
                 actual_wire[1].back () ^= 1;
                 assert (actual_wire != expected_wire);

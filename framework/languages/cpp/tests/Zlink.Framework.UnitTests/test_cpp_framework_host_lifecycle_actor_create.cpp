@@ -223,15 +223,15 @@ bool verify_remote_actor_create_target_owns_completion ()
     const auto factories_before =
       configuration_actor_factory_t::create_count.load (std::memory_order_acquire);
     const auto terminal_rows = [&] {
-        const auto scanned = location_store
-                               ->scan ({std::string ("creation-terminal") + '\0', std::nullopt})
-                               .result ();
+        const auto scanned =
+          location_store->scan ({std::string ("creation-terminal") + '\0', std::nullopt}).result ();
         return std::get<zlink::framework::store_scan_page_t> (scanned.value ()).items;
     };
     const auto closed_terminals_before = terminal_rows ();
     const auto closed_reply =
-      actors.get_or_create (zlink::framework::actor_id_t ("actor-closed-admission"),
-                            "remote-create-actor")
+      actors
+        .get_or_create (zlink::framework::actor_id_t ("actor-closed-admission"),
+                        "remote-create-actor")
         .timeout (std::chrono::seconds (5))
         .async ()
         .result ();
@@ -242,28 +242,29 @@ bool verify_remote_actor_create_target_owns_completion ()
            == factories_before;
     const auto closed_authority =
       location_repository
-        .read_authority (
-          zlink::framework::runtime::actor_authority_key ("actor-closed-admission"))
+        .read_authority (zlink::framework::runtime::actor_authority_key ("actor-closed-admission"))
         .result ();
     const bool closed_authority_missing =
       closed_authority
       && std::holds_alternative<zlink::framework::authority_missing_t> (closed_authority.value ());
-    const auto *closed_snapshot = closed_authority
-      ? std::get_if<zlink::framework::authority_snapshot_t> (&closed_authority.value ())
-      : nullptr;
+    const auto *closed_snapshot =
+      closed_authority
+        ? std::get_if<zlink::framework::authority_snapshot_t> (&closed_authority.value ())
+        : nullptr;
     const auto descriptors =
       location_repository.list_mesh_nodes ("host-remote-actor-create-mesh").result ().value ();
-    const auto target_descriptor = std::ranges::find (
-      descriptors.items, zlink::routing_id_t::from ("host-remote-create-target"),
-      &zlink::framework::mesh_node_descriptor_t::rid);
-    const bool closed_capacity_returned =
-      target_descriptor != descriptors.items.end ()
-      && target_descriptor->capacity.actors.reserved == 0;
-    const bool closed_terminal_absent = !closed_terminals_before.empty () && std::ranges::equal (
-      closed_terminals_before, terminal_rows (), [] (const auto &before, const auto &after) {
-          return before.key.value == after.key.value
-                 && before.value.version.value == after.value.version.value;
-      });
+    const auto target_descriptor =
+      std::ranges::find (descriptors.items, zlink::routing_id_t::from ("host-remote-create-target"),
+                         &zlink::framework::mesh_node_descriptor_t::rid);
+    const bool closed_capacity_returned = target_descriptor != descriptors.items.end ()
+                                          && target_descriptor->capacity.actors.reserved == 0;
+    const bool closed_terminal_absent =
+      !closed_terminals_before.empty ()
+      && std::ranges::equal (closed_terminals_before, terminal_rows (),
+                             [] (const auto &before, const auto &after) {
+                                 return before.key.value == after.key.value
+                                        && before.value.version.value == after.value.version.value;
+                             });
     target_repository.configure_access ({});
     const auto created_callbacks = remote_create_entry_spot_t::created_count.load ();
     const auto joined_callbacks = remote_create_entry_spot_t::joined_count.load ();
@@ -344,33 +345,31 @@ bool verify_remote_actor_create_target_owns_completion ()
       && target_stopped.outcome == zlink::framework::termination_outcome_t::stopped
       && source_exit_code == 0 && target_exit_code == 0;
     if (!passed) {
-        std::cerr << "remote Actor create target must publish the terminal before replying: "
-                     "route-ready="
-                  << route_ready
-                  << " created-callback=" << remote_create_entry_spot_t::created_count.load ()
-                  << " joined-callback=" << remote_create_entry_spot_t::joined_count.load ()
-                  << " created=" << static_cast<bool> (created)
-                  << " authority-active=" << authority_active
-                  << " cpp-schema-encoded=" << cpp_schema_encoded
-                  << " node-schema-decoded=" << node_schema_decoded
-                  << " exceptional-reply-replayed=" << exceptional_reply_replayed
-                  << " exceptional-result=" << static_cast<bool> (exceptional_reply_replay)
-                  << " exceptional-actor="
-                  << (exception_created ? exception_created->actor.actor_id ().value () : "-")
-                  << " exceptional-generation="
-                  << (exception_created ? exception_created->actor.object_generation () : 0)
-                  << " exceptional-error="
-                  << (exceptional_reply_replay.error () ? exceptional_reply_replay.error ()->what ()
-                                                        : "-")
-                  << " source-terminal-reads=" << source_terminal_reads
-                  << " closed-admission=" << closed_admission_reported
-                  << " closed-authority-missing=" << closed_authority_missing
-                  << " closed-capacity-returned=" << closed_capacity_returned
-                  << " closed-terminal-absent=" << closed_terminal_absent
-                  << " closed-pending-reservation="
-                  << (closed_snapshot && closed_snapshot->pending_creation.has_value ())
-                  << " closed-error=" << (closed_reply.error () ? closed_reply.error ()->what () : "-")
-                  << " error=" << (created.error () ? created.error ()->what () : "-") << '\n';
+        std::cerr
+          << "remote Actor create target must publish the terminal before replying: "
+             "route-ready="
+          << route_ready
+          << " created-callback=" << remote_create_entry_spot_t::created_count.load ()
+          << " joined-callback=" << remote_create_entry_spot_t::joined_count.load ()
+          << " created=" << static_cast<bool> (created) << " authority-active=" << authority_active
+          << " cpp-schema-encoded=" << cpp_schema_encoded
+          << " node-schema-decoded=" << node_schema_decoded
+          << " exceptional-reply-replayed=" << exceptional_reply_replayed
+          << " exceptional-result=" << static_cast<bool> (exceptional_reply_replay)
+          << " exceptional-actor="
+          << (exception_created ? exception_created->actor.actor_id ().value () : "-")
+          << " exceptional-generation="
+          << (exception_created ? exception_created->actor.object_generation () : 0)
+          << " exceptional-error="
+          << (exceptional_reply_replay.error () ? exceptional_reply_replay.error ()->what () : "-")
+          << " source-terminal-reads=" << source_terminal_reads
+          << " closed-admission=" << closed_admission_reported
+          << " closed-authority-missing=" << closed_authority_missing
+          << " closed-capacity-returned=" << closed_capacity_returned
+          << " closed-terminal-absent=" << closed_terminal_absent << " closed-pending-reservation="
+          << (closed_snapshot && closed_snapshot->pending_creation.has_value ())
+          << " closed-error=" << (closed_reply.error () ? closed_reply.error ()->what () : "-")
+          << " error=" << (created.error () ? created.error ()->what () : "-") << '\n';
     }
     return passed;
 }

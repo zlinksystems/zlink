@@ -201,10 +201,9 @@ void test_relocation_ready_boundary (test_context_t &test, ready_boundary_case_t
       object,      p::freeze_saved_record (p::summarize_frozen_application_record (accepted))};
     auto relay_record = mesh::service_mailbox_record_t::from_parts (
       "boundary-target", mesh::service_mailbox_domain_t::infrastructure,
-      p::encode_relocation_data_parts (relay_data),
-      source_node.node_routing_id, std::nullopt, source_node.lifecycle_generation);
-    relay_record.relocation_control =
-      std::make_unique<p::relocation_control_t> (relay_data);
+      p::encode_relocation_data_parts (relay_data), source_node.node_routing_id, std::nullopt,
+      source_node.lifecycle_generation);
+    relay_record.relocation_control = std::make_unique<p::relocation_control_t> (relay_data);
     auto ready = source.request_relocation_prepare (target_node.node_routing_id, prepare, 5s);
     for (std::uint32_t ordinal = 0; ordinal != manifest.chunk_count; ++ordinal)
         (void) await_task (source.send_relocation_control (

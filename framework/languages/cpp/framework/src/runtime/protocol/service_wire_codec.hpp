@@ -470,7 +470,8 @@ struct join_relocation_saved_work_t
 {
     std::shared_ptr<const actor_join_recovery_record_t> recovery;
 
-    friend bool operator== (const join_relocation_saved_work_t &, const join_relocation_saved_work_t &);
+    friend bool operator== (const join_relocation_saved_work_t &,
+                            const join_relocation_saved_work_t &);
 };
 
 struct frozen_control_body_t
@@ -524,7 +525,8 @@ stored_frozen_record_t decode_saved_record (std::span<const std::uint8_t> bytes)
 std::span<const std::uint8_t> frozen_source_node_rid (const service::v1::FrozenRecord &record);
 request_source_fence_t saved_request_source (const service::v1::FrozenRecord &record);
 std::optional<std::uint64_t> saved_reply_route_id (const service::v1::FrozenRecord &record);
-const service::v1::PayloadDescriptor *saved_application_descriptor (const service::v1::FrozenRecord &record);
+const service::v1::PayloadDescriptor *
+saved_application_descriptor (const service::v1::FrozenRecord &record);
 std::optional<std::size_t> saved_application_payload_bytes (const stored_frozen_record_t &record);
 frozen_record_t project_saved_record_header (const service::v1::FrozenRecord &record);
 frozen_record_t project_saved_record (const stored_frozen_record_t &record);
@@ -892,26 +894,33 @@ zlink::message_t encode_route_mesh_send (std::optional<std::string_view> channel
                                          std::size_t payload_size,
                                          std::optional<std::uint64_t> correlation = std::nullopt);
 zlink::message_t encode_route_mesh_spot (const spot_message_header_t &route,
-                                        const application_payload_t &application,
-                                        std::size_t payload_bytes);
-zlink::message_t encode_route_mesh_actor (const actor_message_header_t &route,
                                          const application_payload_t &application,
                                          std::size_t payload_bytes);
-zlink::message_t encode_bound_session_service_send (
-  const bound_session_send_t &send, const application_payload_t &application,
-  std::size_t payload_bytes);
-std::pmr::vector<std::span<const std::byte>> decode_service_multipart_views (
-  std::span<const std::uint8_t> bytes, std::pmr::memory_resource *resource);
-std::vector<std::uint8_t> encode_route_mesh_reply (
-  service_command_t request, const reply_header_t &header, const application_payload_t *application = nullptr,
-  std::optional<std::size_t> payload_size = std::nullopt);
-reply_header_t decode_route_mesh_reply (service_command_t request, std::uint64_t correlation,
+zlink::message_t encode_route_mesh_actor (const actor_message_header_t &route,
+                                          const application_payload_t &application,
+                                          std::size_t payload_bytes);
+zlink::message_t encode_bound_session_service_send (const bound_session_send_t &send,
+                                                    const application_payload_t &application,
+                                                    std::size_t payload_bytes);
+std::pmr::vector<std::span<const std::byte>>
+decode_service_multipart_views (std::span<const std::uint8_t> bytes,
+                                std::pmr::memory_resource *resource);
+std::vector<std::uint8_t>
+encode_route_mesh_reply (service_command_t request,
+                         const reply_header_t &header,
+                         const application_payload_t *application = nullptr,
+                         std::optional<std::size_t> payload_size = std::nullopt);
+reply_header_t decode_route_mesh_reply (service_command_t request,
+                                        std::uint64_t correlation,
                                         std::span<const std::uint8_t> head,
-                                        std::size_t frames, std::optional<std::size_t> payload_size,
-  std::pair<std::string, std::string> *descriptor = nullptr);
-reply_header_t decode_instance_spot_service_reply (
-  std::uint64_t correlation, std::span<const std::uint8_t> head, std::size_t frames,
-  std::optional<std::size_t> payload_size, std::pair<std::string, std::string> &descriptor);
+                                        std::size_t frames,
+                                        std::optional<std::size_t> payload_size,
+                                        std::pair<std::string, std::string> *descriptor = nullptr);
+reply_header_t decode_instance_spot_service_reply (std::uint64_t correlation,
+                                                   std::span<const std::uint8_t> head,
+                                                   std::size_t frames,
+                                                   std::optional<std::size_t> payload_size,
+                                                   std::pair<std::string, std::string> &descriptor);
 std::vector<std::uint8_t> encode_bound_session_bind (const bound_session_bind_t &record);
 std::vector<std::uint8_t> encode_bound_session_replaced (const bound_session_replaced_t &record);
 std::vector<std::uint8_t> encode_message_follow (const message_follow_notice_t &notice);
@@ -925,10 +934,10 @@ encode_session_relocation_sealed (const session_relocation_sealed_t &record);
 std::vector<std::byte>
 encode_relocation_completion_reply (const reply_relay_t &relay,
                                     const std::optional<application_payload_t> &reply);
-std::vector<std::byte> encode_relocation_completion_frames (
-  const std::vector<std::vector<std::uint8_t>> &frames);
-std::vector<std::vector<std::uint8_t>> read_relocation_completion_frames (
-  std::span<const std::byte> bytes);
+std::vector<std::byte>
+encode_relocation_completion_frames (const std::vector<std::vector<std::uint8_t>> &frames);
+std::vector<std::vector<std::uint8_t>>
+read_relocation_completion_frames (std::span<const std::byte> bytes);
 std::pair<reply_relay_t, std::optional<application_payload_t>>
 decode_relocation_completion_reply (std::span<const std::byte> bytes);
 std::vector<std::uint8_t> encode_reply_relay_ack (const reply_relay_ack_t &record);
@@ -936,7 +945,7 @@ std::vector<std::uint8_t> encode_relocation_service_record (const relocation_con
 std::vector<zlink::message_t> encode_relocation_data_parts (const relocation_data_t &source);
 void prepare_relocation_data (relocation_data_t &record);
 relocation_control_t decode_relocation_service_reply (std::span<const std::uint8_t> head,
-                                                       std::size_t frame_count = 1);
+                                                      std::size_t frame_count = 1);
 /* CRC-32C (Castagnoli): poly 0x1EDC6F41, init 0xFFFFFFFF, reflected
  * input/output, xorout 0xFFFFFFFF, check("123456789") = 0xE3069283.
  * Shared checksum for relocation payload manifests and cutover boundaries. */
@@ -968,7 +977,8 @@ inline std::span<const std::uint8_t> message_bytes (const zlink::message_t &mess
 {
     return {reinterpret_cast<const std::uint8_t *> (message.data ()), message.size ()};
 }
-std::size_t application_payload_hwm_bytes (std::string_view packet, std::string_view content,
+std::size_t application_payload_hwm_bytes (std::string_view packet,
+                                           std::string_view content,
                                            std::span<const std::uint8_t> bytes);
 std::size_t application_payload_hwm_bytes (const application_payload_t &payload);
 std::size_t service_multipart_hwm_bytes (std::span<const std::uint8_t> bytes);
@@ -977,7 +987,8 @@ std::size_t service_multipart_hwm_bytes (std::span<const std::uint8_t> bytes);
 // before mailbox admission so a full queue does not pay the decode cost.
 std::size_t application_payload_hwm_bytes (std::span<const std::uint8_t> bytes);
 std::vector<std::uint8_t>
-encode_route_mesh_admission (service_command_t kind, const mesh::service_node_descriptor_t &descriptor);
+encode_route_mesh_admission (service_command_t kind,
+                             const mesh::service_node_descriptor_t &descriptor);
 mesh::service_node_descriptor_t
 decode_route_mesh_admission (std::span<const std::uint8_t> bytes,
                              service_command_t expected_kind,
@@ -986,12 +997,14 @@ std::vector<std::uint8_t>
 encode_client_server_client_admission (service_command_t kind,
                                        const client_server_client_admission_t &admission);
 client_server_client_admission_t
-decode_client_server_client_admission (std::span<const std::uint8_t> bytes, service_command_t expected_kind);
+decode_client_server_client_admission (std::span<const std::uint8_t> bytes,
+                                       service_command_t expected_kind);
 std::vector<std::uint8_t>
 encode_client_server_server_admission (service_command_t kind,
                                        const client_server_server_admission_t &admission);
 client_server_server_admission_t
-decode_client_server_server_admission (std::span<const std::uint8_t> bytes, service_command_t expected_kind);
+decode_client_server_server_admission (std::span<const std::uint8_t> bytes,
+                                       service_command_t expected_kind);
 
 std::vector<std::uint8_t> encode_liveness (service_command_t kind, std::uint64_t probe_id);
 

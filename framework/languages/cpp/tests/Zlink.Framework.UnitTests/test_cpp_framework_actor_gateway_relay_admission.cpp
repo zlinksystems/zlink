@@ -350,7 +350,8 @@ int bound_session_actor_dispatch_uses_current_binding_without_location_reread ()
     test::acknowledge_delivery ();
     const auto rejected_requests = errors->snapshot ();
     auto rejected_sends = flows->snapshot ();
-    rejected_sends.erase (rejected_sends.begin (), rejected_sends.begin () + stale_fence_drops.size ());
+    rejected_sends.erase (rejected_sends.begin (),
+                          rejected_sends.begin () + stale_fence_drops.size ());
     const scope_exit_t release_dispatch ([&] {
         node->worker_executor->drain ();
         node->worker_executor.reset ();
