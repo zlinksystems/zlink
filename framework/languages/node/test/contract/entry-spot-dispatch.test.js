@@ -13,7 +13,10 @@ const { encodeChannelHeader } = require('./helpers/protobuf-channel-header');
 const framework = require('../../packages/framework/dist/internal');
 const spots = require('../../packages/framework/dist/runtime/spots');
 const protocol = require('../../packages/framework/dist/runtime/streams/protocol');
-const { ZLinkSubmitStatus } = require('../../packages/framework/dist/runtime/messaging/submission-result');
+const {
+  RequestResult, SubmitResult
+} = require('../../packages/framework/dist/runtime/backend/runtime-values');
+const { encodeActorReply } = require('../../packages/framework/dist/runtime/actors/actor-reply');
 const {
   ZLinkInMemoryProviderLocationStore
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
@@ -182,9 +185,9 @@ test('Entry Spot native actor request dispatches to registered handler and repli
   });
 });
 
-test('Entry Spot routed actor packet replies with its current actor packet target', async () => {
+test('Entry Spot ActorRequest replies for both Session and backend sources', async () => {
   const replies = [];
-  let dispatchHandler;
+  const deliveries = [];
 
   class PlayerActor {
     constructor(actorId) {
@@ -204,9 +207,7 @@ test('Entry Spot routed actor packet replies with its current actor packet targe
   const actor = new PlayerActor('player-1');
   const nativeSpot = {
     routingId: 'play-node',
-    setDispatchHandler(handler) {
-      dispatchHandler = handler;
-    },
+    setDispatchHandler() {},
     recvRoute() {
       return false;
     },
@@ -226,103 +227,68 @@ test('Entry Spot routed actor packet replies with its current actor packet targe
     nodeRid: 'play-node',
     spotNodeName: 'room',
     entryActorRuntime: entryActorRuntime((actorId) => actorId === actor.actorId ? actor : undefined),
-    boundSessionRuntime: boundSessionRuntime({
-      actorPacketTargetForState(actorId) {
-        assert.equal(actorId, 'player-1');
-        return {
-          routerChannelId: 'bingo.room.route',
-          targetNodeRid: zlink.RoutingId.from('play-node-a'),
-          spotId: zlink.RoutingId.from('room-1'),
-          spotKind: framework.ZLinkSpotKind.User
-        };
-      }
-    })
+    boundSessionRuntime: boundSessionRuntime()
   });
 
   await activation.create();
   await activation.configure();
   await activation.initialize();
-
-  const header = zlink.Message.from(Buffer.from(protocol.encodeStreamHeader({
-    kind: protocol.ZLinkStreamMessageKind.Request,
-    codec: protocol.ZLinkStreamCodec.Json,
-    flags: protocol.ZLinkStreamHeaderFlags.None,
-    requestSeq: 9n,
-    name: 'Match',
-    metadata: new Map()
-  })));
+  const manager = new spots.DefaultZLinkSpotManager({
+    detachedTaskRunner,
+    dispatchEntryActorDelivery(delivery) {
+      deliveries.push(delivery.fallbackActorRef);
+      return activation.dispatchActorPacket(delivery);
+    }
+  });
+  const target = { actorId: 'player-1', generation: 1n, nodeRid: 'play-node-a' };
   const payload = zlink.Message.from(Buffer.from(JSON.stringify({ value: 'ping' })));
-  const relay = zlink.Message.from(Buffer.from(JSON.stringify({
-    packetName: '__zlink.actor.packet.relay',
-    actorId: 'player-1',
-    routerChannelId: 'bingo.room.route',
-    boundSessionTargetNodeRid: 'session-node',
-    boundSessionSpotId: 'session-entry',
-    header: Buffer.from(header.data()).toString('base64'),
-    payload: Buffer.from(payload.data()).toString('base64')
-  })));
-
-  dispatchHandler({
-    event: 2,
-    routed: {
-      parts: [relay],
-      routingId: 'play-node',
-      spotId: 'play-entry',
-      requestSeq: 1n,
-      reply() {
-        return {
-          message(message) {
-            replies.push(message);
-            return this;
-          },
-          submit() {}
-        };
-      },
-      close() {}
+  try {
+    for (const [source, bindingGeneration, requestSeq] of [
+      ['session-node', 7n, 9n],
+      ['backend-node', 0n, 10n]
+    ]) {
+      const header = zlink.Message.from(protocol.encodeStreamHeader({
+        kind: protocol.ZLinkStreamMessageKind.Request,
+        codec: protocol.ZLinkStreamCodec.Json,
+        flags: protocol.ZLinkStreamHeaderFlags.None,
+        requestSeq,
+        name: 'Match',
+        metadata: new Map()
+      }));
+      try {
+        await manager.dispatchMeshActor('remote', 'bingo.room.route',
+          { spotId: null, actor: target },
+          {
+            kind: framework.ReceiveKind.ActorRequest,
+            sourceNodeRid: source,
+            sourceBindingGeneration: bindingGeneration,
+            parts: [header, payload],
+            reply(parts) {
+              assert.equal(parts.length, 1);
+              const frame = protocol.tryDecodeStreamFrame(parts[0]);
+              const response = protocol.decodeStreamHeader(frame.header);
+              assert.equal(response.kind, protocol.ZLinkStreamMessageKind.Response);
+              replies.push([source, response.requestSeq, JSON.parse(Buffer.from(frame.payload).toString())]);
+              return SubmitResult.Ok;
+            }
+          });
+      } finally {
+        header.close();
+      }
     }
-  });
-
-  await waitFor(() => replies.length === 1, 'routed actor packet reply');
-  const reply = JSON.parse(Buffer.from(replies[0]).toString('utf8'));
-  assert.deepEqual(reply.actorPacketTarget, {
-    routerChannelId: 'bingo.room.route',
-    targetNodeRid: 'play-node-a',
-    targetNodeRidHex: zlink.RoutingId.from('play-node-a').toHex(),
-    spotId: 'room-1',
-    spotKind: framework.ZLinkSpotKind.User
-  });
-
-  const backendRelay = zlink.Message.from(Buffer.from(JSON.stringify({
-    packetName: '__zlink.actor.packet.relay',
-    actorId: 'player-1',
-    routerChannelId: 'bingo.room.route',
-    header: Buffer.from(header.data()).toString('base64'),
-    payload: Buffer.from(payload.data()).toString('base64')
-  })));
-  dispatchHandler({
-    event: 2,
-    routed: {
-      parts: [backendRelay],
-      routingId: 'backend-node',
-      spotId: 'backend-spot',
-      requestSeq: 2n,
-      reply() {
-        return {
-          message(message) {
-            replies.push(message);
-            return this;
-          },
-          submit() {}
-        };
-      },
-      close() {}
-    }
-  });
-  await waitFor(() => replies.length === 2, 'backend actor packet reply');
-  backendRelay.close();
-  header.close();
-  payload.close();
-  relay.close();
+    assert.deepEqual(replies, [
+      ['session-node', 9n, { value: 'pong' }],
+      ['backend-node', 10n, { value: 'pong' }]
+    ]);
+    assert.deepEqual(deliveries, [
+      { actorId: 'player-1', objectGeneration: 1n, meshName: 'bingo.room.route',
+        nodeRid: 'play-node-a', bindingGeneration: 7n },
+      { actorId: 'player-1', objectGeneration: 1n, meshName: 'bingo.room.route', nodeRid: 'play-node-a' }
+    ]);
+  } finally {
+    payload.close();
+    await activation.dispose();
+  }
 });
 
 test('Entry Spot accepts routed admission for a remotely returning actor', async () => {
@@ -741,7 +707,7 @@ test('runtime host legacy remote actor join admits the actor', async () => {
 });
 
 test('remote Entry Spot Actor send reports the node submit failure kind', async (t) => {
-  const { host: runtime, relay: runtimeRelay } = createRelayHost({
+  const { relay: runtimeRelay, meshRuntime } = createRelayMeshHost({
     registration: framework.createFrameworkRegistration({
       locations: { useInMemoryStores: true },
       routeChannels: ['bingo.room.route']
@@ -763,25 +729,34 @@ test('remote Entry Spot Actor send reports the node submit failure kind', async 
     name: 'Match',
     metadata: { values: new Map() }
   };
+  const binding = { sessionRid: 'session-2', bindingGeneration: 7n };
   const { ZLinkFrameworkException, ZLinkFrameworkErrorKind } = publicFramework;
   const payload = zlink.Message.from(Buffer.from(JSON.stringify({ value: 'ping' })));
   t.after(() => payload.close());
 
   for (const [status, kind] of [
-    [ZLinkSubmitStatus.RouteNotConnected, ZLinkFrameworkErrorKind.Unavailable],
-    [ZLinkSubmitStatus.Backpressured, ZLinkFrameworkErrorKind.Unavailable],
-    [ZLinkSubmitStatus.TargetNotFound, ZLinkFrameworkErrorKind.NotFound],
-    [ZLinkSubmitStatus.Shutdown, ZLinkFrameworkErrorKind.ShuttingDown]
+    [SubmitResult.NotConnected, ZLinkFrameworkErrorKind.Unavailable],
+    [SubmitResult.Backpressured, ZLinkFrameworkErrorKind.Unavailable],
+    [SubmitResult.NotFound, ZLinkFrameworkErrorKind.NotFound],
+    [SubmitResult.Terminated, ZLinkFrameworkErrorKind.ShuttingDown]
   ]) {
-    await t.test(status, async () => {
-      runtime.routeTransport.submit = async (channel, nodeRid) => {
-        assert.equal(channel, actor.ref.meshName);
-        assert.equal(nodeRid, actor.ref.nodeRid);
-        return { status };
+    await t.test(String(status), async () => {
+      meshRuntime.meshNode = (meshName) => {
+        assert.equal(meshName, actor.ref.meshName);
+        return {
+          status: () => ({ routingId: 'session-node' }),
+          async sendToActor(target, parts, options) {
+            assert.deepEqual(target, { actorId: 'player-2', generation: 1n, nodeRid: 'play-node-1' });
+            assert.equal(protocol.decodeStreamHeader(parts[0]).name, 'Match');
+            assert.deepEqual(Buffer.from(parts[1]), Buffer.from(payload.data()));
+            assert.deepEqual(options.boundSession, binding);
+            return status;
+          }
+        };
       };
 
       await assert.rejects(
-        runtimeRelay.actorPackets.relayRemoteActorPacket(actor, header, payload),
+        runtimeRelay.actorPackets.relayRemoteActorPacket(actor, header, payload, binding),
         (error) => {
           assert.ok(error instanceof ZLinkFrameworkException, String(error));
           assert.equal(error.kind, kind);
@@ -792,8 +767,8 @@ test('remote Entry Spot Actor send reports the node submit failure kind', async 
   }
 });
 
-test('remote User Spot Actor send reports the direct Spot submit outcome', async (t) => {
-  const { host: runtime, relay: runtimeRelay } = createRelayHost({
+test('remote User Spot ActorSend reports the native Actor submit outcome', async (t) => {
+  const { host: runtime, relay: runtimeRelay, meshRuntime } = createRelayMeshHost({
     registration: framework.createFrameworkRegistration({
       locations: { useInMemoryStores: true },
       routeChannels: ['bingo.room.route']
@@ -822,7 +797,10 @@ test('remote User Spot Actor send reports the direct Spot submit outcome', async
     }
   });
   runtime.routeTransport.submit = async () => {
-    assert.fail('User Spot relay must use direct Spot submission');
+    assert.fail('User Spot ActorSend used Node submission');
+  };
+  runtime.routeTransport.sendToSpot = async () => {
+    assert.fail('User Spot ActorSend used addressed Spot submission');
   };
   const header = {
     kind: protocol.ZLinkStreamMessageKind.Send,
@@ -831,27 +809,34 @@ test('remote User Spot Actor send reports the direct Spot submit outcome', async
     name: 'Match',
     metadata: { values: new Map() }
   };
+  const binding = { sessionRid: 'session-2', bindingGeneration: 7n };
   const { ZLinkFrameworkException, ZLinkFrameworkErrorKind } = publicFramework;
   const payload = zlink.Message.from(Buffer.from(JSON.stringify({ value: 'ping' })));
   t.after(() => payload.close());
 
   for (const [status, kind] of [
-    [ZLinkSubmitStatus.Submitted, undefined],
-    [ZLinkSubmitStatus.RouteNotConnected, ZLinkFrameworkErrorKind.Unavailable],
-    [ZLinkSubmitStatus.Backpressured, ZLinkFrameworkErrorKind.Unavailable],
-    [ZLinkSubmitStatus.TargetNotFound, ZLinkFrameworkErrorKind.NotFound],
-    [ZLinkSubmitStatus.Shutdown, ZLinkFrameworkErrorKind.ShuttingDown]
+    [SubmitResult.Ok, undefined],
+    [SubmitResult.NotConnected, ZLinkFrameworkErrorKind.Unavailable],
+    [SubmitResult.Backpressured, ZLinkFrameworkErrorKind.Unavailable],
+    [SubmitResult.NotFound, ZLinkFrameworkErrorKind.NotFound],
+    [SubmitResult.Terminated, ZLinkFrameworkErrorKind.ShuttingDown]
   ]) {
-    await t.test(status, async () => {
-      runtime.routeTransport.sendToSpot = async (target) => {
-        assert.equal(target.routerChannelId, actor.ref.meshName);
-        assert.equal(target.targetNodeRid, actor.ref.nodeRid);
-        assert.equal(target.spotId, 'bingo-room-1');
-        assert.equal(target.spotKind, framework.ZLinkSpotKind.User);
-        return { status };
+    await t.test(String(status), async () => {
+      meshRuntime.meshNode = (meshName) => {
+        assert.equal(meshName, actor.ref.meshName);
+        return {
+          status: () => ({ routingId: 'session-node' }),
+          async sendToActor(target, parts, options) {
+            assert.deepEqual(target, { actorId: 'player-2', generation: 1n, nodeRid: 'play-node-1' });
+            assert.equal(protocol.decodeStreamHeader(parts[0]).name, 'Match');
+            assert.deepEqual(Buffer.from(parts[1]), Buffer.from(payload.data()));
+            assert.deepEqual(options.boundSession, binding);
+            return status;
+          }
+        };
       };
 
-      const relay = runtimeRelay.actorPackets.relayRemoteActorPacket(actor, header, payload);
+      const relay = runtimeRelay.actorPackets.relayRemoteActorPacket(actor, header, payload, binding);
       if (kind === undefined) {
         assert.equal(await relay, true);
       } else {
@@ -865,188 +850,150 @@ test('remote User Spot Actor send reports the direct Spot submit outcome', async
   }
 });
 
-test('runtime host remembers routed packet target for stream-bound actors without actor manager', async () => {
-  const routedTargets = [];
-  const { host: runtime, relay: runtimeRelay } = createRelayHost({
+function actorRequestFixture(t, actorRef, initialNodeRid) {
+  const { ZLinkMeshCompletionTable } = require('../../packages/framework/dist/runtime/backend/mesh-completion-table');
+  const {
+    actorSessionBindingRuntimeOwner
+  } = require('../../packages/framework/dist/runtime/streams/actor-session-binding-runtime-owner');
+  const { host, relay, meshRuntime } = createRelayMeshHost({
     registration: framework.createFrameworkRegistration({
       locations: { useInMemoryStores: true },
-      routeChannels: ['bingo.room.route']
+      routeChannels: [actorRef.meshName]
     })
   });
-  runtime.routeTransport.requestRawToSpot = async (remoteAddress) => {
-    routedTargets.push(`${remoteAddress.routerChannelId}:${remoteAddress.targetNodeRid}`);
-    return [zlink.Message.from(Buffer.from(JSON.stringify({
-      ok: true,
-      response: { accepted: true },
-      actorPacketTarget: {
-        routerChannelId: 'bingo.room.route',
-        targetNodeRid: 'play-node-1',
-        spotId: 'bingo-room-1'
+  const submissions = [];
+  const responses = [];
+  const completions = new ZLinkMeshCompletionTable();
+  const binding = { sessionRid: 'session-2', bindingGeneration: 7n };
+  const routeFor = (nodeRid, generation) => ({
+    actor: { ...actorRef, nodeRid },
+    authorityFence: {
+      ownerNodeGeneration: generation,
+      authorityOwnerGeneration: generation + 1n,
+      ownerLeaseGeneration: generation + 2n
+    }
+  });
+  let committedRoute = routeFor(initialNodeRid, 10n);
+  const owner = actorSessionBindingRuntimeOwner(host.streamBindingRuntime);
+  t.mock.method(owner, 'committedRoute', async (actorId) => {
+    assert.equal(actorId, actorRef.actorId);
+    return committedRoute;
+  });
+  const payload = zlink.Message.from(Buffer.from(JSON.stringify({ value: 'ping' })));
+  t.after(() => payload.close());
+  meshRuntime.meshNode = (meshName) => {
+    assert.equal(meshName, actorRef.meshName);
+    return {
+      status: () => ({ routingId: 'session-node' }),
+      requestToActor(target, parts, options) {
+        const header = protocol.decodeStreamHeader(parts[0]);
+        assert.equal(header.kind, protocol.ZLinkStreamMessageKind.Request);
+        assert.deepEqual(Buffer.from(parts[1]), Buffer.from(payload.data()));
+        assert.deepEqual(options.boundSession, binding);
+        submissions.push([target.nodeRid, header.name, header.requestSeq, options.routeFence]);
+        const operationId = { high: 1n, low: header.requestSeq };
+        queueMicrotask(() => {
+          options.onAdmitted();
+          const responseParts = encodeActorReply(
+            parts[0], protocol.ZLinkStreamMessageKind.Response, { accepted: true }, undefined, false
+          ).map((part) => zlink.Message.from(part));
+          try {
+            completions.complete({
+              operationId,
+              terminalResult: RequestResult.Ok,
+              failureCode: 0,
+              operationKind: framework.OperationKind.ActorRequest,
+              kindData: null,
+              parts: responseParts
+            });
+          } finally {
+            responseParts.forEach((part) => part.close());
+          }
+        });
+        return operationId;
       }
-    })))];
+    };
   };
-  runtime.streamBindingRuntime.sendLocalBoundSessionResponse = () => true;
-
-  const actor = {
-    actorId: 'player-2',
-    ref: {
-      nodeRid: 'play-node-1',
-      actorId: 'player-2',
-      objectGeneration: 1n,
-      meshName: 'bingo.room.route'
+  meshRuntime.meshCompletionTable = () => completions;
+  host.streamBindingRuntime.sendLocalBoundSessionResponse = (actorId, name, requestSeq, response) => {
+    responses.push([actorId, name, requestSeq, response]);
+    return true;
+  };
+  return {
+    host,
+    submissions,
+    responses,
+    commit: (nodeRid, generation) => { committedRoute = routeFor(nodeRid, generation); },
+    async request(actor, name, requestSeq) {
+      assert.equal(await relay.actorPackets.relayRemoteActorPacket(actor, {
+        kind: protocol.ZLinkStreamMessageKind.Request,
+        codec: protocol.ZLinkStreamCodec.Json,
+        flags: protocol.ZLinkStreamHeaderFlags.None,
+        requestSeq,
+        name,
+        metadata: new Map()
+      }, payload, binding), true);
+      await waitFor(() => responses.length === Number(requestSeq), 'bound Session Actor response');
     }
   };
-  const header = {
-    kind: protocol.ZLinkStreamMessageKind.Request,
-    codec: protocol.ZLinkStreamCodec.Json,
-    flags: protocol.ZLinkStreamHeaderFlags.None,
-    requestSeq: 1n,
-    name: 'Match',
-    metadata: { values: new Map() }
-  };
-  const payload = zlink.Message.from(Buffer.from(JSON.stringify({ value: 'ping' })));
+}
 
-  await runtimeRelay.actorPackets.relayRemoteActorPacket(actor, header, payload);
-  await runtimeRelay.actorPackets.relayRemoteActorPacket(actor, { ...header, requestSeq: 2n, name: 'Submit' }, payload);
-
-  payload.close();
-  assert.deepEqual(routedTargets, ['bingo.room.route:play-node-1', 'bingo.room.route:play-node-1']);
-});
-
-test('runtime host keeps routed packet target across stream actor wrappers', async () => {
-  const routedTargets = [];
-  const { host: runtime, relay: runtimeRelay } = createRelayHost({
-    registration: framework.createFrameworkRegistration({
-      locations: { useInMemoryStores: true },
-      routeChannels: ['bingo.room.route']
-    })
-  });
-  runtime.routeTransport.requestRawToSpot = async (remoteAddress) => {
-    routedTargets.push(`${remoteAddress.routerChannelId}:${remoteAddress.targetNodeRid}:${remoteAddress.spotId}`);
-    return [zlink.Message.from(Buffer.from(JSON.stringify({
-      ok: true,
-      response: { accepted: true },
-      actorPacketTarget: {
-        routerChannelId: 'bingo.room.route',
-        targetNodeRid: 'play-node-a',
-        spotId: 'room-1',
-        spotKind: framework.ZLinkSpotKind.User
-      }
-    })))];
-  };
-  runtime.streamBindingRuntime.sendLocalBoundSessionResponse = () => true;
-
-  const actorRef = {
-    nodeRid: 'play-node-b',
-    actorId: 'player-2',
-    objectGeneration: 1n,
-    meshName: 'bingo.room.route'
-  };
-  const header = {
-    kind: protocol.ZLinkStreamMessageKind.Request,
-    codec: protocol.ZLinkStreamCodec.Json,
-    flags: protocol.ZLinkStreamHeaderFlags.None,
-    requestSeq: 1n,
-    name: 'Match',
-    metadata: { values: new Map() }
-  };
-  const payload = zlink.Message.from(Buffer.from(JSON.stringify({ value: 'ping' })));
-
-  await runtimeRelay.actorPackets.relayRemoteActorPacket({ actorId: 'player-2', ref: actorRef }, header, payload);
-  await runtimeRelay.actorPackets.relayRemoteActorPacket(
-    { actorId: 'player-2', ref: actorRef },
-    { ...header, requestSeq: 2n, name: 'Submit' },
-    payload
-  );
-
-  payload.close();
-  assert.deepEqual(routedTargets, [
-    'bingo.room.route:play-node-b:play-node-b',
-    'bingo.room.route:play-node-a:room-1'
+test('bound Session ActorRequests use the committed route without an Actor manager', async (t) => {
+  const ref = { actorId: 'player-2', objectGeneration: 1n, meshName: 'bingo.room.route', nodeRid: 'play-node-1' };
+  const actor = { actorId: ref.actorId, ref };
+  const fixture = actorRequestFixture(t, ref, ref.nodeRid);
+  await fixture.request(actor, 'Match', 1n);
+  await fixture.request(actor, 'Submit', 2n);
+  assert.deepEqual(fixture.submissions.map(([nodeRid, name, sequence]) => [nodeRid, name, sequence]), [
+    ['play-node-1', 'Match', 1n], ['play-node-1', 'Submit', 2n]
+  ]);
+  assert.deepEqual(fixture.responses, [
+    ['player-2', 'Match', 1n, { accepted: true }],
+    ['player-2', 'Submit', 2n, { accepted: true }]
   ]);
 });
 
-test('runtime host raw actor relay reply updates actor packet target for the next request', async () => {
-  const routedTargets = [];
-  const { host: runtime, relay: runtimeRelay, meshRuntime } = createRelayMeshHost({
-    registration: framework.createFrameworkRegistration({
-      locations: { useInMemoryStores: true },
-      routeChannels: ['bingo.room.route']
-    })
-  });
-  Object.assign(meshRuntime, {
-    primaryNode: {
-      routingId: 'bingo-session-node-b'
-    }
-  });
-  const state = new framework.ZLinkActorRuntimeState('player-2');
-  state.setRemoteActorPacketTarget({
-    routerChannelId: 'bingo.room.route',
-    targetNodeRid: 'bingo-play-node-b',
-    spotId: 'bingo-play-node-b',
-    spotKind: framework.ZLinkSpotKind.Entry
-  });
-  runtime.setActorManager({
-    getState(actorId) {
-      assert.equal(actorId, 'player-2');
-      return state;
-    }
-  });
-  runtime.routeTransport.requestRawToSpot = async (remoteAddress) => {
-    routedTargets.push(`${remoteAddress.routerChannelId}:${remoteAddress.targetNodeRid}:${remoteAddress.spotId}`);
-    return [zlink.Message.from(Buffer.from(JSON.stringify({
-      ok: true,
-      response: { accepted: true },
-      actorPacketTarget: {
-        routerChannelId: 'bingo.room.route',
-        targetNodeRid: 'bingo-play-node-a',
-        spotId: 'bingo-room-1',
-        spotKind: framework.ZLinkSpotKind.User
-      }
-    })))];
-  };
-  runtime.streamBindingRuntime.sendLocalBoundSessionResponse = () => true;
-
-  const actor = {
-    actorId: 'player-2',
-    ref: {
-      nodeRid: 'bingo-play-node-b',
-      actorId: 'player-2',
-      objectGeneration: 1n,
-      meshName: 'bingo.room.route'
-    }
-  };
-  const header = {
-    kind: protocol.ZLinkStreamMessageKind.Request,
-    codec: protocol.ZLinkStreamCodec.Json,
-    flags: protocol.ZLinkStreamHeaderFlags.None,
-    requestSeq: 1n,
-    name: 'MatchBingoReq',
-    metadata: { values: new Map() }
-  };
-  const payload = zlink.Message.from(Buffer.from(JSON.stringify({ value: 'ping' })));
-
-  await runtimeRelay.actorPackets.relayRemoteActorPacket(actor, header, payload);
-  await runtimeRelay.actorPackets.relayRemoteActorPacket(
-    actor,
-    { ...header, requestSeq: 2n, name: 'SubmitBingoCardReq' },
-    payload
-  );
-
-  payload.close();
-  assert.deepEqual(routedTargets, [
-    'bingo.room.route:bingo-play-node-b:bingo-play-node-b',
-    'bingo.room.route:bingo-play-node-a:bingo-room-1'
+test('bound Session ActorRequests use the successor route across Session Actor wrappers', async (t) => {
+  const ref = { actorId: 'player-2', objectGeneration: 1n, meshName: 'bingo.room.route', nodeRid: 'play-node-b' };
+  const fixture = actorRequestFixture(t, ref, ref.nodeRid);
+  await fixture.request({ actorId: ref.actorId, ref }, 'Match', 1n);
+  fixture.commit('play-node-a', 20n);
+  await fixture.request({ actorId: ref.actorId, ref }, 'Submit', 2n);
+  assert.deepEqual(fixture.submissions.map(([nodeRid, name, sequence]) => [nodeRid, name, sequence]), [
+    ['play-node-b', 'Match', 1n], ['play-node-a', 'Submit', 2n]
   ]);
-  assert.deepEqual({
-    routerChannelId: state.remoteActorPacketTarget.routerChannelId,
-    targetNodeRid: String(state.remoteActorPacketTarget.targetNodeRid),
-    spotId: String(state.remoteActorPacketTarget.spotId),
-    spotKind: state.remoteActorPacketTarget.spotKind
-  }, {
-    routerChannelId: 'bingo.room.route',
-    targetNodeRid: 'bingo-play-node-a',
-    spotId: 'bingo-room-1',
-    spotKind: framework.ZLinkSpotKind.User
+  assert.deepEqual(fixture.responses, [
+    ['player-2', 'Match', 1n, { accepted: true }],
+    ['player-2', 'Submit', 2n, { accepted: true }]
+  ]);
+});
+
+test('the next bound Session ActorRequest carries the committed successor authority', async (t) => {
+  const ref = { actorId: 'player-2', objectGeneration: 1n, meshName: 'bingo.room.route', nodeRid: 'bingo-play-node-b' };
+  const actor = { actorId: ref.actorId, ref };
+  const fixture = actorRequestFixture(t, ref, ref.nodeRid);
+  fixture.host.setActorManager({
+    getState: () => new framework.ZLinkActorRuntimeState(ref.actorId)
   });
+  await fixture.request(actor, 'MatchBingoReq', 1n);
+  fixture.commit('bingo-play-node-a', 20n);
+  await fixture.request(actor, 'SubmitBingoCardReq', 2n);
+  assert.deepEqual(fixture.submissions, [
+    ['bingo-play-node-b', 'MatchBingoReq', 1n, {
+      actor: { actorId: 'player-2', generation: 1n, nodeRid: 'bingo-play-node-b' },
+      targetNodeGeneration: 10n,
+      authorityOwnerGeneration: 11n,
+      ownerLeaseGeneration: 12n
+    }],
+    ['bingo-play-node-a', 'SubmitBingoCardReq', 2n, {
+      actor: { actorId: 'player-2', generation: 1n, nodeRid: 'bingo-play-node-a' },
+      targetNodeGeneration: 20n,
+      authorityOwnerGeneration: 21n,
+      ownerLeaseGeneration: 22n
+    }]
+  ]);
+  assert.deepEqual(fixture.responses, [
+    ['player-2', 'MatchBingoReq', 1n, { accepted: true }],
+    ['player-2', 'SubmitBingoCardReq', 2n, { accepted: true }]
+  ]);
 });

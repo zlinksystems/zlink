@@ -19,7 +19,7 @@ import {
   type ZLinkMeshCompletionTable
 } from '../backend/mesh-completion-table';
 import { isBackendNotConnectedError } from '../backend/runtime-values';
-import { operationIdentityKey } from '../foundation/operation-identity';
+import { createRandomOperationIdentity } from '../foundation/operation-identity';
 import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException,
@@ -328,11 +328,8 @@ export class ZLinkLocalNativeActorJoin {
     );
     const completions = this.requireCompletions();
     let relocationId: string = randomUUID();
-    const completionOperationKey =
-      completionOperationId === undefined ? undefined : operationIdentityKey(completionOperationId);
-    if (completionOperationKey === relocationId) {
-      throw new Error('Actor Join OperationId must be distinct from RelocationId.');
-    }
+    const operationId = completionOperationId ?? createRandomOperationIdentity();
+    const completionRequested = completionOperationId !== undefined;
     const actorAuthorityFence = remoteJoinAuthorityFence(
       node,
       state,
@@ -424,7 +421,7 @@ export class ZLinkLocalNativeActorJoin {
     );
     const failureKind = internalFrameworkErrorKindFromWireReply(
       admission.terminalResult,
-      admission.failureErrno
+      admission.failureCode
     );
     if (
       failureKind === ZLinkFrameworkInternalErrorKind.ActorLocationStale ||
@@ -436,12 +433,12 @@ export class ZLinkLocalNativeActorJoin {
     const control = admission.kindData;
     if (control?.kind !== 'actorJoinCompletion' || control.actor === null) {
       closeMeshCompletion(admission);
-      const message = `Actor admission failed for '${actor.context.actorId}' with result '${admission.terminalResult}' and errno '${admission.failureErrno}'.`;
+      const message = `Actor admission failed for '${actor.context.actorId}' with result '${admission.terminalResult}' and failure code '${admission.failureCode}'.`;
       //  Classify the (terminal, fine) pair instead of collapsing to NotFound
       //  (spec 32-framework-error-model:83-118); an OK terminal with no join
       //  control is a protocol violation.
-      throw admission.terminalResult !== 0 || admission.failureErrno !== 0
-        ? wireReplyFailureException(admission.terminalResult, admission.failureErrno, message)
+      throw admission.terminalResult !== 0 || admission.failureCode !== 0
+        ? wireReplyFailureException(admission.terminalResult, admission.failureCode, message)
         : createInternalFrameworkException(
             ZLinkFrameworkInternalErrorKind.RequestProtocolError,
             message
@@ -461,12 +458,12 @@ export class ZLinkLocalNativeActorJoin {
         disposeParts(admission.parts.slice(1));
       }
     }
-    if (admission.terminalResult !== 0 || admission.failureErrno !== 0) {
+    if (admission.terminalResult !== 0 || admission.failureCode !== 0) {
       closeMeshCompletion(admission);
       throw wireReplyFailureException(
         admission.terminalResult,
-        admission.failureErrno,
-        `Actor admission failed for '${actor.context.actorId}' with result '${admission.terminalResult}' and errno '${admission.failureErrno}'.`
+        admission.failureCode,
+        `Actor admission failed for '${actor.context.actorId}' with result '${admission.terminalResult}' and failure code '${admission.failureCode}'.`
       );
     }
     disposeParts(admission.parts.slice(1));
@@ -487,7 +484,10 @@ export class ZLinkLocalNativeActorJoin {
     }
     let relocated;
     try {
-      if (completionOperationKey === relocationId) {
+      if (
+        operationId.high.toString(16).padStart(16, '0') +
+          operationId.low.toString(16).padStart(16, '0') === relocationId.replaceAll('-', '')
+      ) {
         throw new Error('Actor Join OperationId must be distinct from RelocationId.');
       }
       relocated = await relocation.relocateActorJoin({
@@ -496,7 +496,8 @@ export class ZLinkLocalNativeActorJoin {
         state,
         target,
         relocationId,
-        completionOperationId,
+        operationId,
+        completionRequested,
         deadlineAtMs,
         ...(control.canonicalHandoffId === undefined || canonicalAdmission === undefined
           ? {}
@@ -505,13 +506,8 @@ export class ZLinkLocalNativeActorJoin {
                 handoffId: control.canonicalHandoffId,
                 requestContentType: canonicalAdmission.request.contentType,
                 request: Buffer.from(canonicalAdmission.request.payload),
-                ...(completionOperationId === undefined || control.replyContentType === undefined
-                  ? {}
-                  : { replyContentType: control.replyContentType }),
-                reply:
-                  completionOperationId === undefined
-                    ? Buffer.alloc(0)
-                    : Buffer.from(admission.parts[0]?.data() ?? []),
+                replyContentType: control.replyContentType,
+                reply: Buffer.from(admission.parts[0]?.data() ?? []),
                 actorNodeGeneration: actorAuthorityFence!.nodeGeneration,
                 expectedOwnerLeaseGeneration: actorAuthorityFence!.ownerLeaseGeneration,
                 targetNodeGeneration: target.targetNodeGeneration!,

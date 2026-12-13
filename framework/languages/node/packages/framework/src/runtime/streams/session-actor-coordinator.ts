@@ -40,7 +40,6 @@ export interface ZLinkSessionActorCoordinatorOptions {
   readonly nativeActorMeshNameProvider?: () => string | undefined;
   readonly confirmRemoteActorSessionBinding?: (
     actor: ActorRef,
-    sessionRid: ActorRef['nodeRid'],
     signal?: AbortSignal,
     options?: ZLinkSessionBindingConfirmationOptions
   ) => Promise<void>;
@@ -156,7 +155,6 @@ export class ZLinkSessionActorCoordinator {
       const waitForAcknowledgement = previous === undefined;
       const confirmation = this.options.confirmRemoteActorSessionBinding(
         boundActorRef,
-        this.actorBindingRoutingId(context),
         undefined,
         {
           waitForAcknowledgement,

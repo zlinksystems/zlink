@@ -76,10 +76,11 @@ import { decodeServiceReadySpotAuthority } from '../foundation/service-authority
 import { decodeActorAuthorityPayload } from '../actors/actor-authority-payload-codec';
 import { projectRelocationAuthorityPayload } from './authority-payload-projection';
 import { ZLinkSpotKind } from '../../contracts';
+import { ZLINK_ACTOR_CREATE_TERMINAL_RETENTION_MS } from '../foundation/service-wire-constants';
 
 const MAX_GENERATION = 0x7fff_ffff_ffff_ffffn;
 
-const CREATION_TERMINAL_RETENTION_MS = 5 * 60 * 1000;
+const CREATION_TERMINAL_RETENTION_MS = ZLINK_ACTOR_CREATE_TERMINAL_RETENTION_MS;
 const MAX_U64 = UINT64_MAX;
 const relocationAuthorityCodec = new ServiceRelocationAuthorityPayloadCodec();
 

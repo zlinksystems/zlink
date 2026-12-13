@@ -8,7 +8,6 @@ const {
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 const {
   publishInitialActorAuthority,
-  isActorAuthorityPayload,
   rewriteActorAuthorityOwner
 } = require('../../packages/framework/dist/runtime/actors/actor-authority-publication');
 const {
@@ -152,28 +151,10 @@ async function fixture(t, provider, kind = 'actor', capacity = 10, onDiscard, re
       nodeLifecycleGeneration: 1n,
       owner: originalOwner
     };
-    const reserved = await store.reserve({
-      key: { kind, globalId: id },
-      intent: {
-        stableType: 'game',
-        requestContentReference: 'recovery-test',
-        requestSha256: Buffer.alloc(32, 1),
-        requestEncodedSize: 1n
-      },
-      target,
-      capacity: { actors: 0, spots: 1 },
-      creatingPayload: Buffer.from([1])
-    });
-    assert.equal(reserved.kind, 'reserved');
-    const committed = await store.commit({
-      key: { kind, globalId: id },
-      reservationId: reserved.reservationId,
-      expectedStoreVersion: reserved.creating.storeVersion.value,
-      target,
-      readyPayload: (kind === 'user_spot'
+    const authorityPayload = (state) => (kind === 'user_spot'
         ? encodeServiceUserSpotAuthorityPayload
         : encodeServiceInstanceAuthorityPayload)({
-        state: 'ready',
+        state,
         stableType: 'game',
         spotId: id,
         ownerId: originalOwner.ownerId,
@@ -181,7 +162,26 @@ async function fixture(t, provider, kind = 'actor', capacity = 10, onDiscard, re
         ownerMeshName: 'play',
         ownerNodeRid: String(rid),
         ownerNodeGeneration: 1n
-      })
+      });
+    const reserved = await store.reserve({
+      key: { kind, globalId: id },
+      intent: {
+        stableType: 'game',
+        requestContentReference: 'inline-v1:' + Buffer.from('recovery-test').toString('base64url'),
+        requestSha256: Buffer.alloc(32, 1),
+        requestEncodedSize: 1n
+      },
+      target,
+      capacity: { actors: 0, spots: 1 },
+      creatingPayload: authorityPayload(kind === 'user_spot' ? 'creating' : 'coldActivating')
+    });
+    assert.equal(reserved.kind, 'reserved');
+    const committed = await store.commit({
+      key: { kind, globalId: id },
+      reservationId: reserved.reservationId,
+      expectedStoreVersion: reserved.creating.storeVersion.value,
+      target,
+      readyPayload: authorityPayload('ready')
     });
     assert.equal(committed.kind, 'committed');
     authority = committed.ready;
@@ -1019,28 +1019,10 @@ async function addScaleSpot(s, index, kind) {
       'stored'
     );
   const target = { meshName: 'play', nodeRid: rid, nodeLifecycleGeneration: 1n, owner };
-  const reserved = await s.store.reserve({
-    key: { kind, globalId: id },
-    intent: {
-      stableType: 'game',
-      requestContentReference: 'scale-test',
-      requestSha256: Buffer.alloc(32, 1),
-      requestEncodedSize: 1n
-    },
-    target,
-    capacity: { actors: 0, spots: 1 },
-    creatingPayload: Buffer.from([1])
-  });
-  assert.equal(reserved.kind, 'reserved');
-  const committed = await s.store.commit({
-    key: { kind, globalId: id },
-    reservationId: reserved.reservationId,
-    expectedStoreVersion: reserved.creating.storeVersion.value,
-    target,
-    readyPayload: (kind === 'user_spot'
+  const authorityPayload = (state) => (kind === 'user_spot'
       ? encodeServiceUserSpotAuthorityPayload
       : encodeServiceInstanceAuthorityPayload)({
-      state: 'ready',
+      state,
       stableType: 'game',
       spotId: id,
       ownerId: owner.ownerId,
@@ -1048,7 +1030,26 @@ async function addScaleSpot(s, index, kind) {
       ownerMeshName: 'play',
       ownerNodeRid: String(rid),
       ownerNodeGeneration: 1n
-    })
+    });
+  const reserved = await s.store.reserve({
+    key: { kind, globalId: id },
+    intent: {
+      stableType: 'game',
+      requestContentReference: 'inline-v1:' + Buffer.from('scale-test').toString('base64url'),
+      requestSha256: Buffer.alloc(32, 1),
+      requestEncodedSize: 1n
+    },
+    target,
+    capacity: { actors: 0, spots: 1 },
+    creatingPayload: authorityPayload(kind === 'user_spot' ? 'creating' : 'coldActivating')
+  });
+  assert.equal(reserved.kind, 'reserved');
+  const committed = await s.store.commit({
+    key: { kind, globalId: id },
+    reservationId: reserved.reservationId,
+    expectedStoreVersion: reserved.creating.storeVersion.value,
+    target,
+    readyPayload: authorityPayload('ready')
   });
   assert.equal(committed.kind, 'committed');
   const key = encodeAuthorityKey(kind, id);

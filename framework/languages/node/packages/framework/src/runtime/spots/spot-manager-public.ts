@@ -1,3 +1,4 @@
+import { ServiceWireFrameworkErrorCode } from '../foundation/service-wire-constants';
 import { randomUUID } from 'node:crypto';
 import {
   type ZLinkMessageSerializer,
@@ -150,7 +151,7 @@ export class ZLinkPublicSpotManager implements ZLinkSpotManager {
       //  InvalidState(111)+None is InvalidOperation, and fine codes follow the
       //  shared table. An OK terminal with the wrong tail kind is a protocol
       //  violation, not a generic request failure.
-      throw result.terminalResult !== 0 || result.failureCode !== 0
+      throw result.terminalResult !== 0 || result.failureCode !== ServiceWireFrameworkErrorCode.none
         ? wireReplyFailureException(result.terminalResult, result.failureCode, message)
         : createInternalFrameworkException(
             ZLinkFrameworkInternalErrorKind.RequestProtocolError,

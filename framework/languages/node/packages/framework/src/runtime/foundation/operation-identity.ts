@@ -1,5 +1,11 @@
 import { UINT64_BYTES, UINT64_MAX } from '@zlink-systems/stream-wire';
 import { randomBytes } from 'node:crypto';
+import { validators, type ValidationError } from '../protocol/generated/service_wire_validator.generated';
+
+const operationIdMessage = 'OperationId';
+const validateWireOperationId: (operation: ZLinkOperationIdentity128) => ValidationError | null =
+  validators[operationIdMessage];
+
 export const OPERATION_IDENTITY_BYTES = 16;
 
 export const ZLINK_NATIVE_CORRELATION_OPERATION_NAMESPACE = 2n;
@@ -26,7 +32,7 @@ export function operationIdentityKey(
 export function validateOperationIdentity(operationId: ZLinkOperationIdentity128): void {
   requireUnsigned64(operationId.high, 'operationId.high');
   requireUnsigned64(operationId.low, 'operationId.low');
-  if (operationId.high === 0n && operationId.low === 0n) {
+  if (validateWireOperationId(operationId) !== null) {
     throw new RangeError('Operation identity must not be all zero.');
   }
 }
@@ -45,7 +51,7 @@ export function createRandomOperationIdentity(
       high: bytes.readBigUInt64BE(0),
       low: bytes.readBigUInt64BE(UINT64_BYTES)
     };
-    if (operationId.high !== 0n || operationId.low !== 0n) {
+    if (validateWireOperationId(operationId) === null) {
       return operationId;
     }
   }

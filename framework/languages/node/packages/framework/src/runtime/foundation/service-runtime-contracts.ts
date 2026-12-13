@@ -1,3 +1,4 @@
+import type { ServiceMetadataWire } from './service-metadata-codec';
 import type { PendingOperation } from './operation-registry';
 import type { RoutingId } from '../../contracts';
 import type { Message } from '../../contracts/Common/Message';
@@ -82,7 +83,8 @@ export const OperationKind = Object.freeze({
   StreamClose: 11,
   InstanceSpotRequest: 12,
   UserSpotCreate: 13,
-  UserSpotClose: 14
+  UserSpotClose: 14,
+  ActorCreate: 15
 } as const);
 
 export function operationRequiresReply(operationKind: number): boolean {
@@ -150,11 +152,6 @@ export interface ActorJoinCompletionPayload {
   readonly canonicalHandoffId?: string;
 }
 
-export interface ActorLookupCompletionPayload {
-  readonly kind: 'actorLookupCompletion';
-  readonly location: ActorLocation;
-}
-
 export interface SendReadyPayload {
   readonly kind: 'sendReady';
   readonly destinationKind: number;
@@ -194,7 +191,6 @@ export interface ActorBindingControlPayload {
 export type ReceiveKindData =
   | ActorControlPayload
   | ActorJoinCompletionPayload
-  | ActorLookupCompletionPayload
   | SendReadyPayload
   | ActorBindingControlPayload;
 
@@ -220,11 +216,15 @@ export interface ZLinkMessageFollowOrigin {
   readonly sourceNodeRid: RoutingId;
   readonly originalOperation: MeshOperationId;
   readonly originalReplyRouteId: bigint;
+  readonly hopCount?: number;
+  readonly boundSession?: import('./service-stateful-wire-codec').ServiceBoundSessionSource;
   /** The canonical target accepted with the original native Actor frame. */
   readonly target?: import('./service-stateful-wire-codec').ServiceActorRouteFence;
 }
 
 export interface ReceiveRecord {
+  readonly commandId?: number;
+  readonly serviceIngress?: import('./raw-service-mesh-runtime').RawServiceIngressRecord;
   readonly receivedAt?: Date;
   /** Resolve record prerequisites in owner order, outside an application handler turn. */
   readonly prepareDispatch?: (
@@ -245,12 +245,12 @@ export interface ReceiveRecord {
   readonly operationKind: number;
   readonly channelName: string | null;
   readonly topic: string | null;
-  readonly applicationMetadata: Buffer | null;
+  readonly applicationMetadata: ServiceMetadataWire | null;
   readonly packetName?: string;
   readonly contentType?: string;
   readonly kindData: ReceiveKindData | null;
   readonly terminalResult: number;
-  readonly failureErrno: number;
+  readonly failureCode: number;
   readonly failureMessage?: string;
   readonly cause?: unknown;
   readonly parts: Message[];
@@ -422,7 +422,7 @@ export interface ServiceSpot {
       flags?: number;
       timeoutMs?: number;
       readonly requestOperation?: PendingOperation<unknown>;
-      applicationMetadata?: Buffer;
+      applicationMetadata?: ServiceMetadataWire;
       onAdmitted?: () => void;
     }
   ): MeshOperationId;
@@ -446,7 +446,7 @@ export interface ServiceSpot {
       flags?: number;
       timeoutMs?: number;
       readonly requestOperation?: PendingOperation<unknown>;
-      applicationMetadata?: Buffer;
+      applicationMetadata?: ServiceMetadataWire;
       routeFence?: ServiceDirectSpotRouteFence;
       onAdmitted?: () => void;
       entrySpot?: boolean;

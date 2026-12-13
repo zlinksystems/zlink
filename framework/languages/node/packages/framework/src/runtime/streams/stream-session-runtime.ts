@@ -106,9 +106,10 @@ import { sessionSerialTurn, ZLinkSessionSerialExecutor } from './session-serial-
 import { ZLinkStreamMessageTooLargeError } from './stream-frame-factory';
 import { ownedMessage } from './stream-message-utils';
 import { normalizeStreamLiveness } from '../../contracts/Configuration/RegistrationNormalizers';
+import { ZLINK_STREAM_ACTOR_BINDING_REPLACEMENT_CLOSE_DELAY_MS } from '../foundation/service-wire-constants';
 
 const ZLINK_RECV_DONT_WAIT = 1;
-const ZLINK_STREAM_ACTOR_BINDING_REPLACEMENT_CLOSE_DELAY_MS = 100;
+
 const ZLINK_STREAM_MONITOR_IDLE_MIN_DELAY_MS = 1;
 const ZLINK_STREAM_MONITOR_IDLE_MAX_DELAY_MS = 20;
 const ZLINK_STREAM_MONITOR_IDLE_MAX_STEPS = 7;

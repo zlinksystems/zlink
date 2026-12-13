@@ -8,7 +8,7 @@ import {
   ServiceWireBoundaryTerminalResults,
   ServiceWireExactTerminalByFailureCode,
   ServiceWireFrameworkErrorCode
-} from './foundation/service-wire-constants.generated';
+} from './foundation/service-wire-constants';
 
 /** Detailed failure reasons owned by Framework runtime bounded contexts. */
 export enum ZLinkFrameworkInternalErrorKind {
@@ -59,7 +59,6 @@ export enum ZLinkFrameworkInternalErrorKind {
 interface FailureMapping {
   readonly internalKind?: ZLinkFrameworkInternalErrorKind;
   readonly publicKind: ZLinkFrameworkErrorKind;
-  readonly internalValue?: number;
   readonly send?: number;
   readonly sendTerminal?: number;
   readonly codeOnlySend?: number;
@@ -70,237 +69,195 @@ const FAILURE_MAPPINGS: readonly FailureMapping[] = [
   {
     internalKind: ZLinkFrameworkInternalErrorKind.ActorRouteNotFound,
     publicKind: ZLinkFrameworkErrorKind.NotFound,
-    internalValue: ServiceWireFrameworkErrorCode.actorRouteNotFound - 1,
     send: ServiceWireFrameworkErrorCode.actorRouteNotFound
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
     publicKind: ZLinkFrameworkErrorKind.InternalFailure,
-    internalValue: ServiceWireFrameworkErrorCode.actorCreateFailed - 1,
     send: ServiceWireFrameworkErrorCode.actorCreateFailed
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.ActorAlreadyExists,
     publicKind: ZLinkFrameworkErrorKind.AlreadyExists,
-    internalValue: ServiceWireFrameworkErrorCode.actorAlreadyExists - 1,
     send: ServiceWireFrameworkErrorCode.actorAlreadyExists
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.ActorTypeMismatch,
     publicKind: ZLinkFrameworkErrorKind.TypeMismatch,
-    internalValue: ServiceWireFrameworkErrorCode.actorTypeMismatch - 1,
     send: ServiceWireFrameworkErrorCode.actorTypeMismatch
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.SpotCreateFailed,
     publicKind: ZLinkFrameworkErrorKind.InternalFailure,
-    internalValue: ServiceWireFrameworkErrorCode.spotCreateFailed - 1,
     send: ServiceWireFrameworkErrorCode.spotCreateFailed
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.SpotRouteNotFound,
     publicKind: ZLinkFrameworkErrorKind.NotFound,
-    internalValue: ServiceWireFrameworkErrorCode.spotRouteNotFound - 1,
     send: ServiceWireFrameworkErrorCode.spotRouteNotFound
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.SpotTypeMismatch,
     publicKind: ZLinkFrameworkErrorKind.TypeMismatch,
-    internalValue: ServiceWireFrameworkErrorCode.spotTypeMismatch - 1,
     send: ServiceWireFrameworkErrorCode.spotTypeMismatch
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.ActorSessionNotBound,
     publicKind: ZLinkFrameworkErrorKind.InvalidOperation,
-    internalValue: ServiceWireFrameworkErrorCode.actorSessionNotBound - 1,
     send: ServiceWireFrameworkErrorCode.actorSessionNotBound
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.HandlerNotFound,
     publicKind: ZLinkFrameworkErrorKind.NotFound,
-    internalValue: ServiceWireFrameworkErrorCode.handlerNotFound - 1,
     send: ServiceWireFrameworkErrorCode.handlerNotFound
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.RouteHandlerNotFound,
     publicKind: ZLinkFrameworkErrorKind.NotFound,
-    internalValue: ServiceWireFrameworkErrorCode.routeHandlerNotFound - 1,
     send: ServiceWireFrameworkErrorCode.routeHandlerNotFound
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.ActorDispatchHandlerNotFound,
     publicKind: ZLinkFrameworkErrorKind.NotFound,
-    internalValue: ServiceWireFrameworkErrorCode.actorDispatchHandlerNotFound - 1,
     send: ServiceWireFrameworkErrorCode.actorDispatchHandlerNotFound
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.PayloadDecodeFailed,
     publicKind: ZLinkFrameworkErrorKind.ProtocolError,
-    internalValue: ServiceWireFrameworkErrorCode.payloadDecodeFailed - 1,
     send: ServiceWireFrameworkErrorCode.payloadDecodeFailed
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.RouteNotConnected,
     publicKind: ZLinkFrameworkErrorKind.Unavailable,
-    internalValue: ServiceWireFrameworkErrorCode.routeNotConnected - 1,
     send: ServiceWireFrameworkErrorCode.routeNotConnected
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.RequestTargetNotFound,
     publicKind: ZLinkFrameworkErrorKind.NotFound,
-    internalValue: ServiceWireFrameworkErrorCode.requestTargetNotFound - 1,
     send: ServiceWireFrameworkErrorCode.requestTargetNotFound
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.RequestRejected,
     publicKind: ZLinkFrameworkErrorKind.Rejected,
-    internalValue: ServiceWireFrameworkErrorCode.requestRejected - 1,
     send: ServiceWireFrameworkErrorCode.requestRejected
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.RequestProtocolError,
     publicKind: ZLinkFrameworkErrorKind.ProtocolError,
-    internalValue: ServiceWireFrameworkErrorCode.requestProtocolError - 1,
     send: ServiceWireFrameworkErrorCode.requestProtocolError
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.RequestFailed,
     publicKind: ZLinkFrameworkErrorKind.InternalFailure,
-    internalValue: ServiceWireFrameworkErrorCode.requestFailed - 1,
     send: ServiceWireFrameworkErrorCode.requestFailed
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.WorkerQueueFull,
     publicKind: ZLinkFrameworkErrorKind.Unavailable,
-    internalValue: ServiceWireFrameworkErrorCode.workerQueueFull - 1,
     send: ServiceWireFrameworkErrorCode.workerQueueFull
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.WorkerTimedOut,
     publicKind: ZLinkFrameworkErrorKind.DeadlineExceeded,
-    internalValue: ServiceWireFrameworkErrorCode.workerTimedOut - 1,
     send: ServiceWireFrameworkErrorCode.workerTimedOut
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.WorkerFailed,
     publicKind: ZLinkFrameworkErrorKind.InternalFailure,
-    internalValue: ServiceWireFrameworkErrorCode.workerFailed - 1,
     send: ServiceWireFrameworkErrorCode.workerFailed
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.ActorLocationStale,
     publicKind: ZLinkFrameworkErrorKind.Unavailable,
-    internalValue: ServiceWireFrameworkErrorCode.actorLocationStale - 1,
     send: ServiceWireFrameworkErrorCode.actorLocationStale
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.ActorCreateRejected,
     publicKind: ZLinkFrameworkErrorKind.Rejected,
-    internalValue: ServiceWireFrameworkErrorCode.actorCreateRejected - 1,
     send: ServiceWireFrameworkErrorCode.actorCreateRejected
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.ObjectClientNotConfigured,
-    publicKind: ZLinkFrameworkErrorKind.NotConfigured,
-    internalValue: 22
+    publicKind: ZLinkFrameworkErrorKind.NotConfigured
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.MeshSelectionRequired,
-    publicKind: ZLinkFrameworkErrorKind.NotConfigured,
-    internalValue: 23
+    publicKind: ZLinkFrameworkErrorKind.NotConfigured
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.MeshNotFound,
-    publicKind: ZLinkFrameworkErrorKind.NotFound,
-    internalValue: 24
+    publicKind: ZLinkFrameworkErrorKind.NotFound
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.InvalidConfiguration,
-    publicKind: ZLinkFrameworkErrorKind.NotConfigured,
-    internalValue: 25
+    publicKind: ZLinkFrameworkErrorKind.NotConfigured
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.AlreadySubmitted,
-    publicKind: ZLinkFrameworkErrorKind.InvalidOperation,
-    internalValue: 26
+    publicKind: ZLinkFrameworkErrorKind.InvalidOperation
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.ActorGenerationStale,
-    publicKind: ZLinkFrameworkErrorKind.InvalidOperation,
-    internalValue: 27
+    publicKind: ZLinkFrameworkErrorKind.InvalidOperation
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.ActorMoving,
-    publicKind: ZLinkFrameworkErrorKind.Unavailable,
-    internalValue: 28
+    publicKind: ZLinkFrameworkErrorKind.Unavailable
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.DeadlineExceeded,
-    publicKind: ZLinkFrameworkErrorKind.DeadlineExceeded,
-    internalValue: 29
+    publicKind: ZLinkFrameworkErrorKind.DeadlineExceeded
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.PlacementCapacityExhausted,
-    publicKind: ZLinkFrameworkErrorKind.Unavailable,
-    internalValue: 30
+    publicKind: ZLinkFrameworkErrorKind.Unavailable
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.RoutingIdConflict,
-    publicKind: ZLinkFrameworkErrorKind.AlreadyExists,
-    internalValue: 31
+    publicKind: ZLinkFrameworkErrorKind.AlreadyExists
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.SpotGenerationStale,
     publicKind: ZLinkFrameworkErrorKind.InvalidOperation,
-    internalValue: ServiceWireFrameworkErrorCode.spotGenerationStale - 1,
     send: ServiceWireFrameworkErrorCode.spotGenerationStale
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.SpotMoving,
     publicKind: ZLinkFrameworkErrorKind.Unavailable,
-    internalValue: ServiceWireFrameworkErrorCode.spotMoving - 1,
     send: ServiceWireFrameworkErrorCode.spotMoving
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.RelocationDataLost,
     publicKind: ZLinkFrameworkErrorKind.DataLost,
-    internalValue: ServiceWireFrameworkErrorCode.relocationDataLost - 1,
     send: ServiceWireFrameworkErrorCode.relocationDataLost
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.SpotIdConflict,
-    publicKind: ZLinkFrameworkErrorKind.AlreadyExists,
-    internalValue: 35
+    publicKind: ZLinkFrameworkErrorKind.AlreadyExists
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
-    publicKind: ZLinkFrameworkErrorKind.ShuttingDown,
-    internalValue: 36
+    publicKind: ZLinkFrameworkErrorKind.ShuttingDown
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.RelocationDisabled,
-    publicKind: ZLinkFrameworkErrorKind.Rejected,
-    internalValue: 37
+    publicKind: ZLinkFrameworkErrorKind.Rejected
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.RelocationTargetUnavailable,
-    publicKind: ZLinkFrameworkErrorKind.Unavailable,
-    internalValue: 38
+    publicKind: ZLinkFrameworkErrorKind.Unavailable
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.RelocationFailed,
-    publicKind: ZLinkFrameworkErrorKind.InternalFailure,
-    internalValue: 39
+    publicKind: ZLinkFrameworkErrorKind.InternalFailure
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.InvalidOperation,
-    publicKind: ZLinkFrameworkErrorKind.InvalidOperation,
-    internalValue: 40
+    publicKind: ZLinkFrameworkErrorKind.InvalidOperation
   },
   {
     internalKind: ZLinkFrameworkInternalErrorKind.ActorRouteUnavailable,
-    publicKind: ZLinkFrameworkErrorKind.Unavailable,
-    internalValue: ServiceWireFrameworkErrorCode.routeNotConnected - 1
+    publicKind: ZLinkFrameworkErrorKind.Unavailable
   },
   {
     publicKind: ZLinkFrameworkErrorKind.NotFound,
@@ -383,10 +340,6 @@ const RECEIVE_MAPPING = new Map(
     (row) => [row.send!, row.internalKind!]
   )
 );
-
-export const ZLINK_FRAMEWORK_INTERNAL_ERROR_KIND_VALUES = Object.freeze(
-  Object.fromEntries([...INTERNAL_MAPPING].map(([kind, row]) => [kind, row.internalValue!]))
-) as Readonly<Record<ZLinkFrameworkInternalErrorKind, number>>;
 
 export function frameworkRelocationFailureCode(
   error: ZLinkFrameworkErrorKind | ZLinkFrameworkException
@@ -478,11 +431,11 @@ export function requestResultToPublicErrorKind(result: number): ZLinkFrameworkEr
  */
 export function wireReplyFailureException(
   terminalResult: number,
-  failureErrno: number,
+  failureCode: number,
   message: string
 ): ZLinkFrameworkException {
-  if (failureErrno !== 0) {
-    const fine = internalFrameworkErrorKindFromWireFailureCode(failureErrno);
+  if (failureCode !== 0) {
+    const fine = internalFrameworkErrorKindFromWireFailureCode(failureCode);
     if (fine !== undefined) {
       return createInternalFrameworkException(fine, message);
     }
@@ -513,11 +466,6 @@ export function translateWireReplyDecodeError(error: unknown): unknown {
     );
   }
   return error;
-}
-
-export function internalFrameworkErrorCode(error: ZLinkFrameworkException): number {
-  const kind = INTERNAL_KIND.get(error);
-  return kind === undefined ? error.kind : ZLINK_FRAMEWORK_INTERNAL_ERROR_KIND_VALUES[kind];
 }
 
 /** Selects a known cause or the public kind's representative for both wire forms. */
@@ -578,6 +526,6 @@ const BOUNDARY_WIRE_TERMINAL_RESULTS = new Set<number>(ServiceWireBoundaryTermin
 export function isCanonicalWireReplyTerminal(terminalResult: number, failureCode: number): boolean {
   if (terminalResult === RequestResult.Ok)
     return failureCode === ServiceWireFrameworkErrorCode.none;
-  if (BOUNDARY_WIRE_TERMINAL_RESULTS.has(terminalResult)) return failureCode === 0;
+  if (BOUNDARY_WIRE_TERMINAL_RESULTS.has(terminalResult)) return failureCode === ServiceWireFrameworkErrorCode.none;
   return internalFrameworkErrorKindFromWireReply(terminalResult, failureCode) !== undefined;
 }

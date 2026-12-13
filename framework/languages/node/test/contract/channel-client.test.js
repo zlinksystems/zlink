@@ -35,7 +35,7 @@ const {
 } = require('../../packages/framework/dist/runtime/foundation/raw-service-mesh-runtime');
 const {
   SERVICE_WIRE_REQUIRED_CAPABILITY
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const {
   ZLinkNodeRawBindingPort
 } = require('../../packages/framework/dist/runtime/backend/node/node-raw-binding-port');
@@ -230,14 +230,11 @@ test('two Node RouteMesh nodes round-trip a channel request and retain the pendi
     server.start();
     server.setServiceIngress((record) => {
       if (record.command !== serviceWire.M6aServiceWireCommand.channelRequest) return undefined;
-      const request = serviceWire.decodeChannelRequestHeader(record.parts[0]);
+      const request = record.wire.channelRequest;
+      const reply = { packetName: 'Pong', contentType: 'application/json', payload: Buffer.from('{"ok":true}') };
       server.replyService(record, [
-        serviceWire.encodeReplyHeader(request.correlation),
-        serviceWire.encodeApplicationPayload({
-          packetName: 'Pong',
-          contentType: 'application/json',
-          payload: Buffer.from('{"ok":true}')
-        })
+        require('./helpers/route-mesh-wire').encodeReplyHeader(request.correlation, 0, 0, reply),
+        reply.payload
       ]);
       return 'infrastructure';
     });
@@ -4777,7 +4774,7 @@ test('Node direct deadline reports the last route request stage once', async (t)
             return {
               message(part) {
                 if (correlation !== undefined) return this;
-                correlation = serviceWire.decodeNodeRequestHeader(part);
+                correlation = require('./helpers/route-mesh-wire').decodeNodeRequestHeader(part);
                 if (stage === 'binding_submit')
                   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
                 return this;
@@ -4791,7 +4788,7 @@ test('Node direct deadline reports the last route request stage once', async (t)
                   stage === 'reply_completion'
                     ? Promise.resolve([
                         zlink.Message.from(
-                          serviceWire.encodeReplyHeader(correlation, zlink.RequestResult.TimedOut)
+                          require('./helpers/route-mesh-wire').encodeReplyHeader(correlation, zlink.RequestResult.TimedOut)
                         )
                       ])
                     : never;

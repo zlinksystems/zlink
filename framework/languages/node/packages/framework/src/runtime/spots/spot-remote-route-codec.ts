@@ -6,8 +6,6 @@ import {
   type ZLinkChannelEnvelopeCodecRegistry
 } from '../channels/channel-envelope';
 import {
-  attachActorMessageFollowContext,
-  ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET,
   ZLINK_REMOTE_BOUND_SESSION_ERROR_PACKET,
   ZLINK_REMOTE_BOUND_SESSION_RESPONSE_PACKET,
   ZLINK_REMOTE_BOUND_SESSION_SEND_PACKET
@@ -18,7 +16,6 @@ import {
   decodeRemoteBoundSessionResponsePayload,
   decodeRemoteBoundSessionSendPayload
 } from '../actors/bound-session-wire';
-import { decodeRemoteActorPacketRelayPayload } from '../actors/actor-packet-relay-wire';
 
 export interface ZLinkRemoteBoundSessionSend {
   readonly actorId: string;
@@ -49,19 +46,6 @@ export interface ZLinkRemoteBoundSessionError {
   readonly requestSeq: bigint;
   readonly metadata: ReadonlyMap<string, string>;
   readonly actorPacketTarget?: unknown;
-}
-
-export interface ZLinkRemoteActorPacketRelay {
-  readonly actorId: string;
-  readonly routerChannelId?: string;
-  readonly boundSessionTargetNodeRid?: string;
-  readonly boundSessionSpotId?: string;
-  readonly header: string;
-  readonly payload: string;
-  readonly actorRef?: ActorRef;
-  readonly bindingActorRef?: ActorRef;
-  readonly messageFollowContext?: import('../actors').ZLinkActorMessageFollowContext;
-  readonly envelope?: ReturnType<typeof decodeChannelEnvelope>;
 }
 
 export function decodeRemoteBoundSessionSend(
@@ -176,55 +160,6 @@ export function decodeRemoteBoundSessionError(
     metadata: decoded.metadata,
     actorPacketTarget: decoded.actorPacketTarget
   };
-}
-
-export function decodeRemoteActorPacketRelay(
-  parts: readonly Message[],
-  codecs?: ZLinkChannelEnvelopeCodecRegistry,
-  flowEnabled = true
-): ZLinkRemoteActorPacketRelay | undefined {
-  try {
-    const multipart = decodeMultipartPayload(parts, codecs, flowEnabled);
-    if (multipart.packetName !== ZLINK_REMOTE_ACTOR_PACKET_RELAY_PACKET) return undefined;
-    const relay = decodeRemoteActorPacketRelayPayload(multipart.payload);
-    return {
-      ...relay,
-      actorRef: decodeForwardedActorRef(
-        {
-          actorId: relay.actorId,
-          actorNodeRid: relay.actorNodeRid,
-          actorNodeRidHex: relay.actorNodeRidHex,
-          actorGeneration: relay.actorGeneration
-        },
-        relay.messageFollowContext
-      ),
-      bindingActorRef: decodeActorRef({
-        actorId: relay.actorId,
-        actorNodeRid: relay.bindingActorNodeRid,
-        actorNodeRidHex: relay.bindingActorNodeRidHex,
-        actorGeneration: relay.bindingActorGeneration
-      }),
-      messageFollowContext: relay.messageFollowContext,
-      envelope: multipart.envelope
-    };
-  } catch {
-    return undefined;
-  }
-}
-
-function decodeForwardedActorRef(
-  payload: {
-    readonly actorId?: unknown;
-    readonly actorNodeRid?: unknown;
-    readonly actorNodeRidHex?: unknown;
-    readonly actorGeneration?: unknown;
-  },
-  messageFollowContext?: import('../actors').ZLinkActorMessageFollowContext
-): ActorRef | undefined {
-  const actorRef = decodeActorRef(payload);
-  return actorRef === undefined || messageFollowContext === undefined
-    ? actorRef
-    : attachActorMessageFollowContext(actorRef, messageFollowContext);
 }
 
 function decodeRemoteBoundSessionControl(

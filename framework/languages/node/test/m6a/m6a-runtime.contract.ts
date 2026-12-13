@@ -1,14 +1,14 @@
+import { ServiceWireFrameworkErrorCode as code } from '../../packages/framework/src/runtime/foundation/service-wire-constants';
 import { ConnectError, ConnectResult, ConnectionAttemptState } from '@zlink-systems/zlink';
 import { disconnectSocketPeer } from '../../packages/framework/src/runtime/backend/node/node-socket-backend-adapter';
 import { inspectRuntime } from '../../packages/framework/src/runtime/internal-observation';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
-  SERVICE_WIRE_MAGIC,
-  SERVICE_WIRE_MAJOR,
   SERVICE_WIRE_REQUIRED_CAPABILITY,
   ServiceWireCommand
-} from '../../../../runtime/wire/generated/node/service_wire_constants';
+} from '../../packages/framework/src/runtime/foundation/service-wire-constants';
+import { zlink } from '../../packages/framework/src/runtime/protocol/generated/service-wire-v1';
 import { meshRequestFailure } from '../../packages/framework/src/runtime/channels/channel-transports';
 import { ZLinkFrameworkErrorKind } from '../../packages/framework/src/contracts/Errors/ZLinkFrameworkException';
 import {
@@ -44,21 +44,23 @@ import {
   type ServiceNodeDescriptor
 } from '../../packages/framework/src/runtime/foundation/service-topology-registry';
 import {
-  M6A_SERVICE_WIRE_MAGIC,
-  M6A_SERVICE_WIRE_MAJOR,
-  M6A_SERVICE_WIRE_REQUIRED_CAPABILITY,
-  M6aServiceWireCommand,
-  decodeApplicationPayload,
-  decodeRouteMeshAdmission,
-  decodeReplyHeader,
-  encodeApplicationPayload,
-  encodeReject,
-  encodeNodeRequestHeader,
-  encodeReplyHeader,
-  encodeRouteMeshAdmission
-} from '../../packages/framework/src/runtime/foundation/service-wire-m6a-codec';
-import { encodeActorJoin28 } from '../../../../runtime/wire/generated/node/service_wire_pilot_codec.generated';
-import { enumWireRejectReason } from '../../../../runtime/wire/generated/node/service_wire_codec.generated';
+  encodeRouteMeshAdmission,
+  routeMeshDescriptor,
+  serviceRecordCommand
+} from '../../packages/framework/src/runtime/foundation/route-mesh-service-wire';
+import {
+  ServiceWireParseError,
+  decodeServiceWireRecord,
+  encodeServiceRecord,
+  serviceApplicationPayload,
+  type ServiceWireValue
+} from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
+import {
+  decodeStatefulReply,
+  encodeStatefulReply
+} from '../../packages/framework/src/runtime/foundation/service-stateful-wire-codec';
+
+const { RejectReason } = zlink.framework.service.v1;
 
 function descriptor(
   nodeRoutingId: string,
@@ -110,50 +112,37 @@ function applicationJobQueue(): ApplicationJobQueue {
 }
 
 function runtimeStateWireValue(frame: Uint8Array): number {
-  const bytes = Buffer.from(frame);
-  let offset = 5;
-  assert.equal(bytes[offset++], 1);
-  const bodyLength = bytes.readUInt32BE(offset);
-  offset += 4;
-  const bodyEnd = offset + bodyLength;
-
-  offset += 1 + bytes[offset]!;
-  offset += 1 + bytes[offset]!;
-  offset += 8 + 8;
-  const endpointLength = bytes.readUInt16BE(offset);
-  offset += 2 + endpointLength;
-  const channelCount = bytes.readUInt16BE(offset);
-  offset += 2;
-  for (let index = 0; index < channelCount; index++) {
-    offset += 1 + bytes[offset]! + 4;
-  }
-
-  const extensionLength = bytes.readUInt32BE(offset);
-  offset += 4;
-  assert.equal(offset + extensionLength, bodyEnd);
-  const extensionEnd = offset + extensionLength;
-  while (offset < extensionEnd) {
-    const id = bytes[offset++];
-    const length = bytes.readUInt32BE(offset);
-    offset += 4;
-    if (id === 1) {
-      assert.equal(length, 1);
-      return bytes[offset]!;
-    }
-    offset += length;
-  }
-  assert.fail('runtime-state descriptor field was not encoded');
+  const { value } = decodeServiceWireRecord([frame]);
+  const update = value.update as zlink.framework.service.v1.IUpdate;
+  return update.admission!.case_1!.routeMesh!.extension!.runtimeState!;
 }
 
-test('M6A runtime command subset matches the generated wire schema', () => {
-  assert.deepEqual(M6A_SERVICE_WIRE_MAGIC, SERVICE_WIRE_MAGIC);
-  assert.equal(M6A_SERVICE_WIRE_MAJOR, SERVICE_WIRE_MAJOR);
-  assert.equal(M6A_SERVICE_WIRE_REQUIRED_CAPABILITY, SERVICE_WIRE_REQUIRED_CAPABILITY);
-  for (const name of Object.keys(M6aServiceWireCommand) as Array<
-    keyof typeof M6aServiceWireCommand
-  >) {
-    assert.equal(M6aServiceWireCommand[name], ServiceWireCommand[name]);
-  }
+function decodeRouteMeshAdmission(frame: Uint8Array, command: number, sourceRid: string) {
+  const { value } = decodeServiceWireRecord([frame]);
+  assert.equal(serviceRecordCommand(value), command);
+  return routeMeshDescriptor(value, sourceRid);
+}
+
+test('RouteMesh HELLO uses the generated v2 wire major and required capability', () => {
+  const peer = {
+    ...descriptor('peer'),
+    spotTypes: ['Town'],
+    statefulCapabilities: [
+      { objectKind: 'actor', stableType: 'Player', policy: 'snapshot' }
+    ]
+  } satisfies ServiceNodeDescriptor;
+  const head = encodeRouteMeshAdmission(ServiceWireCommand.hello, peer);
+  const { value } = decodeServiceWireRecord([head]);
+  assert.equal(serviceRecordCommand(value), ServiceWireCommand.hello);
+  assert.equal((value.hello as ServiceWireValue).wireMajor, 2);
+  const decoded = routeMeshDescriptor(value, 'peer');
+  assert.deepEqual(decoded.protocolCapabilities, ['framework-service-v15']);
+  assert.deepEqual(decoded.spotTypes, peer.spotTypes);
+  assert.deepEqual(decoded.statefulCapabilities, peer.statefulCapabilities);
+  assert.throws(() => decodeServiceWireRecord([head, Buffer.alloc(0)]), {
+    name: 'ServiceWireValidationError',
+    rule: 'payload-descriptor-frame'
+  });
 });
 
 test('RouteMesh admission requires the generated capability but accepts sorted unknown extras', () => {
@@ -174,38 +163,38 @@ test('RouteMesh admission requires the generated capability but accepts sorted u
         ...descriptor('old'),
         protocolCapabilities: ['framework-service-v12']
       }),
-    /framework-service-v14/
+    /framework-service-v15/
   );
 });
 
 test('RouteMesh runtime state uses the shared service wire values', () => {
   const expected = [
-    ['preparing', 0],
-    ['serving', 1],
-    ['draining', 2],
-    ['stopped', 3],
-    ['error', 4]
+    ['preparing', 1],
+    ['serving', 2],
+    ['draining', 3],
+    ['stopped', 4],
+    ['error', 5]
   ] as const;
 
   for (const [state, wireValue] of expected) {
-    const frame = encodeRouteMeshAdmission(M6aServiceWireCommand.update, {
+    const frame = encodeRouteMeshAdmission(ServiceWireCommand.update, {
       ...descriptor(`state-${state}`),
       state
     });
     assert.equal(runtimeStateWireValue(frame), wireValue);
     assert.equal(
-      decodeRouteMeshAdmission(frame, M6aServiceWireCommand.update, `state-${state}`).state,
+      decodeRouteMeshAdmission(frame, ServiceWireCommand.update, `state-${state}`).state,
       state
     );
   }
 
-  const retiring = encodeRouteMeshAdmission(M6aServiceWireCommand.update, {
+  const retiring = encodeRouteMeshAdmission(ServiceWireCommand.update, {
     ...descriptor('state-retiring'),
     state: 'retiring'
   });
-  assert.equal(runtimeStateWireValue(retiring), 2);
+  assert.equal(runtimeStateWireValue(retiring), 3);
   assert.equal(
-    decodeRouteMeshAdmission(retiring, M6aServiceWireCommand.update, 'state-retiring').state,
+    decodeRouteMeshAdmission(retiring, ServiceWireCommand.update, 'state-retiring').state,
     'draining'
   );
 });
@@ -215,9 +204,9 @@ test('RouteMesh admission preserves an optional maintenance wave across updates'
     ...descriptor('wave-peer'),
     maintenanceWave: 'rolling-a'
   };
-  const frame = encodeRouteMeshAdmission(M6aServiceWireCommand.update, initial);
+  const frame = encodeRouteMeshAdmission(ServiceWireCommand.update, initial);
   assert.equal(
-    decodeRouteMeshAdmission(frame, M6aServiceWireCommand.update, initial.nodeRoutingId)
+    decodeRouteMeshAdmission(frame, ServiceWireCommand.update, initial.nodeRoutingId)
       .maintenanceWave,
     'rolling-a'
   );
@@ -234,7 +223,7 @@ test('RouteMesh admission preserves an optional maintenance wave across updates'
       'connection-a',
       undefined,
       undefined,
-      M6aServiceWireCommand.update
+      ServiceWireCommand.update
     ),
     'admitted'
   );
@@ -251,7 +240,8 @@ test('RouteMesh admission preserves an optional maintenance wave across updates'
     placementWeight: 100,
     activeCapacityLimit: 10,
     pendingCapacityLimit: 2,
-    objectCapabilities: ['object-type:player'],
+    statefulCapabilities: [{ objectKind: 'actor', stableType: 'player', policy: 'disabled' }],
+    spotTypes: [],
     maintenanceWave: 'rolling-a'
   });
   const created = (
@@ -325,7 +315,7 @@ test('RouteMesh hello advertises the configured host instead of the bind host', 
     assert.equal(sent.length, 1);
     assert.equal(sent[0]!.target, 'peer-node');
     assert.equal(
-      decodeRouteMeshAdmission(sent[0]!.parts[0]!, M6aServiceWireCommand.hello, 'advertise-node')
+      decodeRouteMeshAdmission(sent[0]!.parts[0]!, ServiceWireCommand.hello, 'advertise-node')
         .advertisedEndpoint,
       'tcp://127.0.0.1:28730'
     );
@@ -337,70 +327,56 @@ test('RouteMesh hello advertises the configured host instead of the bind host', 
 test('RouteMesh admission rejects malformed UTF-8 instead of replacing bytes', () => {
   const meshName = 'canonical-utf8-mesh';
   const frame = Buffer.from(
-    encodeRouteMeshAdmission(M6aServiceWireCommand.update, { ...descriptor('utf8-peer'), meshName })
+    encodeRouteMeshAdmission(ServiceWireCommand.update, { ...descriptor('utf8-peer'), meshName })
   );
   const meshOffset = frame.indexOf(Buffer.from(meshName, 'utf8'));
   assert.ok(meshOffset > 0);
   frame[meshOffset] = 0xff;
   assert.throws(
-    () => decodeRouteMeshAdmission(frame, M6aServiceWireCommand.update, 'utf8-peer'),
-    (error) =>
-      error instanceof Error &&
-      error.name === 'ServiceWireProtocolError' &&
-      /meshName/.test(error.message)
+    () => decodeRouteMeshAdmission(frame, ServiceWireCommand.update, 'utf8-peer'),
+    (error: Error) => error instanceof ServiceWireParseError &&
+      (error.cause as NodeJS.ErrnoException).code === 'ERR_ENCODING_INVALID_ENCODED_DATA'
   );
 });
 
-//  GOLDEN — service-wire-v1.schema.json reply(20) byte layout.
-//  `request-specific-tail` is a conditional-union WITHOUT `bodyLengthType`, so
-//  the tail is inline: prefix(5) + u64 correlation + u32 terminalResult +
-//  u32 failureCode + tail. Empty tail == exactly 21 bytes, no u16 length.
-//  These vectors are byte-identical across C++/Java/Node/.NET.
-test('golden: reply header pins the inline schema tail byte layout', () => {
-  assert.equal(encodeReplyHeader(7n).toString('hex'), '5a4d01140000000000000000070000000000000000');
-  assert.equal(encodeReplyHeader(7n).byteLength, 21);
-  assert.equal(
-    encodeReplyHeader(8n, 102, 14, Uint8Array.from([1, 2, 3])).toString('hex'),
-    '5a4d0114000000000000000008000000660000000e010203'
-  );
-  assert.equal(encodeReplyHeader(8n, 102, 14, Uint8Array.from([1, 2, 3])).byteLength, 24);
-});
-
-test('reply header round-trips the inline schema tail', () => {
-  const empty = encodeReplyHeader(7n);
-  assert.equal(empty.byteLength, 21);
-  assert.deepEqual(decodeReplyHeader(empty), {
-    correlation: 7n,
-    terminalResult: 0,
-    failureCode: 0,
-    tail: Buffer.alloc(0)
+test('golden: RouteMesh reply records carry the selected protobuf tail', () => {
+  const ok = encodeStatefulReply(7n, RequestResult.Ok, 0);
+  assert.equal(ok.toString('hex'), 'a201080807100122024200');
+  const denied = encodeStatefulReply(8n, 106, code.requestRejected, {
+    kind: 'streamBindRejected', rejectionMessage: 'denied'
   });
+  assert.equal(denied.toString('hex'), 'a201120808106b1810220a22080a0664656e696564');
+});
 
-  //  102+14 (requestTargetNotFound -> notFound) is a schema-legal exact pair;
-  //  the previous 102+17 row predated the terminal-failure-integrity check
-  //  (17 requestFailed pairs with 105 internalError).
-  const tail = encodeReplyHeader(8n, 102, 14, Uint8Array.from([1, 2, 3]));
-  assert.deepEqual(decodeReplyHeader(tail), {
+test('reply headers round-trip a typed Stream bind rejection and reject the wrong operation', () => {
+  const ok = encodeStatefulReply(7n, RequestResult.Ok, 0);
+  assert.deepEqual(decodeStatefulReply([ok], 7n, 'nodeRequest'), {
+    correlation: 7n, terminalResult: RequestResult.Ok, failureCode: 0
+  });
+  const denied = encodeStatefulReply(8n, 106, code.requestRejected, {
+    kind: 'streamBindRejected', rejectionMessage: 'denied'
+  });
+  assert.deepEqual(decodeStatefulReply([denied], 8n, 'streamBind'), {
     correlation: 8n,
-    terminalResult: 102,
-    failureCode: 14,
-    tail: Buffer.from([1, 2, 3])
+    terminalResult: 106,
+    failureCode: code.requestRejected,
+    tail: { kind: 'streamBindRejected', rejectionMessage: 'denied' }
+  });
+  assert.throws(() => decodeStatefulReply([denied], 8n, 'nodeRequest'), {
+    name: 'ServiceWireValidationError',
+    rule: 'request-specific-tail'
   });
 });
 
-test('application payload encoding writes an offset Uint8Array into one owned frame', () => {
-  const source = Uint8Array.from([0, 1, 2, 3, 4, 5]);
-  const frame = encodeApplicationPayload({
-    packetName: 'Notice',
-    contentType: 'application/octet-stream',
-    payload: source.subarray(2, 5)
-  });
-  source.fill(9);
-
-  assert.deepEqual(decodeApplicationPayload(frame), {
-    packetName: 'Notice',
-    contentType: 'application/octet-stream',
-    payload: Buffer.from([2, 3, 4])
+test('application receives exactly the offset Uint8Array supplied as the payload frame', () => {
+  const payload = Uint8Array.from([0, 1, 2, 3, 4, 5]).subarray(2, 5);
+  const payloadDescriptor = { packetName: 'Notice', contentType: 'application/octet-stream' };
+  const head = encodeServiceRecord('nodeSend', { payloadDescriptor });
+  const received = decodeServiceWireRecord([head, payload]);
+  assert.equal(received.payload, payload);
+  assert.deepEqual(serviceApplicationPayload(received.value.nodeSend as ServiceWireValue, payload), {
+    ...payloadDescriptor,
+    payload: Uint8Array.from([2, 3, 4])
   });
 });
 
@@ -408,7 +384,7 @@ test('topology snapshots fence reconnect and exclude retiring placement targets'
   const topology = new ServiceTopologyRegistry(descriptor('local'));
   const peer = { ...descriptor('peer'), state: 'serving' as const };
   assert.equal(
-    topology.admit(peer, 'connection-a', undefined, undefined, M6aServiceWireCommand.admit),
+    topology.admit(peer, 'connection-a', undefined, undefined, ServiceWireCommand.admit),
     'admitted'
   );
   assert.equal(topology.selectChannel('alpha')?.descriptor.nodeRoutingId, 'peer');
@@ -417,7 +393,7 @@ test('topology snapshots fence reconnect and exclude retiring placement targets'
   // An admission on the route Core selected after connection-a replaces it; a
   // late disconnect of the replaced route does not remove the new admission.
   assert.equal(
-    topology.admit(peer, 'connection-b', undefined, undefined, M6aServiceWireCommand.admit),
+    topology.admit(peer, 'connection-b', undefined, undefined, ServiceWireCommand.admit),
     'admitted'
   );
   assert.equal(topology.disconnect('peer', 'connection-a'), false);
@@ -427,7 +403,7 @@ test('topology snapshots fence reconnect and exclude retiring placement targets'
   assert.equal(topology.admit(conflicting, 'connection-b'), 'staleDescriptor');
   const retiring = { ...conflicting, descriptorRevision: 2n };
   assert.equal(
-    topology.admit(retiring, 'connection-b', undefined, undefined, M6aServiceWireCommand.update),
+    topology.admit(retiring, 'connection-b', undefined, undefined, ServiceWireCommand.update),
     'admitted'
   );
   assert.equal(topology.disconnect('peer', 'connection-a'), false);
@@ -471,7 +447,7 @@ test('RouteMesh admission classifies stale and conflicting descriptor revisions 
         sourceRid: current.nodeRoutingId,
         routeGeneration: 7n,
         parts: [
-          encodeRouteMeshAdmission(M6aServiceWireCommand.update, {
+          encodeRouteMeshAdmission(ServiceWireCommand.update, {
             ...current,
             descriptorRevision: 1n
           })
@@ -487,7 +463,7 @@ test('RouteMesh admission classifies stale and conflicting descriptor revisions 
         sourceRid: current.nodeRoutingId,
         routeGeneration: 7n,
         parts: [
-          encodeRouteMeshAdmission(M6aServiceWireCommand.update, {
+          encodeRouteMeshAdmission(ServiceWireCommand.update, {
             ...current,
             channels: [{ name: 'alpha', weight: 99 }]
           })
@@ -508,7 +484,7 @@ test('channel selection excludes admitted peers until the caller confirms readin
   });
   const peer = { ...descriptor('peer'), state: 'serving' as const };
   assert.equal(
-    topology.admit(peer, 'connection-a', undefined, undefined, M6aServiceWireCommand.admit),
+    topology.admit(peer, 'connection-a', undefined, undefined, ServiceWireCommand.admit),
     'admitted'
   );
 
@@ -533,10 +509,10 @@ test('object placement excludes admitted peers until the caller confirms readine
   const peer = {
     ...descriptor('peer'),
     state: 'serving' as const,
-    protocolCapabilities: [SERVICE_WIRE_REQUIRED_CAPABILITY, 'object-type:quest']
-  };
+    statefulCapabilities: [{ objectKind: 'actor', stableType: 'quest', policy: 'disabled' }]
+  } satisfies ServiceNodeDescriptor;
   assert.equal(
-    topology.admit(peer, 'connection-a', undefined, undefined, M6aServiceWireCommand.admit),
+    topology.admit(peer, 'connection-a', undefined, undefined, ServiceWireCommand.admit),
     'admitted'
   );
   assert.equal(
@@ -555,7 +531,7 @@ test('object placement checks capacity before applying a zero placement weight',
     ...descriptor('zero-weight-exhausted'),
     state: 'serving',
     placementWeight: 0,
-    protocolCapabilities: [SERVICE_WIRE_REQUIRED_CAPABILITY, 'object-type:quest'],
+    statefulCapabilities: [{ objectKind: 'actor', stableType: 'quest', policy: 'disabled' }],
     activeCapacityLimit: 1,
     activeCapacityUsed: 1
   });
@@ -565,7 +541,7 @@ test('object placement checks capacity before applying a zero placement weight',
     ...descriptor('zero-weight-available'),
     state: 'serving',
     placementWeight: 0,
-    protocolCapabilities: [SERVICE_WIRE_REQUIRED_CAPABILITY, 'object-type:quest']
+    statefulCapabilities: [{ objectKind: 'actor', stableType: 'quest', policy: 'disabled' }]
   });
   // Spot address §4.1 steps 5–7: weight does not remove the registered type.
   assert.equal(filtered.objectPlacementStatus('quest'), 'unavailable');
@@ -624,7 +600,7 @@ test('topology admission fences expected identity, immutable revisions, duplicat
       'pipe-z',
       undefined,
       undefined,
-      M6aServiceWireCommand.update
+      ServiceWireCommand.update
     ),
     'invalidDescriptor'
   );
@@ -638,7 +614,7 @@ test('topology admission fences expected identity, immutable revisions, duplicat
       'pipe-z',
       undefined,
       undefined,
-      M6aServiceWireCommand.update
+      ServiceWireCommand.update
     ),
     'invalidDescriptor'
   );
@@ -651,7 +627,7 @@ test('topology admission fences expected identity, immutable revisions, duplicat
     {
       ...peer,
       descriptorRevision: 2n,
-      protocolCapabilities: [SERVICE_WIRE_REQUIRED_CAPABILITY, 'object-type:other']
+      statefulCapabilities: [{ objectKind: 'actor', stableType: 'other', policy: 'disabled' }]
     },
     {
       ...peer,
@@ -666,7 +642,7 @@ test('topology admission fences expected identity, immutable revisions, duplicat
   ];
   for (const revision of immutableRevisions) {
     assert.equal(
-      topology.admit(revision, 'pipe-z', undefined, undefined, M6aServiceWireCommand.update),
+      topology.admit(revision, 'pipe-z', undefined, undefined, ServiceWireCommand.update),
       'invalidDescriptor'
     );
   }
@@ -760,7 +736,7 @@ test('raw runtime admits a discovered same-RID replacement only after its exact 
     }
   };
   assert.equal(
-    runtime.topology.admit(old, oldConnection, undefined, undefined, M6aServiceWireCommand.admit),
+    runtime.topology.admit(old, oldConnection, undefined, undefined, ServiceWireCommand.admit),
     'admitted'
   );
   runtime.liveness.admit(old.nodeRoutingId, oldConnection, 1);
@@ -789,7 +765,7 @@ test('raw runtime admits a discovered same-RID replacement only after its exact 
       replacementConnection,
       2,
       expected,
-      M6aServiceWireCommand.admit
+      ServiceWireCommand.admit
     ),
     'admitted'
   );
@@ -937,15 +913,15 @@ test('public weights preserve boundaries, descriptor revisions, ratios, and capa
     activeCapacityUsed: 10_000
   };
   assert.equal(
-    topology.admit(low, 'low-1', undefined, undefined, M6aServiceWireCommand.admit),
+    topology.admit(low, 'low-1', undefined, undefined, ServiceWireCommand.admit),
     'admitted'
   );
   assert.equal(
-    topology.admit(high, 'high-1', undefined, undefined, M6aServiceWireCommand.admit),
+    topology.admit(high, 'high-1', undefined, undefined, ServiceWireCommand.admit),
     'admitted'
   );
   assert.equal(
-    topology.admit(full, 'full-1', undefined, undefined, M6aServiceWireCommand.admit),
+    topology.admit(full, 'full-1', undefined, undefined, ServiceWireCommand.admit),
     'admitted'
   );
 
@@ -977,7 +953,7 @@ test('public weights preserve boundaries, descriptor revisions, ratios, and capa
       'balanced-a-1',
       undefined,
       undefined,
-      M6aServiceWireCommand.admit
+      ServiceWireCommand.admit
     ),
     'admitted'
   );
@@ -991,7 +967,7 @@ test('public weights preserve boundaries, descriptor revisions, ratios, and capa
       'balanced-b-1',
       undefined,
       undefined,
-      M6aServiceWireCommand.admit
+      ServiceWireCommand.admit
     ),
     'admitted'
   );
@@ -1009,7 +985,7 @@ test('public weights preserve boundaries, descriptor revisions, ratios, and capa
     placementWeight: 0
   };
   assert.equal(
-    topology.admit(disabledHigh, 'high-1', undefined, undefined, M6aServiceWireCommand.update),
+    topology.admit(disabledHigh, 'high-1', undefined, undefined, ServiceWireCommand.update),
     'admitted'
   );
   assert.equal(topology.selectChannel('alpha')?.descriptor.nodeRoutingId, 'low');
@@ -1179,7 +1155,7 @@ test('remote request is not rejected by legacy mailbox limits after shared admis
       'peer-connection',
       undefined,
       () => runtime.liveness.admit('peer', 1n, 0),
-      M6aServiceWireCommand.admit
+      ServiceWireCommand.admit
     ),
     'admitted'
   );
@@ -1212,12 +1188,11 @@ test('remote request is not rejected by legacy mailbox limits after shared admis
       routeGeneration: 1n,
       requestSeq: 19n,
       parts: [
-        encodeNodeRequestHeader(7n),
-        encodeApplicationPayload({
-          packetName: 'Blocked',
-          contentType: 'application/octet-stream',
-          payload: Buffer.from('payload')
-        })
+        encodeServiceRecord('nodeRequest', {
+          correlation: 7n,
+          payloadDescriptor: { packetName: 'Blocked', contentType: 'application/octet-stream' }
+        }),
+        Buffer.from('payload')
       ],
       reply(parts) {
         reply = parts;
@@ -1234,7 +1209,7 @@ test('remote request is not rejected by legacy mailbox limits after shared admis
   runtime.close();
 });
 
-test('raw protocol errors reply when correlation is recoverable and always report diagnostics', () => {
+test('raw protocol errors reply when correlation is recoverable and always report diagnostics', async () => {
   const observed: Array<{
     sourceRoutingId: string;
     request: boolean;
@@ -1246,97 +1221,127 @@ test('raw protocol errors reply when correlation is recoverable and always repor
     onProtocolError: (record) => observed.push(record)
   });
   runtime.start();
-  let reply: readonly Uint8Array[] | undefined;
-  const internals = runtime as unknown as {
-    reportProtocolError(received: {
-      sourceRid: string;
-      requestSeq?: bigint;
-      parts: readonly Buffer[];
-      reply?(parts: readonly Uint8Array[]): void;
-    }): void;
-  };
-
-  internals.reportProtocolError({
-    sourceRid: 'peer-request',
-    requestSeq: 41n,
-    parts: [encodeNodeRequestHeader(9n)],
-    reply(parts) {
-      reply = parts;
-    }
-  });
-  assert.ok(reply);
-  assert.deepEqual(decodeReplyHeader(reply[0]!), {
-    correlation: 9n,
-    terminalResult: 104,
-    failureCode: 16,
-    tail: Buffer.alloc(0)
-  });
-
-  internals.reportProtocolError({
-    sourceRid: 'peer-send',
-    parts: [Buffer.from([0xff])]
-  });
-  assert.deepEqual(observed, [
-    {
-      sourceRoutingId: 'peer-request',
-      request: true,
-      replied: true,
-      command: M6aServiceWireCommand.nodeRequest
-    },
-    { sourceRoutingId: 'peer-send', request: false, replied: false }
-  ]);
-  runtime.close();
+  for (const peer of ['peer-request', 'peer-send']) {
+    assert.equal(runtime.topology.admit(
+      descriptor(peer),
+      1n,
+      undefined,
+      () => runtime.liveness.admit(peer, 1n, 0),
+      ServiceWireCommand.admit
+    ), 'admitted');
+  }
+  const owner = await runtime.reserveLocalIngress();
+  try {
+    let reply: readonly Uint8Array[] | undefined;
+    assert.equal(await runtime.processReceived({
+      sourceRid: 'peer-request',
+      sourceRoute: Buffer.from('peer-request'),
+      routeGeneration: 1n,
+      requestSeq: 41n,
+      parts: [encodeServiceRecord('nodeRequest', { correlation: 9n })],
+      reply(parts) {
+        assert.ok(parts.every((part) => part instanceof Uint8Array));
+        reply = parts;
+      },
+      close() {}
+    }, 0, owner), 'protocolError');
+    assert.ok(reply);
+    assert.deepEqual(decodeStatefulReply(reply, 9n, 'nodeRequest'), {
+      correlation: 9n, terminalResult: 104, failureCode: code.requestProtocolError
+    });
+    assert.equal(await runtime.processReceived({
+      sourceRid: 'peer-send',
+      sourceRoute: Buffer.from('peer-send'),
+      routeGeneration: 1n,
+      parts: [Buffer.from([0xff])],
+      close() {}
+    }, 0, owner), 'protocolError');
+    assert.deepEqual(observed, [
+      {
+        sourceRoutingId: 'peer-request',
+        request: true,
+        replied: true,
+        command: ServiceWireCommand.nodeRequest
+      },
+      { sourceRoutingId: 'peer-send', request: false, replied: false, command: undefined }
+    ]);
+  } finally {
+    owner.close();
+    runtime.close();
+  }
 });
 
-test('#2512 malformed requests recover only schema correlations and original reply paths', () => {
+test('#2512 malformed requests recover only schema correlations and original reply paths', async () => {
   const observed: Array<{ request: boolean; replied: boolean }> = [];
   const runtime = rawServiceRuntime({
     descriptor: descriptor('decode-target'),
     onProtocolError: (event) => observed.push(event)
   });
   runtime.start();
+  assert.equal(runtime.topology.admit(
+    descriptor('decode-source'),
+    1n,
+    undefined,
+    () => runtime.liveness.admit('decode-source', 1n, 0),
+    ServiceWireCommand.admit
+  ), 'admitted');
+  const owner = await runtime.reserveLocalIngress();
   try {
-    const internals = runtime as unknown as {
-      reportProtocolError(received: {
-        sourceRid: string;
-        requestSeq?: bigint;
-        parts: readonly Buffer[];
-        reply?(parts: readonly Uint8Array[]): void;
-      }): void;
-    };
-    // Schema request bodies all begin with nonzero-u64 correlation. Flags and the
-    // remaining body are deliberately malformed; neither invalidates that field.
-    for (const command of [17, 19, 22, 25, 26, 27, 28, 38, 47, 48, 49, 54]) {
-      const head = Buffer.alloc(13);
-      head.set([0x5a, 0x4d, 1, command, 0xff]);
-      head.writeBigUInt64BE(0xffffffffffffffffn, 5);
-      for (const mode of ['request', 'truncated', 'zero', 'one-way', 'no-token'] as const) {
+    const correlation = 0x7fffffffffffffffn;
+    const commands = [
+      ['nodeRequest', 'nodeRequest'],
+      ['channelRequest', 'channelRequest'],
+      ['spotRequest', 'spotRequest'],
+      ['actorRequest', 'actorRequest'],
+      ['actorDestroy', 'actorDestroy'],
+      ['actorJoin', 'actorJoin'],
+      ['boundSessionBind', 'streamBind'],
+      ['userSpotCreate', 'userSpotCreate'],
+      ['userSpotClose', 'userSpotClose'],
+      ['actorCreate', 'actorCreate'],
+      ['boundSessionClose', 'boundSessionClose']
+    ] as const;
+    for (const [command, operation] of commands) {
+      for (const mode of ['request', 'truncated', 'admitted-truncated', 'unadmitted', 'zero', 'above-bound', 'one-way', 'no-token'] as const) {
         let replies = 0;
-        const bytes = mode === 'truncated' ? head.subarray(0, 12) : Buffer.from(head);
-        if (mode === 'zero') bytes.fill(0, 5);
-        internals.reportProtocolError({
+        const diagnosticsBefore = observed.length;
+        // The incomplete body parses as protobuf but fails generated field or frame validation.
+        const suppliedCorrelation = mode === 'zero' ? 0n
+          : mode === 'above-bound' ? correlation + 1n
+          : correlation;
+        const head = encodeServiceRecord(command, { correlation: suppliedCorrelation });
+        const bytes = mode === 'truncated' || mode === 'admitted-truncated'
+          ? head.subarray(0, -1)
+          : head;
+        const outsideAdmission = mode === 'truncated' || mode === 'unadmitted';
+        const result = await runtime.processReceived({
           sourceRid: 'decode-source',
+          sourceRoute: Buffer.from('decode-source'),
+          routeGeneration: outsideAdmission ? 2n : 1n,
           ...(mode === 'one-way' ? {} : { requestSeq: 1n }),
           parts: [bytes],
           ...(mode === 'no-token'
             ? {}
             : {
-                reply(parts: readonly Uint8Array[]) {
+                reply(parts: readonly (Uint8Array | string)[]) {
                   ++replies;
-                  assert.deepEqual(decodeReplyHeader(parts[0]!), {
-                    correlation: 0xffffffffffffffffn,
-                    terminalResult: 104,
-                    failureCode: 16,
-                    tail: Buffer.alloc(0)
+                  assert.ok(parts.every((part) => part instanceof Uint8Array));
+                  assert.deepEqual(decodeStatefulReply(parts, correlation, operation), {
+                    correlation, terminalResult: 104, failureCode: code.requestProtocolError
                   });
                 }
-              })
-        });
+              }),
+          close() {}
+        }, 0, owner);
+        assert.equal(result, outsideAdmission ? 'dropped' : 'protocolError', `${command}/${mode}`);
         assert.equal(replies, mode === 'request' ? 1 : 0, `${command}/${mode}`);
-        assert.equal(observed.at(-1)!.replied, replies === 1);
+        // 06-wire-protocol.ko.md:174-177 requires observing discarded records without a reply path.
+        assert.equal(observed.length, diagnosticsBefore + 1, `${command}/${mode}`);
+        assert.equal(observed.at(-1)!.replied, replies === 1, `${command}/${mode}`);
       }
     }
   } finally {
+    owner.close();
     runtime.close();
   }
 });
@@ -1347,6 +1352,7 @@ test('unsequenced canonical actorJoin(28) drops with ProtocolError observation a
     readonly routeGeneration: bigint;
     readonly parts: readonly Buffer[];
     reply(parts: readonly Uint8Array[]): void;
+    close(): void;
   };
   const observed: Array<{
     sourceRoutingId: string;
@@ -1365,11 +1371,11 @@ test('unsequenced canonical actorJoin(28) drops with ProtocolError observation a
     () => runtime.liveness.admit('peer', 1n, 0)
   );
   const stateful = new ServiceStatefulRuntime(runtime, 'local', 1n);
-  const frames = encodeActorJoin28({
+  const frames = [encodeServiceRecord('actorJoin', {
     correlation: 17n,
     actor: {
-      id: 'actor-a',
-      generation: 3n,
+      actorId: 'actor-a',
+      actorObjectGeneration: 3n,
       targetNodeRid: Buffer.from('peer'),
       targetNodeGeneration: 1n,
       expectedAuthorityOwnerGeneration: 5n,
@@ -1377,14 +1383,14 @@ test('unsequenced canonical actorJoin(28) drops with ProtocolError observation a
     },
     entry: false,
     targetSpot: {
-      id: 'missing-spot',
-      generation: 11n,
+      spotId: 'missing-spot',
+      spotObjectGeneration: 11n,
       targetNodeRid: Buffer.from('local'),
       targetNodeGeneration: 1n,
       expectedAuthorityOwnerGeneration: 13n,
       expectedOwnerLeaseGeneration: 17n
     }
-  }).map(Buffer.from);
+  })];
   let replyAttempts = 0;
   const received: UnsequencedReceived = {
     sourceRid: 'peer',
@@ -1392,7 +1398,8 @@ test('unsequenced canonical actorJoin(28) drops with ProtocolError observation a
     parts: frames,
     reply(_parts) {
       replyAttempts++;
-    }
+    },
+    close() {}
   };
   const internals = runtime as unknown as {
     processReceived(
@@ -1400,7 +1407,6 @@ test('unsequenced canonical actorJoin(28) drops with ProtocolError observation a
       nowMs: number,
       applicationJobOwner: Awaited<ReturnType<RawServiceMeshRuntime['reserveLocalIngress']>>
     ): Promise<string>;
-    reportProtocolError(received: UnsequencedReceived): void;
   };
   const applicationJobOwner = await runtime.reserveLocalIngress();
   try {
@@ -1413,7 +1419,6 @@ test('unsequenced canonical actorJoin(28) drops with ProtocolError observation a
   } finally {
     applicationJobOwner.close();
   }
-  internals.reportProtocolError(received);
 
   assert.equal(replyAttempts, 0);
   assert.deepEqual(observed, [
@@ -1519,7 +1524,9 @@ test('security identity mismatch reject does not mark a peer NotRequired', async
       await internals.processReceived(
         {
           sourceRid: 'peer',
-          parts: [encodeReject(enumWireRejectReason('securityIdentityMismatch'))]
+          parts: [encodeServiceRecord('reject', {
+            reason: RejectReason.REJECT_REASON_SECURITY_IDENTITY_MISMATCH
+          })]
         },
         0
       ),
@@ -1583,7 +1590,8 @@ test('raw admission keeps Object Client-only pairs out of liveness and records N
     placementWeight: 100,
     activeCapacityLimit: 10_000,
     pendingCapacityLimit: 128,
-    objectCapabilities: []
+    statefulCapabilities: [],
+    spotTypes: []
   });
   backend.setBind(nativeTestEndpoint(`zlink-m6a-client-monitor-${process.pid}-${Date.now()}`));
   backend.start();
@@ -1794,11 +1802,13 @@ test('terminal reply completion progresses while ordinary job flow is saturated'
     assert.equal(leftJobs.snapshot().permitsInUse, 1n);
 
     //  An ordinary inbound record cannot be received while saturated.
+    const source = Buffer.from('xparkedy');
     const pendingOrdinarySend = right.sendToNode('m6a-r6-left', {
       packetName: 'OrdinaryNotice',
       contentType: 'application/json',
-      payload: Buffer.from('parked')
+      payload: source.subarray(1, -1)
     });
+    source.fill(0);
 
     const submittedAt = performance.now();
     //  The terminal reply completion still progresses.
@@ -1857,7 +1867,8 @@ test('terminal reply completion progresses while ordinary job flow is saturated'
     assert.ok(drained.record, 'Node owner claim carries one original');
     const record = drained.record;
     assert.equal(record.sourceRoutingId, 'm6a-r6-right');
-    assert.deepEqual(decodeApplicationPayload(record.parts[1]!), {
+    const { value, payload } = decodeServiceWireRecord(record.parts);
+    assert.deepEqual(serviceApplicationPayload(value.nodeSend as ServiceWireValue, payload!), {
       packetName: 'OrdinaryNotice',
       contentType: 'application/json',
       payload: Buffer.from('parked')
@@ -1940,7 +1951,7 @@ test('normal receive pump carries application and liveness traffic on one route'
     );
     assert.equal(
       await left.sendService(rightDescriptor.nodeRoutingId, [
-        encodeRouteMeshAdmission(M6aServiceWireCommand.update, {
+        encodeRouteMeshAdmission(ServiceWireCommand.update, {
           ...leftDescriptor,
           lifecycleGeneration: leftDescriptor.lifecycleGeneration + 1n,
           descriptorRevision: leftDescriptor.descriptorRevision + 1n,
@@ -2052,7 +2063,7 @@ test('bilateral endpoint requests keep liveness progressing after re-admission',
         peer.connectionId,
         undefined,
         () => right.liveness.admit(rid, connectionId, now),
-        M6aServiceWireCommand.admit
+        ServiceWireCommand.admit
       ),
       'admitted'
     );
@@ -2259,13 +2270,13 @@ test('remote channel requests preserve successful and failed terminal results', 
         payload: Buffer.from('must-not-be-returned')
       },
       RequestResult.NotFound,
-      14
+      code.requestTargetNotFound
     );
     failureClaim.record!.applicationJob?.close();
     assert.equal(peer.mailbox.release(failureClaim), true);
     const failureResult = await failure.promise;
     assert.equal(failureResult.terminalResult, RequestResult.NotFound);
-    assert.equal(failureResult.failureCode, 14);
+    assert.equal(failureResult.failureCode, code.requestTargetNotFound);
     assert.equal(failureResult.payload, undefined);
   } finally {
     source.close();
@@ -2287,7 +2298,7 @@ test('channel send and request report no advertised member as NotFound', async (
     assert.equal(await runtime.sendToChannel('alpha', payload), SubmitResult.NotFound);
     const request = await runtime.requestToChannel('alpha', payload, 2_000).promise;
     assert.equal(request.terminalResult, RequestResult.NotFound);
-    assert.equal(request.failureCode, 14);
+    assert.equal(request.failureCode, code.requestTargetNotFound);
   } finally {
     runtime.close();
   }
@@ -2341,7 +2352,7 @@ test('channel send projects absent routes and propagates other admission failure
         'transport-target-connection',
         undefined,
         undefined,
-        M6aServiceWireCommand.admit
+        ServiceWireCommand.admit
       );
       (runtime as unknown as { router: Pick<ZLinkRawRouterPort, 'submitSend'> }).router = {
         submitSend() {
@@ -2406,10 +2417,10 @@ test('a channel request validates NotFound wire pairs after handling local no-me
   const empty = meshRequestFailure('game', 102, 0);
   assert.equal(empty.kind, ZLinkFrameworkErrorKind.NotFound);
 
-  const namedMissing = meshRequestFailure('game', 102, 14);
+  const namedMissing = meshRequestFailure('game', 102, code.requestTargetNotFound);
   assert.equal(namedMissing.kind, ZLinkFrameworkErrorKind.NotFound);
 
-  const invalid = meshRequestFailure('game', 102, 18);
+  const invalid = meshRequestFailure('game', 102, code.workerQueueFull);
   assert.equal(invalid.kind, ZLinkFrameworkErrorKind.ProtocolError);
 });
 
@@ -2453,7 +2464,7 @@ for (const { missing, notificationFails } of [
           'route:' + rid,
           undefined,
           () => runtime.liveness.admit(rid, 'route:' + rid, 0),
-          M6aServiceWireCommand.admit
+          ServiceWireCommand.admit
         ),
         'admitted'
       );

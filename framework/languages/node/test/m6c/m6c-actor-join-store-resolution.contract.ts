@@ -6,10 +6,12 @@ import {
   ZLinkFrameworkException
 } from '../../packages/framework/src/contracts/Errors/ZLinkFrameworkException';
 import { ZLinkRemoteActorJoinReceiver } from '../../packages/framework/src/runtime/host/remote-actor-join-receiver';
+import { decodeRouteMeshIngress } from '../../packages/framework/src/runtime/foundation/route-mesh-service-wire';
 import {
-  decodeActorJoin28,
-  encodeActorJoin28
-} from '../../../../runtime/wire/generated/node/service_wire_pilot_codec.generated';
+  decodeStatefulHeader,
+  encodeActorJoin
+} from '../../packages/framework/src/runtime/foundation/service-stateful-wire-codec';
+import { encodeServiceRecord } from '../../packages/framework/src/runtime/foundation/service-wire-protobuf';
 
 const actorId = 'store-resolved-actor';
 const actorGeneration = 17n;
@@ -46,38 +48,36 @@ test('canonical actorJoin(28) prepares the Store-resolved factory without materi
       return {};
     }
   });
-  const fence = {
-    id: actorId,
-    generation: actorGeneration,
-    targetNodeRid: Buffer.from('node-a'),
+  const actor = {
+    actor: { actorId, generation: actorGeneration, nodeRid: 'node-a' },
     targetNodeGeneration: nodeGeneration,
-    expectedAuthorityOwnerGeneration: authorityOwnerGeneration,
-    expectedOwnerLeaseGeneration: ownerLeaseGeneration
-  } as const;
-  const targetSpot = { ...fence, id: 'spot-a' };
-
+    authorityOwnerGeneration,
+    ownerLeaseGeneration
+  };
+  const target = {
+    spot: { spotId: 'spot-a', generation: actorGeneration },
+    targetNodeRid: 'node-a',
+    targetNodeGeneration: nodeGeneration,
+    authorityOwnerGeneration,
+    ownerLeaseGeneration
+  };
   for (const frames of [
-    encodeActorJoin28({
-      correlation: 41n,
-      actor: fence,
-      entry: false,
-      targetSpot,
-      payload: {
-        packetName: 'JoinRequest',
-        contentType: 'application/json',
-        payload: Buffer.from('{"join":true}')
-      }
+    encodeActorJoin(41n, actor, false, target, {
+      packetName: 'JoinRequest',
+      contentType: 'application/json',
+      payload: Buffer.from('{"join":true}')
     }),
-    encodeActorJoin28({ correlation: 42n, actor: fence, entry: true, targetSpot })
+    encodeActorJoin(42n, actor, true, target)
   ]) {
-    const join = decodeActorJoin28(frames);
+    const join = decodeStatefulHeader(decodeRouteMeshIngress(frames, true).wire);
+    assert.equal(join.kind, 'actorJoin');
     await receiver.prepareCanonicalActorJoin({
-      actorId: join.actor.id,
-      actorNodeRid: Buffer.from(join.actor.targetNodeRid).toString(),
-      actorGeneration: join.actor.generation,
+      actorId: join.actor.actor.actorId,
+      actorNodeRid: join.actor.actor.nodeRid,
+      actorGeneration: join.actor.actor.generation,
       actorNodeGeneration: join.actor.targetNodeGeneration,
-      expectedAuthorityOwnerGeneration: join.actor.expectedAuthorityOwnerGeneration,
-      expectedOwnerLeaseGeneration: join.actor.expectedOwnerLeaseGeneration
+      expectedAuthorityOwnerGeneration: join.actor.authorityOwnerGeneration,
+      expectedOwnerLeaseGeneration: join.actor.ownerLeaseGeneration
     });
   }
   assert.deepEqual(prepared, ['StoreActor', 'StoreActor']);
@@ -85,8 +85,14 @@ test('canonical actorJoin(28) prepares the Store-resolved factory without materi
 });
 
 test('canonical actorJoin(28) malformed body is rejected by the generated decoder', () => {
-  const malformed = Buffer.from([0x5a, 0x4d, 1, 28, 0]);
-  assert.throws(() => decodeActorJoin28([malformed]));
+  const malformed = encodeServiceRecord('actorJoin', { correlation: 41n });
+  assert.throws(() => decodeRouteMeshIngress([malformed], true), {
+    name: 'ServiceWireValidationError',
+    rule: 'required'
+  });
+  assert.throws(() => decodeRouteMeshIngress([malformed.subarray(0, -1)], true), {
+    name: 'ServiceWireParseError'
+  });
 });
 
 test('remote Actor Join rejects an Authority fence mismatch as ProtocolError before activation', async () => {

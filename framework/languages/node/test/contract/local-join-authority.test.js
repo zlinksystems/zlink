@@ -38,6 +38,7 @@ const framework = require('../../packages/framework/dist');
 const nestjs = require('../../packages/nestjs/dist');
 const connector = require('../../packages/stream-connector/dist');
 const { createBrowserSafeStreamApp } = require('./helpers/browser-safe-stream-app');
+const { actorAuthorityPayload, userSpotAuthorityPayload } = require('./helpers/location-aggregate-fixture');
 const { fixedRidHostClock, finishFixedRidHostStartup } = require('../helpers/fixed-rid-host-clock');
 const {
   ZLinkInMemoryProviderLocationStore
@@ -937,7 +938,7 @@ for (const backend of ['authority-memory', 'provider-memory']) {
             await f.store.compareExchangeAuthority(
               encodeAuthorityKey('user_spot', 'table'),
               f.spot.storeVersion,
-              { kind: 'put', generationTransition: 'preserve', payload: Buffer.from('not-ready') }
+              { kind: 'put', generationTransition: 'preserve', payload: f.closingSpotPayload }
             )
           ).kind,
           'stored'
@@ -1151,12 +1152,15 @@ async function membershipFailureFixture(backend) {
       key,
       intent: {
         stableType: kind === 'actor' ? 'Player' : 'Table',
-        requestContentReference: `test:${id}`,
+        requestContentReference: 'inline-v1:' + Buffer.from(`test:${id}`).toString('base64url'),
         requestSha256: Buffer.alloc(32, 1),
         requestEncodedSize: 1n
       },
       target,
-      creatingPayload: Buffer.from('creating'),
+      creatingPayload:
+        kind === 'actor'
+          ? actorAuthorityPayload(id, target, 'creating', 'Player')
+          : userSpotAuthorityPayload(id, target, 'creating', 'Table'),
       capacity: kind === 'actor' ? { actors: 1, spots: 0 } : { actors: 0, spots: 1 },
       actorRelocationPolicy: 'disabled'
     };
@@ -1244,6 +1248,7 @@ async function membershipFailureFixture(backend) {
     store,
     provider,
     spot,
+    closingSpotPayload: userSpotAuthorityPayload('table', targets.spot, 'closing', 'Table'),
     actor,
     actorSnapshot,
     async prepareSpot() {

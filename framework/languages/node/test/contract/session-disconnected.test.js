@@ -1,5 +1,8 @@
 const { goldenPath } = require('../../scripts/wire-paths');
-const { prepareZLinkRequestReply, identityRequestReply } = require('../../packages/framework/dist/runtime/messaging/request-result');
+const { createRelayHost } = require('./fixtures/relay-host');
+const framework = require('../../packages/framework/dist/internal');
+const { DefaultZLinkSpotManager } = require('../../packages/framework/dist/runtime/spots');
+const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const telemetry = require('./helpers/telemetry-log-capture');
@@ -305,7 +308,7 @@ const {
   currentZLinkActorExecution
 } = require('../../packages/framework/dist/runtime/actors/actor-execution-context');
 
-test('host relay compares the body inside the Actor turn and awaits disconnect terminal', async () => {
+test('ActorSend compares the disconnect body inside the Actor turn and awaits disconnect terminal', async () => {
   const state = new ZLinkActorRuntimeState('actor');
   state.installBoundSessionBinding({
     routerChannelId: 'route',
@@ -336,13 +339,13 @@ test('host relay compares the body inside the Actor turn and awaits disconnect t
       await terminal;
     }
   });
-  const relay = new ZLinkActorPacketRelay({
-    meshRouters: {},
-    actorManager: () => ({ getState: () => state }),
-    spotNodeRuntime: () => ({
-      dispatchEntryActorPacket: (...args) => mailbox.execute(() => dispatch.dispatch(undefined, ...args))
-    })
-  });
+  const { host, admission } = createRelayHost({ registration: framework.createFrameworkRegistration() });
+  admission.register('actors');
+  host.setSpotManager(new DefaultZLinkSpotManager({
+    detachedTaskRunner: {},
+    dispatchEntryActorDelivery: ({ origin, actorId, parts }) =>
+      mailbox.execute(() => dispatch.dispatch(undefined, origin, actorId, parts))
+  }));
   const header = protocol.encodeStreamHeader({
     kind: protocol.ZLinkStreamMessageKind.Send,
     codec: protocol.ZLinkStreamCodec.Raw,
@@ -351,23 +354,23 @@ test('host relay compares the body inside the Actor turn and awaits disconnect t
     metadata: new Map()
   });
   let completed = false;
-  const received = relay
-    .receiveRemoteActorPacketRelay(
-      {
-        packetName: '__zlink.actor.packet.relay',
-        actorId: 'actor',
-        routerChannelId: 'route',
-        boundSessionTargetNodeRid: 'follow-node',
-        boundSessionSpotId: 'follow-entry',
-        header: Buffer.from(header).toString('base64'),
-        payload: Buffer.from(fixtures.canonical[0].hex, 'hex').toString('base64')
-      },
-      { meshName: 'actors', sourceNodeRid: 'follow-node' }
-    )
-    .then((result) => {
-      completed = true;
-      return result;
-    });
+  const parts = [
+    new ZLinkBufferMessage(header),
+    new ZLinkBufferMessage(Buffer.from(fixtures.canonical[0].hex, 'hex'))
+  ];
+  const received = host.dispatchMeshRecord(() => 'remote', 'actors', {
+    spotId: null,
+    actor: { actorId: 'actor', nodeRid: 'actor-node', generation: 1n }
+  }, {
+    kind: framework.ReceiveKind.ActorSend,
+    domain: framework.ReadyDomain.Application,
+    sourceNodeRid: 'follow-node',
+    sourceBindingGeneration: 0n,
+    parts,
+    reply() { assert.fail('ActorSend disconnect emitted a reply'); }
+  }).then(() => {
+    completed = true;
+  });
   await new Promise((resolve) => setImmediate(resolve));
   try {
     assert.equal(callbacks, 1);
@@ -375,8 +378,13 @@ test('host relay compares the body inside the Actor turn and awaits disconnect t
   } finally {
     release();
   }
-  assert.equal((await received).ok, true);
-  await mailbox.close();
+  try {
+    await received;
+    assert.equal(completed, true);
+  } finally {
+    parts.forEach(part => part.close());
+    await mailbox.close();
+  }
 });
 
 const {
@@ -476,23 +484,6 @@ test('physical disconnect preserves its captured binding while close uses the cu
     sessionOwnerNodeGeneration: 2n,
     bindingGeneration: 7n
   };
-  const relay = new ZLinkActorPacketRelay({
-    meshRouters: {},
-    actorManager: () => ({
-      getState: () => ({ boundSession: { ...target, bindingGeneration: 8n } })
-    }),
-    routeTransport: {
-      request: (...args) => prepareZLinkRequestReply((async () => {
-        sent.push(args[3]);
-      })(), identityRequestReply)
-    }
-  });
-  await relay.notifyRemoteActorDisconnected('actor', target, undefined, undefined, {
-    sessionOwnerNodeRid: 'node-a',
-    sessionOwnerNodeGeneration: 2n,
-    bindingGeneration: 7n
-  });
-  assert.equal(Buffer.from(sent[0].payload, 'base64').toString('hex'), fixtures.canonical[0].hex);
   const currentActor = {
     actorId: 'actor',
     objectGeneration: 3n,
@@ -500,6 +491,37 @@ test('physical disconnect preserves its captured binding while close uses the cu
     meshName: 'game',
     bindingGeneration: 8n
   };
+  const relay = new ZLinkActorPacketRelay({
+    meshRouters: {},
+    actorManager: () => ({
+      getState: () => ({ boundSession: { ...target, bindingGeneration: 8n } })
+    }),
+    spotNodeRuntime: () => ({
+      meshCompletionTable: () => ({ submit: (request) => new Promise(request) }),
+      meshNode: (meshName) => {
+        assert.equal(meshName, 'game');
+        return {
+          requestToActor(actor, parts, _options, complete) {
+            assert.deepEqual(actor, { actorId: 'actor', generation: 3n, nodeRid: 'actor-node' });
+            const header = protocol.decodeStreamHeader(parts[0]);
+            assert.equal(header.name, 'zlink.framework.actor.session_disconnected');
+            assert.equal(header.kind, protocol.ZLinkStreamMessageKind.Request);
+            sent.push(Buffer.from(parts[1]));
+            complete({ terminalResult: 0, failureCode: 0, parts: [ZLinkBufferMessage.from(protocol.encodeStreamFrame({
+              kind: protocol.ZLinkStreamMessageKind.Response, codec: protocol.ZLinkStreamCodec.Raw,
+              flags: 0, requestSeq: header.requestSeq, name: '', metadata: new Map()
+            }, new Uint8Array()))] });
+          }
+        };
+      }
+    })
+  });
+  await relay.notifyRemoteActorDisconnected('actor', target, undefined, currentActor, {
+    sessionOwnerNodeRid: 'node-a',
+    sessionOwnerNodeGeneration: 2n,
+    bindingGeneration: 7n
+  });
+  assert.equal(sent[0].toString('hex'), fixtures.canonical[0].hex);
   const owner = {};
   const closes = [];
   const fallback = new ZLinkNativeFallbackBoundSession({

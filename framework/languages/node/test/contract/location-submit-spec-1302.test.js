@@ -1,3 +1,4 @@
+const { decodeRouteMeshIngress } = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
@@ -17,18 +18,34 @@ test('location queries default to a page of 100', () => {
   assert.equal(zlinkRuntimeDefaultLocationOptions.listPageSize, 100);
 });
 
-test('generated channel weight codec accepts glossary bounds and rejects values outside them', () => {
-  const { encodeChannelEntry, decodeChannelEntry } = require('../../packages/framework/dist/runtime/protocol/service_wire_codec.generated');
-  for (const weight of [0, 10_000]) {
+test('v2 channel weights accept the glossary bounds and reject values outside them', () => {
+  const {
+    encodeServiceWireMessage,
+    parseServiceWireMessage,
+    validateServiceWireMessage
+  } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+  const {
+    requirePublicWeight
+  } = require('../../packages/framework/dist/contracts/Configuration/RegistrationBuilderPolicy');
+  // protoc --encode=zlink.framework.service.v1.ChannelEntry, channel_name: "orders".
+  for (const [weight, hex] of [[0, '0a066f72646572731000'], [10_000, '0a066f726465727310904e']]) {
+    const bytes = Buffer.from(hex, 'hex');
     const entry = { channelName: 'orders', weight };
-    assert.deepEqual(decodeChannelEntry(encodeChannelEntry(entry, {}), {}), entry);
+    const decoded = parseServiceWireMessage('ChannelEntry', bytes);
+    validateServiceWireMessage('ChannelEntry', decoded, {});
+    assert.deepEqual(decoded, entry);
+    validateServiceWireMessage('ChannelEntry', entry, {});
+    assert.deepEqual(Buffer.from(encodeServiceWireMessage('ChannelEntry', entry)), bytes);
   }
   for (const weight of [-1, 10_001]) {
-    assert.throws(() => encodeChannelEntry({ channelName: 'orders', weight }, {}), /weight constraint/u);
+    assert.throws(() => requirePublicWeight(weight, 'Channel weight'), /Channel weight.*0.*10000/u);
   }
-  const encoded = Buffer.from(encodeChannelEntry({ channelName: 'orders', weight: 0 }, {}));
-  encoded.writeUInt32BE(10_001, encoded.length - 4);
-  assert.throws(() => decodeChannelEntry(encoded, {}), /weight constraint/u);
+  const invalid = { channelName: 'orders', weight: 10_001 };
+  const rejection = { name: 'ServiceWireValidationError', field: 'weight', rule: 'weight' };
+  assert.throws(() => validateServiceWireMessage('ChannelEntry', invalid, {}), rejection);
+  const decoded = parseServiceWireMessage('ChannelEntry', Buffer.from('0a066f726465727310914e', 'hex'));
+  assert.deepEqual(decoded, invalid);
+  assert.throws(() => validateServiceWireMessage('ChannelEntry', decoded, {}), rejection);
 });
 
 test('one-way NOT_ADMITTED completes with Rejected', () => {
@@ -186,10 +203,10 @@ test('Instance activation propagates the operation signal to payload put and con
 
 test('operation deadline cancellation completes with DeadlineExceeded instead of InternalFailure', async (context) => {
   const { ServiceStatefulRuntime } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
-  const { M6bServiceWireCommand, encodeUserSpotCreateHeader, decodeStatefulReply } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
+  const { encodeUserSpotCreateHeader, decodeStatefulReply } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
   const { ApplicationIngressRecordOwner } = require('../../packages/framework/dist/runtime/application-jobs/application-ingress-record-owner');
   const { RequestResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
-  const { ServiceWireFrameworkErrorCode } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+  const { ServiceWireFrameworkErrorCode } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
   context.mock.timers.enable({ apis: ['setTimeout'] });
   let ingress;
   let handlerStarted;
@@ -220,11 +237,7 @@ test('operation deadline cancellation completes with DeadlineExceeded instead of
       },
       async close() { assert.fail('Close must not be called'); }
     });
-    await ingress({
-      command: M6bServiceWireCommand.userSpotCreate, flags: 0,
-      sourceRoutingId: 'source', sourceNodeGeneration: 5n, requestSequence: 1n,
-      applicationJobOwner: ApplicationIngressRecordOwner.create({ acquire: async () => permit }, permit, { close() {} }),
-      parts: [encodeUserSpotCreateHeader({
+    const parts = [encodeUserSpotCreateHeader({
         operation: { high: 1n, low: 2n }, correlation: 3n,
         sourceNodeRid: 'source', sourceNodeGeneration: 5n,
         spotId: 'gap-loc-spot', stableType: 'Room',
@@ -236,13 +249,18 @@ test('operation deadline cancellation completes with DeadlineExceeded instead of
           pendingCapacityDelta: 1
         },
         deadlineUnixMs: BigInt(Date.now() + 1000)
-      })]
+    })];
+    await ingress({
+      ...decodeRouteMeshIngress(parts, true),
+      sourceRoutingId: 'source', sourceNodeGeneration: 5n, requestSequence: 1n,
+      applicationJobOwner: ApplicationIngressRecordOwner.create({ acquire: async () => permit }, permit, { close() {} }),
+      parts
     });
     await started;
     context.mock.timers.tick(1000);
     // Error model §2.1: DeadlineExceeded is sent as its representative workerTimedOut,
     // whose exact terminal is internalError (schema terminal-failure-integrity).
-    const deadlineReply = decodeStatefulReply((await reply)[0], 3n, 'userSpotCreate');
+    const deadlineReply = decodeStatefulReply(await reply, 3n, 'userSpotCreate');
     assert.equal(deadlineReply.terminalResult, RequestResult.InternalError);
     assert.equal(deadlineReply.failureCode, ServiceWireFrameworkErrorCode.workerTimedOut);
   } finally {
@@ -253,7 +271,7 @@ test('operation deadline cancellation completes with DeadlineExceeded instead of
 test('Instance activation does not start payload put when its deadline expires during authority read', async (context) => {
   const { ServiceStatefulRuntime } = require('../../packages/framework/dist/runtime/foundation/service-stateful-runtime');
   const { ZLinkInstanceActivationAuthority } = require('../../packages/framework/dist/runtime/host/instance-activation-authority');
-  const { M6bServiceWireCommand, encodeInstanceSpotActivationHeader } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
+  const { encodeInstanceSpotActivationHeader } = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
   const { encodeApplicationPayload } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
   const { ApplicationIngressRecordOwner } = require('../../packages/framework/dist/runtime/application-jobs/application-ingress-record-owner');
   const now = Date.now();
@@ -295,15 +313,17 @@ test('Instance activation does not start payload put when its deadline expires d
         return providerAuthority.reserve(activation, signal);
       }
     });
-    await ingress({
-      command: M6bServiceWireCommand.instanceSpot, flags: 0,
-      sourceRoutingId: 'source', sourceNodeGeneration: 7n,
-      applicationJobOwner: ApplicationIngressRecordOwner.create({ acquire: async () => permit }, permit, { close() {} }),
-      parts: [encodeInstanceSpotActivationHeader({
+    const payload = { packetName: 'TenantRequest', contentType: 'application/octet-stream', payload: Buffer.of(1) };
+    const parts = [encodeInstanceSpotActivationHeader({
         targetNodeRid: 'target', targetNodeGeneration: 3n,
         targetSpotId: 'expired-gap-loc', stableType: 'Tenant', targetMeshName: 'mesh', descriptorVersion: 'v1'
-      }, 7n, 'source', undefined, 'send', { high: 1n, low: 2n }, deadline),
-      encodeApplicationPayload({ packetName: 'TenantRequest', contentType: 'application/octet-stream', payload: Uint8Array.of(1) })]
+    }, 7n, 'source', undefined, 'send', { high: 1n, low: 2n }, deadline,
+    undefined, undefined, payload), payload.payload];
+    await ingress({
+      ...decodeRouteMeshIngress(parts, false),
+      sourceRoutingId: 'source', sourceNodeGeneration: 7n,
+      applicationJobOwner: ApplicationIngressRecordOwner.create({ acquire: async () => permit }, permit, { close() {} }),
+      parts
     });
     const signal = await reserveReached;
     assert.equal(puts, 0);

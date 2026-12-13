@@ -1,5 +1,6 @@
 import type { ApplicationJobRecordLease } from '../application-jobs/application-ingress-record-owner';
 import type { ReceiveRecord } from './service-runtime-contracts';
+import type { ServiceApplicationPayload } from './service-wire-m6a-codec';
 import type { RawServiceIngressRecord } from './raw-service-mesh-runtime';
 
 export type ServiceMailboxDomain = 'application' | 'infrastructure';
@@ -12,6 +13,8 @@ export interface ServiceMailboxRecord {
   receivedAt?: Date;
   readonly sourcePreparationOwner?: ServiceMailboxDispatchOwner;
   readonly ingress?: RawServiceIngressRecord;
+  readonly command?: number;
+  readonly payloadDescriptor?: Omit<ServiceApplicationPayload, 'payload'>;
   readonly owner: string;
   readonly domain: ServiceMailboxDomain;
   parts: readonly Uint8Array[];
@@ -109,7 +112,7 @@ export class ServiceMailbox {
   tryEnqueue(record: ServiceMailboxRecord): boolean {
     if (
       record.owner.length === 0 ||
-      (record.parts.length === 0 && record.completion === undefined)
+      (record.parts.length === 0 && record.completion === undefined && record.stateful === undefined)
     ) {
       throw new TypeError('Mailbox records require an owner and retained payload.');
     }

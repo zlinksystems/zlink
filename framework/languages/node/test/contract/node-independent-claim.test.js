@@ -1,4 +1,5 @@
 'use strict';
+const { encodeMultipartPayload: encodeServiceMultipartPayload } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const { setImmediate: turn } = require('node:timers/promises');
@@ -14,8 +15,8 @@ const {
 const {
   SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
   SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
-const wire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
+const wire = require('./helpers/route-mesh-wire');
 const {
   ApplicationIngressRecordOwner
 } = require('../../packages/framework/dist/runtime/application-jobs/application-ingress-record-owner');
@@ -127,12 +128,14 @@ for (const namespace of ['node', 'channel'])
           f.runtime.mailbox.tryEnqueue({
             owner: namespace === 'node' ? 'node:local' : 'channel:orders',
             domain: 'application',
+            payloadDescriptor: {
+              packetName: SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
+              contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
+            },
             parts: [
               header,
-              wire.encodeMultipartApplicationPayload(
-                [Buffer.from(String(id))],
-                SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
-                SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
+              encodeServiceMultipartPayload(
+                [Buffer.from(String(id))]
               )
             ],
             correlation: request ? correlation : undefined,
@@ -200,11 +203,9 @@ for (const namespace of ['node', 'channel'])
         for (const reply of replies) {
           const id = Number(reply.correlation) - 1;
           assert.deepEqual(
-            reply.payload,
-            wire.encodeMultipartApplicationPayload(
-              [Buffer.from(`reply:${id}`)],
-              SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
-              SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
+            reply.payload.payload,
+            encodeServiceMultipartPayload(
+              [Buffer.from(`reply:${id}`)]
             )
           );
         }
@@ -324,15 +325,17 @@ for (const owner of ['node:local', 'channel:orders']) {
       f.runtime.mailbox.tryEnqueue({
         owner,
         domain: 'application',
+        payloadDescriptor: {
+          packetName: SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
+          contentType: SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
+        },
         applicationJob: job,
         parts: [
           owner.startsWith('node:')
             ? wire.encodeNodeSendHeader()
             : wire.encodeChannelSendHeader('orders'),
-          wire.encodeMultipartApplicationPayload(
-            [Buffer.from(String(id))],
-            SERVICE_FRAMEWORK_MULTIPART_PACKET_NAME,
-            SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE
+          encodeServiceMultipartPayload(
+            [Buffer.from(String(id))]
           )
         ]
       });

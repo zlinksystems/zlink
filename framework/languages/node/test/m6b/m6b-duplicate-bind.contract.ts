@@ -133,7 +133,7 @@ function makeFixture(
       bindingGeneration: 2n
     },
     terminalResult: 0,
-    failureErrno: 0,
+    failureCode: 0,
     parts: [],
     reply() {
       replies.push({ terminal: RequestResult.Ok, code: 0 });

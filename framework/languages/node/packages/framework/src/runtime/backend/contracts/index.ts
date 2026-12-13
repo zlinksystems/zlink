@@ -1,3 +1,4 @@
+import type { ServiceMetadataWire } from '../../foundation/service-metadata-codec';
 import type {
   ServiceActorRouteFence,
   ServiceSpotRouteFence
@@ -151,7 +152,8 @@ export interface ZLinkBackendMeshNode {
     readonly placementWeight: number;
     readonly activeCapacityLimit: number;
     readonly pendingCapacityLimit: number;
-    readonly objectCapabilities: readonly string[];
+    readonly statefulCapabilities: readonly import('../../foundation/service-topology-registry').ServiceStatefulCapability[];
+    readonly spotTypes: readonly string[];
     readonly maintenanceWave?: string;
   }): void;
   selectObjectPlacement(stableType: string): ZLinkBackendObjectPlacement;
@@ -288,7 +290,7 @@ export interface ZLinkBackendMeshNode {
       flags?: number;
       timeoutMs?: number;
       readonly requestOperation?: PendingOperation<unknown>;
-      applicationMetadata?: Buffer;
+      applicationMetadata?: ServiceMetadataWire;
       onAdmitted?: () => void;
     },
     completion?: import('../mesh-completion-table').ZLinkMeshCompletionHandler
@@ -305,7 +307,7 @@ export interface ZLinkBackendMeshNode {
       flags?: number;
       timeoutMs?: number;
       readonly requestOperation?: PendingOperation<unknown>;
-      applicationMetadata?: Buffer;
+      applicationMetadata?: ServiceMetadataWire;
       onAdmitted?: () => void;
     },
     completion?: import('../mesh-completion-table').ZLinkMeshCompletionHandler
@@ -391,7 +393,6 @@ export interface ZLinkBackendMeshNode {
     readonly spotGeneration: bigint;
     readonly membershipEpoch: bigint;
   };
-  lookupRemoteActor(targetNodeRid: unknown, actorId: string, timeoutMs?: number): MeshOperationId;
   destroyActor(actor: ZLinkBackendActorRef, timeoutMs?: number): MeshOperationId;
   rememberSpotRoute?(route: ServiceDirectSpotRouteFence): void;
   forgetSpotRoute?(
@@ -462,6 +463,8 @@ export interface ZLinkBackendMeshNode {
     options?: {
       flags?: number;
       routeFence?: import('../../foundation/service-stateful-wire-codec').ServiceActorRouteFence;
+      boundSession?: Omit<import('../../foundation/service-stateful-wire-codec').ServiceBoundSessionSource, 'sequence'> & { readonly sequence?: bigint };
+      relay?: import('../../foundation/service-stateful-wire-codec').ServiceActorRelay;
     }
   ): Promise<SubmitResult>;
   requestToActor(
@@ -471,9 +474,11 @@ export interface ZLinkBackendMeshNode {
       flags?: number;
       timeoutMs?: number;
       readonly requestOperation?: PendingOperation<unknown>;
-      applicationMetadata?: Buffer;
+      applicationMetadata?: ServiceMetadataWire;
       onAdmitted?: () => void;
       routeFence?: import('../../foundation/service-stateful-wire-codec').ServiceActorRouteFence;
+      boundSession?: Omit<import('../../foundation/service-stateful-wire-codec').ServiceBoundSessionSource, 'sequence'> & { readonly sequence?: bigint };
+      relay?: import('../../foundation/service-stateful-wire-codec').ServiceActorRelay;
     },
     completion?: ZLinkMeshCompletionHandler
   ): MeshOperationId;
@@ -491,7 +496,7 @@ export interface ZLinkBackendMeshNode {
       flags?: number;
       timeoutMs?: number;
       readonly requestOperation?: PendingOperation<unknown>;
-      applicationMetadata?: Buffer;
+      applicationMetadata?: ServiceMetadataWire;
       onAdmitted?: () => void;
     }
   ): MeshOperationId;

@@ -1,5 +1,5 @@
 import type { ZLinkRuntimeAdmissionGate } from '../admission';
-import type { ActorRef } from '../../contracts';
+import type { ActorRef, ZLinkMessageSerializer } from '../../contracts';
 import type { ZLinkBackendActorSessionNode } from '../backend';
 import { type ZLinkActorRoutedJoinTransport } from '../actors';
 import type { DefaultZLinkActorManager } from '../actors';
@@ -12,7 +12,6 @@ import type {
 } from '../streams/stream-binding-runtime-ports';
 import type { DefaultZLinkBoundSession } from '../streams/session-context';
 import type { MeshRouterResolver } from './mesh-router-resolver';
-import type { ZLinkStoreLocationResolvers } from '../locations';
 import type { ZLinkAuthorityStore } from '../locations/internal-store-contracts';
 import {
   ZLinkRemoteBoundSessionRelay,
@@ -25,6 +24,7 @@ export interface ZLinkBoundSessionRelayOptions {
   readonly currentOwner: ZLinkRemoteBoundSessionRelayOptions['currentOwner'];
   readonly diagnosticLease?: ZLinkRemoteBoundSessionRelayOptions['diagnosticLease'];
   readonly admission?: ZLinkRuntimeAdmissionGate;
+  readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
   readonly requestTimeoutMs?: number;
   readonly sessionRelocationSealTimeoutMs: number;
   readonly routeTransport: ZLinkActorRoutedJoinTransport;
@@ -37,12 +37,10 @@ export interface ZLinkBoundSessionRelayOptions {
   readonly spotNodeRuntime: () => ZLinkSpotNodeRuntimeManager | undefined;
   readonly detachedTaskRunner: ZLinkDetachedTaskRunner;
   readonly actorSessionNode: (actorId: string) => ZLinkBackendActorSessionNode | undefined;
-  readonly actorLocationResolver?: () => ZLinkStoreLocationResolvers | undefined;
   readonly authorityStore: () => ZLinkAuthorityStore | undefined;
   readonly destroyedActorRefs: ReadonlyMap<string, ActorRef>;
   readonly errorSink: () => { reportRuntimeTaskException(taskName: string, error: unknown): void };
   readonly boundSessionFactory: (actorId: string) => DefaultZLinkBoundSession;
-  readonly flowCreationEnabled?: () => boolean;
 }
 
 export class ZLinkBoundSessionRelay {
@@ -53,19 +51,14 @@ export class ZLinkBoundSessionRelay {
   constructor(options: ZLinkBoundSessionRelayOptions) {
     this.actorPackets = new ZLinkActorPacketRelay({
       admission: options.admission,
+      messageSerializers: options.messageSerializers,
       requestTimeoutMs: options.requestTimeoutMs,
-      routeTransport: options.routeTransport,
       actorManager: options.actorManager,
       streamBindingRuntime: options.streamBindingRuntime,
       meshRouters: options.meshRouters,
       spotNodeRuntime: options.spotNodeRuntime,
       detachedTaskRunner: options.detachedTaskRunner,
-      errorSink: options.errorSink,
-      actorLocationResolver: options.actorLocationResolver,
-      flowCreationEnabled: options.flowCreationEnabled,
-      //  Lazy: boundSessions is constructed right after actorPackets and the
-      //  sender only fires from detached dispatch continuations.
-      actorErrorSender: (...args) => this.boundSessions.sendActorError(...args)
+
     });
     this.boundSessions = new ZLinkRemoteBoundSessionRelay({
       diagnosticLease: options.diagnosticLease,

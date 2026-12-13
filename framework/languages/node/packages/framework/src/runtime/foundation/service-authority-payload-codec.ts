@@ -1,12 +1,21 @@
 import { UINT64_MAX } from '@zlink-systems/stream-wire';
-import { ZLinkSpotKind, zlinkSpotKindToWire } from '../../contracts';
 import type { ZLinkLocationOwnerToken } from '../../contracts/Locations';
 import { SHA256_DIGEST_BYTES } from './actor-join-recovery-codec';
 import { crc32c } from './service-relocation-runtime';
 import { SERVICE_WIRE_TEXT8_MAX_BYTES } from './service-wire-binary-primitives';
-const SPOT_AUTHORITY_OBJECT_KIND = 2;
-const USER_SPOT_WIRE_KIND = zlinkSpotKindToWire(ZLinkSpotKind.User);
-const INSTANCE_SPOT_WIRE_KIND = zlinkSpotKindToWire(ZLinkSpotKind.Instance);
+import { BOUNDS } from '../protocol/generated/service_wire_validator.generated';
+import { decodeRoutingId, encodeRoutingIdStorageHex } from '../routing-id';
+import { Zlau } from '../protocol/generated/zlau-enums.generated';
+const {
+  objectKind: AuthorityObjectKind,
+  operationKind: AuthorityOperation,
+  spotKind: SpotKind,
+  userSpotState: UserSpotAuthorityState,
+  instanceSpotState: InstanceAuthorityState
+} = Zlau;
+const authorityOperations: readonly number[] = Object.values(AuthorityOperation);
+const instanceAuthorityStates: readonly number[] = Object.values(InstanceAuthorityState);
+const userSpotAuthorityStates: readonly number[] = Object.values(UserSpotAuthorityState);
 const AUTHORITY_TEXT16_MAX_BYTES = 0xffff;
 
 const AUTHORITY_MAGIC = Buffer.from([0x5a, 0x4c, 0x41, 0x55]);
@@ -66,12 +75,13 @@ export function encodeServiceUserSpotAuthorityPayload(
   value: ServiceUserSpotAuthorityPayload
 ): Buffer {
   const spot = conditional(
-    2,
-    concat(rid(value.spotId, 'spotId'), text8(value.stableType, 'stableType'), Buffer.of(1))
+    SpotKind.user,
+    concat(rid(value.spotId, 'spotId'), text8(value.stableType, 'stableType'), Buffer.of(UserSpotAuthorityState.ready))
   );
-  const object = conditional(2, spot);
+  const object = conditional(AuthorityObjectKind.spot, spot);
   const body = concat(
-    Buffer.of(value.state === 'creating' ? 1 : value.state === 'closing' ? 3 : 0),
+    Buffer.of(value.state === 'creating' ? AuthorityOperation.coldActivation
+      : value.state === 'closing' ? AuthorityOperation.close : AuthorityOperation.steady),
     object,
     text8(value.ownerId, 'ownerId'),
     u64(value.ownerLeaseGeneration, 'ownerLeaseGeneration'),
@@ -99,11 +109,11 @@ export function encodeServiceInstanceAuthorityPayload(
   }
   const instanceBody = concat(text8(value.stableType, 'stableType'), rid(value.spotId, 'spotId'));
   const instance = conditional(
-    value.state === 'coldActivating' ? 1 : value.state === 'closing' ? 3 : 2,
+    InstanceAuthorityState[value.state],
     instanceBody
   );
-  const spot = conditional(3, instance);
-  const object = conditional(2, spot);
+  const spot = conditional(SpotKind.instance, instance);
+  const object = conditional(AuthorityObjectKind.spot, spot);
   const activationRecovery =
     value.activationRecovery === undefined
       ? conditional32(0, Buffer.alloc(0))
@@ -124,7 +134,8 @@ export function encodeServiceInstanceAuthorityPayload(
     throw new RangeError('activationRecovery.replayCursor must not exceed inboxSequence.');
   }
   const body = concat(
-    Buffer.of(value.state === 'coldActivating' ? 1 : value.state === 'closing' ? 3 : 0),
+    Buffer.of(value.state === 'coldActivating' ? AuthorityOperation.coldActivation
+      : value.state === 'closing' ? AuthorityOperation.close : AuthorityOperation.steady),
     object,
     text8(value.ownerId, 'ownerId'),
     u64(value.ownerLeaseGeneration, 'ownerLeaseGeneration'),
@@ -148,14 +159,14 @@ export function decodeServiceReadySpotAuthority(
   payload: Uint8Array
 ): ServiceReadySpotAuthority | undefined {
   const decoded = decodeSpotAuthority(payload);
-  return decoded?.state === 'ready' && decoded.operationKind === 0 ? decoded : undefined;
+  return decoded?.state === 'ready' && decoded.operationKind === AuthorityOperation.steady ? decoded : undefined;
 }
 
 export function decodeServiceClosingSpotAuthority(
   payload: Uint8Array
 ): ServiceReadySpotAuthority | undefined {
   const decoded = decodeSpotAuthority(payload);
-  return decoded?.operationKind === 3 &&
+  return decoded?.operationKind === AuthorityOperation.close &&
     (decoded.kind === 'user_spot' || decoded.state === 'closing')
     ? decoded
     : undefined;
@@ -168,9 +179,9 @@ export function decodeServiceInstanceAuthorityPayload(
   if (
     decoded?.kind !== 'instance_spot' ||
     !(
-      (decoded.state === 'coldActivating' && decoded.operationKind === 1) ||
-      (decoded.state === 'ready' && decoded.operationKind === 0) ||
-      (decoded.state === 'closing' && decoded.operationKind === 3)
+      (decoded.state === 'coldActivating' && decoded.operationKind === AuthorityOperation.coldActivation) ||
+      (decoded.state === 'ready' && decoded.operationKind === AuthorityOperation.steady) ||
+      (decoded.state === 'closing' && decoded.operationKind === AuthorityOperation.close)
     )
   ) {
     return undefined;
@@ -230,11 +241,11 @@ function encodeRewrittenServiceAuthority(
   };
   if (decoded.kind === 'user_spot') {
     const state =
-      decoded.operationKind === 0
+      decoded.operationKind === AuthorityOperation.steady
         ? 'ready'
-        : decoded.operationKind === 1
+        : decoded.operationKind === AuthorityOperation.coldActivation
           ? 'creating'
-          : decoded.operationKind === 3
+          : decoded.operationKind === AuthorityOperation.close
             ? 'closing'
             : undefined;
     return state === undefined
@@ -251,7 +262,7 @@ function encodeRewrittenServiceAuthority(
   });
 }
 
-function decodeSpotAuthority(payload: Uint8Array):
+export function decodeSpotAuthority(payload: Uint8Array):
   | (ServiceReadySpotAuthority & {
       readonly state: 'coldActivating' | 'ready' | 'closing' | 'other';
       readonly operationKind: number;
@@ -273,7 +284,7 @@ function decodeSpotAuthority(payload: Uint8Array):
     const operationKind = body.u8();
     const objectKind = body.u8();
     const object = body.takeReader(body.u16());
-    if (objectKind !== SPOT_AUTHORITY_OBJECT_KIND) return undefined;
+    if (!authorityOperations.includes(operationKind) || objectKind !== AuthorityObjectKind.spot) return undefined;
     const spotKind = object.u8();
     const spot = object.takeReader(object.u16());
     if (!object.done) return undefined;
@@ -282,22 +293,23 @@ function decodeSpotAuthority(payload: Uint8Array):
     let state: number;
     let stableType: string;
     let spotId: string;
-    if (spotKind === USER_SPOT_WIRE_KIND) {
+    if (spotKind === SpotKind.user) {
       kind = 'user_spot';
-      spotId = spot.rid();
+      spotId = spot.text8();
       stableType = spot.text8();
       state = spot.u8();
-    } else if (spotKind === INSTANCE_SPOT_WIRE_KIND) {
+    } else if (spotKind === SpotKind.instance) {
       kind = 'instance_spot';
       state = spot.u8();
       const instance = spot.takeReader(spot.u16());
       stableType = instance.text8();
-      spotId = instance.rid();
+      spotId = instance.text8();
       if (!instance.done) return undefined;
     } else {
       return undefined;
     }
-    if (!spot.done) return undefined;
+    const allowedStates = kind === 'instance_spot' ? instanceAuthorityStates : userSpotAuthorityStates;
+    if (!spot.done || !allowedStates.includes(state)) return undefined;
     const ownerId = body.text8();
     const ownerLeaseGeneration = body.nonZeroU64();
     const ownerMeshName = body.text8();
@@ -327,7 +339,7 @@ function decodeSpotAuthority(payload: Uint8Array):
     }
     if (
       activationRecovery !== undefined &&
-      (kind !== 'instance_spot' || state !== 2 || operationKind !== 0)
+      (kind !== 'instance_spot' || state !== InstanceAuthorityState.ready || operationKind !== AuthorityOperation.steady)
     ) {
       return undefined;
     }
@@ -336,14 +348,14 @@ function decodeSpotAuthority(payload: Uint8Array):
       kind,
       state:
         kind === 'instance_spot'
-          ? state === 1
+          ? state === InstanceAuthorityState.coldActivating
             ? 'coldActivating'
-            : state === 2
+            : state === InstanceAuthorityState.ready
               ? 'ready'
-              : state === 3
+              : state === InstanceAuthorityState.closing
                 ? 'closing'
                 : 'other'
-          : state === 1
+          : state === UserSpotAuthorityState.ready
             ? 'ready'
             : 'other',
       operationKind,
@@ -374,7 +386,11 @@ function text8(value: string, name: string): Buffer {
 }
 
 function rid(value: string, name: string): Buffer {
-  return sized8(value, name);
+  const bytes = Buffer.from(encodeRoutingIdStorageHex(value), 'hex');
+  if (bytes.byteLength === 0 || bytes.byteLength > BOUNDS.ridBytes) {
+    throw new RangeError(`${name} must contain 1..${BOUNDS.ridBytes} bytes.`);
+  }
+  return concat(Buffer.of(bytes.byteLength), bytes);
 }
 
 function text16(value: string, name: string): Buffer {
@@ -501,7 +517,9 @@ class AuthorityReader {
   }
 
   rid(): string {
-    return this.sized8();
+    const length = this.u8();
+    if (length === 0) throw new Error('Authority RoutingId is empty.');
+    return decodeRoutingId('', this.take(length).toString('hex'));
   }
 
   text16(): string {

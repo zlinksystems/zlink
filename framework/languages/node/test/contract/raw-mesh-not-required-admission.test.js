@@ -4,7 +4,12 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { RawServiceMeshRuntime } = require('../../packages/framework/dist/runtime/foundation/raw-service-mesh-runtime');
 const { ApplicationJobQueue, resolveApplicationJobQueueConfiguration } = require('../../packages/framework/dist/runtime/host/application-job-queue');
-const wire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const {
+  routeMeshDescriptor,
+  serviceRecordCommand
+} = require('../../packages/framework/dist/runtime/foundation/route-mesh-service-wire');
+const { decodeServiceWireRecord } = require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+const { SERVICE_WIRE_REQUIRED_CAPABILITY, ServiceWireCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 
 for (const endpointOnly of [false, true]) {
   for (const hostAttached of [false, true]) {
@@ -21,9 +26,10 @@ for (const endpointOnly of [false, true]) {
         assert.equal(right.topology.notRequiredPeerDescriptor('left')?.nodeRoutingId, 'left');
         assert.deepEqual(disconnected, [], 'Hello alone must not terminate the outbound intent');
         const response = sent.at(-1);
-        assert.equal(wire.decodeHeader(response.parts[0]).command, wire.M6aServiceWireCommand.admit);
+        const { value } = decodeServiceWireRecord(response.parts);
+        assert.equal(serviceRecordCommand(value), ServiceWireCommand.admit);
         assert.deepEqual(
-          wire.decodeRouteMeshAdmission(response.parts[0], wire.M6aServiceWireCommand.admit, 'left'),
+          routeMeshDescriptor(value, 'left'),
           left.topology.localDescriptor()
         );
 
@@ -171,7 +177,8 @@ function createPair({ endpointOnly, hostAttached }) {
     lifecycleGeneration: BigInt(index + 41), descriptorRevision: 7n,
     advertisedEndpoint: `inproc://not-required-${rid}`, channels: [], state: 'preparing',
     securityIdentity: 'default', applicationVersion: 1n,
-    protocolCapabilities: [wire.M6A_SERVICE_WIRE_REQUIRED_CAPABILITY], objectRole: 'client',
+    protocolCapabilities: [SERVICE_WIRE_REQUIRED_CAPABILITY], objectRole: 'client',
+    spotTypes: [], statefulCapabilities: [],
     placementWeight: 100, activeCapacityLimit: 100, pendingCapacityLimit: 16,
     activeCapacityUsed: 0, pendingCapacityUsed: 0
   }]));

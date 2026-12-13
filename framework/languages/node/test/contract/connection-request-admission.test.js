@@ -1,7 +1,11 @@
 'use strict';
+const { ServiceWireCommand: generatedServiceCommand } = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const net = require('node:net');
+const { parseServiceWireMessage } =
+  require('../../packages/framework/dist/runtime/foundation/service-wire-protobuf');
+
 const {
   ConnectionAttemptState,
   ConnectionFailureKind,
@@ -28,11 +32,11 @@ const {
 } = require('../../packages/framework/dist/runtime/host/application-job-queue');
 const {
   SERVICE_WIRE_REQUIRED_CAPABILITY
-} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants.generated');
+} = require('../../packages/framework/dist/runtime/foundation/service-wire-constants');
 const {
   ZLinkNodeRawMeshBackend
 } = require('../../packages/framework/dist/runtime/backend/node/node-raw-mesh-backend');
-const meshWire = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+const meshWire = require('./helpers/route-mesh-wire');
 const wire = require('../../packages/framework/dist/runtime/foundation/service-stateful-wire-codec');
 const payload = {
   packetName: 'First',
@@ -105,16 +109,16 @@ function fixture(kind, source = 'source') {
       const correlation = kind.startsWith('node')
         ? meshWire.decodeNodeRequestHeader(parts[0])
         : kind.startsWith('spot')
-          ? wire.decodeStatefulHeader(parts[0]).correlation
+          ? wire.decodeStatefulHeader(parseServiceWireMessage('ServiceRecord', parts[0])).correlation
           : 1n;
       return Promise.resolve(
         kind === 'lifecycle'
           ? [Buffer.from('reply')]
           : [
               kind.startsWith('node')
-                ? meshWire.encodeReplyHeader(correlation, RequestResult.Ok, 0)
-                : wire.encodeStatefulReply(correlation, RequestResult.Ok, 0),
-              meshWire.encodeApplicationPayload(payload)
+                ? meshWire.encodeReplyHeader(correlation, RequestResult.Ok, 0, payload)
+                : wire.encodeStatefulReply(correlation, RequestResult.Ok, 0, undefined, payload),
+              payload.payload
             ]
       ).then(onReply, onFailed);
     }
@@ -151,7 +155,7 @@ function fixture(kind, source = 'source') {
       incoming.push({
         sourceRid: 'target',
         routeGeneration: 9n,
-        parts: [meshWire.encodeRouteMeshAdmission(meshWire.M6aServiceWireCommand.admit, target)],
+        parts: [meshWire.encodeRouteMeshAdmission(generatedServiceCommand.admit, target)],
         close() {}
       });
       assert.equal(await raw.pumpOne(), 'infrastructure');
@@ -506,7 +510,7 @@ test('Entry Spot request waits on the target descriptor generation before peer a
     await f.admit();
     for (let i = 0; i < 10 && f.submissions.length === 0; i++) await turn();
     assert.equal(f.submissions.length, 1, 'descriptor G must match the admitted peer and submit');
-    const header = wire.decodeStatefulHeader(f.submissions[0].parts[0]);
+    const header = wire.decodeStatefulHeader(parseServiceWireMessage('ServiceRecord', f.submissions[0].parts[0]));
     assert.equal(header.target.targetNodeGeneration, 7n);
     assert.equal(await completed, RequestResult.Ok);
   } finally {
@@ -650,11 +654,11 @@ test(
         return request(...args);
       });
       owner.setServiceIngress((record) => {
-        if (record.command !== meshWire.M6aServiceWireCommand.nodeRequest) return undefined;
+        if (record.command !== generatedServiceCommand.nodeRequest) return undefined;
         handled++;
         owner.replyService(record, [
-          meshWire.encodeReplyHeader(meshWire.decodeNodeRequestHeader(record.parts[0])),
-          meshWire.encodeApplicationPayload(payload)
+          meshWire.encodeReplyHeader(meshWire.decodeNodeRequestHeader(record.parts[0]), 0, 0, payload),
+          payload.payload
         ]);
         return 'infrastructure';
       });

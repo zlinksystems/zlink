@@ -16,8 +16,8 @@ async function routeChangePeers({
   const { ApplicationJobQueue, resolveApplicationJobQueueConfiguration } = require(
     runtimeRoot + '/host/application-job-queue'
   );
-  const { M6A_SERVICE_WIRE_REQUIRED_CAPABILITY } = require(
-    runtimeRoot + '/foundation/service-wire-m6a-codec'
+  const { SERVICE_WIRE_REQUIRED_CAPABILITY } = require(
+    runtimeRoot + '/foundation/service-wire-constants'
   );
   const sockets = new Set();
   const held = [];
@@ -64,7 +64,7 @@ async function routeChangePeers({
         state: 'serving',
         securityIdentity: 'default',
         applicationVersion: 1n,
-        protocolCapabilities: [M6A_SERVICE_WIRE_REQUIRED_CAPABILITY],
+        protocolCapabilities: [SERVICE_WIRE_REQUIRED_CAPABILITY],
         objectRole: 'server',
         placementWeight: 100,
         activeCapacityLimit: 100,

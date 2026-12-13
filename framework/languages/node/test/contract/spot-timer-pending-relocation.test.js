@@ -1,3 +1,4 @@
+const { readRelocationStream } = require('./helpers/relocation-stream');
 const assert = require('node:assert/strict');
 const test = require('node:test');
 
@@ -20,7 +21,6 @@ const {
   ZLinkUserSpotExecutionMode
 } = require('../../packages/framework/dist/contracts');
 const {
-  decodeServiceRelocationEnvelope,
   encodeServiceRelocationEnvelope
 } = require('../../packages/framework/dist/runtime/foundation/service-relocation-runtime');
 
@@ -179,7 +179,7 @@ function throughWire(state) {
     },
     1n
   );
-  const [value] = decodeServiceRelocationEnvelope(encoded, 1n).participants[0].timers;
+  const [value] = readRelocationStream(encoded, 1n).participants[0].timers;
   return {
     name: value.timerId,
     handlerType: value.handlerType,

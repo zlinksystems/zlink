@@ -4,11 +4,12 @@ const test = require('node:test');
 const {
   ZLinkInMemoryLocationStore,
   ZLinkLocationStoreRepository,
+  encodeServiceInstanceAuthorityPayload,
   ZLinkLocationWriteIntent,
   ZLinkLocationWriteStatus
 } = require('../../packages/framework/dist/internal');
 const { ZLinkRedisLocationStore } = require('../../packages/framework-locations-redis/dist');
-const { aggregateDescriptor } = require('./helpers/location-aggregate-fixture');
+const { aggregateDescriptor, userSpotAuthorityPayload } = require('./helpers/location-aggregate-fixture');
 const { connectTestRedis, testRedisUrl } = require('./helpers/test-redis');
 
 for (const kind of ['user_spot', 'instance_spot']) {
@@ -67,12 +68,24 @@ async function writeSequence(store, kind) {
         key: { kind: spotKind, globalId: entrySpotId },
         intent: {
           stableType: 'lobby',
-          requestContentReference: 'request:entry-spot-parity',
+          requestContentReference: 'inline-v1:' + Buffer.from('request:entry-spot-parity').toString('base64url'),
           requestSha256: Buffer.alloc(32),
           requestEncodedSize: 1n
         },
         target: placement,
-        creatingPayload: Buffer.from([1]),
+        creatingPayload:
+          spotKind === 'instance_spot'
+            ? encodeServiceInstanceAuthorityPayload({
+                state: 'coldActivating',
+                stableType: 'lobby',
+                spotId: entrySpotId,
+                ownerId: placement.owner.ownerId,
+                ownerLeaseGeneration: placement.owner.leaseGeneration,
+                ownerMeshName: placement.meshName,
+                ownerNodeRid: placement.nodeRid,
+                ownerNodeGeneration: placement.nodeLifecycleGeneration
+              })
+            : userSpotAuthorityPayload(entrySpotId, placement, 'creating'),
         capacity: {
           actors: 0,
           spots: 1,

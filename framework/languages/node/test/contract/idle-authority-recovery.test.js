@@ -109,8 +109,9 @@ for (const count of [0, 32, 2048]) {
       const kind = actor ? 'actor' : 'instance_spot';
       const stableType = actor ? 'player' : 'room';
       const key = { kind, globalId: id };
-      const payload = actor
+      const payload = (ready) => actor
         ? encodeActorAuthorityIdentity({
+            state: ready ? 'ready' : 'creating',
             actorType: stableType,
             actor: { actorId: id, nodeRid: 'remote-node', generation: 1n },
             meshName: 'remote',
@@ -121,7 +122,7 @@ for (const count of [0, 32, 2048]) {
             spotKind: framework.ZLinkSpotKind.Entry
           })
         : framework.encodeServiceInstanceAuthorityPayload({
-            state: 'ready',
+            state: ready ? 'ready' : 'coldActivating',
             stableType,
             spotId: id,
             ownerId: lease.token.ownerId,
@@ -134,12 +135,12 @@ for (const count of [0, 32, 2048]) {
         key,
         intent: {
           stableType,
-          requestContentReference: `request-${index}`,
+          requestContentReference: 'inline-v1:' + Buffer.from(`request-${index}`).toString('base64url'),
           requestSha256: Buffer.alloc(32, 1),
           requestEncodedSize: 1n
         },
         target,
-        creatingPayload: Buffer.from('creating'),
+        creatingPayload: payload(false),
         capacity: actor
           ? { actors: 1, spots: 0 }
           : {
@@ -154,7 +155,7 @@ for (const count of [0, 32, 2048]) {
         target,
         reservationId: reserved.reservationId,
         expectedStoreVersion: reserved.creating.storeVersion.value,
-        readyPayload: payload
+        readyPayload: payload(true)
       });
       assert.equal(committed.kind, 'committed');
     }

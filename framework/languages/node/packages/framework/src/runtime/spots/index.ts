@@ -1,3 +1,4 @@
+import { receivedServiceWireBytes } from '../foundation/service-wire-protobuf';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { currentZLinkActorExecution } from '../actors/actor-execution-context';
 import { inspectRuntime } from '../internal-observation';
@@ -116,7 +117,7 @@ import type { ZLinkActorHandoffPacket } from '../actors/actor-handoff';
 import { decodeRemoteActorRef } from './spot-remote-codec';
 import { encodeRoutingIdStorageHex } from '../routing-id';
 import type { CanonicalActorJoinRecovery } from '../foundation/actor-join-recovery-codec';
-import { SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE } from '../foundation/service-wire-constants.generated';
+import { JSON_CONTENT_TYPE, SERVICE_FRAMEWORK_MULTIPART_CONTENT_TYPE } from '../foundation/service-wire-constants';
 
 export { ZLinkSpotSerialTurnExecutor } from './spot-serial-turn-executor';
 export { ZLinkSpotSerialExecutor } from './spot-serial-executor';
@@ -1679,7 +1680,7 @@ export class DefaultZLinkSpotManager {
     commit: (spot: ZLinkSpot) => Promise<void> | void,
     signal?: AbortSignal,
     leaveSource?: () => Promise<void>,
-    contentType = 'application/json'
+    contentType = JSON_CONTENT_TYPE
   ): Promise<ZLinkSpotActorJoinResult> {
     const meshName = this.activations.resolveUnique(spotId)?.meshName;
     this.options.admission?.requireRequest('Actor join admission', meshName);
@@ -1991,7 +1992,8 @@ export class DefaultZLinkSpotManager {
       metadata: envelope.header.metadata,
       workOptions: zlinkSerialWorkOptions(
         envelope.payload.byteLength,
-        record.applicationMetadata?.byteLength ?? zlinkMetadataByteLength(envelope.header.metadata)
+        receivedServiceWireBytes(record.applicationMetadata)?.byteLength ??
+          zlinkMetadataByteLength(envelope.header.metadata)
       )
     };
     flowIfEnabled(tracer, ZLinkMessageFlowOutcome.Received, undefined, inboundFlow?.flowId)?.trace({
@@ -2158,7 +2160,7 @@ export class DefaultZLinkSpotManager {
                 : undefined,
             workOptions: zlinkSerialWorkOptions(
               envelope.payload.byteLength,
-              record.applicationMetadata?.byteLength ??
+              receivedServiceWireBytes(record.applicationMetadata)?.byteLength ??
                 zlinkMetadataByteLength(envelope.header.metadata)
             )
           };
@@ -2523,7 +2525,7 @@ export class DefaultZLinkSpotManager {
         'MeshNode Actor join record is missing its Spot or Actor owner.'
       );
     }
-    let requestContentType = record.contentType ?? 'application/json';
+    let requestContentType = record.contentType ?? JSON_CONTENT_TYPE;
     const targetsEntrySpot = isEntrySpot(this.options, meshName, spotId);
     const activation = this.activations.resolve(meshName, spotId);
     const transferRequest =
@@ -3253,14 +3255,7 @@ export class DefaultZLinkSpotManager {
         `Actor Join recovery '${recovery.request.handoffId}' changed its admission reply.`
       );
     }
-    if (recovery.operationId === undefined) {
-      if (recovery.replyContentType !== undefined || recovery.reply.byteLength !== 0) {
-        throw new Error(
-          `Actor Join recovery '${recovery.request.handoffId}' has a reply without an OperationId.`
-        );
-      }
-      return;
-    }
+    if (!recovery.completionRequested) return;
     const outerReplyContentType =
       admittedReply.byteLength === 0
         ? recovery.replyContentType
@@ -3539,7 +3534,7 @@ function decodeFormalRemoteTransferRequest(
     requestContentType:
       typeof payload.requestContentType === 'string'
         ? payload.requestContentType
-        : 'application/json',
+        : JSON_CONTENT_TYPE,
     sourceSpotId:
       typeof payload.sourceSpotId === 'string' ? (payload.sourceSpotId as RoutingId) : undefined,
     actorRef: decodeFormalRemoteActorRef(payload),

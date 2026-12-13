@@ -1,11 +1,14 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { test } from 'node:test';
+import { wireDirectory } from '../../scripts/wire-paths';
 
-import { encodeBoundSessionCloseCommand } from '../../packages/framework/src/runtime/protocol/service_wire_codec.generated';
+import { decodeRouteMeshIngress } from '../../packages/framework/src/runtime/foundation/route-mesh-service-wire';
 import { sessionOwnerFenceMatches } from '../../packages/framework/src/runtime/foundation/service-stateful-runtime';
 import {
   decodeStatefulHeader,
+  encodeBoundSessionCloseHeader,
   encodeBoundSessionReplacedHeader
 } from '../../packages/framework/src/runtime/foundation/service-stateful-wire-codec';
 import {
@@ -17,8 +20,7 @@ import { ZLinkFrameworkErrorKind } from '../../packages/framework/src/contracts'
 /**
  * Session-Actor binding §4: every runtime encodes the stored Session owner
  * identity unchanged in commands 51 and 54, and the receiving Session owner
- * accepts only an exact match with its current values. The same bytes are
- * checked by the .NET, Java and C++ suites.
+ * accepts only an exact match with its current values.
  */
 interface SessionOwnerIdentityFixture {
   readonly sessionOwner: {
@@ -50,6 +52,10 @@ interface SessionOwnerIdentityFixture {
   };
 }
 
+const { v2Code } = require(
+  resolve(wireDirectory, '../../languages/node/test/contract/helpers/framework-error-mapping-fixture')
+) as { v2Code: (previousNumber: number) => number };
+
 test('Session owner identity contract: commands 51 and 54 carry the descriptor identity and the Session owner compares it exactly', () => {
   const fixture = JSON.parse(
     readFileSync('../../runtime/protocol/fixtures/session-owner-identity-v1.json', 'utf8')
@@ -80,57 +86,37 @@ test('Session owner identity contract: commands 51 and 54 carry the descriptor i
     ownerLeaseGeneration: BigInt(fixture.actor.ownerLeaseGeneration)
   };
 
-  // The Actor owner encodes the stored identity unchanged.
-  assert.equal(
-    encodeBoundSessionReplacedHeader(actorAuthority, retiredSession).toString('hex'),
-    fixture.accepted.command51Hex
-  );
-  assert.equal(
-    Buffer.from(
-      encodeBoundSessionCloseCommand(
-        {
-          command: 'boundSessionClose',
-          flags: 0,
-          correlation: BigInt(fixture.correlation),
-          actor: {
-            actorId: actorAuthority.actor.actorId,
-            objectGeneration: actorAuthority.actor.generation
-          },
-          session: {
-            sessionOwnerNodeRid: Buffer.from(fixture.sessionOwner.nodeRidHex, 'hex'),
-            sessionOwnerNodeGeneration: retiredSession.sessionOwnerNodeGeneration,
-            sessionOwnerId: retiredSession.sessionOwnerId,
-            sessionOwnerLeaseGeneration: retiredSession.sessionOwnerLeaseGeneration,
-            sessionRid: Buffer.from(fixture.session.sessionRidHex, 'hex'),
-            retiredBindingGeneration: retiredSession.retiredBindingGeneration
-          }
-        },
-        {}
-      )[0]!
-    ).toString('hex'),
-    fixture.accepted.command54Hex
-  );
-
-  // The Session owner accepts only an exact match with its current values.
-  const fenceOf = (hex: string) => {
-    const decoded = decodeStatefulHeader(Buffer.from(hex, 'hex'));
-    if (decoded.kind === 'boundSessionReplaced') return decoded.retiredSession;
-    if (decoded.kind === 'boundSessionClose') return decoded.session;
-    return assert.fail(`unexpected command ${decoded.kind}`);
+  const golden = JSON.parse(readFileSync('test/fixtures/service-record-v2-protoc.json', 'utf8'))
+    .sessionOwnerIdentity as Record<string, { command51Hex: string; command54Hex: string }>;
+  const fences = (expected: NonNullable<(typeof golden)[string]>, session: typeof retiredSession) => {
+    const replacement = Buffer.from(expected.command51Hex, 'hex');
+    const close = Buffer.from(expected.command54Hex, 'hex');
+    assert.deepEqual(encodeBoundSessionReplacedHeader(actorAuthority, session), replacement);
+    assert.deepEqual(
+      encodeBoundSessionCloseHeader(BigInt(fixture.correlation), actorAuthority.actor, session),
+      close
+    );
+    const replaced = decodeStatefulHeader(decodeRouteMeshIngress([replacement], false).wire);
+    const closed = decodeStatefulHeader(decodeRouteMeshIngress([close], true).wire);
+    assert.equal(replaced.kind, 'boundSessionReplaced');
+    assert.equal(closed.kind, 'boundSessionClose');
+    return [replaced.retiredSession, closed.session];
   };
-  assert.equal(sessionOwnerFenceMatches(local, fenceOf(fixture.accepted.command51Hex)), true);
-  assert.equal(sessionOwnerFenceMatches(local, fenceOf(fixture.accepted.command54Hex)), true);
-  for (const rejected of fixture.rejected) {
-    assert.equal(
-      sessionOwnerFenceMatches(local, fenceOf(rejected.command51Hex)),
-      false,
-      rejected.name
-    );
-    assert.equal(
-      sessionOwnerFenceMatches(local, fenceOf(rejected.command54Hex)),
-      false,
-      rejected.name
-    );
+  for (const fence of fences(golden.accepted!, retiredSession)) {
+    assert.deepEqual(fence, retiredSession);
+    assert.equal(sessionOwnerFenceMatches(local, fence), true);
+  }
+  const rejectedSessions = [
+    { ...retiredSession, sessionOwnerId: 'session-host-other' },
+    { ...retiredSession, sessionOwnerLeaseGeneration: retiredSession.sessionOwnerNodeGeneration }
+  ];
+  assert.equal(fixture.rejected.length, rejectedSessions.length);
+  for (const [index, session] of rejectedSessions.entries()) {
+    const { name } = fixture.rejected[index]!;
+    for (const fence of fences(golden[name]!, session)) {
+      assert.deepEqual(fence, session);
+      assert.equal(sessionOwnerFenceMatches(local, fence), false, name);
+    }
   }
 });
 
@@ -143,7 +129,7 @@ test('Session owner identity contract: a missing Session owner descriptor travel
   const wire = internalFrameworkWireReply(ZLinkFrameworkErrorKind.Unavailable);
   assert.deepEqual(wire, {
     terminalResult: Number(unavailable.terminalResult),
-    failureCode: Number(unavailable.failureCode)
+    failureCode: v2Code(Number(unavailable.failureCode))
   });
   assert.equal(
     wireReplyFailureException(wire.terminalResult, wire.failureCode, 'bind').kind,
