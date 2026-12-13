@@ -25,7 +25,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     public async Task Canonical_authority_accepts_full_width_node_generation()
     {
         const string actorId = "full-width-node-generation";
-        var repository = new ZLinkProviderLocationRepository(new ZLinkInMemoryProviderLocationStore());
+        var repository = new ZLinkProviderLocationRepository(
+            new ZLinkInMemoryProviderLocationStore()
+        );
         var owner = await ClaimAsync(repository, "full-width-owner");
         var descriptor = Descriptor("full-width-node", owner) with
         {
@@ -975,12 +977,14 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var key = ZLinkProviderLocationRepository.AuthorityMetaKey(unreadable.Key);
         var original = Assert.IsType<ZLinkStoreReadResult.Found>(await provider.ReadAsync(key));
         var corrupt = "{"u8.ToArray();
-        var written = Assert.IsType<ZLinkStoreWriteResult.Applied>(await provider.WriteAsync(
-            new(
-                [new ZLinkStoreCondition.Version(key, original.Value.Version)],
-                [new ZLinkStoreMutation.Put(key, corrupt, null)]
+        var written = Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await provider.WriteAsync(
+                new(
+                    [new ZLinkStoreCondition.Version(key, original.Value.Version)],
+                    [new ZLinkStoreMutation.Put(key, corrupt, null)]
+                )
             )
-        ));
+        );
 
         var unreadableFailure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
             repository.ReadTypedAuthorityAsync(unreadable.Key).AsTask()
@@ -991,7 +995,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         );
         Assert.Equal(healthy.Key, Assert.Single(page.Value.Items).Key);
         Assert.Equal(1, await repository.RemoveAllByOwnerAsync(owner));
-        Assert.IsType<ZLinkAuthorityReadResult.Missing>(await repository.ReadAuthorityAsync(healthy.Key));
+        Assert.IsType<ZLinkAuthorityReadResult.Missing>(
+            await repository.ReadAuthorityAsync(healthy.Key)
+        );
         var retained = Assert.IsType<ZLinkStoreReadResult.Found>(await provider.ReadAsync(key));
         Assert.Equal(written.PutVersions[key], retained.Value.Version);
         Assert.Equal(corrupt, retained.Value.Bytes.ToArray());
@@ -2945,7 +2951,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [InlineData(false, true)]
     [InlineData(true, false)]
     public async Task EndedUserSpotMemberReleaseWaitsForEachOwnerToken(
-        bool inMemory, bool corruptRow
+        bool inMemory,
+        bool corruptRow
     )
     {
         var time = new ManualTimeProvider();
@@ -3004,12 +3011,14 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         ZLinkStoreVersion corruptVersion = default;
         if (corruptRow)
         {
-            var write = Assert.IsType<ZLinkStoreWriteResult.Applied>(await provider.WriteAsync(
-                new(
-                    [new ZLinkStoreCondition.Missing(corruptKey)],
-                    [new ZLinkStoreMutation.Put(corruptKey, "{"u8.ToArray(), null)]
+            var write = Assert.IsType<ZLinkStoreWriteResult.Applied>(
+                await provider.WriteAsync(
+                    new(
+                        [new ZLinkStoreCondition.Missing(corruptKey)],
+                        [new ZLinkStoreMutation.Put(corruptKey, "{"u8.ToArray(), null)]
+                    )
                 )
-            ));
+            );
             corruptVersion = write.PutVersions[corruptKey];
         }
 
@@ -6924,10 +6933,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                     clear with
                     {
                         ClearRelocation = false,
-                        Relocation = relocation with
-                        {
-                            Phase = Pb.RelocationPhase.Completed,
-                        },
+                        Relocation = relocation with { Phase = Pb.RelocationPhase.Completed },
                     }
                 )
             )
@@ -7282,12 +7288,15 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             "creation-terminal\0" + "00ff10\0" + "7\0" + "00000000000000010000000000abcdef",
             key
         );
-        using var golden = System.Text.Json.JsonDocument.Parse(File.ReadAllText(
-            Common.FrameworkTestEnvironment.GetWirePath("golden/creation-operation-terminal-v2.json")
-        ));
+        using var golden = System.Text.Json.JsonDocument.Parse(
+            File.ReadAllText(
+                Common.FrameworkTestEnvironment.GetWirePath(
+                    "golden/creation-operation-terminal-v2.json"
+                )
+            )
+        );
         var nodeEnvelope = Convert.FromHexString(
-            golden.RootElement.GetProperty("canonical")[0]
-                .GetProperty("framesHex")[0].GetString()!
+            golden.RootElement.GetProperty("canonical")[0].GetProperty("framesHex")[0].GetString()!
         );
 
         Assert.IsType<ZLinkStoreWriteResult.Applied>(
@@ -7311,14 +7320,20 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         Assert.Equal(nodeEnvelope, read.Record.TerminalEnvelope.ToArray());
 
         Assert.True(
-            ZLinkActorCreationTerminalCodec.TryDecode(
-                read.Record.TerminalEnvelope,
-                out var decoded
-            )
+            ZLinkActorCreationTerminalCodec.TryDecode(read.Record.TerminalEnvelope, out var decoded)
         );
-        Assert.Equal(ActorCreateResult.Created, ZLinkActorCreationTerminalCodec.ProjectCompletion(decoded.Creation)?.Result);
-        Assert.Equal("actor-a", ZLinkActorCreationTerminalCodec.ProjectCompletion(decoded.Creation)?.ActorId);
-        Assert.Equal(1UL, ZLinkActorCreationTerminalCodec.ProjectCompletion(decoded.Creation)?.ObjectGeneration);
+        Assert.Equal(
+            ActorCreateResult.Created,
+            ZLinkActorCreationTerminalCodec.ProjectCompletion(decoded.Creation)?.Result
+        );
+        Assert.Equal(
+            "actor-a",
+            ZLinkActorCreationTerminalCodec.ProjectCompletion(decoded.Creation)?.ActorId
+        );
+        Assert.Equal(
+            1UL,
+            ZLinkActorCreationTerminalCodec.ProjectCompletion(decoded.Creation)?.ObjectGeneration
+        );
 
         var dotnetEnvelope = ZLinkActorCreationTerminalCodec.Encode(
             new ActorCreateOperationTerminal(
@@ -7334,13 +7349,16 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
 
         var boundaryFailure = Convert.FromHexString("0866");
         Assert.True(
-            ZLinkActorCreationTerminalCodec.TryDecode(
-                boundaryFailure,
-                out var decodedBoundary
-            )
+            ZLinkActorCreationTerminalCodec.TryDecode(boundaryFailure, out var decodedBoundary)
         );
-        Assert.Equal(RequestResult.TimedOut, ZLinkActorCreationTerminalCodec.Result(decodedBoundary));
-        Assert.Equal(Pb.FrameworkErrorCode.Unspecified, ZLinkActorCreationTerminalCodec.FailureCode(decodedBoundary));
+        Assert.Equal(
+            RequestResult.TimedOut,
+            ZLinkActorCreationTerminalCodec.Result(decodedBoundary)
+        );
+        Assert.Equal(
+            Pb.FrameworkErrorCode.Unspecified,
+            ZLinkActorCreationTerminalCodec.FailureCode(decodedBoundary)
+        );
         Assert.Null(decodedBoundary.Creation);
         Assert.Null(decodedBoundary.PayloadDescriptor);
         Assert.False(decodedBoundary.HasPayload);
@@ -7361,10 +7379,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             )
         );
         Assert.False(
-            ZLinkActorCreationTerminalCodec.TryDecode(
-                Convert.FromHexString("086a1005"),
-                out _
-            )
+            ZLinkActorCreationTerminalCodec.TryDecode(Convert.FromHexString("086a1005"), out _)
         );
     }
 
@@ -8476,32 +8491,52 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var fixture = await PrepareInventoryFixtureAsync(2);
         var fence = fixture.Prepared.Fence;
         var rootKey = new ZLinkStoreKey(InventoryPrefix(AggregatePrefix(fence)) + "root");
-        var root = Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(rootKey));
-        Assert.Equal(ZLinkAggregateCommitResult.Committed, await fixture.Repository.CommitAggregateAsync(fence));
+        var root = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(rootKey)
+        );
+        Assert.Equal(
+            ZLinkAggregateCommitResult.Committed,
+            await fixture.Repository.CommitAggregateAsync(fence)
+        );
 
         // Model a cleanup interrupted after deleting the inventory children and before deleting its root.
-        var corruptKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey("unrelated-corrupt-authority");
+        var corruptKey = ZLinkActorAuthorityPayloadCodec.AuthorityKey(
+            "unrelated-corrupt-authority"
+        );
         var corruptMeta = ZLinkProviderLocationRepository.AuthorityMetaKey(corruptKey);
         var corruptBytes = "{"u8.ToArray();
         var malformedKey = new ZLinkStoreKey("authority\0actor");
-        var written = Assert.IsType<ZLinkStoreWriteResult.Applied>(await fixture.Provider.WriteAsync(
-            new ZLinkStoreWriteRequest([], [
-                new ZLinkStoreMutation.Put(rootKey, root.Value.Bytes, null),
-                new ZLinkStoreMutation.Put(corruptMeta, corruptBytes, null),
-                new ZLinkStoreMutation.Put(malformedKey, corruptBytes, null),
-            ])
-        ));
+        var written = Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await fixture.Provider.WriteAsync(
+                new ZLinkStoreWriteRequest(
+                    [],
+                    [
+                        new ZLinkStoreMutation.Put(rootKey, root.Value.Bytes, null),
+                        new ZLinkStoreMutation.Put(corruptMeta, corruptBytes, null),
+                        new ZLinkStoreMutation.Put(malformedKey, corruptBytes, null),
+                    ]
+                )
+            )
+        );
 
-        Assert.Equal(ZLinkAggregateCommitResult.AlreadyCommitted, await fixture.Repository.CommitAggregateAsync(fence));
+        Assert.Equal(
+            ZLinkAggregateCommitResult.AlreadyCommitted,
+            await fixture.Repository.CommitAggregateAsync(fence)
+        );
         Assert.IsType<ZLinkStoreReadResult.Missing>(await fixture.Provider.ReadAsync(rootKey));
-        var retained = Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(corruptMeta));
+        var retained = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(corruptMeta)
+        );
         Assert.Equal(written.PutVersions[corruptMeta], retained.Value.Version);
         Assert.Equal(corruptBytes, retained.Value.Bytes.ToArray());
-        var malformed = Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(malformedKey));
+        var malformed = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(malformedKey)
+        );
         Assert.Equal(written.PutVersions[malformedKey], malformed.Value.Version);
         Assert.Equal(corruptBytes, malformed.Value.Bytes.ToArray());
         var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
-            fixture.Repository.ReadTypedAuthorityAsync(corruptKey).AsTask());
+            fixture.Repository.ReadTypedAuthorityAsync(corruptKey).AsTask()
+        );
         Assert.Equal(ZLinkFrameworkErrorKind.DataLost, failure.Kind);
     }
 
@@ -8687,6 +8722,38 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     }
 
     [Fact]
+    public async Task SharedOpaqueProvider_DiscardUnclaimedInventoryUsesBoundedScanPages()
+    {
+        var fixture = await PrepareInventoryFixtureAsync(130);
+        var aggregateKey = new ZLinkStoreKey(AggregatePrefix(fixture.Prepared.Fence));
+        var aggregate = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(aggregateKey)
+        );
+        Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await fixture.Provider.WriteAsync(
+                new ZLinkStoreWriteRequest(
+                    [new ZLinkStoreCondition.Version(aggregateKey, aggregate.Value.Version)],
+                    [new ZLinkStoreMutation.Delete(aggregateKey)]
+                )
+            )
+        );
+
+        var observed = new InventoryScanLimitLocationStore(fixture.Provider);
+        var repository = new ZLinkProviderLocationRepository(observed);
+        await repository.DiscardUnclaimedAggregateInventoryAsync(
+            fixture.Prepared.Fence,
+            CancellationToken.None
+        );
+
+        Assert.NotEmpty(observed.InventoryScanLimits);
+        Assert.All(observed.InventoryScanLimits, limit => Assert.InRange(limit, 1, 64));
+        Assert.True(observed.InventoryScanLimits.Count > 1);
+        Assert.Empty(
+            await ScanKeysAsync(fixture.Provider, AggregatePrefix(fixture.Prepared.Fence))
+        );
+    }
+
+    [Fact]
     public async Task SharedOpaqueProvider_DiscardUnclaimedInventoryLeavesRowsAfterDeleteConflict()
     {
         var fixture = await PrepareInventoryFixtureAsync(2);
@@ -8847,7 +8914,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var next = AggregateRequest([], healthyTarget, healthyOwner);
         var prefix = AggregatePrefix(fixture.Prepared.Fence);
         var key = new ZLinkStoreKey(InventoryPrefix(prefix) + record);
-        var original = Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(key));
+        var original = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(key)
+        );
         var corrupt = Assert.IsType<ZLinkStoreWriteResult.Applied>(
             await fixture.Provider.WriteAsync(
                 new(
@@ -8866,7 +8935,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             await recovering.PrepareAggregateAsync(fixture.Request)
         );
         Assert.Equal(keysBefore, await ScanKeysAsync(fixture.Provider, prefix));
-        var retained = Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(key));
+        var retained = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(key)
+        );
         Assert.Equal(corrupt.PutVersions[key], retained.Value.Version);
         Assert.Equal("{"u8.ToArray(), retained.Value.Bytes.ToArray());
     }
@@ -8881,7 +8952,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         foreach (var name in await ScanKeysAsync(fixture.Provider, prefix))
         {
             var key = new ZLinkStoreKey(name);
-            var row = Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(key));
+            var row = Assert.IsType<ZLinkStoreReadResult.Found>(
+                await fixture.Provider.ReadAsync(key)
+            );
             inventory.Add(new ZLinkStoreMutation.Put(key, row.Value.Bytes, null));
         }
         Assert.Equal(
@@ -8898,7 +8971,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         inventory.Add(new ZLinkStoreMutation.Put(participantKey, corruptBytes, null));
         var corrupt = Assert.IsType<ZLinkStoreWriteResult.Applied>(
             await fixture.Provider.WriteAsync(
-                new([new ZLinkStoreCondition.Version(participantKey, original.Value.Version)], inventory)
+                new(
+                    [new ZLinkStoreCondition.Version(participantKey, original.Value.Version)],
+                    inventory
+                )
             )
         );
         var recovering = new ZLinkProviderLocationRepository(fixture.Provider);
@@ -8909,7 +8985,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             Capacity = new ZLinkCapacityVector(0, 0, null),
         };
 
-        Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(await recovering.PrepareAggregateAsync(next));
+        Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
+            await recovering.PrepareAggregateAsync(next)
+        );
         var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
             await recovering.PrepareAggregateAsync(fixture.Request)
         );
@@ -8931,8 +9009,12 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var parent = new ZLinkStoreKey(prefix + "page:1:0");
         var first = new ZLinkStoreKey(prefix + "page:0:0");
         var last = new ZLinkStoreKey(prefix + "page:0:1");
-        var rootRow = Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(root));
-        var parentRow = Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(parent));
+        var rootRow = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(root)
+        );
+        var parentRow = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(parent)
+        );
         Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(first));
         Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(last));
         Assert.Equal(
@@ -8941,14 +9023,16 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         );
         var corruptBytes = "{"u8.ToArray();
         var corrupted = Assert.IsType<ZLinkStoreWriteResult.Applied>(
-            await fixture.Provider.WriteAsync(new(
-                [new ZLinkStoreCondition.Missing(first), new ZLinkStoreCondition.Missing(last)],
-                [
-                    new ZLinkStoreMutation.Put(root, rootRow.Value.Bytes, null),
-                    new ZLinkStoreMutation.Put(parent, parentRow.Value.Bytes, null),
-                    new ZLinkStoreMutation.Put(last, corruptBytes, null),
-                ]
-            ))
+            await fixture.Provider.WriteAsync(
+                new(
+                    [new ZLinkStoreCondition.Missing(first), new ZLinkStoreCondition.Missing(last)],
+                    [
+                        new ZLinkStoreMutation.Put(root, rootRow.Value.Bytes, null),
+                        new ZLinkStoreMutation.Put(parent, parentRow.Value.Bytes, null),
+                        new ZLinkStoreMutation.Put(last, corruptBytes, null),
+                    ]
+                )
+            )
         );
         var recovering = new ZLinkProviderLocationRepository(fixture.Provider);
         var next = fixture.Request with
@@ -8958,13 +9042,19 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             Capacity = new ZLinkCapacityVector(0, 0, null),
         };
 
-        Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(await recovering.PrepareAggregateAsync(next));
-        var retained = Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(last));
+        Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
+            await recovering.PrepareAggregateAsync(next)
+        );
+        var retained = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(last)
+        );
         Assert.Equal(corrupted.PutVersions[last], retained.Value.Version);
         Assert.Equal(corruptBytes, retained.Value.Bytes.ToArray());
         Assert.Equal(
             corrupted.PutVersions[parent],
-            Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(parent)).Value.Version
+            Assert
+                .IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(parent))
+                .Value.Version
         );
         await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(async () =>
             await recovering.CommitAggregateAsync(fence)
@@ -9002,18 +9092,20 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         );
         var corruptBytes = "{"u8.ToArray();
         var written = Assert.IsType<ZLinkStoreWriteResult.Applied>(
-            await fixture.Provider.WriteAsync(new(
-                [
-                    new ZLinkStoreCondition.Missing(root),
-                    new ZLinkStoreCondition.Missing(parent),
-                    new ZLinkStoreCondition.Missing(first),
-                    new ZLinkStoreCondition.Missing(last),
-                ],
-                [
-                    new ZLinkStoreMutation.Put(parent, parentRow.Value.Bytes, null),
-                    new ZLinkStoreMutation.Put(last, corruptBytes, null),
-                ]
-            ))
+            await fixture.Provider.WriteAsync(
+                new(
+                    [
+                        new ZLinkStoreCondition.Missing(root),
+                        new ZLinkStoreCondition.Missing(parent),
+                        new ZLinkStoreCondition.Missing(first),
+                        new ZLinkStoreCondition.Missing(last),
+                    ],
+                    [
+                        new ZLinkStoreMutation.Put(parent, parentRow.Value.Bytes, null),
+                        new ZLinkStoreMutation.Put(last, corruptBytes, null),
+                    ]
+                )
+            )
         );
 
         var recovering = new ZLinkProviderLocationRepository(fixture.Provider);
@@ -9073,17 +9165,20 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 BlockWritesAfterThrownResponse = true,
             };
             var interruptedRepository = new ZLinkProviderLocationRepository(interrupted);
-            await Assert.ThrowsAsync<ZLinkFrameworkException>(
-                async () => await interruptedRepository.CommitAggregateAsync(fence)
+            await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                await interruptedRepository.CommitAggregateAsync(fence)
             );
         }
 
-        var keys = Enumerable.Range(0, participantCount)
-            .SelectMany(index => new[]
-            {
-                new ZLinkStoreKey($"{prefix}participant:{index}:authorityPayload"),
-                new ZLinkStoreKey($"{prefix}participant:{index}:membershipMutation"),
-            })
+        var keys = Enumerable
+            .Range(0, participantCount)
+            .SelectMany(index =>
+                new[]
+                {
+                    new ZLinkStoreKey($"{prefix}participant:{index}:authorityPayload"),
+                    new ZLinkStoreKey($"{prefix}participant:{index}:membershipMutation"),
+                }
+            )
             .ToArray();
         var reads = new int[keys.Length];
         var committed = resume;
@@ -9091,7 +9186,11 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         {
             Inspect = write =>
             {
-                if (write.Mutations.OfType<ZLinkStoreMutation.Put>().Any(put => put.Key == aggregate))
+                if (
+                    write
+                        .Mutations.OfType<ZLinkStoreMutation.Put>()
+                        .Any(put => put.Key == aggregate)
+                )
                     committed = true;
                 return Task.CompletedTask;
             },
@@ -9106,7 +9205,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var repository = new ZLinkProviderLocationRepository(observed);
 
         Assert.Equal(
-            resume ? ZLinkAggregateCommitResult.AlreadyCommitted : ZLinkAggregateCommitResult.Committed,
+            resume
+                ? ZLinkAggregateCommitResult.AlreadyCommitted
+                : ZLinkAggregateCommitResult.Committed,
             await repository.CommitAggregateAsync(fence)
         );
 
@@ -9133,7 +9234,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         foreach (var name in await ScanKeysAsync(fixture.Provider, prefix))
         {
             var key = new ZLinkStoreKey(name);
-            var row = Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(key));
+            var row = Assert.IsType<ZLinkStoreReadResult.Found>(
+                await fixture.Provider.ReadAsync(key)
+            );
             var bytes = row.Value.Bytes.ToArray();
             if (key == damagedKey)
                 bytes[^1] ^= 1;
@@ -9148,10 +9251,16 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             await fixture.Provider.ReadAsync(aggregate)
         );
         var written = Assert.IsType<ZLinkStoreWriteResult.Applied>(
-            await fixture.Provider.WriteAsync(new(
-                inventory.Select(put => (ZLinkStoreCondition)new ZLinkStoreCondition.Missing(put.Key)).ToArray(),
-                inventory
-            ))
+            await fixture.Provider.WriteAsync(
+                new(
+                    inventory
+                        .Select(put =>
+                            (ZLinkStoreCondition)new ZLinkStoreCondition.Missing(put.Key)
+                        )
+                        .ToArray(),
+                    inventory
+                )
+            )
         );
 
         var recovering = new ZLinkProviderLocationRepository(fixture.Provider);
@@ -9169,8 +9278,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         }
         else
         {
-            var error = await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(
-                async () => await recovering.AbortAggregateAsync(fence)
+            var error = await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(async () =>
+                await recovering.AbortAggregateAsync(fence)
             );
             Assert.Contains(damagedKey.Value, error.Message, StringComparison.Ordinal);
         }
@@ -9195,17 +9304,22 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     {
         var (provider, repository, request) = await SeedInventoryFixtureAsync(2);
         var damaged = Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
-            await repository.PrepareAggregateAsync(request with
-            {
-                AggregateId = new Guid(1, 0, 0, new byte[8]),
-            })
+            await repository.PrepareAggregateAsync(
+                request with
+                {
+                    AggregateId = new Guid(1, 0, 0, new byte[8]),
+                }
+            )
         );
         var authority = Assert.IsType<ZLinkStoreScanResult.Page>(
             await provider.ScanAsync(new("authority\0", null, 1))
         );
         var marker = Assert.Single(authority.Value.Items);
         Assert.NotNull(authority.Value.NextCursor);
-        Assert.Equal(ZLinkAggregateAbortResult.Aborted, await repository.AbortAggregateAsync(damaged.Fence));
+        Assert.Equal(
+            ZLinkAggregateAbortResult.Aborted,
+            await repository.AbortAggregateAsync(damaged.Fence)
+        );
 
         var empty = request with
         {
@@ -9219,17 +9333,26 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var healthyKey = new ZLinkStoreKey(AggregatePrefix(healthy.Fence));
         var rootKey = new ZLinkStoreKey(InventoryPrefix(healthyKey.Value) + "root");
         var root = Assert.IsType<ZLinkStoreReadResult.Found>(await provider.ReadAsync(rootKey));
-        Assert.Equal(ZLinkAggregateCommitResult.Committed, await repository.CommitAggregateAsync(healthy.Fence));
+        Assert.Equal(
+            ZLinkAggregateCommitResult.Committed,
+            await repository.CommitAggregateAsync(healthy.Fence)
+        );
 
         var damagedKey = new ZLinkStoreKey(AggregatePrefix(damaged.Fence));
-        var terminal = Assert.IsType<ZLinkStoreReadResult.Found>(await provider.ReadAsync(damagedKey));
-        var written = Assert.IsType<ZLinkStoreWriteResult.Applied>(await provider.WriteAsync(new(
-            [new ZLinkStoreCondition.Missing(rootKey)],
-            [
-                new ZLinkStoreMutation.Put(marker.Key, marker.Value.Bytes, null),
-                new ZLinkStoreMutation.Put(rootKey, root.Value.Bytes, null),
-            ]
-        )));
+        var terminal = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await provider.ReadAsync(damagedKey)
+        );
+        var written = Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await provider.WriteAsync(
+                new(
+                    [new ZLinkStoreCondition.Missing(rootKey)],
+                    [
+                        new ZLinkStoreMutation.Put(marker.Key, marker.Value.Bytes, null),
+                        new ZLinkStoreMutation.Put(rootKey, root.Value.Bytes, null),
+                    ]
+                )
+            )
+        );
         var store = new InspectAuthorityBatchLocationStore(provider);
         var authorityScans = 0;
         store.ScanOverride = async scan =>
@@ -9248,10 +9371,14 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         );
 
         Assert.Equal(1, authorityScans);
-        var retained = Assert.IsType<ZLinkStoreReadResult.Found>(await provider.ReadAsync(damagedKey));
+        var retained = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await provider.ReadAsync(damagedKey)
+        );
         Assert.Equal(terminal.Value.Version, retained.Value.Version);
         Assert.Equal(terminal.Value.Bytes.ToArray(), retained.Value.Bytes.ToArray());
-        var retainedMarker = Assert.IsType<ZLinkStoreReadResult.Found>(await provider.ReadAsync(marker.Key));
+        var retainedMarker = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await provider.ReadAsync(marker.Key)
+        );
         Assert.Equal(written.PutVersions[marker.Key], retainedMarker.Value.Version);
         Assert.Equal(marker.Value.Bytes.ToArray(), retainedMarker.Value.Bytes.ToArray());
         Assert.IsType<ZLinkStoreReadResult.Missing>(await provider.ReadAsync(healthyKey));
@@ -9263,15 +9390,21 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     {
         const int authorityCount = 257;
         var (provider, repository, request) = await SeedInventoryFixtureAsync(authorityCount);
-        request = request with { Participants = [], Capacity = new ZLinkCapacityVector(0, 0, null) };
+        request = request with
+        {
+            Participants = [],
+            Capacity = new ZLinkCapacityVector(0, 0, null),
+        };
         var terminalKeys = new List<ZLinkStoreKey>();
         foreach (var id in new[] { 3, 1, 2 })
         {
             var prepared = Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
-                await repository.PrepareAggregateAsync(request with
-                {
-                    AggregateId = new Guid(id, 0, 0, new byte[8]),
-                })
+                await repository.PrepareAggregateAsync(
+                    request with
+                    {
+                        AggregateId = new Guid(id, 0, 0, new byte[8]),
+                    }
+                )
             );
             if (id == 2)
                 Assert.Equal(
@@ -9305,7 +9438,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         Assert.Equal(terminalKeys.OrderBy(key => key.Value, StringComparer.Ordinal), deleted);
         foreach (var key in terminalKeys)
             Assert.IsType<ZLinkStoreReadResult.Missing>(await provider.ReadAsync(key));
-        Assert.Equal((2, authorityCount), (observed.AuthorityScanCalls, observed.AuthorityRowsScanned));
+        Assert.Equal(
+            (2, authorityCount),
+            (observed.AuthorityScanCalls, observed.AuthorityRowsScanned)
+        );
     }
 
     [Theory]
@@ -9327,20 +9463,33 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         foreach (var name in await ScanKeysAsync(fixture.Provider, prefix))
         {
             var key = new ZLinkStoreKey(name);
-            var row = Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(key));
+            var row = Assert.IsType<ZLinkStoreReadResult.Found>(
+                await fixture.Provider.ReadAsync(key)
+            );
             var bytes = row.Value.Bytes.ToArray();
             if (key == damagedKey)
                 bytes[^1] ^= 1;
             inventory.Add(new(key, bytes, null));
         }
         Assert.Single(inventory, put => put.Key == damagedKey);
-        Assert.Equal(ZLinkAggregateCommitResult.Committed, await fixture.Repository.CommitAggregateAsync(fence));
-        var committed = Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(aggregate));
+        Assert.Equal(
+            ZLinkAggregateCommitResult.Committed,
+            await fixture.Repository.CommitAggregateAsync(fence)
+        );
+        var committed = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(aggregate)
+        );
         var written = Assert.IsType<ZLinkStoreWriteResult.Applied>(
-            await fixture.Provider.WriteAsync(new(
-                inventory.Select(put => (ZLinkStoreCondition)new ZLinkStoreCondition.Missing(put.Key)).ToArray(),
-                inventory
-            ))
+            await fixture.Provider.WriteAsync(
+                new(
+                    inventory
+                        .Select(put =>
+                            (ZLinkStoreCondition)new ZLinkStoreCondition.Missing(put.Key)
+                        )
+                        .ToArray(),
+                    inventory
+                )
+            )
         );
 
         var recovering = new ZLinkProviderLocationRepository(fixture.Provider);
@@ -9352,22 +9501,28 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                 Participants = [],
                 Capacity = new ZLinkCapacityVector(0, 0, null),
             };
-            Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(await recovering.PrepareAggregateAsync(next));
+            Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
+                await recovering.PrepareAggregateAsync(next)
+            );
         }
         else
         {
-            var error = await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(
-                async () => await recovering.CommitAggregateAsync(fence)
+            var error = await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(async () =>
+                await recovering.CommitAggregateAsync(fence)
             );
             Assert.Contains(damagedKey.Value, error.Message, StringComparison.Ordinal);
         }
 
-        var retainedAggregate = Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(aggregate));
+        var retainedAggregate = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(aggregate)
+        );
         Assert.Equal(committed.Value.Version, retainedAggregate.Value.Version);
         Assert.Equal(committed.Value.Bytes.ToArray(), retainedAggregate.Value.Bytes.ToArray());
         foreach (var put in inventory)
         {
-            var retained = Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(put.Key));
+            var retained = Assert.IsType<ZLinkStoreReadResult.Found>(
+                await fixture.Provider.ReadAsync(put.Key)
+            );
             Assert.Equal(written.PutVersions[put.Key], retained.Value.Version);
             Assert.Equal(put.Bytes.ToArray(), retained.Value.Bytes.ToArray());
         }
@@ -9376,29 +9531,45 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Theory]
     [InlineData("participant:1:authorityPayload")]
     [InlineData("participant:1:membershipMutation")]
-    public async Task SharedOpaqueProvider_DiscardUnclaimedInventoryPreservesCorruptBytes(string record)
+    public async Task SharedOpaqueProvider_DiscardUnclaimedInventoryPreservesCorruptBytes(
+        string record
+    )
     {
         var fixture = await PrepareInventoryFixtureAsync(2);
         var fence = fixture.Prepared.Fence;
         var aggregate = new ZLinkStoreKey(AggregatePrefix(fence));
         var prefix = InventoryPrefix(aggregate.Value);
         var damagedKey = new ZLinkStoreKey(prefix + record);
-        var current = Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(damagedKey));
+        var current = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(damagedKey)
+        );
         var bytes = current.Value.Bytes.ToArray();
         bytes[^1] ^= 1;
-        var corrupted = Assert.IsType<ZLinkStoreWriteResult.Applied>(await fixture.Provider.WriteAsync(new(
-            [new ZLinkStoreCondition.Version(damagedKey, current.Value.Version)],
-            [new ZLinkStoreMutation.Delete(aggregate), new ZLinkStoreMutation.Put(damagedKey, bytes, null)]
-        )));
+        var corrupted = Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await fixture.Provider.WriteAsync(
+                new(
+                    [new ZLinkStoreCondition.Version(damagedKey, current.Value.Version)],
+                    [
+                        new ZLinkStoreMutation.Delete(aggregate),
+                        new ZLinkStoreMutation.Put(damagedKey, bytes, null),
+                    ]
+                )
+            )
+        );
         var keys = await ScanKeysAsync(fixture.Provider, prefix);
 
-        var error = await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(
-            async () => await fixture.Repository.DiscardUnclaimedAggregateInventoryAsync(fence, CancellationToken.None)
+        var error = await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(async () =>
+            await fixture.Repository.DiscardUnclaimedAggregateInventoryAsync(
+                fence,
+                CancellationToken.None
+            )
         );
 
         Assert.Contains(damagedKey.Value, error.Message, StringComparison.Ordinal);
         Assert.Equal(keys, await ScanKeysAsync(fixture.Provider, prefix));
-        var retained = Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(damagedKey));
+        var retained = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(damagedKey)
+        );
         Assert.Equal(corrupted.PutVersions[damagedKey], retained.Value.Version);
         Assert.Equal(bytes, retained.Value.Bytes.ToArray());
     }
@@ -9406,14 +9577,18 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Theory]
     [InlineData("root")]
     [InlineData("page:0:0")]
-    public async Task SharedOpaqueProvider_TerminalCleanupPreservesInventoryChangedAfterValidation(string record)
+    public async Task SharedOpaqueProvider_TerminalCleanupPreservesInventoryChangedAfterValidation(
+        string record
+    )
     {
         var fixture = await PrepareInventoryFixtureAsync(2);
         var fence = fixture.Prepared.Fence;
         var aggregate = new ZLinkStoreKey(AggregatePrefix(fence));
         var prefix = InventoryPrefix(aggregate.Value);
         var changedKey = new ZLinkStoreKey(prefix + record);
-        var current = Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(changedKey));
+        var current = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(changedKey)
+        );
         var bytes = current.Value.Bytes.ToArray();
         bytes[^1] ^= 1;
         var store = new InspectAuthorityBatchLocationStore(fixture.Provider);
@@ -9422,23 +9597,29 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         {
             if (request.Prefix == prefix && changedVersion is null)
             {
-                var changed = Assert.IsType<ZLinkStoreWriteResult.Applied>(await fixture.Provider.WriteAsync(new(
-                    [new ZLinkStoreCondition.Version(changedKey, current.Value.Version)],
-                    [new ZLinkStoreMutation.Put(changedKey, bytes, null)]
-                )));
+                var changed = Assert.IsType<ZLinkStoreWriteResult.Applied>(
+                    await fixture.Provider.WriteAsync(
+                        new(
+                            [new ZLinkStoreCondition.Version(changedKey, current.Value.Version)],
+                            [new ZLinkStoreMutation.Put(changedKey, bytes, null)]
+                        )
+                    )
+                );
                 changedVersion = changed.PutVersions[changedKey];
             }
             return await store.InnerScanAsync(request);
         };
         var repository = new ZLinkProviderLocationRepository(store);
 
-        var error = await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(
-            async () => await repository.CommitAggregateAsync(fence)
+        var error = await Assert.ThrowsAsync<ZLinkRelocationDataLostException>(async () =>
+            await repository.CommitAggregateAsync(fence)
         );
 
         Assert.Contains(changedKey.Value, error.Message, StringComparison.Ordinal);
         Assert.NotNull(changedVersion);
-        var retained = Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(changedKey));
+        var retained = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(changedKey)
+        );
         Assert.Equal(changedVersion, retained.Value.Version);
         Assert.Equal(bytes, retained.Value.Bytes.ToArray());
         Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(aggregate));
@@ -9456,7 +9637,10 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var key = new ZLinkStoreKey(InventoryPrefix(AggregatePrefix(fence)) + "root");
         var corrupt = Assert.IsType<ZLinkStoreWriteResult.Applied>(
             await fixture.Provider.WriteAsync(
-                new([new ZLinkStoreCondition.Missing(key)], [new ZLinkStoreMutation.Put(key, "{"u8.ToArray(), null)])
+                new(
+                    [new ZLinkStoreCondition.Missing(key)],
+                    [new ZLinkStoreMutation.Put(key, "{"u8.ToArray(), null)]
+                )
             )
         );
         var next = fixture.Request with
@@ -9467,8 +9651,12 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         };
         var recovering = new ZLinkProviderLocationRepository(fixture.Provider);
 
-        Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(await recovering.PrepareAggregateAsync(next));
-        var retained = Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(key));
+        Assert.IsType<ZLinkAggregatePrepareResult.Prepared>(
+            await recovering.PrepareAggregateAsync(next)
+        );
+        var retained = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(key)
+        );
         Assert.Equal(corrupt.PutVersions[key], retained.Value.Version);
         Assert.Equal("{"u8.ToArray(), retained.Value.Bytes.ToArray());
     }
@@ -9480,14 +9668,18 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var actor = request.Participants[0].Key;
         var malformed = new ZLinkStoreKey("authority\0actor");
         var corrupt = Assert.IsType<ZLinkStoreWriteResult.Applied>(
-            await provider.WriteAsync(new([], [new ZLinkStoreMutation.Put(malformed, "{}"u8.ToArray(), null)]))
+            await provider.WriteAsync(
+                new([], [new ZLinkStoreMutation.Put(malformed, "{}"u8.ToArray(), null)])
+            )
         );
 
         var page = Assert.IsType<ZLinkAuthorityScanResult.Page>(
             await repository.ListAuthoritiesAsync("", null, 1)
         );
         Assert.Equal(actor, Assert.Single(page.Value.Items).Key);
-        var retained = Assert.IsType<ZLinkStoreReadResult.Found>(await provider.ReadAsync(malformed));
+        var retained = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await provider.ReadAsync(malformed)
+        );
         Assert.Equal(corrupt.PutVersions[malformed], retained.Value.Version);
         Assert.Equal("{}"u8.ToArray(), retained.Value.Bytes.ToArray());
     }
@@ -10096,6 +10288,37 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             ZLinkStoreScanRequest request,
             CancellationToken cancellationToken = default
         ) => inner.ScanAsync(request, cancellationToken);
+    }
+
+    private sealed class InventoryScanLimitLocationStore(IZLinkLocationStore inner)
+        : IZLinkLocationStore
+    {
+        internal List<int> InventoryScanLimits { get; } = [];
+
+        public ValueTask<ZLinkStoreReadResult> ReadAsync(
+            ZLinkStoreKey key,
+            CancellationToken cancellationToken = default
+        ) => inner.ReadAsync(key, cancellationToken);
+
+        public ValueTask<ZLinkStoreWriteResult> WriteAsync(
+            ZLinkStoreWriteRequest request,
+            CancellationToken cancellationToken = default
+        ) => inner.WriteAsync(request, cancellationToken);
+
+        public ValueTask<ZLinkStoreScanResult> ScanAsync(
+            ZLinkStoreScanRequest request,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (
+                request.Prefix.StartsWith(
+                    "zlink:v11:aggregate-inventory:",
+                    StringComparison.Ordinal
+                )
+            )
+                InventoryScanLimits.Add(request.Limit);
+            return inner.ScanAsync(request, cancellationToken);
+        }
     }
 
     private sealed class ApplyThenThrowLocationStore(IZLinkLocationStore inner)
