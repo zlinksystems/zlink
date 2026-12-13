@@ -774,7 +774,7 @@ final class ZLinkProviderCreationTerminalTest {
                                 fixture.descriptor.meshName(), fixture.descriptor.rid()),
                         fixture.descriptor.lifecycleGeneration(),
                         fixture.owner,
-                        new byte[] {1},
+                        fixture.payload("one-mib", false),
                         ZLinkPlacementCapacityBundle.actor(1));
 
         var reserved =
@@ -797,7 +797,8 @@ final class ZLinkProviderCreationTerminalTest {
         assertArrayEquals(content, record.bytes());
         assertEquals(
                 ZLinkObjectCommitResult.COMMITTED,
-                await(repository.commit(reserved.reservation(), new byte[] {9}, () -> false)));
+                await(repository.commit(
+                        reserved.reservation(), fixture.payload("one-mib", true), () -> false)));
         var committed =
                 assertInstanceOf(
                         ZLinkAuthoritySnapshot.class,

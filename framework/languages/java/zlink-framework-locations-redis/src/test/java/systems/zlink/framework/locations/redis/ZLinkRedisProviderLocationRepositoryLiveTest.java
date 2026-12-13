@@ -431,16 +431,18 @@ final class ZLinkRedisProviderLocationRepositoryLiveTest {
                 content[index] = (byte) (index * 31 + 7);
             }
             byte[] sha256 = java.security.MessageDigest.getInstance("SHA-256").digest(content);
+            String key = ZLinkAuthorityKeyCodec.actor("one-mib-live");
             var request =
                     new ZLinkObjectReservationRequest(
                             ZLinkPlacementObjectKind.ACTOR,
-                            ZLinkAuthorityKeyCodec.actor("one-mib-live"),
+                            key,
                             "player",
                             content,
                             new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                             descriptor.lifecycleGeneration(),
                             owner,
-                            new byte[] {1},
+                            actorPayload(key, descriptor, owner, "player",
+                                    ZLinkActorAuthorityPayloadCodec.State.CREATING),
                             ZLinkPlacementCapacityBundle.actor(1));
 
             var reserved =
@@ -469,7 +471,9 @@ final class ZLinkRedisProviderLocationRepositoryLiveTest {
             org.junit.jupiter.api.Assertions.assertArrayEquals(content, record.bytes());
             assertEquals(
                     ZLinkObjectCommitResult.COMMITTED,
-                    store.commit(reserved.reservation(), new byte[] {2}, () -> false)
+                    store.commit(reserved.reservation(),
+                            actorPayload(key, descriptor, owner, "player",
+                                    ZLinkActorAuthorityPayloadCodec.State.READY), () -> false)
                             .toCompletableFuture()
                             .get());
             assertEquals(

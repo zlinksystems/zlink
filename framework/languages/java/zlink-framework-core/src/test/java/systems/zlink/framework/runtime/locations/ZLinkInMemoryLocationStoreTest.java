@@ -86,8 +86,9 @@ class ZLinkInMemoryLocationStoreTest {
                                         .toCompletableFuture()
                                         .get())
                         .token();
+        var descriptor = meshNodeDescriptor(owner, 1, "tcp://127.0.0.1:7000");
         store.updateMeshNode(
-                        meshNodeDescriptor(owner, 1, "tcp://127.0.0.1:7000"),
+                        descriptor,
                         ZLinkLocationWriteIntent.NEW_CLAIM)
                 .toCompletableFuture()
                 .get();
@@ -97,6 +98,17 @@ class ZLinkInMemoryLocationStoreTest {
         }
         byte[] sha256 = java.security.MessageDigest.getInstance("SHA-256").digest(content);
         String key = ZLinkAuthorityKeyCodec.actor("one-mib-actor");
+        var payloadCodec = new ZLinkActorAuthorityPayloadCodec();
+        byte[] creating = payloadCodec.encode(
+                CREATING, "player", "one-mib-actor", descriptor.entrySpotId().orElseThrow(),
+                1, systems.zlink.framework.spots.ZLinkSpotKind.ENTRY.value(),
+                owner.ownerId(), owner.leaseGeneration(), descriptor.meshName(),
+                descriptor.rid(), descriptor.lifecycleGeneration());
+        byte[] ready = payloadCodec.encode(
+                READY, "player", "one-mib-actor", descriptor.entrySpotId().orElseThrow(),
+                1, systems.zlink.framework.spots.ZLinkSpotKind.ENTRY.value(),
+                owner.ownerId(), owner.leaseGeneration(), descriptor.meshName(),
+                descriptor.rid(), descriptor.lifecycleGeneration());
         var reserved =
                 assertInstanceOf(
                         ZLinkObjectReserved.class,
@@ -109,7 +121,7 @@ class ZLinkInMemoryLocationStoreTest {
                                                 new ZLinkMeshNodeDescriptorKey("mesh", NODE_A),
                                                 7,
                                                 owner,
-                                                new byte[] {1},
+                                                creating,
                                                 ZLinkPlacementCapacityBundle.actor(1)),
                                         () -> false)
                                 .toCompletableFuture()
@@ -130,7 +142,7 @@ class ZLinkInMemoryLocationStoreTest {
         org.junit.jupiter.api.Assertions.assertArrayEquals(sha256, pending.requestSha256());
         assertEquals(
                 ZLinkObjectCommitResult.COMMITTED,
-                store.commit(reserved.reservation(), new byte[] {2}, () -> false)
+                store.commit(reserved.reservation(), ready, () -> false)
                         .toCompletableFuture()
                         .get());
         assertEquals(
