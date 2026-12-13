@@ -107,13 +107,18 @@ TEST (ProviderLocationRepositoryTest, ActorCreateReservationLookupReportsClosedA
     auto repository = std::make_shared<provider_location_repository_t> (provider);
     protocol::actor_create_header_t request;
     request.actor_id = "actor-a";
-    EXPECT_FALSE (mesh_node_host_service_detail::read_actor_creation_request (repository, request));
+    EXPECT_FALSE (
+      mesh_node_host_service_detail::read_actor_creation_reservation (*repository, request)
+        .result ()
+        .value ());
 
     auto access = std::make_shared<location_repository_t::access_t> ();
     access->admit = [] { return false; };
     repository->configure_access (access);
     try {
-        (void) mesh_node_host_service_detail::read_actor_creation_request (repository, request);
+        (void) mesh_node_host_service_detail::read_actor_creation_reservation (*repository, request)
+          .result ()
+          .value ();
         FAIL () << "Closed Location admission accepted an Actor Create reservation lookup";
     }
     catch (const framework_exception_t &error) {
