@@ -10,9 +10,11 @@ const {
   ZLinkInMemoryProviderLocationStore,
   storeKey
 } = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist/contracts/Errors/ZLinkFrameworkException');
 
 const READ_CONCURRENCY_LIMIT = 16;
 const MAX_RESTARTS = 8;
+const INVENTORY_SCAN_PAGE_ITEMS = 64;
 
 function cleanupFixture() {
   const vector = vectors.cases.find(({ name }) => name === 'two-level-1025');
@@ -35,13 +37,17 @@ function trackedProvider(provider, { mutateReadKey, alwaysChange = false } = {})
   let maximumActiveReads = 0;
   let readCount = 0;
   let scanCount = 0;
+  let maximumScanLimit = 0;
+  let scanPageCount = 0;
   let changed = false;
   const read = provider.read.bind(provider);
   return {
     provider: {
       ...provider,
       async scan(request, signal) {
+        maximumScanLimit = Math.max(maximumScanLimit, request.limit);
         const result = await provider.scan(request, signal);
+        if (result.kind === 'page') scanPageCount++;
         if (result.kind === 'page' && result.value.nextCursor === undefined) scanCount++;
         return result;
       },
@@ -68,7 +74,7 @@ function trackedProvider(provider, { mutateReadKey, alwaysChange = false } = {})
       },
       write: provider.write.bind(provider)
     },
-    counts: () => ({ maximumActiveReads, readCount, scanCount })
+    counts: () => ({ maximumActiveReads, readCount, scanCount, scanPageCount, maximumScanLimit })
   };
 }
 
@@ -85,6 +91,20 @@ test('X01 cleanup bounds simultaneous inventory reads for two-level-1025', async
   assert(counts.readCount > 0, 'cleanup verifies inventory values through provider.read');
   assert(counts.maximumActiveReads <= READ_CONCURRENCY_LIMIT);
   assert.equal(counts.scanCount, 1);
+});
+
+test('X01 cleanup scans multiple pages within the inventory page item limit', async () => {
+  const provider = new ZLinkInMemoryProviderLocationStore();
+  const { fence, records } = cleanupFixture();
+  await populate(provider, records);
+  const tracked = trackedProvider(provider);
+  const inventory = new ZLinkAggregateInventoryStore(tracked.provider, () => 'committed');
+
+  await inventory.deleteIfAggregateMissing(fence);
+
+  assert(tracked.counts().scanPageCount > 1, 'cleanup traverses multiple scan pages');
+  assert(tracked.counts().maximumScanLimit <= INVENTORY_SCAN_PAGE_ITEMS);
+  for (const key of records.keys()) assert.equal((await provider.read(storeKey(key))).kind, 'missing');
 });
 
 test('X01 cleanup rescans when a verified record version changes', async () => {
@@ -109,7 +129,15 @@ test('X01 cleanup fails after the bounded version-change restarts', async () => 
   const tracked = trackedProvider(provider, { mutateReadKey: changedKey, alwaysChange: true });
   const inventory = new ZLinkAggregateInventoryStore(tracked.provider, () => 'committed');
 
-  await assert.rejects(inventory.deleteIfAggregateMissing(fence), /restart|changed|version/i);
+  await assert.rejects(
+    inventory.deleteIfAggregateMissing(fence),
+    (error) => {
+      assert.equal(error.kind, ZLinkFrameworkErrorKind.Unavailable);
+      assert.match(error.message, /restart|changed|version/i);
+      assert(error.cause);
+      return true;
+    }
+  );
 
   assert(tracked.counts().scanCount > MAX_RESTARTS);
   assert.equal((await provider.read(storeKey(changedKey))).kind, 'found');
