@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto';
 import type { ServiceRelocationMembership } from '../foundation/service-relocation-runtime';
 import {
   ZLinkFrameworkErrorKind,
-  ZLinkFrameworkException,
   type ZLinkLocationStore,
   type ZLinkStoreKey,
   type ZLinkStoreScanCursor
@@ -80,13 +79,15 @@ type InventoryRequest = ZLinkAggregateFence & {
   readonly participants: readonly ZLinkAggregateParticipant[];
 };
 
-export class ZLinkAggregateInventoryError extends ZLinkFrameworkException {
-  constructor(message: string) {
-    super(ZLinkFrameworkErrorKind.DataLost, message);
-  }
+export class ZLinkAggregateInventoryError extends Error {}
+
+export class ZLinkAggregateInventoryConflictError extends ZLinkAggregateInventoryError {
+  readonly kind = 'conflict' as const;
 }
 
-export class ZLinkAggregateInventoryConflictError extends ZLinkAggregateInventoryError {}
+class AggregateInventoryDataLostError extends ZLinkAggregateInventoryError {
+  readonly kind = ZLinkFrameworkErrorKind.DataLost;
+}
 
 export function standaloneActorInventoryDigest(
   authorityKey: ZLinkAggregateParticipant['authorityKey'],
@@ -717,7 +718,7 @@ function requireImmutableMatch(
 }
 
 function dataLost(fence: ZLinkAggregateFence, reason: string): ZLinkAggregateInventoryError {
-  return new ZLinkAggregateInventoryError(
+  return new AggregateInventoryDataLostError(
     `Aggregate '${fence.aggregateId.value}:${fence.aggregateGeneration}' inventory ${reason}.`
   );
 }

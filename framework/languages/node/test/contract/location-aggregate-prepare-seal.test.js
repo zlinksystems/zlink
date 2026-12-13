@@ -112,6 +112,10 @@ test('aggregate inventory scans again after a second identical conflict', async 
   const counts = [];
   t.mock.method(store, 'write', async (batch, signal) => {
     if (batch.mutations[0].key.value.includes(':participant:')) {
+      assert.deepEqual(
+        batch.conditions.filter(({ key }) => key.value === inventoryRootKey.value),
+        [{ kind: 'missing', key: inventoryRootKey }]
+      );
       counts.push(batch.mutations.length);
       if (counts.length <= 2) {
         await write({ conditions: [], mutations: [batch.mutations[0]] }, signal);
@@ -174,7 +178,11 @@ test('aggregate inventory retry preserves immutable conflict after a partial bat
   });
   await assert.rejects(
     plan.write(),
-    (error) => error instanceof ZLinkAggregateInventoryConflictError
+    (error) => {
+      assert.ok(error instanceof ZLinkAggregateInventoryConflictError);
+      assert.equal(error.kind, 'conflict');
+      return true;
+    }
   );
 });
 
