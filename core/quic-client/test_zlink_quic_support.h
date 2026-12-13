@@ -37,6 +37,12 @@ static inline void test_fail_wake_post(quic_platform_wake wake)
         abort();
     quic_platform_wake_post(wake);
 }
+#elif defined(ZLINK_QUIC_PLATFORM_IOS)
+static inline quic_platform_wake test_invalid_wake(void)
+{
+    static struct quic_ios_wake invalid = {.reader = TEST_BROKEN_SOCKET};
+    return &invalid;
+}
 #endif
 
 static inline uint64_t test_deadline_ms(unsigned ms)
@@ -88,6 +94,8 @@ static inline quic_platform_socket test_udp_peer(int family)
 {
 #ifdef _WIN32
     return quic_win_socket(family, SOCK_DGRAM, IPPROTO_UDP);
+#elif defined(ZLINK_QUIC_PLATFORM_IOS)
+    return socket(family, SOCK_DGRAM, IPPROTO_UDP);
 #else
     return socket(family, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP);
 #endif

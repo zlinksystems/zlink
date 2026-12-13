@@ -149,6 +149,9 @@ static quic_platform_wake fault_wait_handle(quic_platform_wake wake)
 #ifdef _WIN32
     test_fail_wake_post(wake);
     return wake;
+#elif defined(ZLINK_QUIC_PLATFORM_IOS)
+    (void)wake;
+    return test_invalid_wake();
 #else
     /* Close a duplicate to inject POLLNVAL while keeping posts and teardown valid. */
     const int invalid = dup(wake);

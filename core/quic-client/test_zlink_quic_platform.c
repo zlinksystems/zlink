@@ -158,6 +158,18 @@ static void test_saturated_wake(quic_platform_wake wake)
     for (unsigned i = 0; i < 4096 && sent >= 0; ++i)
         sent = (int)send(wake->writer, bytes, sizeof(bytes), 0);
     CHECK(sent == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK);
+#elif defined(ZLINK_QUIC_PLATFORM_IOS)
+    char bytes[4096] = {0};
+    ssize_t written;
+    do {
+        written = write(wake->writer, bytes, sizeof(bytes));
+    } while (written > 0);
+    CHECK(written == -1 && errno == EAGAIN);
+    /* A PIPE_BUF-sized write can fail with space still available. */
+    do {
+        written = write(wake->writer, bytes, 1);
+    } while (written == 1);
+    CHECK(written == -1 && errno == EAGAIN);
 #else
     const uint64_t capacity = UINT64_MAX - 1;
     const uint64_t signal = 1;
@@ -218,6 +230,14 @@ static void test_udp_and_wake(quic_platform_wake wake)
     CHECK(result == QUIC_PLATFORM_OK && udp.read_ready);
     CHECK(quic_platform_udp_receive(client, &data, 1, &size) == QUIC_PLATFORM_FATAL);
     puts("PASS ICMP Port Unreachable: wait OK, read_ready, receive FATAL");
+#elif defined(ZLINK_QUIC_PLATFORM_IOS)
+    if (result == QUIC_PLATFORM_OK) {
+        CHECK(udp.read_ready);
+        CHECK(quic_platform_udp_receive(client, &data, 1, &size) == QUIC_PLATFORM_FATAL);
+    } else {
+        CHECK(result == QUIC_PLATFORM_FATAL && !udp.read_ready);
+    }
+    puts("PASS ICMP Port Unreachable: fatal connected UDP error");
 #else
     CHECK(result == QUIC_PLATFORM_FATAL && !udp.read_ready);
     puts("PASS ICMP Port Unreachable: wait FATAL, no readiness");
@@ -262,7 +282,7 @@ int main(int argc, char **argv)
     if (argc == 2 && strcmp(argv[1], "--fault") == 0) {
         quic_platform_udp_wait udp = {.socket = QUIC_PLATFORM_INVALID_SOCKET};
         bool ready;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(ZLINK_QUIC_PLATFORM_IOS)
         const quic_platform_wake invalid = test_invalid_wake();
 #else
         const int invalid = dup(wake);
@@ -279,6 +299,8 @@ int main(int argc, char **argv)
 #ifdef _WIN32
         test_failed_post(wake);
         puts("PASS invalid UDP wait and failed wake post with a pending waiter");
+#elif defined(ZLINK_QUIC_PLATFORM_IOS)
+        puts("PASS invalid pipe reader and invalid UDP wait");
 #else
         puts("PASS closed eventfd duplicate and invalid UDP wait");
 #endif
@@ -316,6 +338,15 @@ int main(int argc, char **argv)
         CHECK(WSAGetLastError() == WSAENOTSOCK);
     }
     quic_platform_network_release();
+#elif defined(ZLINK_QUIC_PLATFORM_IOS)
+    const int ends[] = {wake->reader, wake->writer};
+    for (size_t i = 0; i < sizeof(ends) / sizeof(*ends); ++i) {
+        CHECK(fcntl(ends[i], F_GETFD) == FD_CLOEXEC);
+        CHECK((fcntl(ends[i], F_GETFL) & O_NONBLOCK) != 0);
+    }
+    quic_platform_wake_destroy(wake);
+    for (size_t i = 0; i < sizeof(ends) / sizeof(*ends); ++i)
+        CHECK(fcntl(ends[i], F_GETFD) == -1 && errno == EBADF);
 #else
     CHECK(fcntl(wake, F_GETFD) == FD_CLOEXEC);
     CHECK((fcntl(wake, F_GETFL) & O_NONBLOCK) != 0);

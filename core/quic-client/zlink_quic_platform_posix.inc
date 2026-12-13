@@ -2,7 +2,11 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <stdlib.h>
+#ifdef ZLINK_QUIC_PLATFORM_IOS
+#include <fcntl.h>
+#else
 #include <sys/eventfd.h>
+#endif
 #include <time.h>
 #include <unistd.h>
 
@@ -93,6 +97,69 @@ static inline void quic_platform_thread_join(quic_platform_thread thread)
     pthread_join(thread, NULL);
 }
 
+#ifdef ZLINK_QUIC_PLATFORM_IOS
+struct quic_ios_wake {
+    int reader;
+    int writer;
+};
+
+static inline bool quic_ios_configure_fd(int fd)
+{
+    return fcntl(fd, F_SETFD, FD_CLOEXEC) == 0 && fcntl(fd, F_SETFL, O_NONBLOCK) == 0;
+}
+
+static inline quic_platform_wake quic_platform_wake_create(void)
+{
+    quic_platform_wake wake = malloc(sizeof(*wake));
+    if (!wake)
+        return QUIC_PLATFORM_INVALID_WAKE;
+    int pipe_fds[2];
+    if (pipe(pipe_fds) == 0) {
+        if (quic_ios_configure_fd(pipe_fds[0]) && quic_ios_configure_fd(pipe_fds[1])) {
+            *wake = (struct quic_ios_wake){.reader = pipe_fds[0], .writer = pipe_fds[1]};
+            return wake;
+        }
+        close(pipe_fds[0]);
+        close(pipe_fds[1]);
+    }
+    free(wake);
+    return QUIC_PLATFORM_INVALID_WAKE;
+}
+
+static inline void quic_platform_wake_post(quic_platform_wake wake)
+{
+    const uint8_t signal = 1;
+    ssize_t written;
+    do {
+        written = write(wake->writer, &signal, sizeof(signal));
+    } while (written < 0 && errno == EINTR);
+    if (written < 0 && errno == EAGAIN)
+        return;
+    if (written != (ssize_t)sizeof(signal))
+        abort();
+}
+
+static inline void quic_platform_wake_clear(quic_platform_wake wake)
+{
+    uint8_t pending[256];
+    ssize_t count;
+    do {
+        count = read(wake->reader, pending, sizeof(pending));
+    } while (count > 0 || (count < 0 && errno == EINTR));
+}
+
+static inline void quic_platform_wake_destroy(quic_platform_wake wake)
+{
+    close(wake->writer);
+    close(wake->reader);
+    free(wake);
+}
+
+static inline int quic_platform_wake_reader(quic_platform_wake wake)
+{
+    return wake->reader;
+}
+#else
 static inline quic_platform_wake quic_platform_wake_create(void)
 {
     return eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
@@ -125,6 +192,12 @@ static inline void quic_platform_wake_destroy(quic_platform_wake wake)
     close(wake);
 }
 
+static inline int quic_platform_wake_reader(quic_platform_wake wake)
+{
+    return wake;
+}
+#endif
+
 static inline uint64_t quic_platform_monotonic_ns(void)
 {
     struct timespec ts;
@@ -136,9 +209,19 @@ static inline quic_platform_socket quic_platform_udp_open(
     int family, const struct sockaddr *remote, socklen_t remote_len,
     struct sockaddr_storage *local, socklen_t *local_len)
 {
+#ifdef ZLINK_QUIC_PLATFORM_IOS
+    int fd = socket(family, SOCK_DGRAM, IPPROTO_UDP);
+    if (fd < 0)
+        return QUIC_PLATFORM_INVALID_SOCKET;
+    if (!quic_ios_configure_fd(fd)) {
+        close(fd);
+        return QUIC_PLATFORM_INVALID_SOCKET;
+    }
+#else
     int fd = socket(family, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_UDP);
     if (fd < 0)
         return QUIC_PLATFORM_INVALID_SOCKET;
+#endif
     if (connect(fd, remote, remote_len) == 0 &&
         getsockname(fd, (struct sockaddr *)local, local_len) == 0)
         return fd;
@@ -194,7 +277,7 @@ static inline quic_platform_result quic_platform_wait(
     quic_platform_wake wake, quic_platform_udp_wait *udp, int timeout_ms, bool *wake_ready)
 {
     struct pollfd fds[] = {
-        {.fd = wake, .events = POLLIN},
+        {.fd = quic_platform_wake_reader(wake), .events = POLLIN},
         {.fd = udp->socket,
          .events = (udp->want_read ? POLLIN : 0) | (udp->want_write ? POLLOUT : 0)}
     };
