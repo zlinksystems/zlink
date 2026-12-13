@@ -49,7 +49,7 @@ final class ZLinkAggregateInventoryStore {
     // 64 item × 1 MiB = scan page 하나의 최대 보관 bytes 64 MiB, 네 언어 같은 값(#66).
     static final int INVENTORY_SCAN_PAGE_ITEMS = 64;
     // 동시 한도 × 1 MiB = 검증 중 보관 bytes 상한.
-    private static final int INVENTORY_VERIFY_READ_CONCURRENCY = 16;
+    static final int INVENTORY_VERIFY_READ_CONCURRENCY = 16;
     private static final int MAX_TREE_LEVELS = 32;
     // How many times one cleanup restarts after an expired scan or a conflicting delete.
     private static final int MAX_CLEANUP_RESTARTS = 8;
@@ -227,6 +227,16 @@ final class ZLinkAggregateInventoryStore {
             byte[] digest,
             java.util.Set<String> pageKeys,
             ZLinkStoreCancellation cancellation) {
+        return loadEntries(fence, expectedCount, digest, pageKeys, cancellation, null);
+    }
+
+    private CompletionStage<List<ObjectNode>> loadEntries(
+            ZLinkAggregateFence fence,
+            int expectedCount,
+            byte[] digest,
+            java.util.Set<String> pageKeys,
+            ZLinkStoreCancellation cancellation,
+            java.util.Map<String, ZLinkStoreVersion> pageVersions) {
         return readValue(rootKey(fence), cancellation)
                 .thenCompose(
                         bytes -> {
@@ -260,7 +270,8 @@ final class ZLinkAggregateInventoryStore {
                                                     pageIndices,
                                                     entries,
                                                     pageKeys,
-                                                    cancellation);
+                                                    cancellation,
+                                                    pageVersions);
                             return reads.thenApply(
                                     ignored -> {
                                         if (entries.size() != count
@@ -281,7 +292,8 @@ final class ZLinkAggregateInventoryStore {
             int[] pageIndices,
             List<ObjectNode> entries,
             java.util.Set<String> pageKeys,
-            ZLinkStoreCancellation cancellation) {
+            ZLinkStoreCancellation cancellation,
+            java.util.Map<String, ZLinkStoreVersion> pageVersions) {
         if (reference.level() != level
                 || reference.index() != pageIndices[level]++
                 || reference.startIndex() != entries.size()
@@ -291,9 +303,13 @@ final class ZLinkAggregateInventoryStore {
         }
         var key = pageKey(fence, level, reference.index());
         if (pageKeys != null) pageKeys.add(key.value());
-        return readValue(key, cancellation)
+        return provider.read(key, cancellation)
                 .thenCompose(
-                        bytes -> {
+                        result -> {
+                            if (!(result instanceof ZLinkStoreReadFound found))
+                                return failed(missingValue(key));
+                            byte[] bytes = found.value().bytes();
+                            if (pageVersions != null) pageVersions.put(key.value(), found.value().version());
                             if (bytes.length > MAX_PAGE_BYTES
                                     || !reference.sha256().equals(hash(bytes))) {
                                 throw dataLost(
@@ -359,7 +375,8 @@ final class ZLinkAggregateInventoryStore {
                                                                 pageIndices,
                                                                 entries,
                                                                 pageKeys,
-                                                                cancellation));
+                                                                                                cancellation,
+                                                                                                pageVersions));
                             }
                             if (remaining != 0) {
                                 throw dataLost("aggregate inventory index count is invalid");
@@ -543,12 +560,14 @@ final class ZLinkAggregateInventoryStore {
                             // whose children are already gone is an interrupted cleanup; every
                             // other mismatch is DataLost.
                             var pageKeys = new java.util.HashSet<String>();
-                            return loadEntries(fence, -1, expected, pageKeys, cancellation)
+                            var pageVersions = new java.util.HashMap<String, ZLinkStoreVersion>();
+                            return loadEntries(fence, -1, expected, pageKeys, cancellation, pageVersions)
                                     .thenCompose(entries -> verifyParticipantVersions(fence, entries, cancellation)
                                             .thenCompose(versions -> requireNoUnlistedRecord(
                                                     fence, entries.size(), pageKeys, cancellation)
                                             .thenApply(ignored -> {
-                                                var allVersions = new java.util.HashMap<>(versions);
+                                                var allVersions = new java.util.HashMap<>(pageVersions);
+                                                allVersions.putAll(versions);
                                                 allVersions.put(rootKey(fence).value(), rootVersion);
                                                 return java.util.Map.copyOf(allVersions);
                                             })))

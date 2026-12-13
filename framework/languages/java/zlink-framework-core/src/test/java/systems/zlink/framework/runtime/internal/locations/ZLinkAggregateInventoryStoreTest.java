@@ -549,6 +549,73 @@ final class ZLinkAggregateInventoryStoreTest {
                 instanceof ZLinkStoreScanPageResult page && page.value().items().isEmpty());
     }
 
+    @Test
+    void cleanupBoundsConcurrentParticipantReads() {
+        var backing = new ZLinkInMemoryProviderLocationStore();
+        var participants = new ArrayList<ZLinkAggregateParticipant>();
+        for (int index = 0; index < 40; index++) {
+            participants.add(new ZLinkAggregateParticipant(
+                    ZLinkAuthorityKeyCodec.actor("read-%03d".formatted(index)), index + 1L, index + 2L,
+                    "v" + index, ZLinkAuthorityGenerationTransition.NEW_OWNER,
+                    new byte[] {(byte) index}, new byte[] {(byte) (index + 1)}));
+        }
+        var fence = new ZLinkAggregateFence(UUID.randomUUID(), 4);
+        byte[] digest = new ZLinkAggregateInventoryStore(backing)
+                .store(fence, participants, () -> false).toCompletableFuture().join();
+        var provider = new ReadConcurrencyProvider(backing);
+
+        new ZLinkAggregateInventoryStore(provider).delete(fence, digest, () -> false)
+                .toCompletableFuture().join();
+
+        assertTrue(provider.maxConcurrentReads <= ZLinkAggregateInventoryStore.INVENTORY_VERIFY_READ_CONCURRENCY);
+    }
+
+    @Test
+    void cleanupRestartLimitIsUnavailable() {
+        var backing = new ZLinkInMemoryProviderLocationStore();
+        var participant = new ZLinkAggregateParticipant(
+                ZLinkAuthorityKeyCodec.actor("restart-limit"), 1, 2, "v1",
+                ZLinkAuthorityGenerationTransition.NEW_OWNER, new byte[] {1}, new byte[] {2});
+        var fence = new ZLinkAggregateFence(UUID.randomUUID(), 5);
+        new ZLinkAggregateInventoryStore(backing).store(fence, List.of(participant), () -> false)
+                .toCompletableFuture().join();
+        var provider = new ExpiredScanProvider(backing);
+
+        var failure = assertThrows(java.util.concurrent.CompletionException.class,
+                () -> new ZLinkAggregateInventoryStore(provider).delete(fence, null, () -> false)
+                        .toCompletableFuture().join());
+
+        var frameworkFailure = assertInstanceOf(
+                systems.zlink.framework.errors.ZLinkFrameworkException.class, failure.getCause());
+        assertEquals(systems.zlink.framework.errors.ZLinkFrameworkErrorKind.UNAVAILABLE,
+                frameworkFailure.kind());
+    }
+
+    private static final class ReadConcurrencyProvider implements ZLinkLocationStore {
+        private final ZLinkLocationStore delegate;
+        private int activeReads;
+        private int maxConcurrentReads;
+        private ReadConcurrencyProvider(ZLinkLocationStore delegate) { this.delegate = delegate; }
+        public CompletionStage<ZLinkStoreReadResult> read(ZLinkStoreKey key, ZLinkStoreCancellation c) {
+            synchronized (this) { maxConcurrentReads = Math.max(maxConcurrentReads, ++activeReads); }
+            return delegate.read(key, c).whenComplete((ignored, failure) -> {
+                synchronized (this) { activeReads--; }
+            });
+        }
+        public CompletionStage<ZLinkStoreWriteResult> write(ZLinkStoreWriteRequest request, ZLinkStoreCancellation c) { return delegate.write(request, c); }
+        public CompletionStage<ZLinkStoreScanResult> scan(ZLinkStoreScanRequest request, ZLinkStoreCancellation c) { return delegate.scan(request, c); }
+    }
+
+    private static final class ExpiredScanProvider implements ZLinkLocationStore {
+        private final ZLinkLocationStore delegate;
+        private ExpiredScanProvider(ZLinkLocationStore delegate) { this.delegate = delegate; }
+        public CompletionStage<ZLinkStoreReadResult> read(ZLinkStoreKey key, ZLinkStoreCancellation c) { return delegate.read(key, c); }
+        public CompletionStage<ZLinkStoreWriteResult> write(ZLinkStoreWriteRequest request, ZLinkStoreCancellation c) { return delegate.write(request, c); }
+        public CompletionStage<ZLinkStoreScanResult> scan(ZLinkStoreScanRequest request, ZLinkStoreCancellation c) {
+            return java.util.concurrent.CompletableFuture.completedFuture(new systems.zlink.framework.locationprovider.ZLinkStoreScanExpired());
+        }
+    }
+
     private static final class ScanLimitProvider implements ZLinkLocationStore {
         private final ZLinkLocationStore delegate;
         private int maxLimit;
