@@ -1189,6 +1189,13 @@ Binding은 Framework의 application job queue count를 Core byte snapshot에 합
 
 - **바인딩은 socket-local context·token으로 찾은 WRITABLE을 해당 waiter에 전달하며 Core가 보장한 submit RID echo를 다시 판정하지 않는다.**
   RID echo의 소유자는 [Core completion record 계약](../../../core/doc/spec/core/socket/README.ko.md#completion-pull과-ownership)이기 때문이다.
+- **바인딩은 비동기 제출이 보관하는 상태의 총량에 따로 상한을 두지 않는다.** 동시에 진행 중인 REQUEST와
+  대기 토큰의 수는 [Core의 socket당 completion reservation](../../../core/doc/spec/core/socket/README.ko.md#whole-message-send와-pending-admission)이
+  정하고, 그 reservation이 차면 새 제출은 위 표의 "대기 토큰 없는 submit 실패"로 바로 끝난다. Core에서
+  꺼낸 뒤 caller가 아직 소비하지 않은 상태 — 꺼내지 않은 admission·reply 결과, 보관만 하고 구동하지 않은
+  언어 Future·awaitable, caller 후속 실행을 기다리는 완료 — 는 그 reservation을 쓰지 않으며 caller가
+  소비하거나 버릴 때까지 메모리에 남는다. 메모리 상한이 필요한 caller는 이전 제출의 admission을 기다려
+  제출 속도를 맞춘다([Framework submit과 completion](../../../framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion.ko.md#request-admitted-stage)과 같은 경계).
 
 완료 소비와 submit 경합은 [비동기 실행 모델의 합류 계약](async-execution-model.ko.md#5-submit-결과와-completion의-합류)을 따른다.
 
