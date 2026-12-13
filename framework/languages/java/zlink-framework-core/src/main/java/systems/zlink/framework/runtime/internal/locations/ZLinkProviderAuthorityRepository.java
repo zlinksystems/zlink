@@ -3347,50 +3347,110 @@ final class ZLinkProviderAuthorityRepository {
                             if (aggregate.state() == AGGREGATE_COMMITTED) {
                                 return completed(ZLinkAggregateAbortResult.STALE);
                             }
-                            // Spec order (01-location-runtime.ko.md:1685-1689): the verified
-                            // inventory goes first (pages and participant change records, then
-                            // the root); a broken inventory ends this aggregate with DataLost
-                            // before anything is deleted. The aggregate record goes last.
+                            if (aggregate.state() == AGGREGATE_ABORTED) {
+                                return cleanUpAbortedAggregate(fence, cancellation);
+                            }
+                            // preparing and prepared need a complete inventory
+                            // (01-location-runtime.ko.md:1688): anything missing or different is
+                            // DataLost and nothing is written.
                             return aggregateInventory
-                                    .delete(fence, aggregate.inventoryDigest(), opaqueCancellation)
+                                    .load(
+                                            fence,
+                                            aggregate.participantCount(),
+                                            aggregate.inventoryDigest(),
+                                            opaqueCancellation)
                                     .thenCompose(
                                             ignored ->
-                                                    deleteAbortedAggregate(
-                                                            fence,
-                                                            key,
-                                                            found,
-                                                            aggregate,
-                                                            cancellation));
+                                                    persistAborted(
+                                                            fence, key, found, aggregate, cancellation));
                         });
     }
 
-    private CompletionStage<ZLinkAggregateAbortResult> deleteAbortedAggregate(
+    // The state moves to aborted first (01-location-runtime.ko.md:1618) and returns the prepared
+    // capacity in the same conditional write; only then is the inventory cleaned up.
+    private CompletionStage<ZLinkAggregateAbortResult> persistAborted(
             ZLinkAggregateFence fence,
             ZLinkStoreKey key,
             ZLinkStoreReadFound found,
             PreparedAggregate aggregate,
             ZLinkStoreCancellation cancellation) {
-        var opaqueCancellation = adapt(cancellation);
         List<ZLinkStoreCondition> conditions = new ArrayList<>();
         conditions.add(new ZLinkStoreVersionCondition(key, found.value().version()));
         List<ZLinkStoreMutation> mutations = new ArrayList<>();
-        mutations.add(new ZLinkStoreDelete(key));
+        var record = aggregateRecord(found.value().bytes());
+        record.put("state", "aborted");
+        mutations.add(new ZLinkStorePut(key, ZLinkAggregateInventoryStore.canonical(record), null));
         releasePreparedCapacity(aggregate, mutations);
-        return write(new ZLinkStoreWriteRequest(conditions, mutations), opaqueCancellation)
+        return write(new ZLinkStoreWriteRequest(conditions, mutations), adapt(cancellation))
                 .thenCompose(
                         result -> {
                             if (!(result instanceof ZLinkStoreWriteApplied)) {
-                                // Reconstruct the abort from the current marker.
+                                // Reconstruct the abort from the current record.
                                 return cancellation.isCancellationRequested()
                                         ? completed(ZLinkAggregateAbortResult.STALE)
                                         : abortAggregate(fence, cancellation);
                             }
-                            return clearAggregateMarkersByScan(fence, opaqueCancellation)
-                                    .thenApply(
-                                            cleaned ->
-                                                    cleaned
-                                                            ? ZLinkAggregateAbortResult.ABORTED
-                                                            : ZLinkAggregateAbortResult.STALE);
+                            return cleanUpAbortedAggregate(fence, cancellation);
+                        });
+    }
+
+    // Spec order (01-location-runtime.ko.md:1685-1689): pages and participant change records, then
+    // the root, then the aggregate record last. An aborted record without a root is already
+    // cleaned; a root with children missing is an interrupted cleanup.
+    private CompletionStage<ZLinkAggregateAbortResult> cleanUpAbortedAggregate(
+            ZLinkAggregateFence fence, ZLinkStoreCancellation cancellation) {
+        ZLinkStoreKey key = aggregateKey(fence);
+        var opaqueCancellation = adapt(cancellation);
+        return provider.read(key, opaqueCancellation)
+                .thenCompose(
+                        read -> {
+                            if (!(read instanceof ZLinkStoreReadFound found)) {
+                                return abortAggregate(fence, cancellation);
+                            }
+                            PreparedAggregate aggregate =
+                                    decodeAggregate(found.value().bytes(), fence);
+                            if (aggregate.state() != AGGREGATE_ABORTED) {
+                                return abortAggregate(fence, cancellation);
+                            }
+                            return aggregateInventory
+                                    .delete(fence, aggregate.inventoryDigest(), opaqueCancellation)
+                                    .thenCompose(
+                                            ignored ->
+                                                    clearAggregateMarkersByScan(
+                                                            fence, opaqueCancellation))
+                                    .thenCompose(
+                                            cleaned -> {
+                                                if (!cleaned) {
+                                                    return completed(ZLinkAggregateAbortResult.STALE);
+                                                }
+                                                return write(
+                                                                new ZLinkStoreWriteRequest(
+                                                                        List.of(
+                                                                                new ZLinkStoreVersionCondition(
+                                                                                        key,
+                                                                                        found.value()
+                                                                                                .version())),
+                                                                        List.of(
+                                                                                new ZLinkStoreDelete(
+                                                                                        key))),
+                                                                opaqueCancellation)
+                                                        .thenCompose(
+                                                                result ->
+                                                                        result
+                                                                                        instanceof
+                                                                                        ZLinkStoreWriteApplied
+                                                                                ? completed(
+                                                                                        ZLinkAggregateAbortResult
+                                                                                                .ABORTED)
+                                                                                : cancellation
+                                                                                                .isCancellationRequested()
+                                                                                        ? completed(
+                                                                                                ZLinkAggregateAbortResult
+                                                                                                        .STALE)
+                                                                                        : abortAggregate(
+                                                                                                fence,
+                                                                                                cancellation));
+                                            });
                         });
     }
 

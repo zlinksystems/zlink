@@ -514,8 +514,27 @@ final class ZLinkAggregateInventoryStore {
                                                 });
                             }
                             byte[] expected = digest != null ? digest : rootDigest(root.value().bytes());
+                            // Pages and participant records are deleted before the root, so a root
+                            // whose children are already gone is an interrupted cleanup; every
+                            // other mismatch is DataLost.
                             return load(fence, -1, expected, cancellation)
-                                    .thenApply(ignored -> (Void) null);
+                                    .handle(
+                                            (ignored, failure) -> {
+                                                Throwable cause =
+                                                        failure
+                                                                        instanceof
+                                                                        java.util.concurrent
+                                                                                .CompletionException
+                                                                && failure.getCause() != null
+                                                                ? failure.getCause()
+                                                                : failure;
+                                                if (cause == null
+                                                        || cause.getCause() instanceof MissingInventoryValue) {
+                                                    return CompletableFuture.<Void>completedFuture(null);
+                                                }
+                                                return CompletableFuture.<Void>failedFuture(cause);
+                                            })
+                                    .thenCompose(stage -> stage);
                         });
     }
 
@@ -657,7 +676,8 @@ final class ZLinkAggregateInventoryStore {
                                                 new ZLinkAggregateRelocationCoordinator
                                                         .RelocationDataLostException(
                                                         "aggregate inventory value is missing: "
-                                                                + key.value())));
+                                                                + key.value(),
+                                                        new MissingInventoryValue())));
     }
 
     private CompletionStage<Void> putImmutable(
@@ -908,6 +928,13 @@ final class ZLinkAggregateInventoryStore {
     private static ZLinkStoreKey participantMembershipKey(ZLinkAggregateFence fence, int index) {
         return new ZLinkStoreKey(
                 inventoryPrefix(fence) + "participant:" + index + ":membershipMutation");
+    }
+
+    /** A page or participant record the root points to is not in the Store. */
+    private static final class MissingInventoryValue extends RuntimeException {
+        MissingInventoryValue() {
+            super(null, null, false, false);
+        }
     }
 
     private static ZLinkAggregateRelocationCoordinator.RelocationDataLostException dataLost(
