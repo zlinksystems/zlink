@@ -11,6 +11,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 
 namespace
@@ -68,8 +69,10 @@ class observed_inventory_store_t final : public location_store_t
 
     task_t<store_scan_result_t> scan (store_scan_request_t request) override
     {
-        max_scan_limit = std::max (max_scan_limit, request.limit);
-        ++scan_calls;
+        if (request.prefix.starts_with (inventory_prefix_base)) {
+            max_scan_limit = std::max (max_scan_limit, request.limit);
+            ++scan_calls;
+        }
         return inner.scan (std::move (request));
     }
 
