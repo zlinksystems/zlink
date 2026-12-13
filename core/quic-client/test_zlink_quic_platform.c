@@ -226,19 +226,12 @@ static void test_udp_and_wake(quic_platform_wake wake)
     CHECK(quic_platform_udp_send(client, &packet, 1) == QUIC_PLATFORM_OK);
     const quic_platform_result result = quic_platform_wait(wake, &udp, WAKE_WAIT_MS, &ready);
     CHECK(!ready);
-#ifdef _WIN32
+#if defined(_WIN32) || defined(ZLINK_QUIC_PLATFORM_IOS)
+    /* Winsock and Darwin report the error as readability; receive returns it
+     * (iOS simulator run 49115070148). */
     CHECK(result == QUIC_PLATFORM_OK && udp.read_ready);
     CHECK(quic_platform_udp_receive(client, &data, 1, &size) == QUIC_PLATFORM_FATAL);
     puts("PASS ICMP Port Unreachable: wait OK, read_ready, receive FATAL");
-#elif defined(ZLINK_QUIC_PLATFORM_IOS)
-    if (result == QUIC_PLATFORM_OK) {
-        CHECK(udp.read_ready);
-        CHECK(quic_platform_udp_receive(client, &data, 1, &size) == QUIC_PLATFORM_FATAL);
-    } else {
-        CHECK(result == QUIC_PLATFORM_FATAL && !udp.read_ready);
-    }
-    printf("PASS ICMP Port Unreachable: fatal connected UDP error at %s\n",
-           result == QUIC_PLATFORM_OK ? "receive" : "wait");
 #else
     CHECK(result == QUIC_PLATFORM_FATAL && !udp.read_ready);
     puts("PASS ICMP Port Unreachable: wait FATAL, no readiness");
