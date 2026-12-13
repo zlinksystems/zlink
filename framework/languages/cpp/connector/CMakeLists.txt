@@ -352,26 +352,18 @@ if(ZLINK_STREAM_CONNECTOR_WITH_QUIC AND
       COMMAND test_cpp_stream_connector_quic missing-pem)
     list(APPEND _connector_quic_tests test_cpp_stream_connector_quic_missing_pem)
   endif()
-  if(NOT ZLINK_HTTP_CLIENT_TEST_CERT)
-    find_program(ZLINK_OPENSSL_EXECUTABLE openssl)
-    if(ZLINK_OPENSSL_EXECUTABLE)
-      include("${ZLINK_FRAMEWORK_CPP_DIR}/cmake/zlink-test-certificate.cmake")
-      zlink_generate_test_certificate("${CMAKE_CURRENT_BINARY_DIR}/quic-test-certs"
-        ZLINK_HTTP_CLIENT_TEST_CERT ZLINK_HTTP_CLIENT_TEST_KEY)
-      set(ZLINK_HTTP_CLIENT_TEST_WITH_OPENSSL ON)
-    endif()
-  endif()
-  if(ZLINK_HTTP_CLIENT_TEST_WITH_OPENSSL)
-    add_test(NAME test_cpp_stream_connector_quic_close_pending
-      COMMAND test_cpp_stream_connector_quic close-pending "${ZLINK_HTTP_CLIENT_TEST_CERT}")
-    add_test(NAME test_cpp_stream_connector_quic_packet_round_trip
-      COMMAND test_cpp_stream_connector_quic round-trip
-        "${ZLINK_HTTP_CLIENT_TEST_CERT}" "${ZLINK_HTTP_CLIENT_TEST_KEY}")
-    set_tests_properties(test_cpp_stream_connector_quic_packet_round_trip PROPERTIES
-      SKIP_RETURN_CODE 77)
-    list(APPEND _connector_quic_tests test_cpp_stream_connector_quic_close_pending
-      test_cpp_stream_connector_quic_packet_round_trip)
-  endif()
+  include("${ZLINK_FRAMEWORK_CPP_DIR}/cmake/zlink-test-certificate.cmake")
+  zlink_generate_test_certificate("${CMAKE_CURRENT_BINARY_DIR}/quic-test-certs"
+    _connector_quic_test_cert _connector_quic_test_key)
+  add_test(NAME test_cpp_stream_connector_quic_close_pending
+    COMMAND test_cpp_stream_connector_quic close-pending "${_connector_quic_test_cert}")
+  add_test(NAME test_cpp_stream_connector_quic_packet_round_trip
+    COMMAND test_cpp_stream_connector_quic round-trip
+      "${_connector_quic_test_cert}" "${_connector_quic_test_key}")
+  set_tests_properties(test_cpp_stream_connector_quic_packet_round_trip PROPERTIES
+    SKIP_RETURN_CODE 77)
+  list(APPEND _connector_quic_tests test_cpp_stream_connector_quic_close_pending
+    test_cpp_stream_connector_quic_packet_round_trip)
   set_tests_properties(${_connector_quic_tests} PROPERTIES
     LABELS "contract;connector-contract;connector-transport" TIMEOUT 30)
 endif()
