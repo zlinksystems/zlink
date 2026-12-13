@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.internal.service;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -12,6 +14,7 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ActorRef;
 
 import java.util.Arrays;
+import java.util.List;
 
 final class ZLinkServiceM6BActorCreateWireCodecTest {
     private final ZLinkServiceM6BWireCodec codec = new ZLinkServiceM6BWireCodec();
@@ -30,7 +33,7 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
                         reservation(),
                         1_900_000_000_000L);
 
-        var decoded = codec.decodeActorCreateHeader(codec.encodeActorCreateHeader(command));
+        var decoded = ZLinkControlWireTestDecoder.decodeActorCreateHeader(codec, codec.encodeActorCreateHeader(command));
 
         assertEquals(command, decoded);
     }
@@ -51,7 +54,7 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
                         1);
         var command =
                 new ZLinkServiceM6BWireCodec.ActorCreate(
-                        highBit,
+                        Long.MAX_VALUE,
                         highBit,
                         12,
                         RoutingId.from("source"),
@@ -61,20 +64,20 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
                         reservation,
                         1_900_000_000_000L);
         assertEquals(
-                command, codec.decodeActorCreateHeader(codec.encodeActorCreateHeader(command)));
+                command, ZLinkControlWireTestDecoder.decodeActorCreateHeader(codec, codec.encodeActorCreateHeader(command)));
+        var overbound = new ZLinkServiceM6BWireCodec.ActorCreate(highBit, highBit, 12,
+                RoutingId.from("source"), highBit, "actor-1", "player", reservation, 1_900_000_000_000L);
+        assertThrows(ZLinkServiceWireException.class, () -> codec.encodeActorCreateHeader(overbound));
     }
 
     @Test
     void durableTerminalIsCorrelationFreeAndReplyUsesCurrentCorrelation() {
-        byte[] application =
-                new ZLinkServiceM6AWireCodec()
-                        .encodeApplicationPayload(
-                                new ZLinkServiceM6AWireCodec.ApplicationPayload(
-                                        "created", "application/json", new byte[] {1, 2, 3}));
+        var application = new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                "created", "application/json", new byte[] {1, 2, 3});
         var terminal =
                 new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
                         0,
-                        0,
+                        FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
                         new ZLinkServiceM6BWireCodec.ActorCreateTerminal(
                                 ZLinkServiceM6BWireCodec.ActorCreateResult.CREATED,
                                 new ActorRef("actor-1", 9, "game", RoutingId.from("target"))),
@@ -83,16 +86,21 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
 
         var restored =
                 codec.decodeCreationOperationTerminal(durable, "game", RoutingId.from("target"));
-        byte[] first = codec.encodeActorCreateReply(101, restored);
-        byte[] retry = codec.encodeActorCreateReply(202, restored);
+        var first = codec.encodeActorCreateReply(101, restored);
+        var retry = codec.encodeActorCreateReply(202, restored);
 
         assertNotEquals(
-                codec.decodeActorCreateReply(first, "game").correlation(),
-                codec.decodeActorCreateReply(retry, "game").correlation());
+                codec.decodeActorCreateReply(first, "game", RoutingId.from("target")).correlation(),
+                codec.decodeActorCreateReply(retry, "game", RoutingId.from("target")).correlation());
         assertEquals(
                 terminal.creation(),
-                codec.decodeActorCreateReply(first, "game").terminal().creation());
-        assertArrayEquals(application, restored.applicationPayloadFrame());
+                codec.decodeActorCreateReply(first, "game", RoutingId.from("target")).terminal().creation());
+        assertEquals(application.descriptor(), restored.applicationPayload().descriptor());
+        assertArrayEquals(application.payload(), restored.applicationPayload().payload());
+        var remote = codec.decodeActorCreateReply(first, "game", RoutingId.from("target"))
+                .terminal().applicationPayload();
+        assertEquals(application.descriptor(), remote.descriptor());
+        assertArrayEquals(application.payload(), remote.payload());
         assertArrayEquals(durable, codec.encodeCreationOperationTerminal(restored));
     }
 
@@ -108,18 +116,18 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
         var terminal =
                 new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
                         0,
-                        0,
+                        FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
                         new ZLinkServiceM6BWireCodec.ActorCreateTerminal(
                                 ZLinkServiceM6BWireCodec.ActorCreateResult.CREATED,
                                 new ActorRef("actor-1", 9, "game", RoutingId.from("target"))),
                         null);
-        byte[] reply = codec.encodeActorCreateReply(101, terminal);
+        byte[] reply = codec.encodeActorCreateReply(101, terminal).getFirst();
         ZLinkServiceWireException failure =
                 assertThrows(
                         ZLinkServiceWireException.class,
                         () ->
                                 codec.decodeActorCreateReply(
-                                        Arrays.copyOf(reply, reply.length - 1), "game"));
+                                        List.of(Arrays.copyOf(reply, reply.length - 1)), "game", RoutingId.from("target")));
         assertTrue(failure instanceof IllegalArgumentException);
     }
 
@@ -128,21 +136,21 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
         //  Schema terminal-failure-integrity (spec 51:43-47): the Actor create
         //  reply shares the generated pairing predicate, so a mismatched pair
         //  (104+3: actorAlreadyExists pairs only with conflict) and an unknown
-        //  code (105+23, reserved) are protocol errors before dispatch.
+        //  code (outside the enum) are protocol errors before dispatch.
         assertThrows(
                 ZLinkServiceWireException.class,
                 () ->
                         codec.encodeActorCreateReply(
                                 101,
                                 new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
-                                        104, 3, null, null)));
+                                        104, FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS_VALUE, null, null)));
         assertThrows(
                 ZLinkServiceWireException.class,
                 () ->
                         codec.encodeActorCreateReply(
                                 102,
                                 new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
-                                        105, 23, null, null)));
+                                        105, Integer.MAX_VALUE, null, null)));
         //  The exact schema pair still encodes, and a failed reply carries no
         //  creation tail (the failure producers pass creation == null; the
         //  encoder formerly wrote the tail unconditionally and NPEd).
@@ -151,11 +159,11 @@ final class ZLinkServiceM6BActorCreateWireCodecTest {
                         codec.encodeActorCreateReply(
                                 103,
                                 new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
-                                        107, 3, null, null)),
-                        "game");
+                                        107, FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS_VALUE, null, null)),
+                        "game", RoutingId.from("target"));
         assertEquals(103, failed.correlation());
         assertEquals(107, failed.terminal().terminalResult());
-        assertEquals(3, failed.terminal().failureCode());
+        assertEquals(FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS_VALUE, failed.terminal().failureCode());
         assertEquals(null, failed.terminal().creation());
     }
 

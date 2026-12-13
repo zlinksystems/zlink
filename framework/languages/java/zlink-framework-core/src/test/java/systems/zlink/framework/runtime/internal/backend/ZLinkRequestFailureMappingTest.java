@@ -1,7 +1,10 @@
 package systems.zlink.framework.runtime.internal.backend;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
+import static systems.zlink.framework.runtime.internal.service.ZLinkServiceReplyValidationFixture.validTerminalFailure;
 import static org.junit.jupiter.api.Assertions.*;
 
+import zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
@@ -21,12 +24,41 @@ final class ZLinkRequestFailureMappingTest {
         return ZLinkFrameworkErrorKind.valueOf(value.toUpperCase(java.util.Locale.ROOT));
     }
 
+    private static int receivedCode(JsonNode row) {
+        String name = row.get("code").asText().replaceAll("([a-z])([A-Z])", "$1_$2");
+        return FrameworkErrorCode.valueOf(
+                "FRAMEWORK_ERROR_CODE_" + name.toUpperCase(java.util.Locale.ROOT)).getNumber();
+    }
+
+    private static int sendCode(JsonNode row) {
+        return switch (kind(row)) {
+            case NOT_FOUND -> FRAMEWORK_ERROR_CODE_REQUEST_TARGET_NOT_FOUND_VALUE;
+            case ALREADY_EXISTS -> FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS_VALUE;
+            case TYPE_MISMATCH -> FRAMEWORK_ERROR_CODE_SPOT_TYPE_MISMATCH_VALUE;
+            case NOT_CONFIGURED, INTERNAL_FAILURE -> FRAMEWORK_ERROR_CODE_REQUEST_FAILED_VALUE;
+            case REJECTED -> FRAMEWORK_ERROR_CODE_REQUEST_REJECTED_VALUE;
+            case UNAVAILABLE -> FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
+            case DEADLINE_EXCEEDED -> FRAMEWORK_ERROR_CODE_WORKER_TIMED_OUT_VALUE;
+            case SHUTTING_DOWN, INVALID_OPERATION -> FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
+            case PROTOCOL_ERROR -> FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR_VALUE;
+            case DATA_LOST -> FRAMEWORK_ERROR_CODE_RELOCATION_DATA_LOST_VALUE;
+        };
+    }
+
+    private static int codeOnly(JsonNode row) {
+        return switch (kind(row)) {
+            case SHUTTING_DOWN -> FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
+            case INVALID_OPERATION -> FRAMEWORK_ERROR_CODE_REQUEST_FAILED_VALUE;
+            default -> sendCode(row);
+        };
+    }
+
     @Test
     void allFailureCodesUseTheSpecifiedKind() throws Exception {
         JsonNode receive = fixture().get("receive");
         assertEquals(25, receive.size());
         for (JsonNode row : receive) {
-            int code = row.get("failureCode").asInt();
+            int code = receivedCode(row);
             assertEquals(
                     kind(row), ZLinkRequestFailureMapping.incoming(code), row.get("code").asText());
             assertEquals(
@@ -43,12 +75,12 @@ final class ZLinkRequestFailureMappingTest {
         for (JsonNode row : send) {
 
             assertArrayEquals(
-                    new int[] {row.get("terminalResult").asInt(), row.get("failureCode").asInt()},
+                    new int[] {row.get("terminalResult").asInt(), sendCode(row)},
                     ZLinkRequestFailureMapping.outgoing(kind(row)),
                     row.get("kind").asText());
             assertEquals(
-                    row.path("codeOnlyFailureCode").asInt(row.get("failureCode").asInt()),
-                    ZLinkRequestFailureMapping.outgoingCode(kind(row), 0),
+                    codeOnly(row),
+                    ZLinkRequestFailureMapping.outgoingCode(kind(row), FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE),
                     row.get("kind").asText());
         }
     }
@@ -57,7 +89,7 @@ final class ZLinkRequestFailureMappingTest {
     void matchingCauseCodesArePreservedAndOtherKindsUseTheirRepresentative() throws Exception {
         JsonNode fixture = fixture();
         for (JsonNode row : fixture.get("receive")) {
-            int code = row.get("failureCode").asInt();
+            int code = receivedCode(row);
             assertArrayEquals(
                     new int[] {row.get("terminalResult").asInt(), code},
                     ZLinkRequestFailureMapping.outgoing(kind(row), code));
@@ -66,28 +98,26 @@ final class ZLinkRequestFailureMappingTest {
                 if (kind(send) == kind(row)) continue;
                 assertArrayEquals(
                         new int[] {
-                            send.get("terminalResult").asInt(), send.get("failureCode").asInt()
+                            send.get("terminalResult").asInt(), sendCode(send)
                         },
                         ZLinkRequestFailureMapping.outgoing(kind(send), code));
                 assertEquals(
-                        send.path("codeOnlyFailureCode").asInt(send.get("failureCode").asInt()),
+                        codeOnly(send),
                         ZLinkRequestFailureMapping.outgoingCode(kind(send), code));
             }
             assertTrue(
-                    systems.zlink.framework.runtime.protocol.ServiceWireConstants
-                            .validTerminalFailure(row.get("terminalResult").asInt(), code));
+                    validTerminalFailure(row.get("terminalResult").asInt(), code));
             assertFalse(
-                    systems.zlink.framework.runtime.protocol.ServiceWireConstants
-                            .validTerminalFailure(0, code));
+                    validTerminalFailure(0, code));
         }
-        assertNull(ZLinkRequestFailureMapping.incoming(0));
+        assertNull(ZLinkRequestFailureMapping.incoming(FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE));
         assertNull(ZLinkRequestFailureMapping.incoming(999));
     }
 
     @Test
     void receivedFailureRetainsItsWireCauseWhenRelayed() throws Exception {
         for (JsonNode row : fixture().get("receive")) {
-            int code = row.get("failureCode").asInt();
+            int code = receivedCode(row);
             var failure =
                     ZLinkRequestFailureMapping.receivedFailure(
                             kind(row), "remote", code, java.util.Map.of());
@@ -105,7 +135,10 @@ final class ZLinkRequestFailureMappingTest {
 
     @Test
     void wrappedCancellationUsesTerminatedWithoutFailureCode() {
-        int[] expected = {systems.zlink.contracts.sockets.RequestResult.TERMINATED.value(), 0};
+        int[] expected = {
+            systems.zlink.contracts.sockets.RequestResult.TERMINATED.value(),
+            FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE
+        };
         var cancelled = new java.util.concurrent.CancellationException("cancelled");
         assertArrayEquals(expected, ZLinkRequestFailureMapping.outgoing(cancelled));
         assertArrayEquals(

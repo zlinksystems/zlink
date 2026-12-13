@@ -1,5 +1,9 @@
 package systems.zlink.framework.runtime.internal.locations;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -160,7 +164,7 @@ final class ZLinkAggregateInventoryStoreTest {
                         "[]".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         String digest = HEX.formatHex(ZLinkAggregateInventoryStore.digest(List.of(participant)));
         var sourceSnapshot =
-                new ZLinkAuthoritySnapshot(
+                authoritySnapshot(
                         input.required("expectedStoreVersion").asText(),
                         payload,
                         input.required("objectGeneration").asLong(),
@@ -406,7 +410,7 @@ final class ZLinkAggregateInventoryStoreTest {
                                                 ZLinkAuthorityGenerationTransition.NEW_OWNER,
                                                 new byte[0],
                                                 new byte[0])),
-                                new byte[] {1},
+                                ZLinkRelocationStreamFixture.placeholder(),
                                 descriptor,
                                 highBit,
                                 ZLinkPlacementCapacityBundle.actor(1),

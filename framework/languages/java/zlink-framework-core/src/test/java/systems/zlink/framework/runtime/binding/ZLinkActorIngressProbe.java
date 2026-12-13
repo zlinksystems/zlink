@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import zlink.framework.service.v1.ServiceWireV1;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendAdapterProvider;
@@ -7,7 +8,6 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
 import systems.zlink.framework.runtime.internal.backend.ZLinkMeshBackendAdapter;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
@@ -21,7 +21,6 @@ import java.util.function.Supplier;
 
 /** Observes real backend fences without replacing admission or dispatch decisions. */
 public final class ZLinkActorIngressProbe {
-    private static final int COMMAND_OFFSET = 3;
 
     public record Ingress(
             ZLinkServiceM6BWireCodec.ActorRouteFence forwarded,
@@ -89,36 +88,27 @@ public final class ZLinkActorIngressProbe {
                                                 }
 
                                                 @Override
-                                                public CompletionStage<byte[]> claimPrepare(
+                                                public CompletionStage<ServiceWireV1.ServiceRecord> claimPrepare(
                                                         RoutingId source,
                                                         Long sequence,
-                                                        byte[] command,
+                                                        ServiceWireV1.RelocationPrepare command,
                                                         Instant arrivedAt) {
                                                     return handler.claimPrepare(
                                                             source, sequence, command, arrivedAt);
                                                 }
 
                                                 @Override
-                                                public CompletionStage<byte[]> handle(
+                                                public CompletionStage<Void> handleRecord(
                                                         RoutingId source,
-                                                        Long sequence,
-                                                        byte[] command) {
-                                                    return handler.handle(source, sequence, command)
-                                                            .whenComplete(
-                                                                    (reply, failure) -> {
-                                                                        // CUTOVER completion
-                                                                        // includes
-                                                                        // publication and stage
-                                                                        // release.
-                                                                        if (failure == null
-                                                                                && command[
-                                                                                                COMMAND_OFFSET]
-                                                                                        == ServiceWireConstants
-                                                                                                .COMMAND_RELOCATION_CUTOVER) {
-                                                                            published.complete(
-                                                                                    null);
-                                                                        }
-                                                                    });
+                                                        ServiceWireV1.ServiceRecord record,
+                                                        byte[] payload,
+                                                        com.google.protobuf.ByteString frozenFieldBytes) {
+                                                    return handler.handleRecord(source, record, payload, frozenFieldBytes)
+                                                            .whenComplete((reply, failure) -> {
+                                                                if (failure == null && record.hasRelocationCutover()) {
+                                                                    published.complete(null);
+                                                                }
+                                                            });
                                                 }
                                             }
                                         };

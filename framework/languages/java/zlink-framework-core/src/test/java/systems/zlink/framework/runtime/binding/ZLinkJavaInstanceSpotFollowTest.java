@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.google.protobuf.UnknownFieldSet;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -22,12 +23,15 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpotDispatch
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalAsyncSpotDispatchHandler;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerState;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.InstanceRouteFence;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.InstanceSpotFollow;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.SpotRouteFence;
 import systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata;
+import zlink.framework.service.v1.ServiceWireV1;
 
+import java.nio.ByteBuffer;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -172,24 +176,23 @@ final class ZLinkJavaInstanceSpotFollowTest {
     @ValueSource(ints = {0, 9, 56, 255})
     void invalidFollowWireRecordIsAProtocolError(int value) throws Exception {
         try (var fixture = new Fixture()) {
-            var frames = fixture.followFrames(fixture.oldFence(), 1);
-            byte[] head = frames.getFirst();
+            var valid = fixture.followFrames(fixture.oldFence(), 1);
+            var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(valid.getFirst()));
+            byte[] head;
             if (value < 56) {
-                // The optional source Spot ID is absent. Hop follows its zero-length byte.
-                int hopOffset =
-                        5 + 3 * Long.BYTES + 1 + fixture.caller.routingId().toBytes().length + 1;
-                assertEquals(1, head[hopOffset]);
-                head[hopOffset] = (byte) value;
-                var failure =
-                        assertThrows(
-                                IllegalArgumentException.class,
-                                () ->
-                                        new ZLinkServiceM6BWireCodec()
-                                                .decodeInstanceSpotFollow(frames));
+                assertEquals(1, record.getInstanceSpotFollow().getMessageFollowHopCount());
+                var invalid = record.toBuilder().setInstanceSpotFollow(
+                        record.getInstanceSpotFollow().toBuilder().setMessageFollowHopCount(value)).build();
+                head = invalid.toByteArray();
+                var failure = assertThrows(IllegalArgumentException.class,
+                        () -> ZLinkServiceM6AWireCodec.validateRecord(invalid, 2, valid.get(1).length));
                 assertEquals(true, failure.getMessage().contains("messageFollowHopCount"));
             } else {
-                head[3] = (byte) value;
+                var reserved = UnknownFieldSet.newBuilder().addField(value, UnknownFieldSet.Field.newBuilder()
+                        .addLengthDelimited(record.getInstanceSpotFollow().toByteString()).build()).build();
+                head = ServiceWireV1.ServiceRecord.newBuilder().setUnknownFields(reserved).build().toByteArray();
             }
+            var frames = List.of(head, valid.get(1));
             var records = new LinkedBlockingQueue<LogRecord>();
             var logger = Logger.getLogger(ZLinkJavaRawMeshNode.class.getName());
             var handler =
@@ -277,7 +280,7 @@ final class ZLinkJavaInstanceSpotFollowTest {
                                                             received.isRequest(),
                                                             header.operationHigh(),
                                                             header.operationLow(),
-                                                            ZLinkApplicationMetadata.decode(
+                                                            ZLinkApplicationMetadata.values(
                                                                     received.applicationMetadata()),
                                                             received.parts()
                                                                     .getLast()
@@ -316,7 +319,7 @@ final class ZLinkJavaInstanceSpotFollowTest {
                     var data = Message.from("payload")) {
                 var metadata = ZLinkApplicationMetadata.copyOf(Map.of("trace", "original"));
                 caller.sendInstanceSpot(
-                                route, "room", "origin", metadata.encode(), List.of(packet, data))
+                                route, "room", "origin", metadata.frame(), List.of(packet, data))
                         .toCompletableFuture()
                         .get(2, TimeUnit.SECONDS);
             }
@@ -327,7 +330,6 @@ final class ZLinkJavaInstanceSpotFollowTest {
                     var data = Message.from("payload")) {
                 return ZLinkJavaRawMeshNodeTestAccess.instanceSpotFollowFrames(
                         new InstanceSpotFollow(
-                                0,
                                 caller.lifecycleGeneration(),
                                 caller.routingId(),
                                 null,

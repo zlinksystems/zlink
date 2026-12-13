@@ -1,5 +1,8 @@
 package systems.zlink.framework.runtime.channels;
 
+import systems.zlink.framework.runtime.messaging.ZLinkChannelEnvelope;
+import zlink.framework.service.v1.ServiceWireV1.RejectReason;
+
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkCloseException;
 import systems.zlink.contracts.errors.ZlinkRequestException;
@@ -1234,47 +1237,41 @@ final class ZLinkChannelSocketRegistry {
     boolean tryHandleClientServerControl(
             String channelName, ZLinkBackendRouterSocket router, ZLinkBackendReceived received) {
         return tryHandleClientServerControl(
-                channelName, router, received, clientServerServerPeersForChannel(channelName));
+                channelName, router, received, clientServerServerPeersForChannel(channelName),
+                received.parts().size() > 1
+                        && ZLinkChannelEnvelope.tryDecodeHeader(received.parts(), false) != null);
     }
 
     boolean tryHandleClientServerControl(
             String channelName,
             ZLinkBackendRouterSocket router,
             ZLinkBackendReceived received,
-            Map<RoutingId, ClientServerServerPeer> peers) {
+            Map<RoutingId, ClientServerServerPeer> peers,
+            boolean hasApplicationHeader) {
         RoutingId source = received.routingId().orElse(null);
         ClientServerServerPeer peer = source == null ? null : peers.get(source);
-        if (peer != null) peer.liveness.recordReceived(System.nanoTime());
-        if (received.parts().isEmpty()) {
-            return false;
-        }
-        byte[] frame = received.parts().get(0).toByteArray();
-        if (!ZLinkClientServerServiceWire.isControlFrame(frame)) {
+        if (hasApplicationHeader || received.parts().isEmpty()) {
+            if (peer != null) peer.liveness.recordReceived(System.nanoTime());
             return false;
         }
         byte[] reply = null;
         try {
             ZLinkClientServerServiceWire.Control control =
-                    ZLinkClientServerServiceWire.decode(frame);
-            if (control instanceof ZLinkClientServerServiceWire.LivenessAck ack
-                    && received.routingId().isPresent()
-                    && !received.isRequest()) {
+                    ZLinkClientServerServiceWire.decodeServerInbound(
+                            received.parts(), received.isRequest());
+            if (peer != null) peer.liveness.recordReceived(System.nanoTime());
+            if (control instanceof ZLinkClientServerServiceWire.LivenessAck ack && source != null) {
                 acceptClientServerServerAck(peer, ack.probeId());
                 received.close();
                 return true;
             }
-            if (control instanceof ZLinkClientServerServiceWire.LivenessProbe probe
-                    && received.routingId().isPresent()) {
-                byte[] ack = ZLinkClientServerServiceWire.encodeLivenessAck(probe.probeId());
-                if (received.isRequest()) {
-                    reply = ack;
-                } else {
-                    try (Message message = Message.from(ack)) {
-                        router.send(received.routingId().get(), List.of(message));
-                    }
-                    received.close();
-                    return true;
+            if (control instanceof ZLinkClientServerServiceWire.LivenessProbe probe && source != null) {
+                try (Message message = Message.from(
+                        ZLinkClientServerServiceWire.encodeLivenessAck(probe.probeId()))) {
+                    router.send(source, List.of(message));
                 }
+                received.close();
+                return true;
             } else {
                 ZLinkClientServerServerDescriptor descriptor =
                         inStateLane(() -> clientServerServerDescriptors.get(channelName));
@@ -1282,7 +1279,7 @@ final class ZLinkChannelSocketRegistry {
                         || descriptor == null
                         || !hello.channelName().equals(channelName)
                         || !hello.securityIdentity().equals(descriptor.securityIdentity())) {
-                    reply = ZLinkClientServerServiceWire.encodeReject(2);
+                    reply = ZLinkClientServerServiceWire.encodeReject(RejectReason.REJECT_REASON_TOPOLOGY_MISMATCH);
                 } else {
                     reply =
                             ZLinkClientServerServiceWire.encodeAdmit(
@@ -1293,9 +1290,20 @@ final class ZLinkChannelSocketRegistry {
                     }
                 }
             }
-        } catch (RuntimeException failure) {
+        } catch (ZLinkClientServerServiceWire.UnexpectedTransfer failure) {
+            LOGGER.log(Level.WARNING, failure.getMessage());
+        } catch (ZLinkClientServerServiceWire.MissingCommand failure) {
+            if (peer != null) peer.liveness.recordReceived(System.nanoTime());
+            return false;
+        } catch (ZLinkClientServerServiceWire.UnsupportedVersion failure) {
             if (received.isRequest()) {
-                reply = ZLinkClientServerServiceWire.encodeReject(1);
+                reply = ZLinkClientServerServiceWire.encodeReject(
+                        RejectReason.REJECT_REASON_PROTOCOL_VERSION_UNSUPPORTED);
+            }
+        } catch (IllegalArgumentException failure) {
+            if (received.isRequest()) {
+                reply = ZLinkClientServerServiceWire.encodeReject(
+                        RejectReason.REJECT_REASON_INVALID_DESCRIPTOR);
             }
         }
         if (reply != null && received.isRequest()) {
@@ -1507,12 +1515,8 @@ final class ZLinkChannelSocketRegistry {
             if (admission != null) admission.recordReceived(System.nanoTime());
             batch.record(ZLinkReceiveBatchBudget.bytesOf(received.parts()));
             try (received) {
-                if (received.parts().size() != 1) {
-                    terminateClientServerProtocol(connection);
-                    continue;
-                }
                 ZLinkClientServerServiceWire.Control control =
-                        ZLinkClientServerServiceWire.decode(received.parts().get(0).toByteArray());
+                        ZLinkClientServerServiceWire.decode(received.parts());
                 if (control instanceof ZLinkClientServerServiceWire.LivenessProbe probe) {
                     inStateLane(
                             () -> {

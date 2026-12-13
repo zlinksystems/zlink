@@ -1,5 +1,9 @@
 package systems.zlink.framework.runtime.locations;
 
+import static systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec.State.CLOSING;
+import static systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec.State.CREATING;
+import static systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec.State.READY;
+
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -98,7 +102,7 @@ class ZLinkInMemoryLocationStoreTest {
                                         new ZLinkMeshNodeDescriptorKey("mesh", NODE_A),
                                         7,
                                         owner,
-                                        new byte[] {1},
+                                        actorPayload(key, owner, NODE_A, CREATING, 1),
                                         ZLinkPlacementCapacityBundle.actor(1)),
                                 () -> false)
                         .toCompletableFuture()
@@ -174,7 +178,7 @@ class ZLinkInMemoryLocationStoreTest {
                                             new ZLinkMeshNodeDescriptorKey("mesh", rid),
                                             7,
                                             token,
-                                            new byte[] {1},
+                                            actorPayload(key, token, rid, CREATING, 1),
                                             ZLinkPlacementCapacityBundle.actor(1)),
                                     () -> false)
                             .toCompletableFuture()
@@ -207,15 +211,16 @@ class ZLinkInMemoryLocationStoreTest {
     void reincarnatePreservesOwnerAllocationAndFencesThePreviousGeneration() throws Exception {
         var store = newAuthorityStore();
         var owner = new ZLinkLocationOwnerToken("close-owner", 1);
-        String key = "zla1:a:4:mesh:5:close";
+        String key = ZLinkAuthorityKeyCodec.actor("close");
         var before = createActive(store, key, owner);
+        byte[] replacementPayload = actorPayload(key, owner, NODE_A, READY, 3);
         var after =
                 assertInstanceOf(
                         ZLinkAuthorityStored.class,
                         store.compareExchange(
                                         key,
                                         new ZLinkAuthorityExpectFound(before.storeVersion()),
-                                        ZLinkAuthorityMutation.reincarnate(new byte[] {3}),
+                                        ZLinkAuthorityMutation.reincarnate(replacementPayload),
                                         () -> false)
                                 .toCompletableFuture()
                                 .get());
@@ -224,7 +229,7 @@ class ZLinkInMemoryLocationStoreTest {
         assertEquals(before.ownerId(), after.ownerId());
         assertEquals(before.ownerLeaseGeneration(), after.ownerLeaseGeneration());
         assertEquals(before.allocation(), after.allocation());
-        assertArrayEquals(new byte[] {3}, after.payload());
+        assertArrayEquals(replacementPayload, after.payload());
         assertInstanceOf(
                 ZLinkAuthorityConflict.class,
                 store.compareExchange(
@@ -246,7 +251,7 @@ class ZLinkInMemoryLocationStoreTest {
     void reservedReincarnateDoesNotConsumeGenerations() throws Exception {
         var store = newAuthorityStore();
         var owner = new ZLinkLocationOwnerToken("close-owner", 1);
-        String key = "zla1:a:4:mesh:8:reserved";
+        String key = ZLinkAuthorityKeyCodec.actor("reserved");
         var reserved = reserveActor(store, key, owner);
         var before =
                 assertInstanceOf(
@@ -267,7 +272,7 @@ class ZLinkInMemoryLocationStoreTest {
                         store.read(key, () -> false).toCompletableFuture().get());
         assertEquals(before.storeVersion(), after.storeVersion());
         assertArrayEquals(before.payload(), after.payload());
-        var next = reserveActor(store, "zla1:a:4:mesh:4:next", owner);
+        var next = reserveActor(store, ZLinkAuthorityKeyCodec.actor("next"), owner);
         assertEquals(reserved.objectGeneration() + 1, next.objectGeneration());
         assertEquals(reserved.authorityOwnerGeneration() + 1, next.authorityOwnerGeneration());
     }
@@ -282,7 +287,7 @@ class ZLinkInMemoryLocationStoreTest {
                         (descriptor, generation, owner) ->
                                 meshNodeDescriptor(owner, 1, "tcp://127.0.0.1:7000"));
         var owner = new ZLinkLocationOwnerToken("close-owner", 1);
-        String key = "zla1:a:4:mesh:7:expired";
+        String key = ZLinkAuthorityKeyCodec.actor("expired");
         var before = createActive(store, key, owner);
         leaseLive.set(false);
         assertInstanceOf(
@@ -313,7 +318,7 @@ class ZLinkInMemoryLocationStoreTest {
         ZLinkCreationOperationIdentity secondOperation =
                 new ZLinkCreationOperationIdentity(NODE_A, 7, 1, 3);
 
-        ZLinkObjectReservation first = reserveActor(store, "zla1:a:4:mesh:8:actor-a", owner);
+        ZLinkObjectReservation first = reserveActor(store, ZLinkAuthorityKeyCodec.actor("actor-a"), owner);
         byte[] createdEnvelope = new byte[] {1, 2, 3};
         ZLinkCreationOperationTerminal created =
                 terminal(
@@ -356,7 +361,7 @@ class ZLinkInMemoryLocationStoreTest {
                         .get());
 
         ZLinkObjectReservation rejectedReservation =
-                reserveActor(store, "zla1:a:4:mesh:8:actor-b", owner);
+                reserveActor(store, ZLinkAuthorityKeyCodec.actor("actor-b"), owner);
         ZLinkCreationOperationTerminal rejected =
                 terminal(
                         secondOperation,
@@ -370,7 +375,7 @@ class ZLinkInMemoryLocationStoreTest {
                         .get());
         assertInstanceOf(
                 ZLinkObjectReserved.class,
-                store.reserve(reservationRequest("zla1:a:4:mesh:8:actor-b", owner), () -> false)
+                store.reserve(reservationRequest(ZLinkAuthorityKeyCodec.actor("actor-b"), owner), () -> false)
                         .toCompletableFuture()
                         .get());
     }
@@ -566,7 +571,7 @@ class ZLinkInMemoryLocationStoreTest {
                         .get()
                         .status());
 
-        String key = "zla1:a:4:mesh:9:projected";
+        String key = ZLinkAuthorityKeyCodec.actor("projected");
         var reserved =
                 assertInstanceOf(
                                 ZLinkObjectReserved.class,
@@ -582,7 +587,7 @@ class ZLinkInMemoryLocationStoreTest {
                                                                 "mesh", NODE_A),
                                                         7,
                                                         owner,
-                                                        new byte[] {1},
+                                                        actorPayload(key, owner, NODE_A, CREATING, 1),
                                                         ZLinkPlacementCapacityBundle.actor(1)),
                                                 () -> false)
                                         .toCompletableFuture()
@@ -592,7 +597,8 @@ class ZLinkInMemoryLocationStoreTest {
 
         assertEquals(
                 ZLinkObjectCommitResult.COMMITTED,
-                store.commit(reserved, new byte[] {2}, () -> false).toCompletableFuture().get());
+                store.commit(reserved, actorPayload(key, owner, NODE_A, READY, 2), () -> false)
+                        .toCompletableFuture().get());
         assertEquals(actorCapacity(1, 0, 8), onlyMeshNode(store).capacity());
 
         var active =
@@ -665,16 +671,17 @@ class ZLinkInMemoryLocationStoreTest {
     void preservePutCanSealAnActiveAuthorityWithoutChangingItsOwnerFence() throws Exception {
         ZLinkInMemoryAuthorityStore store = newAuthorityStore();
         var owner = new ZLinkLocationOwnerToken("source", 1);
-        String key = "zla1:a:4:mesh:7:closing";
+        String key = ZLinkAuthorityKeyCodec.actor("closing");
         var active = createActive(store, key, owner);
 
+        byte[] closingPayload = actorPayload(key, owner, NODE_A, CLOSING, 2);
         var closing =
                 assertInstanceOf(
                         ZLinkAuthorityStored.class,
                         store.compareExchange(
                                         key,
                                         new ZLinkAuthorityExpectFound(active.storeVersion()),
-                                        new ZLinkAuthorityPut(new byte[] {2}),
+                                        new ZLinkAuthorityPut(closingPayload),
                                         () -> false)
                                 .toCompletableFuture()
                                 .get());
@@ -683,7 +690,7 @@ class ZLinkInMemoryLocationStoreTest {
         assertEquals(active.authorityOwnerGeneration(), closing.authorityOwnerGeneration());
         assertEquals(active.ownerId(), closing.ownerId());
         assertEquals(active.ownerLeaseGeneration(), closing.ownerLeaseGeneration());
-        assertArrayEquals(new byte[] {2}, closing.payload());
+        assertArrayEquals(closingPayload, closing.payload());
         assertInstanceOf(
                 ZLinkAuthorityConflict.class,
                 store.compareExchange(
@@ -699,7 +706,7 @@ class ZLinkInMemoryLocationStoreTest {
     void concurrentCrossNodeSealCasHasOneWinnerAndLoserCannotDeleteIt() throws Exception {
         ZLinkInMemoryAuthorityStore store = newAuthorityStore();
         var owner = new ZLinkLocationOwnerToken("source", 1);
-        String key = "zla1:a:4:mesh:12:idle-race";
+        String key = ZLinkAuthorityKeyCodec.actor("idle-race");
         var ready = createActive(store, key, owner);
         var expected = new ZLinkAuthorityExpectFound(ready.storeVersion());
 
@@ -712,7 +719,7 @@ class ZLinkInMemoryLocationStoreTest {
                                         store.compareExchange(
                                                         key,
                                                         expected,
-                                                        new ZLinkAuthorityPut(new byte[] {2}),
+                                                        new ZLinkAuthorityPut(actorPayload(key, owner, NODE_A, CLOSING, 2)),
                                                         () -> false)
                                                 .toCompletableFuture()
                                                 .join());
@@ -725,7 +732,7 @@ class ZLinkInMemoryLocationStoreTest {
                                         store.compareExchange(
                                                         key,
                                                         expected,
-                                                        new ZLinkAuthorityPut(new byte[] {3}),
+                                                        new ZLinkAuthorityPut(actorPayload(key, owner, NODE_A, CLOSING, 3)),
                                                         () -> false)
                                                 .toCompletableFuture()
                                                 .join());
@@ -773,22 +780,23 @@ class ZLinkInMemoryLocationStoreTest {
                         (descriptor, generation, owner) ->
                                 meshNodeDescriptor(owner, 1, "tcp://127.0.0.1:7000"));
         var owner = new ZLinkLocationOwnerToken("source", 1);
-        String key = "zla1:a:4:mesh:7:restore";
+        String key = ZLinkAuthorityKeyCodec.actor("restore");
         var created = createActive(store, key, owner);
         leaseLive.set(false);
 
+        byte[] restoredPayload = actorPayload(key, owner, NODE_A, READY, 9);
         var restored =
                 assertInstanceOf(
                         ZLinkAuthorityStored.class,
                         store.compareExchange(
                                         key,
                                         new ZLinkAuthorityExpectFound(created.storeVersion()),
-                                        new ZLinkAuthorityRestore(new byte[] {9}, owner),
+                                        new ZLinkAuthorityRestore(restoredPayload, owner),
                                         () -> false)
                                 .toCompletableFuture()
                                 .get());
 
-        assertArrayEquals(new byte[] {9}, restored.payload());
+        assertArrayEquals(restoredPayload, restored.payload());
         assertEquals(created.objectGeneration(), restored.objectGeneration());
         assertEquals(created.authorityOwnerGeneration(), restored.authorityOwnerGeneration());
         assertEquals(owner.ownerId(), restored.ownerId());
@@ -798,7 +806,7 @@ class ZLinkInMemoryLocationStoreTest {
                                 key,
                                 new ZLinkAuthorityExpectFound(restored.storeVersion()),
                                 new ZLinkAuthorityRestore(
-                                        new byte[] {8}, new ZLinkLocationOwnerToken("other", 1)),
+                                        actorPayload(key, owner, NODE_A, READY, 8), new ZLinkLocationOwnerToken("other", 1)),
                                 () -> false)
                         .toCompletableFuture()
                         .get());
@@ -996,10 +1004,13 @@ class ZLinkInMemoryLocationStoreTest {
     void creationReservationFencesTargetDescriptorLifecycleAndOwner() throws Exception {
         ZLinkInMemoryAuthorityStore store = newAuthorityStore();
         var owner = new ZLinkLocationOwnerToken("target", 1);
+        String key = ZLinkAuthorityKeyCodec.actor("created");
+        byte[] creating = actorPayload(key, owner, NODE_A, CREATING, 1);
+        byte[] ready = actorPayload(key, owner, NODE_A, READY, 2);
         var request =
                 new ZLinkObjectReservationRequest(
                         ZLinkPlacementObjectKind.ACTOR,
-                        "zla1:a:4:mesh:7:created",
+                        key,
                         "player",
                         "creation-root",
                         new byte[32],
@@ -1007,7 +1018,7 @@ class ZLinkInMemoryLocationStoreTest {
                         new ZLinkMeshNodeDescriptorKey("mesh", NODE_A),
                         7,
                         owner,
-                        new byte[] {1},
+                        creating,
                         ZLinkPlacementCapacityBundle.actor(1));
         var reserved =
                 assertInstanceOf(
@@ -1027,11 +1038,11 @@ class ZLinkInMemoryLocationStoreTest {
 
         assertEquals(
                 ZLinkObjectCommitResult.STALE,
-                store.commit(wrongLifecycle, new byte[] {2}, () -> false)
+                store.commit(wrongLifecycle, ready, () -> false)
                         .toCompletableFuture()
                         .get());
         assertArrayEquals(
-                new byte[] {1},
+                creating,
                 assertInstanceOf(
                                 ZLinkAuthoritySnapshot.class,
                                 store.read(request.authorityKey(), () -> false)
@@ -1040,9 +1051,9 @@ class ZLinkInMemoryLocationStoreTest {
                         .payload());
         assertEquals(
                 ZLinkObjectCommitResult.COMMITTED,
-                store.commit(reserved, new byte[] {2}, () -> false).toCompletableFuture().get());
+                store.commit(reserved, ready, () -> false).toCompletableFuture().get());
         assertArrayEquals(
-                new byte[] {2},
+                ready,
                 assertInstanceOf(
                                 ZLinkAuthoritySnapshot.class,
                                 store.read(request.authorityKey(), () -> false)
@@ -1285,8 +1296,7 @@ class ZLinkInMemoryLocationStoreTest {
         byte[] readyPayload =
                 new systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec()
                         .encode(
-                                systems.zlink.framework.runtime.locations
-                                        .ZLinkActorAuthorityPayloadCodec.State.READY,
+                                READY,
                                 "player",
                                 "ready-recreate",
                                 "ready-entry",
@@ -1414,7 +1424,8 @@ class ZLinkInMemoryLocationStoreTest {
                 new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                 descriptor.lifecycleGeneration(),
                 owner,
-                new byte[] {(byte) generation},
+                actorPayload(key, owner, descriptor.rid(),
+                        CREATING, generation),
                 ZLinkPlacementCapacityBundle.actor(1));
     }
 
@@ -1502,7 +1513,7 @@ class ZLinkInMemoryLocationStoreTest {
                 new ZLinkMeshNodeDescriptorKey("mesh", NODE_A),
                 7,
                 owner,
-                new byte[] {1},
+                actorPayload(key, owner, NODE_A, CREATING, 1),
                 ZLinkPlacementCapacityBundle.actor(1));
     }
 
@@ -1542,7 +1553,7 @@ class ZLinkInMemoryLocationStoreTest {
                                                                 "mesh", NODE_A),
                                                         7,
                                                         owner,
-                                                        new byte[] {1},
+                                                        actorPayload(key, owner, NODE_A, CREATING, 1),
                                                         ZLinkPlacementCapacityBundle.actor(1)),
                                                 () -> false)
                                         .toCompletableFuture()
@@ -1550,10 +1561,20 @@ class ZLinkInMemoryLocationStoreTest {
                         .reservation();
         assertEquals(
                 ZLinkObjectCommitResult.COMMITTED,
-                store.commit(reserved, new byte[] {1}, () -> false).toCompletableFuture().get());
+                store.commit(reserved, actorPayload(key, owner, NODE_A, READY, 1), () -> false)
+                        .toCompletableFuture().get());
         return assertInstanceOf(
                 ZLinkAuthoritySnapshot.class,
                 store.read(key, () -> false).toCompletableFuture().get());
+    }
+
+    private static byte[] actorPayload(
+            String key, ZLinkLocationOwnerToken owner, RoutingId node,
+            ZLinkActorAuthorityPayloadCodec.State state, long spotGeneration) {
+        return new ZLinkActorAuthorityPayloadCodec().encode(
+                state, "player", ZLinkAuthorityKeyCodec.actorId(key), "entry", spotGeneration,
+                systems.zlink.framework.spots.ZLinkSpotKind.ENTRY.value(),
+                owner.ownerId(), owner.leaseGeneration(), "mesh", node, 1);
     }
 
     private static ZLinkMeshNodeDescriptor onlyMeshNode(ZLinkInMemoryLocationStore store)

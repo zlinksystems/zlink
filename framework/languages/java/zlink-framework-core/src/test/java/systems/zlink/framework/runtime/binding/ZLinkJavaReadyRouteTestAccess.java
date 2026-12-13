@@ -3,9 +3,13 @@ package systems.zlink.framework.runtime.binding;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
+import java.nio.ByteBuffer;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -26,7 +30,6 @@ public final class ZLinkJavaReadyRouteTestAccess {
         var router = (RouterSocket) raw.router;
         var header =
                 new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
-                        0,
                         route,
                         intent,
                         sourceGeneration,
@@ -39,9 +42,8 @@ public final class ZLinkJavaReadyRouteTestAccess {
         return port.send(
                 router,
                 route.targetNodeRid(),
-                List.of(
-                        new ZLinkServiceM6BWireCodec().encodeInstanceSpotHeader(header),
-                        ZLinkServiceM6AWireCodec.encodeFrameworkMultipartFrame(parts)));
+                ZLinkRouteMeshApplicationWire.bytes(
+                        ZLinkRouteMeshApplicationWire.instance(header, MetadataFrame.getDefaultInstance()), parts));
     }
 
     public static CompletableFuture<Throwable> rejectReadyRequest(
@@ -62,7 +64,6 @@ public final class ZLinkJavaReadyRouteTestAccess {
         CompletableFuture<Throwable> terminal = new CompletableFuture<>();
         var header =
                 new ZLinkServiceM6BWireCodec.InstanceSpotMessage(
-                        0,
                         route,
                         intent,
                         route.targetNodeGeneration(),
@@ -72,14 +73,16 @@ public final class ZLinkJavaReadyRouteTestAccess {
                         1,
                         2,
                         3L);
-        var wire = new ZLinkServiceM6BWireCodec();
-        header = wire.decodeInstanceSpotHeader(wire.encodeInstanceSpotHeader(header));
+        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(
+                ZLinkRouteMeshApplicationWire.instance(header, MetadataFrame.getDefaultInstance()).toByteArray()));
+        ZLinkServiceM6AWireCodec.validateRecord(record, 2, 0);
+        header = ZLinkRouteMeshApplicationWire.instance(record.getInstanceSpot());
         boolean accepted =
                 ((ZLinkJavaRawSpotNode) node.spotNode())
                         .enqueueRemoteInstanceSpot(
                                 node.routingId(),
                                 header,
-                                new byte[0],
+                                MetadataFrame.getDefaultInstance(),
                                 parts,
                                 null,
                                 replyParts -> {

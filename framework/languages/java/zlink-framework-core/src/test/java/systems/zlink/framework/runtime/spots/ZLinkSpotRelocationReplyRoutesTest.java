@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -13,6 +14,8 @@ import systems.zlink.framework.execution.ZLinkSerialExecutionQueue.QueuedRecord;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResult;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.util.List;
 import java.util.Map;
@@ -30,7 +33,7 @@ final class ZLinkSpotRelocationReplyRoutesTest {
         var deliveryFailure = new IllegalStateException("reply transport failed");
         AtomicInteger notifications = new AtomicInteger();
         for (long requestId : new long[] {41, 42}) {
-            byte[] accepted =
+            WireRecord accepted =
                     ZLinkAcceptedJournalTestRecords.spot(
                             "source-spot",
                             "room-1",
@@ -45,7 +48,7 @@ final class ZLinkSpotRelocationReplyRoutesTest {
                             Optional.of(RoutingId.from("journal-node")),
                             Optional.of("room-1"),
                             Optional.of(requestId),
-                            new byte[0],
+                            MetadataFrame.getDefaultInstance(),
                             accepted,
                             List.of(),
                             parts -> {
@@ -89,7 +92,7 @@ final class ZLinkSpotRelocationReplyRoutesTest {
 
     @Test
     void capturedReplySurvivesReceiveReleaseAndAcknowledgesExactlyOnce() {
-        byte[] accepted =
+        WireRecord accepted =
                 ZLinkAcceptedJournalTestRecords.spot(
                         "source-spot", "room-1", 41, "room.query", Map.of(), new byte[] {1});
         AtomicBoolean receiveClosed = new AtomicBoolean();
@@ -100,7 +103,7 @@ final class ZLinkSpotRelocationReplyRoutesTest {
                         Optional.of(RoutingId.from("journal-node")),
                         Optional.of("room-1"),
                         Optional.of(41L),
-                        new byte[0],
+                        MetadataFrame.getDefaultInstance(),
                         accepted,
                         List.of(),
                         parts -> {
@@ -146,7 +149,7 @@ final class ZLinkSpotRelocationReplyRoutesTest {
 
     @Test
     void completeLocalDoesNotWaitForABusyRouteLane() throws Exception {
-        byte[] accepted =
+        WireRecord accepted =
                 ZLinkAcceptedJournalTestRecords.spot(
                         "source-spot", "room-1", 41, "room.query", Map.of(), new byte[] {1});
         var received =
@@ -155,7 +158,7 @@ final class ZLinkSpotRelocationReplyRoutesTest {
                         Optional.of(RoutingId.from("journal-node")),
                         Optional.of("room-1"),
                         Optional.of(41L),
-                        new byte[0],
+                        MetadataFrame.getDefaultInstance(),
                         accepted,
                         List.of(),
                         parts -> parts.forEach(Message::close),
@@ -190,7 +193,7 @@ final class ZLinkSpotRelocationReplyRoutesTest {
 
     @Test
     void wrongTransportSourceCannotConsumeCapturedReply() {
-        byte[] accepted =
+        WireRecord accepted =
                 ZLinkAcceptedJournalTestRecords.spot(
                         "source-spot", "room-1", 41, "room.query", Map.of(), new byte[] {1});
         AtomicInteger replies = new AtomicInteger();
@@ -200,7 +203,7 @@ final class ZLinkSpotRelocationReplyRoutesTest {
                         Optional.of(RoutingId.from("journal-node")),
                         Optional.of("room-1"),
                         Optional.of(41L),
-                        new byte[0],
+                        MetadataFrame.getDefaultInstance(),
                         accepted,
                         List.of(),
                         parts -> replies.incrementAndGet(),
@@ -239,7 +242,7 @@ final class ZLinkSpotRelocationReplyRoutesTest {
 
     @Test
     void actorReplyUsesSameClosedAckAndExactFenceComponent() {
-        byte[] accepted =
+        WireRecord accepted =
                 ZLinkAcceptedJournalTestRecords.actor(
                         "actor-1", 51, "actor.query", Map.of(), new byte[] {2});
         AtomicBoolean released = new AtomicBoolean();

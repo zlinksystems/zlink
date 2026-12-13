@@ -13,12 +13,12 @@ import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOption
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
 import systems.zlink.framework.runtime.internal.backend.*;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import systems.zlink.framework.spots.*;
 
@@ -128,7 +128,7 @@ final class ZLinkLocalActorCutoverAdmissionTest {
                                         RoutingId rid,
                                         long sourceGeneration,
                                         ZLinkServiceM6BWireCodec.ActorMessage header,
-                                        byte[] journal,
+                                        WireRecord journal,
                                         List<Message> parts,
                                         String contentType,
                                         Consumer<List<Message>> reply,
@@ -154,7 +154,7 @@ final class ZLinkLocalActorCutoverAdmissionTest {
                                         RoutingId rid,
                                         long sourceGeneration,
                                         ZLinkServiceM6BWireCodec.ActorMessage header,
-                                        byte[] journal,
+                                        WireRecord journal,
                                         List<Message> parts,
                                         String contentType,
                                         Consumer<List<Message>> reply,
@@ -173,12 +173,10 @@ final class ZLinkLocalActorCutoverAdmissionTest {
                                         assertEquals(ACTOR, record.actorId());
                                         assertEquals(generation, record.objectGeneration());
                                         assertEquals(
-                                                ServiceWireConstants
-                                                        .FRAMEWORK_MULTIPART_PACKET_NAME,
+                                                "ZLinkFrameworkMultipart",
                                                 record.packetName());
                                         assertEquals(
-                                                ServiceWireConstants
-                                                        .FRAMEWORK_MULTIPART_CONTENT_TYPE,
+                                                "application/x-zlink-multipart",
                                                 record.contentType());
                                         var restored =
                                                 ZLinkServiceM6AWireCodec.decodeFrameworkMultipart(

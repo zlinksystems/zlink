@@ -1,7 +1,6 @@
 package systems.zlink.framework.runtime.internal.locations;
 
 import systems.zlink.framework.locations.*;
-import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow.State;
 
 import java.time.Duration;
 import java.util.List;
@@ -191,17 +190,6 @@ public interface ZLinkLocationRepository {
             UUID relocationId, ZLinkStoreCancellation cancellation) {
         return CompletableFuture.failedFuture(
                 new UnsupportedOperationException("relocation reply scan is not supported"));
-    }
-
-    default CompletionStage<List<ZLinkRelocationReplyRow>> readPendingRelocationReplies(
-            UUID relocationId, ZLinkStoreCancellation cancellation) {
-        return readActiveRelocationReplies(relocationId, cancellation)
-                .thenApply(
-                        rows ->
-                                rows.stream()
-                                        .map(ZLinkRelocationReplyRow.Stored::row)
-                                        .filter(row -> row.state() == State.PENDING)
-                                        .toList());
     }
 
     CompletionStage<ZLinkAggregateAbortResult> abortAggregate(

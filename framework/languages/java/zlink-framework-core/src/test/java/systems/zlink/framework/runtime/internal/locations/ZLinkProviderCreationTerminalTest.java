@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.internal.locations;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -17,6 +18,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ActorRef;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locationprovider.ZLinkStoreAdd;
 import systems.zlink.framework.locationprovider.ZLinkStoreDelete;
@@ -45,6 +48,9 @@ import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
+import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
+import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
+
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -65,6 +71,17 @@ import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
 
 final class ZLinkProviderCreationTerminalTest {
+    @Test
+    void unreadableCreationTerminalIsDataLost() {
+        var codec = new ZLinkServiceM6BWireCodec();
+        for (byte[] invalid : new byte[][] {{1}, {8, 1}}) {
+            var error = assertThrows(ZLinkFrameworkException.class,
+                    () -> codec.decodeCreationOperationTerminal(
+                            invalid, "canonical-mesh", RoutingId.from("canonical-node")));
+            assertEquals(ZLinkFrameworkErrorKind.DATA_LOST, error.kind());
+        }
+    }
+
     private static final ZLinkCreationOperationIdentity OPERATION =
             new ZLinkCreationOperationIdentity(
                     RoutingId.from(new byte[] {0, (byte) 0xff, 0x10}), 7L, 1L, 0xabcdefL);
@@ -105,7 +122,7 @@ final class ZLinkProviderCreationTerminalTest {
                     assertInstanceOf(
                             ZLinkAuthoritySnapshot.class,
                             await(replay.read(fixture.reservation.authorityKey(), () -> false)));
-            assertArrayEquals(new byte[] {9}, authority.payload());
+            assertArrayEquals(fixture.readyPayload(), authority.payload());
             assertEquals(ZLinkPlacementAllocationState.ACTIVE, authority.allocation().state());
             assertTrue(authority.pendingCreation().isEmpty());
             assertInstanceOf(
@@ -127,8 +144,7 @@ final class ZLinkProviderCreationTerminalTest {
         byte[] nodeTerminal =
                 java.util.HexFormat.of()
                         .parseHex(
-                                "01000000250000000000000000010200180f6163746f722d63616e6f6e6963616c"
-                                        + "000000000000000100");
+                                "08011a1512130a0f6163746f722d63616e6f6e6963616c1001");
         var key =
                 new ZLinkStoreKey(
                         "creation-terminal\0"
@@ -155,7 +171,7 @@ final class ZLinkProviderCreationTerminalTest {
                 codec.encodeCreationOperationTerminal(
                         new ZLinkServiceM6BWireCodec.ActorCreationTerminal(
                                 0,
-                                0,
+                                FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE,
                                 new ZLinkServiceM6BWireCodec.ActorCreateTerminal(
                                         ZLinkServiceM6BWireCodec.ActorCreateResult.CREATED,
                                         new ActorRef(
@@ -235,7 +251,7 @@ final class ZLinkProviderCreationTerminalTest {
 
         assertEquals(
                 ZLinkObjectCommitResult.STALE,
-                await(fixture.repository.commit(stale, new byte[] {9}, null, () -> false)));
+                await(fixture.repository.commit(stale, fixture.readyPayload(), null, () -> false)));
         assertTrue(fixture.provider.writes.isEmpty());
         var authority =
                 assertInstanceOf(
@@ -365,7 +381,7 @@ final class ZLinkProviderCreationTerminalTest {
                     ZLinkObjectCommitResult.COMMITTED,
                     await(
                             fixture.repository.commit(
-                                    fixture.reservation, new byte[] {9}, () -> false)));
+                                    fixture.reservation, fixture.readyPayload(), () -> false)));
         }
         assertEquals(2, fixture.provider.writes.size());
         assertInstanceOf(
@@ -496,7 +512,7 @@ final class ZLinkProviderCreationTerminalTest {
                 () ->
                         await(
                                 fixture.repository.commit(
-                                        fixture.reservation, new byte[] {9}, failed, () -> false)));
+                                        fixture.reservation, fixture.readyPayload(), failed, () -> false)));
         assertThrows(
                 IllegalArgumentException.class,
                 () -> await(fixture.repository.reject(fixture.reservation, created, () -> false)));
@@ -519,7 +535,7 @@ final class ZLinkProviderCreationTerminalTest {
                 () ->
                         await(
                                 fixture.repository.commit(
-                                        anotherReservation, new byte[] {9}, created, () -> false)));
+                                        anotherReservation, fixture.readyPayload(), created, () -> false)));
         assertTrue(fixture.provider.writes.isEmpty());
     }
 
@@ -630,7 +646,7 @@ final class ZLinkProviderCreationTerminalTest {
                     new ZLinkMeshNodeDescriptor(
                             "game",
                             RoutingId.from("target"),
-                            Long.MIN_VALUE,
+                            objectKind == ZLinkPlacementObjectKind.ACTOR ? Long.MIN_VALUE : 8,
                             1,
                             "tcp://127.0.0.1:7100",
                             Map.of(),
@@ -701,10 +717,29 @@ final class ZLinkProviderCreationTerminalTest {
                     new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                     descriptor.lifecycleGeneration(),
                     owner,
-                    new byte[] {1},
+                    payload(id, false),
                     objectKind == ZLinkPlacementObjectKind.ACTOR
                             ? ZLinkPlacementCapacityBundle.actor(1)
                             : ZLinkPlacementCapacityBundle.spot(objectKind, "actor", 1));
+        }
+
+        byte[] readyPayload() {
+            return payload(ZLinkAuthorityKeyCodec.decode(reservation.authorityKey()).id(), true);
+        }
+
+        private byte[] payload(String id, boolean ready) {
+            if (objectKind == ZLinkPlacementObjectKind.ACTOR) {
+                return new ZLinkActorAuthorityPayloadCodec().encode(
+                        ready ? ZLinkActorAuthorityPayloadCodec.State.READY
+                                : ZLinkActorAuthorityPayloadCodec.State.CREATING,
+                        "actor", id, "entry", 1, 1, owner.ownerId(), owner.leaseGeneration(),
+                        descriptor.meshName(), descriptor.rid(), descriptor.lifecycleGeneration());
+            }
+            return new ZLinkServiceAuthorityPayloadCodec().encodeUser(
+                    ready ? ZLinkServiceAuthorityPayloadCodec.State.READY
+                            : ZLinkServiceAuthorityPayloadCodec.State.CREATING,
+                    "actor", id, owner.ownerId(), owner.leaseGeneration(), descriptor.meshName(),
+                    descriptor.rid(), descriptor.lifecycleGeneration());
         }
 
         ZLinkCreationOperationTerminal terminal(ZLinkCreationTerminalState state) {
@@ -722,7 +757,7 @@ final class ZLinkProviderCreationTerminalTest {
                 case CREATED ->
                         await(
                                 repository.commit(
-                                        reservation, new byte[] {9}, terminal, () -> false));
+                                        reservation, readyPayload(), terminal, () -> false));
                 case REJECTED -> await(repository.reject(reservation, terminal, () -> false));
                 case FAILED -> await(repository.abort(reservation, terminal, () -> false));
             };

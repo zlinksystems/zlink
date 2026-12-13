@@ -1,344 +1,282 @@
 package systems.zlink.framework.runtime.internal.service;
 
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.ActorRef;
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.ApplicationVersion;
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.Bool8;
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.DecoderContext;
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.DurableStateBlob;
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.NonzeroU64;
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.OrdinalOrZero;
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.RelocationApplicationStateFalse;
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.RelocationApplicationStateTrue;
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.RelocationEnvelopeV1;
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.RelocationId;
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.RelocationObjectIdentity;
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.RelocationObjectIdentityActor;
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.RelocationObjectIdentityInstanceSpot;
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.RelocationObjectIdentityUserSpot;
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.RelocationParticipantApplicationState;
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.RelocationParticipantApplicationStateVector;
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.RelocationPendingTimerTick;
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.RelocationPendingTimerTickVector;
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.RelocationSessionBinding;
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.RelocationSessionBindingVector;
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.RelocationTimerRegistration;
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.RelocationTimerRegistrationVector;
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.Rid;
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.SavedWorkVector;
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.SpotRef;
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.StatefulObjectKind;
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.Text8;
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.TimerOverrunPolicyKind;
-import systems.zlink.framework.runtime.internal.service.ServiceWireCodec.U64;
-import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
+import com.google.protobuf.ByteString;
+import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
+import com.google.protobuf.CodedOutputStream;
+import com.google.protobuf.UnsafeByteOperations;
+import zlink.framework.service.v1.ServiceWireV1;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Objects;
 
-/** Adapts the generated {@code relocation-envelope-v1} codec to the runtime relocation model. */
+/** Maps the generated relocation logical stream to the runtime relocation model. */
 public final class ZLinkServiceRelocationEnvelopeCodec {
+    private static final ServiceWireValidator.ValidatorContext CONTEXT =
+            ServiceWireValidator.ValidatorContext.EMPTY;
+
     private ZLinkServiceRelocationEnvelopeCodec() {}
 
-    public static Envelope decode(byte[] encoded) {
-        Objects.requireNonNull(encoded, "encoded");
-        try {
-            var context = ZLinkServiceM6BWireCodec.generatedContext();
-            var generated = ServiceWireCodec.decodeLogicalRelocationEnvelopeV1(encoded, context);
-            var states = generated.applicationStates().items();
-            var timers = generated.timerRegistrations().items();
-            var pending = generated.pendingTimerTicks().items();
-            var work = generated.savedWork().items();
-            validateReferences(states, work, timers, pending);
-            return new Envelope(
-                    generated.relocation().high().value(),
-                    generated.relocation().low().value(),
-                    objectIdentity(generated.object()),
-                    generated.applicationVersion().value(),
-                    applicationStates(states),
-                    savedWork(work, context),
-                    timerRegistrations(timers),
-                    pendingTimerTicks(pending),
-                    generated.sessionBindings().items().stream()
-                            .map(ZLinkServiceRelocationEnvelopeCodec::sessionBinding)
-                            .toList(),
-                    encoded);
-        } catch (IOException failure) {
-            throw invalid("envelope", failure);
+    /** Canonical wire bytes and the typed root from the writer or stream reader. */
+    public static final class StreamPayload {
+        private final ByteString bytes;
+        private final ServiceWireV1.RelocationStreamRoot root;
+        private final Envelope received;
+
+        private StreamPayload(
+                ByteString bytes, ServiceWireV1.RelocationStreamRoot root, Envelope received) {
+            this.bytes = bytes;
+            this.root = root;
+            this.received = received;
+        }
+
+        public long applicationVersion() {
+            return root.getApplicationVersion();
+        }
+
+        public ObjectIdentity object() {
+            return projectObject(root.getObject());
+        }
+
+        public int size() {
+            return bytes.size();
+        }
+
+        public byte[] bytes() {
+            return bytes.toByteArray();
+        }
+
+        public Envelope envelope() {
+            if (received == null) throw new IllegalStateException("Relocation stream has not been received");
+            return received;
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            return this == other || other instanceof StreamPayload that && bytes.equals(that.bytes);
+        }
+
+        @Override
+        public int hashCode() {
+            return bytes.hashCode();
         }
     }
 
-    public static byte[] encode(ServiceWirePilotCodec.RelocationEnvelopeV1 envelope)
-            throws IOException {
-        var context = ZLinkServiceM6BWireCodec.generatedContext();
-        List<ServiceWireCodec.SavedWorkEntry> work = new ArrayList<>(envelope.savedWork().size());
-        for (var entry : envelope.savedWork()) {
-            var record = ServiceWireCodec.decodeFrozenRecord(entry.frozenRecord(), context);
-            ZLinkServiceFrozenRecordCodec.validateInstanceOperation(record);
-            work.add(
-                    new ServiceWireCodec.SavedWorkEntry(
-                            new NonzeroU64(entry.participantId()),
-                            new NonzeroU64(entry.order()),
-                            record));
+    /** Projects each record as the generated stream validator finishes it. */
+    public static final class StreamReader {
+        private final StreamRecords records = new StreamRecords();
+        private final List<Integer> chunkEnds = new ArrayList<>();
+        private final RelocationStreamValidator validator;
+        private ByteString completeRecords = ByteString.EMPTY;
+        private ByteString incompleteRecord = ByteString.EMPTY;
+
+        public StreamReader(long declaredBytes, long expectedCrc32c) {
+            validator = new RelocationStreamValidator(
+                    declaredBytes, expectedCrc32c, CONTEXT, this::acceptRecord);
         }
-        return ServiceWireCodec.encodeLogicalRelocationEnvelopeV1(
-                new RelocationEnvelopeV1(
-                        new RelocationId(
-                                new U64(envelope.relocationHigh()),
-                                new U64(envelope.relocationLow())),
-                        generatedObject(envelope.object()),
-                        new ApplicationVersion(envelope.applicationVersion()),
-                        new RelocationParticipantApplicationStateVector(
-                                envelope.applicationStates().stream()
-                                        .map(
-                                                state ->
-                                                        new RelocationParticipantApplicationState(
-                                                                new NonzeroU64(
-                                                                        state.participantId()),
-                                                                state.hasState()
-                                                                        ? new RelocationApplicationStateTrue(
-                                                                                Bool8.TRUE,
-                                                                                new DurableStateBlob(
-                                                                                        state
-                                                                                                .payload()))
-                                                                        : new RelocationApplicationStateFalse(
-                                                                                Bool8.FALSE)))
-                                        .toList()),
-                        new SavedWorkVector(work),
-                        new RelocationTimerRegistrationVector(
-                                envelope.timerRegistrations().stream()
-                                        .map(ZLinkServiceRelocationEnvelopeCodec::generatedTimer)
-                                        .toList()),
-                        new RelocationPendingTimerTickVector(
-                                envelope.pendingTimerTicks().stream()
-                                        .map(
-                                                tick ->
-                                                        new RelocationPendingTimerTick(
-                                                                new NonzeroU64(
-                                                                        tick.participantId()),
-                                                                new NonzeroU64(tick.order()),
-                                                                new Text8(tick.timerName()),
-                                                                new NonzeroU64(
-                                                                        tick.deliveryIndex()),
-                                                                new NonzeroU64(
-                                                                        tick.scheduledIndex()),
-                                                                new U64(
-                                                                        tick
-                                                                                .scheduledAtUnixMilliseconds()),
-                                                                new OrdinalOrZero(
-                                                                        tick.skippedTicks())))
-                                        .toList()),
-                        new RelocationSessionBindingVector(
-                                envelope.sessionBindings().stream()
-                                        .map(
-                                                binding ->
-                                                        new RelocationSessionBinding(
-                                                                new NonzeroU64(
-                                                                        binding.participantId()),
-                                                                new Rid(
-                                                                        binding
-                                                                                .sessionOwnerNodeRid()),
-                                                                new NonzeroU64(
-                                                                        binding
-                                                                                .sessionOwnerNodeGeneration()),
-                                                                new Text8(binding.sessionOwnerId()),
-                                                                new NonzeroU64(
-                                                                        binding
-                                                                                .sessionOwnerLeaseGeneration()),
-                                                                new Rid(binding.sessionRid()),
-                                                                new NonzeroU64(
-                                                                        binding
-                                                                                .bindingGeneration())))
-                                        .toList())),
-                context);
+
+        public int chunkCount() {
+            return chunkEnds.size();
+        }
+
+        public boolean matchesChunk(int ordinal, byte[] chunk) {
+            int start = ordinal == 0 ? 0 : chunkEnds.get(ordinal - 1);
+            int end = chunkEnds.get(ordinal);
+            return completeRecords.concat(incompleteRecord).substring(start, end)
+                    .equals(UnsafeByteOperations.unsafeWrap(chunk));
+        }
+
+        public void push(byte[] chunk) {
+            incompleteRecord = incompleteRecord.concat(UnsafeByteOperations.unsafeWrap(chunk));
+            check(validator.push(chunk, 0, chunk.length));
+            int retainedBytes = Math.min(chunk.length, incompleteRecord.size());
+            if (retainedBytes != 0) {
+                incompleteRecord = incompleteRecord.substring(0, incompleteRecord.size() - retainedBytes)
+                        .concat(ByteString.copyFrom(chunk, chunk.length - retainedBytes, retainedBytes));
+            }
+            chunkEnds.add(completeRecords.size() + incompleteRecord.size());
+        }
+
+        private void acceptRecord(ServiceWireV1.RelocationRecordHeader header, byte[] bytes,
+                int offset, int length, ServiceWireV1.JoinRelocationSavedWorkPayload attachment) {
+            // The validator already parsed the header. Read its wire length only to retain the
+            // original framing and share each projected payload with the exact received stream.
+            int headerEnd;
+            var input = incompleteRecord.newCodedInput();
+            try {
+                int headerLength = input.readUInt32();
+                headerEnd = input.getTotalBytesRead() + headerLength;
+            } catch (IOException invalid) {
+                throw new IllegalStateException("Validated relocation record framing is unreadable", invalid);
+            }
+            ByteString framing = UnsafeByteOperations.unsafeWrap(
+                    incompleteRecord.substring(0, headerEnd).toByteArray());
+            ByteString payload = records.accept(header, bytes, offset, length, attachment);
+            completeRecords = completeRecords.concat(framing).concat(payload);
+            incompleteRecord = incompleteRecord.substring(headerEnd + length);
+        }
+
+        public StreamPayload finish() {
+            check(validator.finish());
+            return new StreamPayload(completeRecords, records.root, records.envelope());
+        }
     }
 
-    private static void validateReferences(
-            List<RelocationParticipantApplicationState> states,
-            List<ServiceWireCodec.SavedWorkEntry> work,
-            List<RelocationTimerRegistration> timers,
-            List<RelocationPendingTimerTick> pending) {
-        var participants = new HashSet<Long>();
-        states.forEach(state -> participants.add(state.participantId().value()));
-        var registered = new HashSet<TimerKey>();
-        for (var timer : timers) {
-            if (!participants.contains(timer.participantId().value())) {
-                throw invalid("timer participant");
-            }
-            registered.add(new TimerKey(timer.participantId().value(), timer.name().value()));
+    /** Writes each generated record in the source's relocation stream order. */
+    public static final class Writer {
+        private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        private final ServiceWireV1.RelocationStreamRoot root;
+        private final CodedOutputStream output = CodedOutputStream.newInstance(bytes);
+
+        public Writer(ServiceWireV1.RelocationId relocation,
+                ServiceWireV1.RelocationObjectIdentity object, long applicationVersion) throws IOException {
+            root = ServiceWireV1.RelocationStreamRoot.newBuilder()
+                    .setRelocation(relocation).setObject(object)
+                    .setApplicationVersion(applicationVersion).build();
+            write(ServiceWireV1.RelocationRecordHeader.newBuilder().setRoot(root), null);
         }
-        for (var record : work) {
-            if (!participants.contains(record.participantId().value())) {
-                throw invalid("saved work participant");
+
+        public void writeApplicationState(long participant, boolean hasState, byte[] payload)
+                throws IOException {
+            var header = ServiceWireV1.RelocationParticipantApplicationState.newBuilder()
+                    .setParticipantId(participant);
+            if (hasState) {
+                header.setApplicationState(ServiceWireV1.RelocationApplicationState.getDefaultInstance());
             }
-            ZLinkServiceFrozenRecordCodec.validateInstanceOperation(record.recordValue());
+            write(ServiceWireV1.RelocationRecordHeader.newBuilder().setApplicationState(header),
+                    hasState ? payload : null);
         }
-        for (var tick : pending) {
-            if (!registered.contains(
-                    new TimerKey(tick.participantId().value(), tick.timerName().value()))) {
-                throw invalid("pending timer registration");
+
+        public void writeJournal(long participant, long order, WireRecord frozenRecord) throws IOException {
+            if (ZLinkServiceFrozenRecordCodec.isCanonical(frozenRecord)) {
+                writeSavedWork(participant, order, frozenRecord);
             }
         }
+
+        public void writeSavedWork(long participant, long order, ZLinkServiceFrozenRecordCodec.WireRecord record)
+                throws IOException {
+            write(ServiceWireV1.RelocationRecordHeader.newBuilder()
+                    .setSavedWork(ServiceWireV1.SavedWorkEntry.newBuilder()
+                            .setParticipantId(participant).setOrder(order).setRecord(record.header())), record.payload());
+        }
+
+        public void writeSessionBinding(ServiceWireV1.RelocationSessionBinding binding) throws IOException {
+            write(ServiceWireV1.RelocationRecordHeader.newBuilder().setSessionBinding(binding), null);
+        }
+
+        public void write(ServiceWireV1.RelocationRecordHeader.Builder builder, byte[] payload) throws IOException {
+            int payloadLength = payload == null ? 0 : payload.length;
+            var header = builder.setPayloadLength(payloadLength).build();
+            check(ServiceWireValidator.validate(header, CONTEXT));
+            if ((long) output.getTotalBytesWritten()
+                    + CodedOutputStream.computeMessageSizeNoTag(header)
+                    + payloadLength > ServiceWireValidator.BOUNDS.relocationEnvelopeBytes
+                    || header.getSerializedSize() > ServiceWireValidator.BOUNDS.relocationRecordHeaderBytes) {
+                throw invalid("stream bounds");
+            }
+            output.writeMessageNoTag(header);
+            if (payloadLength != 0) output.writeRawBytes(payload);
+        }
+
+        public StreamPayload finishPayload() throws IOException {
+            return new StreamPayload(UnsafeByteOperations.unsafeWrap(finish()), root, null);
+        }
+
+        public byte[] finish() throws IOException {
+            output.flush();
+            return bytes.toByteArray();
+        }
+    }
+
+    private static void check(ServiceWireValidator.ValidationError error) {
+        if (error != null) throw invalid(error.rule() + " " + error.field());
+    }
+
+    public static ObjectIdentity projectObject(ServiceWireV1.RelocationObjectIdentity value) {
+        return switch (value.getSelectedCaseCase()) {
+            case CASE_1 -> new ObjectIdentity(ZLinkPlacementObjectKind.ACTOR, value.getCase1().getActorId(),
+                    value.getCase1().getActorObjectGeneration(), value.getCase1().getExpectedAuthorityOwnerGeneration(), "");
+            case CASE_2 -> new ObjectIdentity(ZLinkPlacementObjectKind.USER_SPOT, value.getCase2().getSpotId(),
+                    value.getCase2().getSpotObjectGeneration(), value.getCase2().getExpectedAuthorityOwnerGeneration(), "");
+            case CASE_3 -> new ObjectIdentity(ZLinkPlacementObjectKind.INSTANCE_SPOT, value.getCase3().getSpotId(),
+                    value.getCase3().getObjectGeneration(), 0, value.getCase3().getInstanceType());
+            default -> throw invalid("object identity");
+        };
     }
 
     private record TimerKey(long participantId, String name) {}
 
-    private static RelocationObjectIdentity generatedObject(
-            ServiceWirePilotCodec.RelocationObjectIdentity value) {
-        return switch (value) {
-            case ServiceWirePilotCodec.RelocationActorIdentity actor ->
-                    new RelocationObjectIdentityActor(
-                            StatefulObjectKind.ACTOR,
-                            new ActorRef(
-                                    new Text8(actor.actorId()),
-                                    new NonzeroU64(actor.objectGeneration())),
-                            new NonzeroU64(actor.expectedAuthorityOwnerGeneration()));
-            case ServiceWirePilotCodec.RelocationUserSpotIdentity spot ->
-                    new RelocationObjectIdentityUserSpot(
-                            StatefulObjectKind.USER_SPOT,
-                            new SpotRef(
-                                    new Text8(spot.spotId()),
-                                    new NonzeroU64(spot.objectGeneration())),
-                            new NonzeroU64(spot.expectedAuthorityOwnerGeneration()));
-            case ServiceWirePilotCodec.RelocationInstanceSpotIdentity instance ->
-                    new RelocationObjectIdentityInstanceSpot(
-                            StatefulObjectKind.INSTANCE_SPOT,
-                            new Text8(instance.instanceType()),
-                            new Text8(instance.spotId()),
-                            new NonzeroU64(instance.objectGeneration()));
-        };
-    }
+    private static final class StreamRecords {
+        private ServiceWireV1.RelocationStreamRoot root;
+        private final List<ApplicationState> states = new ArrayList<>();
+        private final List<SavedWorkEntry> work = new ArrayList<>();
+        private final List<TimerRegistration> timers = new ArrayList<>();
+        private final List<PendingTimerTick> pending = new ArrayList<>();
+        private final List<ServiceWireV1.RelocationSessionBinding> sessions = new ArrayList<>();
+        private final HashSet<Long> participants = new HashSet<>();
+        private final HashSet<TimerKey> registered = new HashSet<>();
 
-    private static ObjectIdentity objectIdentity(RelocationObjectIdentity value) {
-        return switch (value) {
-            case RelocationObjectIdentityActor actor ->
-                    new ObjectIdentity(
-                            (int) actor.objectKind().wire,
-                            actor.actor().actorId().value(),
-                            actor.actor().objectGeneration().value(),
-                            actor.expectedAuthorityOwnerGeneration().value());
-            case RelocationObjectIdentityUserSpot spot ->
-                    new ObjectIdentity(
-                            (int) spot.objectKind().wire,
-                            spot.spot().spotId().value(),
-                            spot.spot().objectGeneration().value(),
-                            spot.expectedAuthorityOwnerGeneration().value());
-            case RelocationObjectIdentityInstanceSpot instance ->
-                    new ObjectIdentity(
-                            (int) instance.objectKind().wire,
-                            instance.spotId().value(),
-                            instance.objectGeneration().value(),
-                            0,
-                            instance.instanceType().value());
-        };
-    }
-
-    private static List<ApplicationState> applicationStates(
-            List<RelocationParticipantApplicationState> values) {
-        return values.stream()
-                .map(
-                        value -> {
-                            if (value.applicationState()
-                                    instanceof RelocationApplicationStateTrue state) {
-                                return new ApplicationState(
-                                        value.participantId().value(),
-                                        true,
-                                        state.payload().value());
-                            }
-                            return new ApplicationState(
-                                    value.participantId().value(), false, new byte[0]);
-                        })
-                .toList();
-    }
-
-    private static List<SavedWorkEntry> savedWork(
-            List<ServiceWireCodec.SavedWorkEntry> values, DecoderContext context)
-            throws IOException {
-        List<SavedWorkEntry> result = new ArrayList<>(values.size());
-        for (var value : values) {
-            long participant = value.participantId().value();
-            long order = value.order().value();
-            byte[] frozenRecord = ServiceWireCodec.encodeFrozenRecord(value.recordValue(), context);
-            byte[] rawEntry =
-                    ByteBuffer.allocate(16 + frozenRecord.length)
-                            .order(ByteOrder.BIG_ENDIAN)
-                            .putLong(participant)
-                            .putLong(order)
-                            .put(frozenRecord)
-                            .array();
-            result.add(new SavedWorkEntry(participant, order, rawEntry));
+        ByteString accept(ServiceWireV1.RelocationRecordHeader header, byte[] bytes, int offset, int length,
+                ServiceWireV1.JoinRelocationSavedWorkPayload attachment) {
+            switch (header.getRecordCase()) {
+                case ROOT -> root = header.getRoot();
+                case APPLICATION_STATE -> {
+                    var state = header.getApplicationState();
+                    var payload = ByteString.copyFrom(bytes, offset, length);
+                    states.add(new ApplicationState(state.getParticipantId(), state.hasApplicationState(), payload));
+                    participants.add(state.getParticipantId());
+                    return payload;
+                }
+                case SAVED_WORK -> {
+                    var entry = header.getSavedWork();
+                    if (!participants.contains(entry.getParticipantId())) throw invalid("saved work participant");
+                    if (attachment == null) {
+                        var payload = Arrays.copyOfRange(bytes, offset, offset + length);
+                        work.add(new SavedWorkEntry(entry.getParticipantId(), entry.getOrder(),
+                                new WireRecord(entry.getRecord(), payload), null));
+                        return UnsafeByteOperations.unsafeWrap(payload);
+                    } else {
+                        if (!root.getObject().hasCase1()) {
+                            throw invalid("Actor Join saved work requires an Actor relocation");
+                        }
+                        var recovery = ZLinkActorJoinRecoveryCodec.projectSavedWork(entry.getRecord(), attachment);
+                        work.add(new SavedWorkEntry(entry.getParticipantId(), entry.getOrder(), null, recovery));
+                        return ByteString.copyFrom(bytes, offset, length);
+                    }
+                }
+                case TIMER_REGISTRATION -> {
+                    var timer = header.getTimerRegistration();
+                    if (!participants.contains(timer.getParticipantId())) throw invalid("timer participant");
+                    timers.add(new TimerRegistration(timer.getParticipantId(), timer.getName(), timer.getHandlerType(),
+                            timer.getPeriodMilliseconds(), timer.getOverrunPolicy(), timer.getMaxCatchUpTicks(),
+                            timer.getStopOnUnhandledException(), timer.getLastCompletedDeliveryIndex(),
+                            timer.getLastCompletedScheduledIndex(), timer.getNextScheduledAtUnixMilliseconds()));
+                    registered.add(new TimerKey(timer.getParticipantId(), timer.getName()));
+                }
+                case PENDING_TIMER_TICK -> {
+                    var tick = header.getPendingTimerTick();
+                    if (!registered.contains(new TimerKey(tick.getParticipantId(), tick.getTimerName()))) {
+                        throw invalid("pending timer registration");
+                    }
+                    pending.add(new PendingTimerTick(tick.getParticipantId(), tick.getOrder(), tick.getTimerName(),
+                            tick.getDeliveryIndex(), tick.getScheduledIndex(),
+                            tick.getScheduledAtUnixMilliseconds(), tick.getSkippedTicks()));
+                }
+                case SESSION_BINDING -> sessions.add(header.getSessionBinding());
+                case RECORD_NOT_SET -> throw invalid("record is missing");
+            }
+            return ByteString.EMPTY;
         }
-        return result;
-    }
 
-    private static RelocationTimerRegistration generatedTimer(
-            ServiceWirePilotCodec.RelocationTimerRegistration value) {
-        return new RelocationTimerRegistration(
-                new NonzeroU64(value.participantId()),
-                new Text8(value.name()),
-                new Text8(value.handlerType()),
-                new NonzeroU64(value.periodMilliseconds()),
-                Arrays.stream(TimerOverrunPolicyKind.values())
-                        .filter(policy -> policy.wire == value.overrunPolicy())
-                        .findFirst()
-                        .orElseThrow(() -> invalid("timer overrun policy")),
-                new NonzeroU64(value.maxCatchUpTicks()),
-                value.stopOnUnhandledException() ? Bool8.TRUE : Bool8.FALSE,
-                new OrdinalOrZero(value.lastCompletedDeliveryIndex()),
-                new OrdinalOrZero(value.lastCompletedScheduledIndex()),
-                new U64(value.nextScheduledAtUnixMilliseconds()));
-    }
-
-    private static List<TimerRegistration> timerRegistrations(
-            List<RelocationTimerRegistration> values) {
-        return values.stream()
-                .map(
-                        value ->
-                                new TimerRegistration(
-                                        value.participantId().value(),
-                                        value.name().value(),
-                                        value.handlerType().value(),
-                                        value.periodMilliseconds().value(),
-                                        (int) value.overrunPolicy().wire,
-                                        value.maxCatchUpTicks().value(),
-                                        value.stopOnUnhandledException() == Bool8.TRUE,
-                                        value.lastCompletedDeliveryIndex().value(),
-                                        value.lastCompletedScheduledIndex().value(),
-                                        value.nextScheduledAtUnixMilliseconds().value()))
-                .toList();
-    }
-
-    private static List<PendingTimerTick> pendingTimerTicks(
-            List<RelocationPendingTimerTick> values) {
-        return values.stream()
-                .map(
-                        value ->
-                                new PendingTimerTick(
-                                        value.participantId().value(),
-                                        value.order().value(),
-                                        value.timerName().value(),
-                                        value.deliveryIndex().value(),
-                                        value.scheduledIndex().value(),
-                                        value.scheduledAtUnixMilliseconds().value(),
-                                        value.skippedTicks().value()))
-                .toList();
-    }
-
-    private static ServiceWirePilotCodec.RelocationSessionBinding sessionBinding(
-            RelocationSessionBinding value) {
-        return new ServiceWirePilotCodec.RelocationSessionBinding(
-                value.participantId().value(),
-                value.sessionOwnerNodeRid().value(),
-                value.sessionOwnerNodeGeneration().value(),
-                value.sessionOwnerId().value(),
-                value.sessionOwnerLeaseGeneration().value(),
-                value.sessionRid().value(),
-                value.bindingGeneration().value());
+        Envelope envelope() {
+            return new Envelope(root.getRelocation().getHigh(), root.getRelocation().getLow(),
+                    projectObject(root.getObject()), root.getApplicationVersion(), states, work, timers, pending,
+                    sessions);
+        }
     }
 
     public record Envelope(
@@ -350,69 +288,34 @@ public final class ZLinkServiceRelocationEnvelopeCodec {
             List<SavedWorkEntry> savedWork,
             List<TimerRegistration> timerRegistrations,
             List<PendingTimerTick> pendingTimerTicks,
-            List<ServiceWirePilotCodec.RelocationSessionBinding> sessionBindings,
-            byte[] canonicalBytes) {
+            List<ServiceWireV1.RelocationSessionBinding> sessionBindings) {
         public Envelope {
             applicationStates = List.copyOf(applicationStates);
             savedWork = List.copyOf(savedWork);
             timerRegistrations = List.copyOf(timerRegistrations);
             pendingTimerTicks = List.copyOf(pendingTimerTicks);
             sessionBindings = List.copyOf(sessionBindings);
-            canonicalBytes = canonicalBytes.clone();
         }
 
-        @Override
-        public byte[] canonicalBytes() {
-            return canonicalBytes.clone();
+        public java.util.stream.Stream<SavedWorkEntry> journal() {
+            return savedWork.stream().filter(entry -> entry.joinRecovery() == null);
         }
+
     }
 
-    public record SavedWorkEntry(long participantId, long sequence, byte[] rawEntry) {
-        public SavedWorkEntry {
-            rawEntry = rawEntry.clone();
-        }
-
-        @Override
-        public byte[] rawEntry() {
-            return rawEntry.clone();
-        }
-
-        /**
-         * Returns only the canonical frozen operation. The raw entry also contains the participant
-         * and sequence prefixes used when the durable envelope is rewritten.
-         */
-        public byte[] frozenRecord() {
-            if (rawEntry.length <= 16) {
-                throw new IllegalStateException(
-                        "saved-work entry does not contain a frozen operation");
-            }
-            return Arrays.copyOfRange(rawEntry, 16, rawEntry.length);
-        }
-    }
+    public record SavedWorkEntry(long participantId, long sequence, WireRecord frozenRecord,
+            ZLinkActorJoinRecoveryCodec.Recovery joinRecovery) {}
 
     public record ObjectIdentity(
-            int kind,
+            ZLinkPlacementObjectKind objectKind,
             String objectId,
             long objectGeneration,
             long expectedAuthorityOwnerGeneration,
-            String stableType) {
-        public ObjectIdentity(
-                int kind,
-                String objectId,
-                long objectGeneration,
-                long expectedAuthorityOwnerGeneration) {
-            this(kind, objectId, objectGeneration, expectedAuthorityOwnerGeneration, "");
-        }
-    }
+            String stableType) {}
 
-    public record ApplicationState(long participantId, boolean hasState, byte[] payload) {
-        public ApplicationState {
-            payload = payload.clone();
-        }
-
-        @Override
+    public record ApplicationState(long participantId, boolean hasState, ByteString state) {
         public byte[] payload() {
-            return payload.clone();
+            return state.toByteArray();
         }
     }
 
@@ -421,7 +324,7 @@ public final class ZLinkServiceRelocationEnvelopeCodec {
             String name,
             String handlerType,
             long periodMilliseconds,
-            int overrunPolicy,
+            ServiceWireV1.TimerOverrunPolicyKind overrunPolicy,
             long maxCatchUpTicks,
             boolean stopOnUnhandledException,
             long lastCompletedDeliveryIndex,
@@ -439,9 +342,5 @@ public final class ZLinkServiceRelocationEnvelopeCodec {
 
     private static IllegalArgumentException invalid(String label) {
         return new IllegalArgumentException("Invalid canonical relocation " + label);
-    }
-
-    private static IllegalArgumentException invalid(String label, Throwable failure) {
-        return new IllegalArgumentException("Invalid canonical relocation " + label, failure);
     }
 }

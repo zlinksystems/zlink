@@ -19,6 +19,8 @@ import systems.zlink.framework.runtime.internal.binding.spot.MeshNodeStatus;
 import systems.zlink.framework.runtime.internal.binding.spot.MeshPeerEntry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -172,7 +174,7 @@ class ZLinkMeshNodeRuntimeTest {
                     @Override
                     public CompletionStage<Integer> submitLocalNodeSend(
                             RoutingId sourceNodeRid,
-                            byte[] metadata,
+                            MetadataFrame metadata,
                             List<systems.zlink.contracts.messaging.Message> parts) {
                         return CompletableFuture.completedFuture(0);
                     }
@@ -216,7 +218,7 @@ class ZLinkMeshNodeRuntimeTest {
                                 route,
                         String stableType,
                         String sourceSpotId,
-                        byte[] metadata,
+                        MetadataFrame metadata,
                         java.util.List<systems.zlink.contracts.messaging.Message> parts,
                         ZLinkServiceOperationRegistry operationOwner,
                         ZLinkServiceOperationRegistry.Operation<?> operation,

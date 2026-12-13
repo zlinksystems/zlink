@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -17,7 +18,8 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.time.Duration;
 import java.util.List;
@@ -104,7 +106,7 @@ final class ZLinkSourceRequestOwnerUnavailableTest {
                                                             "source-owner-spot",
                                                             1,
                                                             target.lifecycleGeneration(),
-                                                            new byte[0],
+                                                            MetadataFrame.getDefaultInstance(),
                                                             List.of(payload),
                                                             source.operationRegistry(),
                                                             operation,
@@ -115,7 +117,7 @@ final class ZLinkSourceRequestOwnerUnavailableTest {
                                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                                 reply.result().toFrameworkErrorKind(reply.failureCode()));
                         assertEquals(
-                                (int) ServiceWireConstants.FRAMEWORK_ERROR_ROUTE_NOT_CONNECTED,
+                                FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE,
                                 reply.failureCode());
                     }
                 }

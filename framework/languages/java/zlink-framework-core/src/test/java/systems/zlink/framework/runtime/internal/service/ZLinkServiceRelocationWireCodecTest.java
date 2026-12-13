@@ -1,30 +1,41 @@
 package systems.zlink.framework.runtime.internal.service;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
+import java.nio.ByteBuffer;
+import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.List;
 
 final class ZLinkServiceRelocationWireCodecTest {
-    private static final String RELAY_GOLDEN =
-            "5a4d012100000000000000000100000000000000020000000000000003020054"
-                    + "0000000000000004000000000000000500000000000000060b636f6f7264696e"
-                    + "61746f720000000000000007066e6f64652d61000000000000000b000773746f"
-                    + "72652d33000000000000000800000000000000090000006500000000";
-    private static final String ACK_GOLDEN =
-            "5a4d012e00000000000000000400000000000000050b636f6f7264696e61746f"
-                    + "720000000000000007066e6f64652d61000000000000000b000773746f72652d"
-                    + "3300000000000000010000000000000002000000000000000306736f75726365000000000000000d"
-                    + "066e6f64652d73000000000000001102";
+    @Test
+    void unreadableStoredReplyIsDataLost() {
+        var codec = new ZLinkServiceRelocationWireCodec();
+        // An incomplete part count and a complete envelope with an invalid protobuf head.
+        for (byte[] corrupt : List.of(new byte[] {0}, new byte[] {0, 0, 0, 1, 0, 0, 0, 1, 0})) {
+            var failure = assertThrows(ZLinkFrameworkException.class,
+                    () -> codec.decodeStoredReply(corrupt));
+            assertEquals(ZLinkFrameworkErrorKind.DATA_LOST, failure.kind());
+        }
+    }
 
     @Test
-    void command33MatchesSharedGoldenByteForByte() {
+    void command33MatchesSharedGoldenByteForByte() throws Exception {
         var codec = new ZLinkServiceRelocationWireCodec();
         var coordinator =
                 new ZLinkServiceRelocationWireCodec.CoordinatorFence(
@@ -39,19 +50,22 @@ final class ZLinkServiceRelocationWireCodecTest {
                         8,
                         9,
                         101,
-                        0);
+                        FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
 
-        byte[] encoded = codec.encodeReplyRelay(expected);
+        byte[] golden = golden("maintenanceReplyRelay");
+        var encoded = codec.encodeReplyRelayFrames(new ZLinkServiceRelocationWireCodec.StoredReply(
+                expected, null, null));
 
-        assertArrayEquals(HexFormat.of().parseHex(RELAY_GOLDEN), encoded);
-        assertEquals(expected, codec.decodeReplyRelay(encoded));
+        assertEquals(1, encoded.size());
+        assertArrayEquals(golden, encoded.getFirst());
+        assertEquals(expected, codec.decodeReplyRelayFrames(List.of(golden)).relay());
         assertThrows(
                 IllegalArgumentException.class,
-                () -> codec.decodeReplyRelay(Arrays.copyOf(encoded, encoded.length - 1)));
+                () -> codec.decodeReplyRelayFrames(List.of(Arrays.copyOf(golden, golden.length - 1))));
         assertThrows(
                 IllegalArgumentException.class,
                 () ->
-                        codec.encodeReplyRelay(
+                        codec.encodeReplyRelayFrames(new ZLinkServiceRelocationWireCodec.StoredReply(
                                 new ZLinkServiceRelocationWireCodec.ReplyRelay(
                                         expected.operation(),
                                         expected.replyRouteId(),
@@ -61,11 +75,28 @@ final class ZLinkServiceRelocationWireCodecTest {
                                         expected.participantId(),
                                         expected.sequence(),
                                         102,
-                                        2)));
+                                        FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED_VALUE), null, null)));
     }
 
     @Test
-    void command46MatchesSharedGoldenAndRejectsOpenStatus() {
+    void forwardingStoredReplyPreservesReceivedProtobufFieldOrder() throws Exception {
+        var codec = new ZLinkServiceRelocationWireCodec();
+        byte[] golden = golden("maintenanceReplyRelay");
+        // Move the two-byte terminal field to the beginning of the reply body.
+        byte[] received = golden.clone();
+        System.arraycopy(golden, golden.length - 2, received, 3, 2);
+        System.arraycopy(golden, 3, received, 5, golden.length - 5);
+        assertEquals(codec.decodeReplyRelayFrames(List.of(golden)).relay(),
+                codec.decodeReplyRelayFrames(List.of(received)).relay());
+        byte[] stored = ByteBuffer.allocate(8 + received.length)
+                .putInt(1).putInt(received.length).put(received).array();
+
+        assertArrayEquals(received,
+                codec.encodeReplyRelayFrames(codec.decodeStoredReply(stored)).getFirst());
+    }
+
+    @Test
+    void command46MatchesSharedGoldenAndRejectsOpenStatus() throws Exception {
         var codec = new ZLinkServiceRelocationWireCodec();
         var coordinator =
                 new ZLinkServiceRelocationWireCodec.CoordinatorFence(
@@ -82,8 +113,11 @@ final class ZLinkServiceRelocationWireCodecTest {
 
         byte[] encoded = codec.encodeReplyRelayAck(expected);
 
-        assertArrayEquals(HexFormat.of().parseHex(ACK_GOLDEN), encoded);
-        assertEquals(expected, codec.decodeReplyRelayAck(encoded));
+        byte[] golden = golden("replyRelayAlreadyTerminalAck");
+        assertArrayEquals(golden, encoded);
+        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(golden));
+        ZLinkServiceM6AWireCodec.validateRecord(record, 1, -1);
+        assertEquals(expected, codec.projectReplyRelayAck(record.getReplyRelayAck()));
         assertThrows(
                 IllegalArgumentException.class,
                 () ->
@@ -100,5 +134,15 @@ final class ZLinkServiceRelocationWireCodecTest {
                                         expected.relocation(), expected.coordinator(),
                                         expected.operation(), 0,
                                         expected.requestSource(), expected.status())));
+    }
+
+    private static byte[] golden(String name) throws Exception {
+        var fixture = new ObjectMapper().readTree(Files.readString(ZLinkWireFiles.golden("reply-relay-v2.json")));
+        for (var entry : fixture.path("canonical")) {
+            if (name.equals(entry.path("name").asText())) {
+                return HexFormat.of().parseHex(entry.path("framesHex").get(0).asText());
+            }
+        }
+        throw new AssertionError("missing shared golden " + name);
     }
 }

@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
@@ -15,7 +16,6 @@ import systems.zlink.framework.runtime.internal.drain.ZLinkMeshDrainCoordinator;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistryTesting;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 
 import java.time.Duration;
 import java.util.List;
@@ -71,7 +71,7 @@ final class ZLinkJavaRawMeshNodeShutdownSealTest {
                             local.routingId(),
                             List.of(
                                     wire.encodeAdmission(
-                                            ServiceWireConstants.COMMAND_HELLO, descriptor)))
+                                            ServiceRecord.HELLO_FIELD_NUMBER, descriptor)))
                     .toCompletableFuture()
                     .get(2, TimeUnit.SECONDS);
             assertTrue(helloObserved.await(2, TimeUnit.SECONDS));
@@ -82,10 +82,7 @@ final class ZLinkJavaRawMeshNodeShutdownSealTest {
                     if (inbound != null) {
                         try (var message = inbound) {
                             // ROUTER probe is an empty transport frame, not admission.
-                            assertEquals(
-                                    -1,
-                                    ZLinkJavaRawMeshNode.allowedInfrastructureControlCommand(
-                                            message.frames()),
+                            assertTrue(message.frames().stream().allMatch(frame -> frame.length == 0),
                                     "sealed Hello must be unanswered");
                         }
                     }
@@ -108,9 +105,9 @@ final class ZLinkJavaRawMeshNodeShutdownSealTest {
                             }
                             try (var message = inbound) {
                                 receivedAdmit.set(
-                                        ZLinkJavaRawMeshNode.allowedInfrastructureControlCommand(
-                                                        message.frames())
-                                                == ServiceWireConstants.COMMAND_ADMIT);
+                                        message.frames().size() == 1 && message.frames().getFirst().length != 0
+                                                && ZLinkJavaRawMeshNodeTesting.record(message.frames().getFirst())
+                                                        .hasAdmit());
                                 return receivedAdmit.get();
                             }
                         });
@@ -163,7 +160,7 @@ final class ZLinkJavaRawMeshNodeShutdownSealTest {
                             List.of(
                                     new ZLinkServiceM6AWireCodec()
                                             .encodeAdmission(
-                                                    ServiceWireConstants.COMMAND_HELLO,
+                                                    ServiceRecord.HELLO_FIELD_NUMBER,
                                                     laterHello)))
                     .toCompletableFuture()
                     .get(2, TimeUnit.SECONDS);
@@ -318,9 +315,9 @@ final class ZLinkJavaRawMeshNodeShutdownSealTest {
             // pin it deterministically.
             for (int command :
                     new int[] {
-                        ServiceWireConstants.COMMAND_HELLO,
-                        ServiceWireConstants.COMMAND_ADMIT,
-                        ServiceWireConstants.COMMAND_HELLO
+                        ServiceRecord.HELLO_FIELD_NUMBER,
+                        ServiceRecord.ADMIT_FIELD_NUMBER,
+                        ServiceRecord.HELLO_FIELD_NUMBER
                     }) {
                 long marked = readiness.marks(left.routingId());
                 // Same descriptor, same selected connection: an idempotent

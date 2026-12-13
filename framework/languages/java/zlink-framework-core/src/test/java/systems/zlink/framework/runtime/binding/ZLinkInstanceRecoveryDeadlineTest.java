@@ -1,5 +1,8 @@
 package systems.zlink.framework.runtime.binding;
 
+import com.google.protobuf.ByteString;
+import zlink.framework.service.v1.ServiceWireV1;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
@@ -54,9 +57,9 @@ final class ZLinkInstanceRecoveryDeadlineTest {
                                 1,
                                 1,
                                 "version");
-                byte[] payload;
+                ZLinkServiceM6AWireCodec.ApplicationPayload payload;
                 try (var part = Message.from(new byte[] {1})) {
-                    payload = ZLinkServiceM6AWireCodec.encodeFrameworkMultipartFrame(List.of(part));
+                    payload = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(List.of(part));
                 }
                 var envelope =
                         new ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope(
@@ -74,8 +77,9 @@ final class ZLinkInstanceRecoveryDeadlineTest {
                                 2,
                                 null,
                                 originalDeadline,
-                                new byte[0],
-                                payload);
+                                ServiceWireV1.MetadataFrame.getDefaultInstance(),
+                                payload.descriptor(),
+                                ByteString.copyFrom(payload.payloadForCodec()));
                 var recovery = node.recoverInstanceActivation(envelope, route);
                 assertEquals(originalDeadline, observed.get(5, TimeUnit.SECONDS));
                 ((ZLinkJavaRawSpotNode) node.spotNode()).closeInstanceSpot("recovered", 1);

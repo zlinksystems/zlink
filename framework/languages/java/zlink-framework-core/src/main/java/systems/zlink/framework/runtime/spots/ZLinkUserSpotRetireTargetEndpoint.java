@@ -1,5 +1,8 @@
 package systems.zlink.framework.runtime.spots;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
+
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration.LEGACY_JSON_CONTENT_TYPE;
 import static systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.BINARY_CONTENT_TYPE;
 
@@ -36,12 +39,11 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.ReplyRelayAck;
-import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkFrameworkErrorOrigin;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
-import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
 import systems.zlink.framework.spots.ZLinkSpot;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -210,20 +212,6 @@ final class ZLinkUserSpotRetireTargetEndpoint
     }
 
     @Override
-    public CompletionStage<ZLinkSpotRelocationReplyRoutes.Ack> relayReply(
-            RoutingId transportSource, ZLinkSpotRelocationReplyRoutes.Relay relay) {
-        if (sourceReplies == null) {
-            return CompletableFuture.failedFuture(
-                    new IllegalStateException("relocation reply runtime is unavailable"));
-        }
-        try {
-            return sourceReplies.relayRelocationReply(relay, transportSource);
-        } catch (RuntimeException failure) {
-            return CompletableFuture.failedFuture(failure);
-        }
-    }
-
-    @Override
     public ZLinkActorJoinCanonicalAdapter actorJoin() {
         return actorJoin;
     }
@@ -297,11 +285,10 @@ final class ZLinkUserSpotRetireTargetEndpoint
         if (isStandaloneActor(request)) {
             return stageActor(request, authority);
         }
-        //  The directly transferred payload arrives assembled and
-        //  checksum-verified with the stage request (spec 28 §4.3).
+        // The stage request carries the verified records from command 52 (spec 28 §4.3).
         var decoded =
                 ZLinkCanonicalUserSpotRelocationEnvelope.decode(
-                        request.relocationPayload(), localNodeRid, spotTypes, request);
+                        request.payload().envelope(), localNodeRid, spotTypes, request);
         if (!decoded.spotId().equals(request.spotId())
                 || !decoded.spotStableType().equals(request.stableType())) {
             return CompletableFuture.failedFuture(
@@ -314,14 +301,12 @@ final class ZLinkUserSpotRetireTargetEndpoint
     @Override
     public ZLinkTargetRelocationReplies prepareCompletions(
             ZLinkSpotRetireControl.StageRequest request,
-            List<byte[]> verifiedBatch,
+            List<WireRecord> verifiedBatch,
             Consumer<Runnable> resubmit) {
         List<ZLinkRelocationReplyRow> accepted = new ArrayList<>();
-        var envelope = ZLinkServiceRelocationEnvelopeCodec.decode(request.relocationPayload());
-        for (var work : envelope.savedWork()) {
-            captureRequest(request, work.frozenRecord(), accepted);
-        }
-        for (byte[] record : verifiedBatch) {
+        var envelope = request.payload().envelope();
+        envelope.journal().forEach(work -> captureRequest(request, work.frozenRecord(), accepted));
+        for (WireRecord record : verifiedBatch) {
             captureRequest(request, record, accepted);
         }
         return new ZLinkTargetRelocationReplies(
@@ -330,7 +315,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
 
     private void captureRequest(
             ZLinkSpotRetireControl.StageRequest request,
-            byte[] frozen,
+            WireRecord frozen,
             List<ZLinkRelocationReplyRow> accepted) {
         if (!ZLinkServiceFrozenRecordCodec.mayHaveReplyRoute(frozen)) return;
         if (ZLinkServiceFrozenRecordCodec.isActorRecord(frozen)) {
@@ -412,7 +397,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                                     key, snapshot.authorityOwnerGeneration()));
                             var finalRequest =
                                     ZLinkCanonicalUserSpotRelocationEnvelope.decode(
-                                            request.relocationPayload(),
+                                            request.payload().envelope(),
                                             localNodeRid,
                                             spotTypes,
                                             request);
@@ -497,7 +482,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
 
     @Override
     public CompletionStage<Void> stageRelayedRecord(
-            ZLinkSpotRetireControl.StageRequest request, byte[] frozenRecord) {
+            ZLinkSpotRetireControl.StageRequest request, WireRecord frozenRecord) {
         Objects.requireNonNull(request, "request");
         Objects.requireNonNull(frozenRecord, "frozenRecord");
         if (isStandaloneActor(request)) {
@@ -520,7 +505,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
     public boolean handleReadyInstanceSpot(
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkServiceM6BWireCodec.InstanceRouteFence route,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure,
             Runnable release,
@@ -540,8 +525,8 @@ final class ZLinkUserSpotRetireTargetEndpoint
             Supplier<CompletionStage<Optional<ZLinkInternalMeshNode.PeerAuthorityFence>>>
                     sourceAuthority,
             ZLinkServiceM6BWireCodec.InstanceSpotFollow follow,
-            byte[] metadata,
-            byte[] payload,
+            MetadataFrame metadata,
+            ZLinkServiceM6AWireCodec.ApplicationPayload payload,
             Consumer<Throwable> failure) {
         var ingress = instanceIngress(follow.target());
         for (TargetStage target : stages.values()) {
@@ -563,8 +548,8 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                     ready,
                                     metadata,
                                     payload),
-                    (long) metadata.length
-                            + payload.length
+                    (long) metadata.getSerializedSize()
+                            + payload.payloadForCodec().remaining()
                             + ZLinkServiceFrozenRecordCodec.ACCEPTED_RECORD_OVERHEAD_BYTES,
                     null,
                     failure,
@@ -607,8 +592,8 @@ final class ZLinkUserSpotRetireTargetEndpoint
     public boolean handleSpot(
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkServiceM6BWireCodec.SpotMessage header,
-            byte[] metadata,
-            Supplier<byte[]> acceptedJournalRecord,
+            MetadataFrame metadata,
+            Supplier<WireRecord> acceptedJournalRecord,
             int acceptedJournalRecordSizeHint,
             List<Message> parts,
             String contentType,
@@ -631,8 +616,8 @@ final class ZLinkUserSpotRetireTargetEndpoint
     public boolean handleSpot(
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkServiceM6BWireCodec.SpotMessage header,
-            byte[] metadata,
-            Supplier<byte[]> acceptedJournalRecord,
+            MetadataFrame metadata,
+            Supplier<WireRecord> acceptedJournalRecord,
             int acceptedJournalRecordSizeHint,
             List<Message> parts,
             String contentType,
@@ -663,7 +648,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
     private boolean handleSpotIngress(
             IngressRoute ingress,
             ZLinkInternalMeshNode.PeerAuthorityFence source,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure,
             Runnable release,
@@ -696,7 +681,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
     public boolean handleActor(
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkServiceM6BWireCodec.ActorMessage header,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             List<Message> parts,
             String contentType,
             Consumer<List<Message>> reply,
@@ -709,7 +694,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
     public boolean handleActor(
             ZLinkInternalMeshNode.PeerAuthorityFence source,
             ZLinkServiceM6BWireCodec.ActorMessage header,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             List<Message> parts,
             String contentType,
             Consumer<List<Message>> reply,
@@ -788,7 +773,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
 
     private boolean acceptJoinIngress(
             ZLinkServiceM6BWireCodec.ActorMessage header,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             List<Message> parts,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure,
@@ -814,7 +799,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
      */
     private boolean tryRouteActorIngressToPrewarm(
             ZLinkServiceM6BWireCodec.ActorMessage header,
-            Supplier<byte[]> acceptedJournalRecord,
+            Supplier<WireRecord> acceptedJournalRecord,
             Consumer<List<Message>> reply,
             Consumer<Throwable> failure) {
         var actor = header.target().actor();
@@ -969,15 +954,11 @@ final class ZLinkUserSpotRetireTargetEndpoint
                     (int)
                             (kind == ZLinkPlacementObjectKind.ACTOR
                                     ? local
-                                            ? ServiceWireConstants
-                                                    .FRAMEWORK_ERROR_ACTOR_ROUTE_NOT_FOUND
-                                            : ServiceWireConstants
-                                                    .FRAMEWORK_ERROR_ACTOR_LOCATION_STALE
+                                            ? FRAMEWORK_ERROR_CODE_ACTOR_ROUTE_NOT_FOUND_VALUE
+                                            : FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE
                                     : local
-                                            ? ServiceWireConstants
-                                                    .FRAMEWORK_ERROR_SPOT_ROUTE_NOT_FOUND
-                                            : ServiceWireConstants
-                                                    .FRAMEWORK_ERROR_SPOT_GENERATION_STALE);
+                                            ? FRAMEWORK_ERROR_CODE_SPOT_ROUTE_NOT_FOUND_VALUE
+                                            : FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE);
             return ZLinkRequestFailureMapping.receivedFailure(
                     failureKind,
                     "target relocation authority does not match the request",
@@ -1181,8 +1162,8 @@ final class ZLinkUserSpotRetireTargetEndpoint
                         sourceNodeRid,
                         sourceNodeGeneration,
                         acceptedSequence,
-                        terminal == null ? 0 : terminal[0],
-                        terminal == null ? 0 : terminal[1],
+                        terminal == null ? RequestResult.OK.value() : terminal[0],
+                        terminal == null ? FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE : terminal[1],
                         failure == null ? payload : null);
         var delivery =
                 completions.complete(
@@ -1200,9 +1181,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                                 sourceNodeGeneration,
                                                 acceptedSequence,
                                                 RequestResult.INTERNAL_ERROR.value(),
-                                                (int)
-                                                        ServiceWireConstants
-                                                                .FRAMEWORK_ERROR_REQUEST_FAILED,
+                                                FRAMEWORK_ERROR_CODE_REQUEST_FAILED_VALUE,
                                                 null)),
                         this::sendStored);
         return delivery.whenComplete(
@@ -1256,13 +1235,9 @@ final class ZLinkUserSpotRetireTargetEndpoint
             ZLinkSpotRetireControl.StageRequest request,
             ParticipantSlot participant,
             CanonicalReply result) {
-        var payload =
-                result.payload() == null
-                        ? null
-                        : new ServiceWirePilotCodec.ApplicationPayloadEnvelopeV1(
-                                result.payload().packetName(),
-                                result.payload().contentType(),
-                                result.payload().bytes());
+        var payload = result.payload();
+        var descriptor = payload == null ? null : zlink.framework.service.v1.ServiceWireV1.PayloadDescriptor
+                .newBuilder().setPacketName(payload.packetName()).setContentType(payload.contentType()).build();
         return replyRow(
                 request,
                 participant,
@@ -1274,7 +1249,9 @@ final class ZLinkUserSpotRetireTargetEndpoint
                 result.sourceNodeGeneration(),
                 State.PENDING,
                 relocationWire.encodeStoredReply(
-                        canonicalRelay(request, participant, result), payload));
+                        new ZLinkServiceRelocationWireCodec.StoredReply(
+                                canonicalRelay(request, participant, result), descriptor,
+                                payload == null ? null : payload.bytes())));
     }
 
     private static ZLinkRelocationReplyRow replyRow(
@@ -1304,7 +1281,6 @@ final class ZLinkUserSpotRetireTargetEndpoint
     private CompletionStage<State> sendStored(ZLinkRelocationReplyRow entry) {
         var stored = relocationWire.decodeStoredReply(entry.reply());
         var source = entry.source();
-        var frames = relocationWire.encodeReplyRelayFrames(stored.relay(), stored.payload());
         var expectedSource =
                 new ZLinkServiceRelocationWireCodec.RequestSourceFence(
                         source.ownerId(),
@@ -1315,16 +1291,10 @@ final class ZLinkUserSpotRetireTargetEndpoint
                 .relayCanonicalReply(
                         expectedSource.nodeRid(),
                         expectedSource,
-                        frames.getFirst(),
-                        frames.subList(1, frames.size()),
+                        stored,
                         routeTimeout)
-                .thenApply(
-                        encoded -> {
-                            var ack = relocationWire.decodeReplyRelayAck(encoded);
-                            return ack.status() == ReplyRelayAck.TERMINAL_RECEIVED
-                                    ? State.TERMINAL_RECEIVED
-                                    : State.ALREADY_TERMINAL;
-                        });
+                .thenApply(ack -> ack.status() == ReplyRelayAck.TERMINAL_RECEIVED
+                        ? State.TERMINAL_RECEIVED : State.ALREADY_TERMINAL);
     }
 
     private static ParticipantSlot participant(
@@ -1457,7 +1427,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                         stageStandaloneActor(
                                 request,
                                 targetRequest,
-                                request.relocationPayload(),
+                                request.payload().envelope(),
                                 authority,
                                 directAdmission,
                                 previousMembership));
@@ -1481,7 +1451,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                             var backlog =
                                     actorStaging.closeDurableBacklog(
                                             target.staged(),
-                                            request.relocationPayload(),
+                                            request.payload().envelope(),
                                             productionActorReplayer(target, request, completions));
                             return actorStaging
                                     .drainAndPublish(backlog, targetOwnerGeneration)
@@ -1516,7 +1486,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                     requireGeneration(generations, participant.authorityKey());
                             var replay =
                                     actorStaging.closeDirectJoinIngress(
-                                            target.staged(), request.relocationPayload());
+                                            target.staged(), request.payload().envelope());
                             //  Spec 08-routing §3 step 5: closing the temporary queue
                             //  is the switch to existing Actor dispatch, so the
                             //  admission-time registration that routed arrivals into
@@ -1624,14 +1594,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
                                 throw new IllegalStateException(
                                         "direct Join source membership fence is stale");
                             }
-                            var authority =
-                                    new ZLinkActorAuthorityPayloadCodec()
-                                            .decode(snapshot.payload())
-                                            .orElseThrow(
-                                                    () ->
-                                                            new IllegalStateException(
-                                                                    "direct Join source Actor"
-                                                                            + " authority is invalid"));
+                            var authority = snapshot.requireActor(participant.objectId());
                             return new ZLinkActorJoinCanonicalAdapter.PreviousMembership(
                                     authority.currentSpotId(), authority.currentSpotGeneration());
                         });
@@ -1786,7 +1749,7 @@ final class ZLinkUserSpotRetireTargetEndpoint
     private CompletionStage<Void> stageStandaloneActor(
             ZLinkSpotRetireControl.StageRequest request,
             ZLinkStandaloneActorRelocationStagingOwner.Request targetRequest,
-            byte[] payload,
+            ZLinkServiceRelocationEnvelopeCodec.Envelope payload,
             TargetIngressAuthority authority,
             ZLinkActorJoinRelocationPort.Admission directAdmission,
             ZLinkActorJoinCanonicalAdapter.PreviousMembership previousMembership) {

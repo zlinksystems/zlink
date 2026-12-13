@@ -1,11 +1,13 @@
 package systems.zlink.framework.runtime.spots;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.google.protobuf.ByteString;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
@@ -24,9 +26,10 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocati
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocationState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacityBundle;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
-import systems.zlink.framework.runtime.protocol.ServiceWirePilotCodec;
 import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
@@ -205,41 +208,28 @@ final class ZLinkActorJoinStoreAdmissionTest {
 
     @Test
     void canonicalCommand28IngressUsesStoreResolvedTypeForCanonicalAdmission() throws Exception {
-        ServiceWirePilotCodec.Fence actor =
-                new ServiceWirePilotCodec.Fence(
-                        ACTOR_ID,
-                        7L,
-                        NODE.toString().getBytes(StandardCharsets.UTF_8),
-                        -9L,
-                        2L,
-                        3L);
-        ServiceWirePilotCodec.Fence target =
-                new ServiceWirePilotCodec.Fence(
-                        "spot", 11L, NODE.toString().getBytes(StandardCharsets.UTF_8), -9L, 2L, 3L);
-        for (List<byte[]> frames :
-                List.of(
-                        ServiceWirePilotCodec.encodeActorJoin28(
-                                new ServiceWirePilotCodec.ActorJoin28(
-                                        41L,
-                                        actor,
-                                        false,
-                                        target,
-                                        new ServiceWirePilotCodec.ApplicationPayloadEnvelopeV1(
-                                                "JoinRequest",
-                                                "application/json",
-                                                "payload".getBytes(StandardCharsets.UTF_8)))),
-                        ServiceWirePilotCodec.encodeActorJoin28(
-                                new ServiceWirePilotCodec.ActorJoin28(
-                                        42L, actor, true, target, null)))) {
-            ServiceWirePilotCodec.ActorJoin28 decoded =
-                    ServiceWirePilotCodec.decodeActorJoin28(frames);
-            if (decoded.payload() == null) {
-                assertNull(decoded.payload());
-            } else {
-                assertEquals("JoinRequest", decoded.payload().packetName());
-                assertEquals("application/json", decoded.payload().contentType());
-                assertArrayEquals(
-                        "payload".getBytes(StandardCharsets.UTF_8), decoded.payload().payload());
+        var actor = actorFence(ACTOR_ID, 7L, NODE, -9L, 2L, 3L);
+        var target = spotFence("spot", 11L, NODE, -9L, 2L, 3L);
+        byte[] expectedPayload = "payload".getBytes(StandardCharsets.UTF_8);
+        var withPayload = canonicalJoin(41L, actor, false, target).toBuilder()
+                .setPayloadDescriptor(ServiceWireV1.PayloadDescriptor.newBuilder()
+                        .setPacketName("JoinRequest")
+                        .setContentType("application/json"))
+                .build();
+        var withoutPayload = canonicalJoin(42L, actor, true, target);
+        for (var input : List.of(withPayload, withoutPayload)) {
+            byte[] payload = input.hasPayloadDescriptor() ? expectedPayload : new byte[0];
+            var record = ServiceWireV1.ServiceRecord.newBuilder().setActorJoin(input).build();
+            var parsed = ZLinkServiceM6AWireCodec.parseRecord(
+                    java.nio.ByteBuffer.wrap(record.toByteArray()));
+            ZLinkServiceM6AWireCodec.validateRecord(
+                    parsed, input.hasPayloadDescriptor() ? 2 : 1,
+                    input.hasPayloadDescriptor() ? payload.length : -1);
+            var decoded = parsed.getActorJoin();
+            assertEquals(input.hasPayloadDescriptor(), decoded.hasPayloadDescriptor());
+            if (decoded.hasPayloadDescriptor()) {
+                assertEquals("JoinRequest", decoded.getPayloadDescriptor().getPacketName());
+                assertEquals("application/json", decoded.getPayloadDescriptor().getContentType());
             }
             AtomicInteger callbacks = new AtomicInteger();
             AtomicReference<ZLinkActorJoinRelocationPort.CanonicalAdmission> admitted =
@@ -251,17 +241,10 @@ final class ZLinkActorJoinStoreAdmissionTest {
                             .prepareCanonicalRoutedActor(
                                     ZLinkSpotRuntime.canonicalActorJoinRequest(
                                             decoded, NODE, REQUEST_TIMEOUT),
-                                    null,
-                                    NODE,
                                     "spot",
                                     new Object(),
                                     decoded,
-                                    decoded.payload() == null
-                                            ? "application/octet-stream"
-                                            : decoded.payload().contentType(),
-                                    decoded.payload() == null
-                                            ? new byte[0]
-                                            : decoded.payload().payload(),
+                                    payload,
                                     targetClock::get,
                                     ignored -> CompletableFuture.completedFuture(null),
                                     ignored -> {
@@ -274,6 +257,9 @@ final class ZLinkActorJoinStoreAdmissionTest {
                             .join();
             assertEquals(true, result.accepted());
             assertEquals(1, callbacks.get());
+            assertArrayEquals(payload, admitted.get().rawRequest());
+            assertEquals(decoded.hasPayloadDescriptor() ? "application/json" : "application/octet-stream",
+                    admitted.get().requestContentType());
             assertEquals(acceptedAt.plus(REQUEST_TIMEOUT), admitted.get().preparationDeadline());
             assertEquals(
                     "canonical-type",
@@ -284,24 +270,17 @@ final class ZLinkActorJoinStoreAdmissionTest {
 
     @Test
     void malformedCanonicalBodyIsRejectedAndCanonicalFenceFailureStaysTyped() {
-        assertThrows(
-                Exception.class,
-                () ->
-                        ServiceWirePilotCodec.decodeActorJoin28(
-                                List.of(new byte[] {0x5a, 0x4d, 1, 28, 0})));
-        ServiceWirePilotCodec.Fence forgedActor =
-                new ServiceWirePilotCodec.Fence(
-                        ACTOR_ID,
-                        7L,
-                        NODE.toString().getBytes(StandardCharsets.UTF_8),
-                        -9L,
-                        2L,
-                        4L);
-        ServiceWirePilotCodec.Fence target =
-                new ServiceWirePilotCodec.Fence(
-                        "spot", 11L, NODE.toString().getBytes(StandardCharsets.UTF_8), -9L, 2L, 3L);
-        ServiceWirePilotCodec.ActorJoin28 forged =
-                new ServiceWirePilotCodec.ActorJoin28(43L, forgedActor, false, target, null);
+        byte[] legacy = {0x5a, 0x4d, 1, 28, 0};
+        assertThrows(IllegalArgumentException.class, () ->
+                ZLinkServiceM6AWireCodec.parseRecord(java.nio.ByteBuffer.wrap(legacy)));
+        var malformed = ServiceWireV1.ServiceRecord.newBuilder()
+                .setActorJoin(ServiceWireV1.ActorJoin.getDefaultInstance()).build();
+        assertThrows(IllegalArgumentException.class, () ->
+                ZLinkServiceM6AWireCodec.validateRecord(malformed, 1, -1));
+
+        var forgedActor = actorFence(ACTOR_ID, 7L, NODE, -9L, 2L, 4L);
+        var target = spotFence("spot", 11L, NODE, -9L, 2L, 3L);
+        var forged = canonicalJoin(43L, forgedActor, false, target);
         CompletionException error =
                 assertThrows(
                         CompletionException.class,
@@ -310,12 +289,9 @@ final class ZLinkActorJoinStoreAdmissionTest {
                                         .prepareCanonicalRoutedActor(
                                                 ZLinkSpotRuntime.canonicalActorJoinRequest(
                                                         forged, NODE, REQUEST_TIMEOUT),
-                                                null,
-                                                NODE,
                                                 "spot",
                                                 new Object(),
                                                 forged,
-                                                "application/octet-stream",
                                                 new byte[0],
                                                 () -> Instant.EPOCH,
                                                 ignored -> CompletableFuture.completedFuture(null),
@@ -327,6 +303,38 @@ final class ZLinkActorJoinStoreAdmissionTest {
         assertEquals(
                 ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
                 ((ZLinkFrameworkException) error.getCause()).kind());
+    }
+
+    static ServiceWireV1.ActorRouteFence actorFence(
+            String id, long generation, RoutingId node, long lifecycle, long authority, long lease) {
+        return ServiceWireV1.ActorRouteFence.newBuilder()
+                .setActorId(id)
+                .setActorObjectGeneration(generation)
+                .setTargetNodeRid(ByteString.copyFrom(node.toBytes()))
+                .setTargetNodeGeneration(lifecycle)
+                .setExpectedAuthorityOwnerGeneration(authority)
+                .setExpectedOwnerLeaseGeneration(lease)
+                .build();
+    }
+
+    static ServiceWireV1.SpotRouteFence spotFence(
+            String id, long generation, RoutingId node, long lifecycle, long authority, long lease) {
+        return ServiceWireV1.SpotRouteFence.newBuilder()
+                .setSpotId(id)
+                .setSpotObjectGeneration(generation)
+                .setTargetNodeRid(ByteString.copyFrom(node.toBytes()))
+                .setTargetNodeGeneration(lifecycle)
+                .setExpectedAuthorityOwnerGeneration(authority)
+                .setExpectedOwnerLeaseGeneration(lease)
+                .build();
+    }
+
+    static ServiceWireV1.ActorJoin canonicalJoin(
+            long correlation, ServiceWireV1.ActorRouteFence actor,
+            boolean entry, ServiceWireV1.SpotRouteFence target) {
+        return ServiceWireV1.ActorJoin.newBuilder()
+                .setCorrelation(correlation).setActor(actor).setEntry(entry).setTargetSpot(target)
+                .build();
     }
 
     private static ZLinkActorSpotAdmission admission(
@@ -348,7 +356,7 @@ final class ZLinkActorJoinStoreAdmissionTest {
         ZLinkActorRuntime runtime =
                 new ZLinkActorRuntime(
                         node, factories, REQUEST_TIMEOUT, new ZLinkJsonMessageSerializer());
-        runtime.setDirectJoinRelocationStores(store());
+        runtime.setActorJoinAuthorityStore(store());
         runtime.setActorJoinRelocationPort(
                 new ZLinkActorJoinRelocationPort() {
                     @Override
@@ -379,7 +387,7 @@ final class ZLinkActorJoinStoreAdmissionTest {
 
     private static ZLinkLocationRepository store() {
         ZLinkAuthoritySnapshot row =
-                new ZLinkAuthoritySnapshot(
+                authoritySnapshot(
                         "v1",
                         new byte[0],
                         7L,

@@ -9,6 +9,7 @@ import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 final class ZLinkRemoteBoundSessionCommandTest {
@@ -33,6 +34,28 @@ final class ZLinkRemoteBoundSessionCommandTest {
                 assertEquals("first-push", parts.getFirst().toUtf8String());
             } finally {
                 parts.forEach(Message::close);
+            }
+        }
+    }
+
+    @Test
+    void command36KeepsTheReceivedPayloadAliveUntilTheHandlerStageSettles() throws Exception {
+        try (var route = new ZLinkNativeSessionRouteFixture()) {
+            var ready = route.routeReady();
+            route.connect();
+            ready.get(5, TimeUnit.SECONDS);
+
+            var settlement = new CompletableFuture<Boolean>();
+            var push = route.deferredPush("deferred-push", settlement);
+            // The receive callback has returned; the consumer still owns its pending stage.
+            Thread.sleep(500);
+            var parts = ZLinkServiceM6AWireCodec.decodeFrameworkMultipart(push.payload());
+            try {
+                assertEquals(1, parts.size());
+                assertEquals("deferred-push", parts.getFirst().toUtf8String());
+            } finally {
+                parts.forEach(Message::close);
+                settlement.complete(true);
             }
         }
     }

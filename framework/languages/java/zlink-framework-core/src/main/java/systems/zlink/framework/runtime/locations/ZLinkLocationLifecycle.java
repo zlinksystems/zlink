@@ -172,15 +172,7 @@ public final class ZLinkLocationLifecycle implements AutoCloseable {
                                                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                                                 "Actor authority is unavailable: " + actorId));
                             }
-                            var actor =
-                                    actorAuthorities
-                                            .decode(actorSnapshot.payload())
-                                            .orElseThrow(
-                                                    () ->
-                                                            new IllegalStateException(
-                                                                    "Actor authority payload is"
-                                                                            + " invalid: "
-                                                                            + actorId));
+                            var actor = actorSnapshot.requireActor(actorId);
                             requireJoinActor(
                                     actorSnapshot,
                                     actor,
@@ -281,14 +273,7 @@ public final class ZLinkLocationLifecycle implements AutoCloseable {
                                                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                                                 "Actor authority is unavailable: " + actorId));
                             }
-                            var actor =
-                                    actorAuthorities
-                                            .decode(snapshot.payload())
-                                            .orElseThrow(
-                                                    () ->
-                                                            new IllegalStateException(
-                                                                    "Actor authority payload is invalid: "
-                                                                            + actorId));
+                            var actor = snapshot.requireActor(actorId);
                             requireJoinActor(
                                     snapshot, actor, actorRef, actorType, actorId, nodeRid);
                             return commitActorMembership(
@@ -399,9 +384,7 @@ public final class ZLinkLocationLifecycle implements AutoCloseable {
                                                                                 .UNAVAILABLE,
                                                                         message));
                                                     var authority =
-                                                            actorAuthorities
-                                                                    .decode(refreshed.payload())
-                                                                    .orElseThrow();
+                                                            refreshed.requireActor(actor.actorId());
                                                     requireJoinActor(
                                                             refreshed,
                                                             authority,
@@ -542,15 +525,7 @@ public final class ZLinkLocationLifecycle implements AutoCloseable {
             String actorType,
             ActorRef expected,
             ZLinkActorAuthorityPayloadCodec.State state) {
-        var authority =
-                actorAuthorities
-                        .decode(snapshot.payload())
-                        .orElseThrow(
-                                () ->
-                                        new ZLinkFrameworkException(
-                                                ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
-                                                "Actor authority payload is invalid: "
-                                                        + expected.actorId()));
+        var authority = snapshot.requireActor(expected.actorId());
         if (snapshot.objectGeneration() != expected.objectGeneration()
                 || !authority.actorId().equals(expected.actorId())
                 || !authority.stableType().equals(actorType)

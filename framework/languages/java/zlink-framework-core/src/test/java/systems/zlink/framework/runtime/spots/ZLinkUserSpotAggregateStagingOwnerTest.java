@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
+import zlink.framework.service.v1.ServiceWireV1;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
@@ -45,14 +47,14 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
                         base.actors(),
                         Map.of());
         var staged = owner.stage(request, () -> false).toCompletableFuture().join();
-        byte[] frozen =
+        WireRecord frozen =
                 ZLinkAcceptedJournalTestRecords.actor(
                         "actor-a",
                         41,
                         "RoomView",
                         Map.of("trace-id", "lane-probe"),
                         new byte[] {3});
-        byte[] original = frozen.clone();
+        byte[] original = frozen.payload().clone();
         var expected = ZLinkActorAcceptedJournal.decode(frozen);
         List<String> calls = new ArrayList<>();
         var replayer =
@@ -105,7 +107,7 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
         owner.publishAndReplay(staged, request, replayer).toCompletableFuture().join();
 
         assertEquals(List.of("dispatch", "reply"), calls);
-        assertArrayEquals(original, frozen);
+        assertArrayEquals(original, frozen.payload());
         assertTrue(staged.pendingDrainWork().isEmpty());
     }
 
@@ -126,7 +128,7 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
                         List.of(actor("spot")),
                         Map.of());
         var staged = owner.stage(request, () -> false).toCompletableFuture().join();
-        byte[] frozen =
+        WireRecord frozen =
                 ZLinkAcceptedJournalTestRecords.actor(
                         "spot", 41, "RoomView", Map.of(), new byte[] {3});
         assertTrue(
@@ -156,7 +158,7 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
                                 "room-a", "room-a", 0, "spot.send", Map.of(), new byte[] {1}),
                         null,
                         ignored -> {}));
-        owner.stageRelayedRecord(staged, "room-a", false, new byte[] {2})
+        owner.stageRelayedRecord(staged, "room-a", false, ZLinkCanonicalRelocationProtocolTest.opaqueJournal(new byte[] {2}))
                 .toCompletableFuture()
                 .join();
         var pending = staged.pendingDrainWork();
@@ -182,7 +184,7 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
                                 "room-a", "room-a", 0, "spot.send", Map.of(), new byte[] {1}),
                         null,
                         ignored -> {}));
-        owner.stageRelayedRecord(staged, "room-a", false, new byte[] {2})
+        owner.stageRelayedRecord(staged, "room-a", false, ZLinkCanonicalRelocationProtocolTest.opaqueJournal(new byte[] {2}))
                 .toCompletableFuture()
                 .join();
         assertEquals(
@@ -360,7 +362,7 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
         var request = request();
         var staged = owner.stage(request, () -> false).toCompletableFuture().join();
         AtomicInteger rejected = new AtomicInteger();
-        byte[] accepted =
+        WireRecord accepted =
                 ZLinkAcceptedJournalTestRecords.spot(
                         "room-a", "room-a", 0, "spot.send", Map.of(), new byte[] {1});
         assertTrue(
@@ -488,12 +490,12 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
         AtomicInteger failures = new AtomicInteger();
         assertTrue(
                 owner.acceptSpotIngress(
-                        staged, new byte[] {1}, null, ignored -> failures.incrementAndGet()));
+                        staged, ZLinkCanonicalRelocationProtocolTest.opaqueJournal(new byte[] {1}), null, ignored -> failures.incrementAndGet()));
         assertTrue(
                 owner.acceptActorIngress(
                         staged,
                         "actor-a",
-                        new byte[] {2},
+                        ZLinkCanonicalRelocationProtocolTest.opaqueJournal(new byte[] {2}),
                         null,
                         ignored -> failures.incrementAndGet()));
 
@@ -542,7 +544,7 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
                                         "actor-heartbeat",
                                         TestSpot.class.getName(),
                                         1000,
-                                        1,
+                                        ServiceWireV1.TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_SKIP_LATE_TICKS,
                                         1,
                                         true,
                                         2,
@@ -634,11 +636,11 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
         journal.put(
                 "spot",
                 List.of(
-                        new ZLinkSerialExecutionQueue.QueuedRecord(1, new byte[] {1}),
-                        new ZLinkSerialExecutionQueue.QueuedRecord(2, new byte[] {2})));
+                        new ZLinkSerialExecutionQueue.QueuedRecord(1, ZLinkCanonicalRelocationProtocolTest.opaqueJournal(new byte[] {1})),
+                        new ZLinkSerialExecutionQueue.QueuedRecord(2, ZLinkCanonicalRelocationProtocolTest.opaqueJournal(new byte[] {2}))));
         journal.put(
                 "actor:actor-a",
-                List.of(new ZLinkSerialExecutionQueue.QueuedRecord(3, new byte[] {3})));
+                List.of(new ZLinkSerialExecutionQueue.QueuedRecord(3, ZLinkCanonicalRelocationProtocolTest.opaqueJournal(new byte[] {3}))));
         return new ZLinkUserSpotAggregateStagingOwner.Request(
                 TestSpot.class,
                 "room",
@@ -695,7 +697,7 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
                 PreparedSpot preparedSpot,
                 List<QueuedTurn> dispatches,
                 String laneId,
-                Supplier<byte[]> record,
+                Supplier<WireRecord> record,
                 long recordSizeHint,
                 Supplier<CompletionStage<Void>> turn,
                 CompletableFuture<Void> admission) {
@@ -878,7 +880,7 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
                 PreparedSpot spot,
                 List<QueuedTurn> dispatches,
                 String lane,
-                Supplier<byte[]> record,
+                Supplier<WireRecord> record,
                 long recordSizeHint,
                 Supplier<CompletionStage<Void>> turn,
                 CompletableFuture<Void> admission) {

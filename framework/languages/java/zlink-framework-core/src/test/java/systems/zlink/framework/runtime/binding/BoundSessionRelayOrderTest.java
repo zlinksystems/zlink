@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.binding;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
@@ -14,11 +15,12 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorReceive
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpotDispatchEvent;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -216,7 +218,7 @@ final class BoundSessionRelayOrderTest {
             var topology = new ZLinkServiceTopologyRegistry(local);
             assertEquals(
                     ZLinkServiceTopologyRegistry.AdmissionResult.ADMITTED,
-                    topology.admit(descriptor(source), "0", ServiceWireConstants.COMMAND_ADMIT));
+                    topology.admit(descriptor(source), "0", ServiceRecord.ADMIT_FIELD_NUMBER));
             node =
                     ZLinkJavaRawMeshNodeTesting.create(
                             "relay", port, router, local, topology, Map.of(), this::execute);
@@ -268,28 +270,17 @@ final class BoundSessionRelayOrderTest {
         }
 
         void send(long sequence, long generation) {
-            var actorWire = new ZLinkServiceM6BWireCodec();
-            var wire = new ZLinkServiceM6AWireCodec();
-            byte[] head =
-                    actorWire.encodeActorHeader(
-                            false,
-                            ServiceWireConstants.FLAG_BOUND_SESSION
-                                    | ServiceWireConstants.FLAG_SOURCE_SPOT_ID,
-                            null,
-                            1,
-                            sequence,
-                            0,
-                            null,
-                            route,
-                            new ZLinkServiceM6BWireCodec.BoundSessionTail(
-                                    session, generation, sequence));
-            byte[] payload;
+            var header = new ZLinkServiceM6BWireCodec.ActorMessage(
+                    false,
+                    null, 1, sequence, 0, null, route,
+                    new ZLinkServiceM6BWireCodec.BoundSessionTail(session, generation, sequence));
+            List<Message> frames;
             try (var packet = Message.from("MoveRequest");
                     var body = Message.from(Long.toString(sequence))) {
-                payload = wire.encodeFrameworkMultipartFrame(List.of(packet, body));
+                frames = ZLinkRouteMeshApplicationWire.messages(
+                        ZLinkRouteMeshApplicationWire.actor(header, MetadataFrame.getDefaultInstance()), List.of(packet, body));
             }
-            var received =
-                    new Received(source, new Message[] {Message.from(head), Message.from(payload)});
+            var received = new Received(source, frames.toArray(Message[]::new));
             node.dispatch(new ZLinkJavaRawServicePort.Inbound(source, null, received));
             tails.addAll(node.orderedActorRelayTails.values());
         }

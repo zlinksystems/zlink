@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.internal.locations;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.fasterxml.jackson.databind.JsonNode;
@@ -110,6 +112,18 @@ final class ZLinkAuthorityAggregateRelocationGoldenTest {
                                                     JSON.readTree(
                                                             ZLinkProviderAuthorityRepository.encode(
                                                                     decoded));
+                                            String name = c.path("name").asText();
+                                            if (name.equals("relocation-only-preparing")
+                                                    || name.equals("relocation-only-captured")) {
+                                                var relocation = decoded.relocation();
+                                                assertNotNull(relocation);
+                                                assertEquals(c.path("aggregate").path("relocation")
+                                                        .path("phase").asText(), relocation.phase());
+                                                assertEquals(c.path("aggregate").path("relocation")
+                                                        .path("sourceInventorySha256").asText(),
+                                                        relocation.sourceInventorySha256());
+                                                assertEquals(record, rewritten);
+                                            }
                                             if (decoded.relocation() != null) {
                                                 long markerGeneration =
                                                         c.path("aggregate")
@@ -121,7 +135,7 @@ final class ZLinkAuthorityAggregateRelocationGoldenTest {
                                                                                 .asText())
                                                                 : 0;
                                                 var snapshot =
-                                                        new ZLinkAuthoritySnapshot(
+                                                        authoritySnapshot(
                                                                 "current-v2",
                                                                 decoded.payload(),
                                                                 decoded.objectGeneration(),

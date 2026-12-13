@@ -1,5 +1,8 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+
+import zlink.framework.service.v1.ServiceWireV1;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -12,7 +15,6 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.ZLinkActor;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
@@ -64,7 +66,7 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
                                         "heartbeat",
                                         TestSpot.class.getName(),
                                         1000,
-                                        1,
+                                        ServiceWireV1.TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_SKIP_LATE_TICKS,
                                         1,
                                         true,
                                         5,
@@ -78,7 +80,7 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
                                         "actor-heartbeat",
                                         TestSpot.class.getName(),
                                         250,
-                                        2,
+                                        ServiceWireV1.TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_CATCH_UP_BOUNDED,
                                         3,
                                         false,
                                         8,
@@ -116,19 +118,16 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
         byte[] encoded =
                 ZLinkCanonicalUserSpotRelocationEnvelope.encode(
                         request, relocationId, 9, 9, participants);
+        var root = ZLinkRelocationStreamFixture.decode(encoded);
         var decoded =
                 ZLinkCanonicalUserSpotRelocationEnvelope.decode(
-                        encoded,
+                        root,
                         target,
-                        stableType -> stableType.equals("room") ? TestSpot.class : null,
+                        (kind, stableType) -> stableType.equals("room") ? TestSpot.class : null,
                         stage);
 
         assertEquals("room-a", decoded.spotId());
-        assertEquals(
-                9,
-                systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec
-                        .decode(encoded)
-                        .applicationVersion());
+        assertEquals(9, root.applicationVersion());
         assertEquals(5, decoded.objectGeneration());
         assertArrayEquals(new byte[] {1, 2}, decoded.spotState());
         assertEquals(
@@ -148,10 +147,10 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
     }
 
     /**
-     * Golden A (canonical-wire-regressions-v1): the PREPARE (command 40) Java sends carries the
+     * Golden A (canonical-wire-regressions-v2): the PREPARE (command 40) Java sends carries the
      * target application version the source put into the User Spot envelope. The send path is the
      * production envelope encoder, the envelope decoder the source state machine reads, and the
-     * hand-written command 40 encoder. The PREPARE fields mirror the state machine's projection
+     * generated command 40 encoder. The PREPARE fields mirror the state machine's projection
      * (ZLinkCanonicalRelocationStateMachine source prepare): object fence from the primary
      * participant and the envelope, application version from the envelope. The manifest describes
      * the golden payload, because golden A's manifest is not that of an envelope.
@@ -165,6 +164,11 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
                                         ZLinkWireFiles.golden(
                                                 "canonical-wire-regressions-v1.json")))
                         .path("A");
+        var v2Golden = new ObjectMapper()
+                .readTree(Files.readString(ZLinkWireFiles.golden("canonical-wire-regressions-v2.json")))
+                .path("canonical")
+                .get(0);
+        assertEquals("A", v2Golden.path("legacy").asText());
         var hex = HexFormat.of();
         long targetApplicationVersion =
                 Long.parseLong(golden.path("targetApplicationVersion").asText());
@@ -191,7 +195,7 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
                         primary.sourceAuthorityOwnerGeneration(),
                         targetApplicationVersion,
                         List.of(primary));
-        var envelope = ZLinkServiceRelocationEnvelopeCodec.decode(envelopeBytes);
+        var envelope = ZLinkRelocationStreamFixture.decode(envelopeBytes);
         RoutingId sourceNode = RoutingId.from("node-a");
         var prepare =
                 new ZLinkCanonicalRelocationProtocol.Prepare(
@@ -203,7 +207,7 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
                                 RoutingId.from("node-b"), 12, "target-owner", 8),
                         ZLinkCanonicalRelocationProtocol.SOURCE,
                         new ZLinkCanonicalRelocationProtocol.ObjectFence(
-                                primary.objectKind(),
+                                primary.placementKind(),
                                 primary.objectId(),
                                 envelope.object().stableType(),
                                 primary.objectGeneration(),
@@ -216,8 +220,8 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
                         1_700_000_000_000L);
 
         assertArrayEquals(
-                hex.parseHex(golden.path("hex").asText()),
-                ZLinkCanonicalRelocationProtocol.encodePrepare(prepare));
+                hex.parseHex(v2Golden.path("framesHex").get(0).asText()),
+                ZLinkCanonicalRelocationProtocolTest.encodePrepare(prepare));
     }
 
     @Test
@@ -244,19 +248,17 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
                 ZLinkCanonicalUserSpotRelocationEnvelope.encode(
                         request, relocationId, 1, 1, participants);
 
+        var root = ZLinkRelocationStreamFixture.decode(encoded);
         assertThrows(
                 IllegalArgumentException.class,
                 () ->
                         ZLinkCanonicalUserSpotRelocationEnvelope.decode(
-                                encoded, node, ignored -> null, stage));
+                                root, node, (kind, stableType) -> null, stage));
         assertThrows(
                 IllegalArgumentException.class,
                 () ->
-                        ZLinkCanonicalUserSpotRelocationEnvelope.decode(
-                                Arrays.copyOf(encoded, encoded.length + 1),
-                                node,
-                                ignored -> TestSpot.class,
-                                stage));
+                        ZLinkRelocationStreamFixture.decode(
+                                Arrays.copyOf(encoded, encoded.length + 1)));
     }
 
     private static ZLinkSpotRetireControl.StageRequest stage(
@@ -280,7 +282,7 @@ final class ZLinkUserSpotRelocationEnvelopeTest {
                 "room",
                 false,
                 restoreSpotSnapshot,
-                new byte[] {0},
+                ZLinkRelocationStreamFixture.placeholder(),
                 participants,
                 List.of());
     }

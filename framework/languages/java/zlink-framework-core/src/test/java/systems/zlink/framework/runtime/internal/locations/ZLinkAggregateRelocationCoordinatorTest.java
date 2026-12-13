@@ -1,5 +1,9 @@
 package systems.zlink.framework.runtime.internal.locations;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -12,14 +16,9 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
-import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
 
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Instant;
-import java.util.HexFormat;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -105,7 +104,7 @@ final class ZLinkAggregateRelocationCoordinatorTest {
                         request.targetAttemptGeneration());
         authority.rows.put(
                 key,
-                new ZLinkAuthoritySnapshot(
+                authoritySnapshot(
                         source.storeVersion(),
                         source.payload(),
                         source.objectGeneration(),
@@ -163,28 +162,13 @@ final class ZLinkAggregateRelocationCoordinatorTest {
                                 ZLinkAuthorityGenerationTransition.NEW_OWNER,
                                 payload,
                                 new byte[] {'[', ']'})),
-                goldenRoot(),
+                ZLinkRelocationStreamFixture.receive(ZLinkCanonicalRelocationAuthorityStateCodecTestAccess.goldenRoot(new UUID(0, 9))),
                 new ZLinkMeshNodeDescriptorKey("game", RoutingId.from("node-b")),
                 4,
                 ZLinkPlacementCapacityBundle.spot(
                         ZLinkPlacementObjectKind.USER_SPOT, "RoomSpot", 1),
                 new ZLinkLocationOwnerToken("owner-b", 12),
                 "version-1");
-    }
-
-    private static byte[] goldenRoot() {
-        Path fixture = ZLinkWireFiles.golden("relocation-envelope-v1.json");
-        try {
-            String json = Files.readString(fixture);
-            int start = json.indexOf("\"logicalHex\": \"");
-            if (start >= 0) {
-                start += "\"logicalHex\": \"".length();
-                return HexFormat.of().parseHex(json.substring(start, json.indexOf('"', start)));
-            }
-        } catch (IOException failure) {
-            throw new IllegalStateException(failure);
-        }
-        throw new IllegalStateException("shared relocation fixture was not found");
     }
 
     private static final class FakeAuthorityStore extends ZLinkLocationStoreTestAdapter {
@@ -201,7 +185,7 @@ final class ZLinkAggregateRelocationCoordinatorTest {
             var participant = request.participants().getFirst();
             rows.put(
                     participant.authorityKey(),
-                    new ZLinkAuthoritySnapshot(
+                    authoritySnapshot(
                             participant.expectedStoreVersion(),
                             participant.applicationAuthorityPayload(),
                             participant.objectGeneration(),
@@ -242,7 +226,7 @@ final class ZLinkAggregateRelocationCoordinatorTest {
             for (var participant : prepared.participants()) {
                 rows.put(
                         participant.authorityKey(),
-                        new ZLinkAuthoritySnapshot(
+                        authoritySnapshot(
                                 "committed-" + participant.authorityKey(),
                                 ZLinkAggregateRelocationCoordinator.committedAuthorityPayload(
                                         participant.authorityPayload(),
@@ -318,7 +302,7 @@ final class ZLinkAggregateRelocationCoordinatorTest {
                                         : current));
             }
             var stored =
-                    new ZLinkAuthoritySnapshot(
+                    authoritySnapshot(
                             "normalized-" + key + "-" + current.storeVersion(),
                             put.payload(),
                             current.objectGeneration(),

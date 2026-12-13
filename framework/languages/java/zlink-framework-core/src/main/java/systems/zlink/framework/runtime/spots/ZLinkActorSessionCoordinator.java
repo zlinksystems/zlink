@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.actors.ZLinkActor;
@@ -278,7 +279,7 @@ final class ZLinkActorSessionCoordinator {
             ZLinkBackendActorRef actorRef,
             ZLinkStreamHeader header,
             Message payload,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             Predicate<String> isLocalSpot,
             Function<LocalDispatch, CompletionStage<Optional<Message>>> localDispatch) {
         ZLinkActorAcceptedJournal.Record accepted =
@@ -323,7 +324,7 @@ final class ZLinkActorSessionCoordinator {
             ZLinkBackendActorRef actorRef,
             ZLinkStreamHeader header,
             Message payload,
-            byte[] acceptedJournalRecord,
+            WireRecord acceptedJournalRecord,
             Function<LocalDispatch, CompletionStage<Optional<LocalActorReply>>> localDispatch) {
         ZLinkActorAcceptedJournal.Record accepted =
                 ZLinkActorAcceptedJournal.decode(acceptedJournalRecord);
@@ -381,7 +382,7 @@ final class ZLinkActorSessionCoordinator {
 
     CompletionStage<Optional<LocalActorReply>> dispatchLocalSession(
             ZLinkBackendActorRef actorRef,
-            byte[] acceptedRecord,
+            WireRecord acceptedRecord,
             ZLinkStreamHeader header,
             Message payload,
             CompletableFuture<Void> admission,
@@ -428,7 +429,7 @@ final class ZLinkActorSessionCoordinator {
                             null,
                             header,
                             payload,
-                            acceptedRecord == null ? new byte[0] : acceptedRecord)
+                            acceptedRecord)
                     .thenApply(reply -> decodeRoutedReply(header, reply));
         }
         if (joinedSpotId.isPresent()
@@ -440,20 +441,20 @@ final class ZLinkActorSessionCoordinator {
                             joinedSpotId.get(),
                             header,
                             payload,
-                            acceptedRecord == null ? new byte[0] : acceptedRecord)
+                            acceptedRecord)
                     .thenApply(reply -> decodeRoutedReply(header, reply));
         }
-        byte[] journalRecord =
+        WireRecord journalRecord =
                 acceptedRecord == null
                         ? runtime.encodeLocalActorAccepted(actor, header, payload)
                         : acceptedRecord;
-        if (journalRecord.length == 0) {
+        if (journalRecord == null) {
             return CompletableFuture.failedFuture(
                     new ZLinkConfigurationException(
                             "canonical local Session Actor journal context is unavailable"));
         }
         String actorId = actor.context().actorId();
-        byte[] record = ZLinkActorAcceptedJournal.encode(actorId, header, payload, journalRecord);
+        WireRecord record = ZLinkActorAcceptedJournal.encode(actorId, header, payload, journalRecord);
         LocalDispatch dispatch = new LocalDispatch(actor, joinedSpotId);
         if (admission != null) {
             return runtime.submitActorDispatch(
@@ -484,7 +485,7 @@ final class ZLinkActorSessionCoordinator {
             ZLinkActor actor,
             ZLinkBackendActorReceived headerPart,
             Supplier<CompletionStage<Optional<Message>>> operation,
-            Supplier<byte[]> relocationRecord,
+            Supplier<WireRecord> relocationRecord,
             Runnable relocationRelease) {
         ZLinkActorRuntime runtime = requireActors();
         String actorId = actor.context().actorId();

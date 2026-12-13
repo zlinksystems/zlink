@@ -1,5 +1,10 @@
 package systems.zlink.framework.runtime.spots;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -76,7 +81,6 @@ final class ZLinkActorJoinPrewarmIngressTest {
                             harness.sourceFence(),
                             new ZLinkServiceM6BWireCodec.ActorMessage(
                                     false,
-                                    0,
                                     null,
                                     0,
                                     0,
@@ -352,7 +356,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
                             ACTOR_TYPE,
                             false,
                             true,
-                            root,
+                            ZLinkRelocationStreamFixture.receive(root),
                             participants);
         }
 
@@ -380,7 +384,8 @@ final class ZLinkActorJoinPrewarmIngressTest {
                                 return CompletableFuture.completedFuture(null);
                             },
                             ZLinkMessage.empty(),
-                            Instant.now().plusSeconds(30));
+                            Instant.now().plusSeconds(30),
+                            true);
             targetJoin.admit(admission);
         }
 
@@ -404,7 +409,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
                                             ZLinkAuthorityGenerationTransition.NEW_OWNER,
                                             authority.rows.get(actorAuthorityKey).payload(),
                                             new byte[] {'[', ']'})),
-                            request.relocationPayload(),
+                            ZLinkRelocationStreamFixture.receive(request.relocationPayload()),
                             new ZLinkMeshNodeDescriptorKey(MESH, TARGET_RID),
                             TARGET_NODE_GENERATION,
                             new ZLinkPlacementCapacityBundle(1, 0, Optional.empty()),
@@ -437,12 +442,11 @@ final class ZLinkActorJoinPrewarmIngressTest {
                 ZLinkInternalMeshNode.PeerAuthorityFence from,
                 String packetName,
                 AtomicReference<Throwable> failure) {
-            byte[] record = actorRecord(actorId, packetName);
+            WireRecord record = actorRecord(actorId, packetName);
             return endpoint.handleActor(
                     from,
                     new ZLinkServiceM6BWireCodec.ActorMessage(
                             false,
-                            0,
                             null,
                             0,
                             0,
@@ -468,7 +472,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
         }
     }
 
-    private static byte[] actorRecord(String actorId, String packetName) {
+    private static WireRecord actorRecord(String actorId, String packetName) {
         return ZLinkAcceptedJournalTestRecords.actor(
                 actorId, 0, packetName, Map.of(), new byte[] {1});
     }
@@ -523,7 +527,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
                             PreparedSpot spot,
                             List<QueuedTurn> dispatches,
                             String lane,
-                            java.util.function.Supplier<byte[]> record,
+                            java.util.function.Supplier<WireRecord> record,
                             long recordSizeHint,
                             java.util.function.Supplier<CompletionStage<Void>> turn,
                             CompletableFuture<Void> admission) {
@@ -733,7 +737,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
                                     nodeGeneration);
             rows.put(
                     authorityKey,
-                    new ZLinkAuthoritySnapshot(
+                    authoritySnapshot(
                             "seed-1",
                             payload,
                             objectGeneration,
@@ -809,7 +813,7 @@ final class ZLinkActorJoinPrewarmIngressTest {
                 ZLinkAuthoritySnapshot current = rows.get(participant.authorityKey());
                 rows.put(
                         participant.authorityKey(),
-                        new ZLinkAuthoritySnapshot(
+                        authoritySnapshot(
                                 "version-2",
                                 participant.authorityPayload(),
                                 current == null ? 1 : current.objectGeneration(),

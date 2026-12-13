@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_ROUTE_NOT_FOUND_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -37,6 +39,8 @@ import systems.zlink.framework.spots.ZLinkSpotCloseReason;
 import systems.zlink.framework.spots.ZLinkSpotClosingContext;
 import systems.zlink.framework.spots.ZLinkSpotPacketHandler;
 import systems.zlink.framework.spots.ZLinkSpotRequestHandler;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.time.Duration;
 import java.util.List;
@@ -286,7 +290,7 @@ final class InstanceSpotRuntimeIntegrationTest {
                         .receivedFailure(
                                 ZLinkFrameworkErrorKind.UNAVAILABLE,
                                 "remote request failed",
-                                1,
+                                FRAMEWORK_ERROR_CODE_ACTOR_ROUTE_NOT_FOUND_VALUE,
                                 java.util.Map.of());
         String diagnostic =
                 requestFailureDiagnostic(
@@ -605,8 +609,7 @@ final class InstanceSpotRuntimeIntegrationTest {
                                                 .getCause();
                                 assertProbeKind(ZLinkFrameworkErrorKind.UNAVAILABLE, refused);
                                 assertEquals(
-                                        systems.zlink.framework.runtime.protocol
-                                                .ServiceWireConstants.FRAMEWORK_ERROR_SPOT_MOVING,
+                                        FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE,
                                         systems.zlink.framework.runtime.internal.backend
                                                 .ZLinkRequestFailureMapping.causeCode(refused));
                                 boundary.released.get(5, TimeUnit.SECONDS);
@@ -1189,8 +1192,8 @@ final class InstanceSpotRuntimeIntegrationTest {
                             java.util.Optional.empty(),
                             java.util.Optional.of(spotId),
                             java.util.Optional.of(1L),
-                            new byte[0],
-                            new byte[0],
+                            MetadataFrame.getDefaultInstance(),
+                            null,
                             parts,
                             replyParts -> {
                                 try {
@@ -1215,7 +1218,6 @@ final class InstanceSpotRuntimeIntegrationTest {
                 received.retainActivationMessage(
                         new systems.zlink.framework.runtime.internal.service
                                 .ZLinkServiceM6BWireCodec.InstanceSpotMessage(
-                                0,
                                 route,
                                 true,
                                 route.targetNodeGeneration(),

@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.internal.locations;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -24,7 +26,6 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.regex.Pattern;
 import java.util.zip.CRC32C;
 
 final class ZLinkCanonicalRelocationAuthorityStateCodecTest {
@@ -127,7 +128,8 @@ final class ZLinkCanonicalRelocationAuthorityStateCodecTest {
                         List.of(
                                 participant(
                                         ZLinkAuthorityGenerationTransition.PRESERVE, canonical)),
-                        withRelocationId(goldenRoot(), differentAggregate));
+                        ZLinkCanonicalRelocationAuthorityStateCodecTestAccess.goldenRoot(
+                                differentAggregate));
 
         assertThrows(
                 IllegalArgumentException.class,
@@ -204,6 +206,39 @@ final class ZLinkCanonicalRelocationAuthorityStateCodecTest {
         }
         assertEquals(6, accepted);
         assertEquals(6, rejected);
+    }
+
+    @Test
+    void canonicalCaptureRecordsPreservePhaseChecksumAndBytes() throws IOException {
+        var fixture = new ObjectMapper().readTree(Files.readString(
+                ZLinkWireFiles.golden("canonical-wire-regressions-v1.json"))).required("B");
+        var records = fixture.required("records");
+        assertEquals(2, records.size());
+        long checksum = fixture.required("expected").required("relocationChecksumCrc32c").asLong();
+        for (int index = 0; index < records.size(); index++) {
+            byte[] payload = HexFormat.of().parseHex(records.get(index).required("payloadHex").asText());
+            var fields = ByteBuffer.wrap(payload);
+            assertEquals(1, fields.get());
+            assertEquals(payload.length - 1 - Integer.BYTES, fields.getInt());
+            fields.position(fields.position() + 4 * Long.BYTES);
+            int referenceLength = Short.toUnsignedInt(fields.getShort());
+            fields.position(fields.position() + referenceLength);
+            assertEquals(checksum, Integer.toUnsignedLong(fields.getInt()));
+            assertEquals(index + 1, fields.get(payload.length - Long.BYTES - 2));
+
+            var expected = new ZLinkCanonicalRelocationAuthorityStateCodec.State(
+                    1, 2, 2, 0, "root/1", checksum, RoutingId.from("s"), 3, "o", 4,
+                    RoutingId.from(new byte[0]), 0, "", 0, "c", 7, RoutingId.from("q"), 8, "",
+                    index + 1, 9, 0);
+            assertArrayEquals(payload, ZLinkLegacyRelocationAuthorityFixture.encodeState(expected));
+            if (index == 0) {
+                // The fixture carries a root generation even though Prepare has not published an aggregate.
+                assertThrows(IllegalArgumentException.class,
+                        () -> ZLinkCanonicalRelocationAuthorityStateCodec.decodeState(payload, null));
+            } else {
+                assertEquals(expected, ZLinkCanonicalRelocationAuthorityStateCodec.decodeState(payload, null));
+            }
+        }
     }
 
     @Test
@@ -341,7 +376,11 @@ final class ZLinkCanonicalRelocationAuthorityStateCodecTest {
             UUID aggregateId,
             long generation,
             List<ZLinkAggregateRelocationCoordinator.Participant> participants) {
-        return request(aggregateId, generation, participants, goldenRoot());
+        return request(
+                aggregateId,
+                generation,
+                participants,
+                ZLinkCanonicalRelocationAuthorityStateCodecTestAccess.goldenRoot(new UUID(0, 9)));
     }
 
     private static ZLinkAggregateRelocationCoordinator.Request request(
@@ -354,7 +393,7 @@ final class ZLinkCanonicalRelocationAuthorityStateCodecTest {
                 generation,
                 generation + 1,
                 participants,
-                root,
+                ZLinkRelocationStreamFixture.receive(root),
                 new ZLinkMeshNodeDescriptorKey("game", RoutingId.from("node-b")),
                 4,
                 new ZLinkPlacementCapacityBundle(0, 0, Optional.empty()),
@@ -386,29 +425,6 @@ final class ZLinkCanonicalRelocationAuthorityStateCodecTest {
                         "game",
                         RoutingId.from("node-a"),
                         3);
-    }
-
-    private static byte[] goldenRoot() {
-        Path fixture = ZLinkWireFiles.golden("relocation-envelope-v1.json");
-        try {
-            var match =
-                    Pattern.compile("\\\"logicalHex\\\"\\s*:\\s*\\\"([0-9a-f]+)\\\"")
-                            .matcher(Files.readString(fixture));
-            if (match.find()) {
-                return HexFormat.of().parseHex(match.group(1));
-            }
-        } catch (IOException failure) {
-            throw new IllegalStateException(failure);
-        }
-        throw new IllegalStateException("shared relocation fixture was not found");
-    }
-
-    private static byte[] withRelocationId(byte[] root, UUID id) {
-        byte[] copy = root.clone();
-        ByteBuffer buffer = ByteBuffer.wrap(copy).order(ByteOrder.BIG_ENDIAN);
-        buffer.putLong(id.getMostSignificantBits());
-        buffer.putLong(id.getLeastSignificantBits());
-        return copy;
     }
 
     private static int ownerTextOffset(byte[] payload) {

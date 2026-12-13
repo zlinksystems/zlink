@@ -1,14 +1,15 @@
 package systems.zlink.framework.runtime.spots;
 
+import zlink.framework.service.v1.ServiceWireV1;
 import static org.junit.jupiter.api.Assertions.*;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import systems.zlink.framework.spots.ZLinkTimer;
 import systems.zlink.framework.spots.ZLinkTimerOptions;
 import systems.zlink.framework.spots.ZLinkTimerOverrunPolicy;
@@ -19,6 +20,7 @@ import java.nio.file.Files;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -39,34 +41,42 @@ final class ZLinkRelocatedTimerRebindTest {
     private static final Instant NEXT_AT = STARTED_AT.plus(PERIOD.multipliedBy(12));
     private static final ZLinkTimerOptions OPTIONS =
             new ZLinkTimerOptions(ZLinkTimerOverrunPolicy.SKIP_LATE_TICKS, 1, false);
+    private static final ZLinkServiceRelocationEnvelopeCodec.TimerRegistration GOLDEN_TIMER =
+            new ZLinkServiceRelocationEnvelopeCodec.TimerRegistration(
+                    3, "heartbeat", "HeartbeatTimer", 1_000,
+                    ServiceWireV1.TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_SKIP_LATE_TICKS,
+                    1, false, 4, 5, 1_760_000_000_000L);
+    private static final ZLinkServiceRelocationEnvelopeCodec.PendingTimerTick GOLDEN_PENDING =
+            new ZLinkServiceRelocationEnvelopeCodec.PendingTimerTick(
+                    3, 2, "heartbeat", 5, 6, 1_760_000_000_000L, 1);
 
     @Test
-    void selectedPendingTickEncodesTheGoldenCompletedCursor() throws Exception {
-        var fixture = goldenTimer();
-        var pending = goldenPending();
-        var period = Duration.ofMillis(fixture.path("periodMilliseconds").asLong());
+    void selectedPendingTickEncodesTheGoldenCompletedCursor() {
+        var fixture = GOLDEN_TIMER;
+        var pending = GOLDEN_PENDING;
+        var period = Duration.ofMillis(fixture.periodMilliseconds());
         var scheduledAt =
-                Instant.ofEpochMilli(pending.path("scheduledAtUnixMilliseconds").asLong());
+                Instant.ofEpochMilli(pending.scheduledAtUnixMilliseconds());
         var schedule =
                 new ZLinkSpotTimerSchedule(
                         new ZLinkSpotTimerSchedule.State(
-                                fixture.path("name").asText(),
+                                fixture.name(),
                                 period,
                                 OPTIONS,
                                 scheduledAt.minus(
                                         period.multipliedBy(
-                                                pending.path("scheduledIndex").asLong())),
-                                fixture.path("lastCompletedDeliveryIndex").asLong(),
-                                fixture.path("lastCompletedScheduledIndex").asLong()));
+                                                pending.scheduledIndex())),
+                                fixture.lastCompletedDeliveryIndex(),
+                                fixture.lastCompletedScheduledIndex()));
         var selected =
                 schedule.nextTick(
-                        period.multipliedBy(pending.path("scheduledIndex").asLong()).toNanos(),
+                        period.multipliedBy(pending.scheduledIndex()).toNanos(),
                         scheduledAt);
         var frozen =
                 new ZLinkSpotTimerRegistry.FrozenTimers(
                         List.of(
                                 new ZLinkSpotTimerRegistry.TimerSnapshot(
-                                        fixture.path("name").asText(),
+                                        fixture.name(),
                                         TickHandler.class,
                                         schedule.snapshot(),
                                         Optional.empty(),
@@ -77,35 +87,37 @@ final class ZLinkRelocatedTimerRebindTest {
                         .getFirst();
 
         assertEquals(
-                fixture.path("lastCompletedDeliveryIndex").asLong(),
+                fixture.lastCompletedDeliveryIndex(),
                 canonical.lastCompletedDeliveryIndex());
         assertEquals(
-                fixture.path("lastCompletedScheduledIndex").asLong(),
+                fixture.lastCompletedScheduledIndex(),
                 canonical.lastCompletedScheduledIndex());
-        assertEquals(pending.path("deliveryIndex").asLong(), canonical.pending().deliveryIndex());
-        assertEquals(pending.path("scheduledIndex").asLong(), canonical.pending().scheduledIndex());
+        assertEquals(pending.deliveryIndex(), canonical.pending().deliveryIndex());
+        assertEquals(pending.scheduledIndex(), canonical.pending().scheduledIndex());
+        assertEquals(pending.scheduledAtUnixMilliseconds(), canonical.pending().scheduledAtUnixMilliseconds());
+        assertEquals(fixture.periodMilliseconds(), canonical.periodMilliseconds());
     }
 
     @Test
     void goldenPendingDecodeAdvancesTheCompletedCursorBeforeTheFollowingTick() throws Exception {
-        var fixture = goldenTimer();
-        var pending = goldenPending();
+        var fixture = GOLDEN_TIMER;
+        var pending = GOLDEN_PENDING;
         var canonical =
                 new ZLinkSpotTimerRelocationEnvelope.CanonicalTimer(
-                        fixture.path("name").asText(),
+                        fixture.name(),
                         TickHandler.class.getName(),
-                        fixture.path("periodMilliseconds").asLong(),
-                        1,
-                        fixture.path("maxCatchUpTicks").asLong(),
-                        fixture.path("stopOnUnhandledException").asBoolean(),
-                        fixture.path("lastCompletedDeliveryIndex").asLong(),
-                        fixture.path("lastCompletedScheduledIndex").asLong(),
-                        fixture.path("nextScheduledAtUnixMilliseconds").asLong(),
+                        fixture.periodMilliseconds(),
+                        fixture.overrunPolicy(),
+                        fixture.maxCatchUpTicks(),
+                        fixture.stopOnUnhandledException(),
+                        fixture.lastCompletedDeliveryIndex(),
+                        fixture.lastCompletedScheduledIndex(),
+                        fixture.nextScheduledAtUnixMilliseconds(),
                         new ZLinkSpotTimerRelocationEnvelope.CanonicalPending(
-                                pending.path("deliveryIndex").asLong(),
-                                        pending.path("scheduledIndex").asLong(),
-                                pending.path("scheduledAtUnixMilliseconds").asLong(),
-                                        pending.path("skippedTicks").asLong()));
+                                pending.deliveryIndex(),
+                                pending.scheduledIndex(),
+                                pending.scheduledAtUnixMilliseconds(),
+                                pending.skippedTicks()));
         var encoded = ZLinkSpotTimerRelocationEnvelope.encodeCanonical(List.of(canonical));
         assertEquals(List.of(canonical), ZLinkSpotTimerRelocationEnvelope.canonicalize(encoded));
         var restored =
@@ -113,11 +125,15 @@ final class ZLinkRelocatedTimerRebindTest {
                         .timers()
                         .getFirst();
         var schedule = new ZLinkSpotTimerSchedule(restored.schedule());
-        schedule.markDelivered(restored.pendingTick().orElseThrow());
+        var restoredPending = restored.pendingTick().orElseThrow();
+        assertEquals(pending.deliveryIndex(), restoredPending.tick().deliveryIndex());
+        assertEquals(pending.scheduledIndex(), restoredPending.tick().scheduledIndex());
+        assertEquals(pending.skippedTicks(), restoredPending.tick().skippedTicks());
+        schedule.markDelivered(restoredPending);
         var next = schedule.nextTick(0, Instant.EPOCH).tick();
 
-        assertEquals(pending.path("deliveryIndex").asLong() + 1, next.deliveryIndex());
-        assertEquals(pending.path("scheduledIndex").asLong() + 1, next.scheduledIndex());
+        assertEquals(pending.deliveryIndex() + 1, next.deliveryIndex());
+        assertEquals(pending.scheduledIndex() + 1, next.scheduledIndex());
         assertEquals(0, next.skippedTicks());
     }
 
@@ -213,17 +229,18 @@ final class ZLinkRelocatedTimerRebindTest {
         return deliveries;
     }
 
-    private static JsonNode goldenTimer() throws Exception {
-        return goldenFixture().path("decoded").path("timerRegistrations").get(0);
-    }
-
-    private static JsonNode goldenPending() throws Exception {
-        return goldenFixture().path("decoded").path("pendingTimerTicks").get(0);
-    }
-
-    private static JsonNode goldenFixture() throws Exception {
-        var path = ZLinkWireFiles.golden("relocation-envelope-v1.json");
-        return new ObjectMapper().readTree(Files.readString(path));
+    @Test
+    void goldenRelocationStreamPreservesTimerRegistrationAndPendingTick() throws Exception {
+        var path = ZLinkWireFiles.golden("relocation-envelope-v2.json");
+        var fixture = new ObjectMapper().readTree(Files.readString(path));
+        var canonical = fixture.required("canonical").required(0);
+        assertEquals("envelopeStream", canonical.required("name").asText());
+        var reader = new ZLinkServiceRelocationEnvelopeCodec.StreamReader(
+                canonical.required("streamLength").asLong(), canonical.required("streamCrc32c").asLong());
+        reader.push(HexFormat.of().parseHex(canonical.required("streamHex").asText()));
+        var envelope = reader.finish().envelope();
+        assertEquals(List.of(GOLDEN_TIMER), envelope.timerRegistrations());
+        assertEquals(List.of(GOLDEN_PENDING), envelope.pendingTimerTicks());
     }
 
     @Test

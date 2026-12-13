@@ -1,5 +1,6 @@
 package systems.zlink.framework.execution;
 
+import static systems.zlink.framework.execution.ZLinkSerialExecutionQueueTestAccess.fixtureRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.params.ParameterizedTest;
@@ -43,7 +44,7 @@ final class ZLinkActorDurablePrefixPermitTest {
             try (var ignored = ZLinkApplicationJobContext.enter(permit)) {
                 terminal =
                         serial.enqueueRelocatable(
-                                        new byte[] {1},
+                                        fixtureRecord(new byte[] {1}),
                                         () -> {
                                             ZLinkApplicationJobContext
                                                     .beforeFirstApplicationInstruction();
@@ -102,14 +103,14 @@ final class ZLinkActorDurablePrefixPermitTest {
                                     actor,
                                     List.of(
                                             new ZLinkSerialExecutionQueue.QueuedRecord(
-                                                    1, new byte[] {1}),
+                                                    1, fixtureRecord(new byte[] {1})),
                                             new ZLinkSerialExecutionQueue.QueuedRecord(
-                                                    2, new byte[] {2})),
+                                                    2, fixtureRecord(new byte[] {2}))),
                                     (record, terminalResult) ->
                                             () -> {
                                                 ZLinkApplicationJobContext
                                                         .beforeFirstApplicationInstruction();
-                                                calls.add((int) record.payload()[0]);
+                                                calls.add((int) record.payload().payload()[0]);
                                                 return CompletableFuture.completedFuture(null);
                                             },
                                     jobs)
@@ -162,9 +163,9 @@ final class ZLinkActorDurablePrefixPermitTest {
                                     source,
                                     List.of(
                                             new ZLinkSerialExecutionQueue.QueuedRecord(
-                                                    1, new byte[] {1}),
+                                                    1, fixtureRecord(new byte[] {1})),
                                             new ZLinkSerialExecutionQueue.QueuedRecord(
-                                                    2, new byte[] {2})),
+                                                    2, fixtureRecord(new byte[] {2}))),
                                     (record, terminalResult) ->
                                             () -> {
                                                 calls.add("old");
@@ -178,7 +179,7 @@ final class ZLinkActorDurablePrefixPermitTest {
             var seal = source.trySealRelocation().toCompletableFuture().join().orElseThrow();
             assertEquals(
                     List.of(1, 2),
-                    seal.captured().stream().map(record -> (int) record.payload()[0]).toList());
+                    seal.captured().stream().map(record -> (int) record.payload().payload()[0]).toList());
             assertEquals(0, jobs.snapshot().capacityWaiters());
             var next =
                     ZLinkSpotCloseCallAccess.admitDurablePrefix(
@@ -188,7 +189,7 @@ final class ZLinkActorDurablePrefixPermitTest {
                                             () -> {
                                                 ZLinkApplicationJobContext
                                                         .beforeFirstApplicationInstruction();
-                                                calls.add("new" + record.payload()[0]);
+                                                calls.add("new" + record.payload().payload()[0]);
                                                 return CompletableFuture.completedFuture(null);
                                             },
                                     jobs)
@@ -252,7 +253,7 @@ final class ZLinkActorDurablePrefixPermitTest {
                                     actor,
                                     List.of(
                                             new ZLinkSerialExecutionQueue.QueuedRecord(
-                                                    1, new byte[] {1})),
+                                                    1, fixtureRecord(new byte[] {1}))),
                                     (record, terminal) ->
                                             () -> {
                                                 ZLinkApplicationJobContext
@@ -268,7 +269,7 @@ final class ZLinkActorDurablePrefixPermitTest {
             try (var scope = ZLinkApplicationJobContext.enter(permit)) {
                 ordinary =
                         actor.enqueueRelocatable(
-                                        new byte[] {2},
+                                        fixtureRecord(new byte[] {2}),
                                         () -> {
                                             ZLinkApplicationJobContext
                                                     .beforeFirstApplicationInstruction();
@@ -327,7 +328,7 @@ final class ZLinkActorDurablePrefixPermitTest {
                                                                 List.of(
                                                                         new ZLinkSerialExecutionQueue
                                                                                 .QueuedRecord(
-                                                                                1, new byte[] {1})),
+                                                                                1, fixtureRecord(new byte[] {1}))),
                                                                 (record, terminal) ->
                                                                         () -> {
                                                                             ZLinkApplicationJobContext
@@ -410,9 +411,7 @@ final class ZLinkActorDurablePrefixPermitTest {
                                                                             new ZLinkSerialExecutionQueue
                                                                                     .QueuedRecord(
                                                                                     1,
-                                                                                    new byte[] {
-                                                                                        1
-                                                                                    })),
+                                                                                    fixtureRecord(new byte[] {1}))),
                                                                     (record, terminalResult) ->
                                                                             () -> {
                                                                                 ZLinkApplicationJobContext
@@ -436,7 +435,7 @@ final class ZLinkActorDurablePrefixPermitTest {
             try (var scope = ZLinkApplicationJobContext.enter(permit)) {
                 completed =
                         actor.enqueueRelocatable(
-                                        new byte[] {2},
+                                        fixtureRecord(new byte[] {2}),
                                         () -> {
                                             ZLinkApplicationJobContext
                                                     .beforeFirstApplicationInstruction();
@@ -493,7 +492,7 @@ final class ZLinkActorDurablePrefixPermitTest {
             try (var scope = ZLinkApplicationJobContext.enter(permit)) {
                 completed =
                         actor.enqueueRelocatable(
-                                        new byte[] {1},
+                                        fixtureRecord(new byte[] {1}),
                                         () -> {
                                             fail(
                                                     "rejected owner publication cannot invoke its handler");
@@ -549,15 +548,15 @@ final class ZLinkActorDurablePrefixPermitTest {
                                     move
                                             ? List.of(
                                                     new ZLinkSerialExecutionQueue.QueuedRecord(
-                                                            1, new byte[] {1}))
+                                                            1, fixtureRecord(new byte[] {1})))
                                             : List.of(
                                                     new ZLinkSerialExecutionQueue.QueuedRecord(
-                                                            1, new byte[] {1}),
+                                                            1, fixtureRecord(new byte[] {1})),
                                                     new ZLinkSerialExecutionQueue.QueuedRecord(
-                                                            2, new byte[] {2})),
+                                                            2, fixtureRecord(new byte[] {2}))),
                                     (record, terminalResult) ->
                                             () -> {
-                                                if (record.payload()[0] == 1)
+                                                if (record.payload().payload()[0] == 1)
                                                     fail(
                                                             "the old claim lost to seal/cancel before registration completed");
                                                 ZLinkApplicationJobContext
@@ -630,7 +629,7 @@ final class ZLinkActorDurablePrefixPermitTest {
             try (var scope = ZLinkApplicationJobContext.enter(permit)) {
                 head =
                         serial.enqueueRelocatable(
-                                        new byte[] {1},
+                                        fixtureRecord(new byte[] {1}),
                                         () -> {
                                             fail("cancelled head must not run");
                                             return CompletableFuture.completedFuture(null);
@@ -650,7 +649,7 @@ final class ZLinkActorDurablePrefixPermitTest {
             try (var scope = ZLinkApplicationJobContext.enterDurable(jobs)) {
                 tail =
                         serial.enqueueRelocatable(
-                                        new byte[] {2},
+                                        fixtureRecord(new byte[] {2}),
                                         () -> {
                                             ZLinkApplicationJobContext
                                                     .beforeFirstApplicationInstruction();
@@ -738,9 +737,9 @@ final class ZLinkActorDurablePrefixPermitTest {
                                                                             .enter(permit)) {
                                                                 accepted.set(
                                                                         actor.enqueueRelocatable(
-                                                                                        new byte[] {
+                                                                                        fixtureRecord(new byte[] {
                                                                                             1
-                                                                                        },
+                                                                                        }),
                                                                                         () -> {
                                                                                             ZLinkApplicationJobContext
                                                                                                     .beforeFirstApplicationInstruction();
@@ -834,7 +833,7 @@ final class ZLinkActorDurablePrefixPermitTest {
             try (var scope = ZLinkApplicationJobContext.enter(permit)) {
                 terminal =
                         serial.enqueueRelocatable(
-                                        new byte[] {1},
+                                        fixtureRecord(new byte[] {1}),
                                         () -> {
                                             ZLinkApplicationJobContext
                                                     .beforeFirstApplicationInstruction();
@@ -899,7 +898,7 @@ final class ZLinkActorDurablePrefixPermitTest {
                 try (var scope = ZLinkApplicationJobContext.enter(permit)) {
                     terminals.add(
                             serial.enqueueRelocatable(
-                                            new byte[] {1},
+                                            fixtureRecord(new byte[] {1}),
                                             () -> {
                                                 ZLinkApplicationJobContext
                                                         .beforeFirstApplicationInstruction();
@@ -973,7 +972,7 @@ final class ZLinkActorDurablePrefixPermitTest {
                 try (var scope = ZLinkApplicationJobContext.enter(permit)) {
                     result =
                             actor.enqueueRelocatable(
-                                            new byte[] {1},
+                                            fixtureRecord(new byte[] {1}),
                                             () -> {
                                                 ZLinkApplicationJobContext
                                                         .beforeFirstApplicationInstruction();
@@ -1041,7 +1040,7 @@ final class ZLinkActorDurablePrefixPermitTest {
                 try (var scope = ZLinkApplicationJobContext.enter(permit)) {
                     terminal =
                             serial.enqueueRelocatable(
-                                            new byte[] {1},
+                                            fixtureRecord(new byte[] {1}),
                                             () -> {
                                                 ZLinkApplicationJobContext
                                                         .beforeFirstApplicationInstruction();
@@ -1099,7 +1098,7 @@ final class ZLinkActorDurablePrefixPermitTest {
                 synchronized (serial) {
                     entry =
                             serial.holdRelocationIngress(
-                                    new byte[] {1},
+                                    fixtureRecord(new byte[] {1}),
                                     (java.util.function.Supplier<
                                                     java.util.concurrent.CompletionStage<Void>>)
                                             () -> {
@@ -1165,9 +1164,9 @@ final class ZLinkActorDurablePrefixPermitTest {
                                     serial,
                                     List.of(
                                             new ZLinkSerialExecutionQueue.QueuedRecord(
-                                                    1, new byte[] {1}),
+                                                    1, fixtureRecord(new byte[] {1})),
                                             new ZLinkSerialExecutionQueue.QueuedRecord(
-                                                    2, new byte[] {2})),
+                                                    2, fixtureRecord(new byte[] {2}))),
                                     (record, terminal) -> {
                                         observed.add(terminal);
                                         if (!closing && record.sequence() == 2)
@@ -1209,9 +1208,9 @@ final class ZLinkActorDurablePrefixPermitTest {
                                     serial,
                                     List.of(
                                             new ZLinkSerialExecutionQueue.QueuedRecord(
-                                                    1, new byte[] {1}),
+                                                    1, fixtureRecord(new byte[] {1})),
                                             new ZLinkSerialExecutionQueue.QueuedRecord(
-                                                    2, new byte[] {2})),
+                                                    2, fixtureRecord(new byte[] {2}))),
                                     (record, terminalResult) ->
                                             () -> {
                                                 fail("rejected executor must not start a handler");
@@ -1249,7 +1248,7 @@ final class ZLinkActorDurablePrefixPermitTest {
                             .mapToObj(
                                     i ->
                                             new ZLinkSerialExecutionQueue.QueuedRecord(
-                                                    i + 1, new byte[] {(byte) i}))
+                                                    i + 1, fixtureRecord(new byte[] {(byte) i})))
                             .toList();
             var accepted =
                     ZLinkSpotCloseCallAccess.admitDurablePrefix(
@@ -1303,7 +1302,7 @@ final class ZLinkActorDurablePrefixPermitTest {
                                     spot,
                                     List.of(
                                             new ZLinkSerialExecutionQueue.QueuedRecord(
-                                                    1, new byte[] {1})),
+                                                    1, fixtureRecord(new byte[] {1}))),
                                     (record, terminal) ->
                                             () -> {
                                                 ZLinkApplicationJobContext

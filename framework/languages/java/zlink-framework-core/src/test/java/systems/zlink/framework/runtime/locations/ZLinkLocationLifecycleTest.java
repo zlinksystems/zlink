@@ -1,5 +1,7 @@
 package systems.zlink.framework.runtime.locations;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
@@ -366,7 +368,7 @@ final class ZLinkLocationLifecycleTest {
                 if (membershipFailure == null)
                     rows.put(
                             key,
-                            new ZLinkAuthoritySnapshot(
+                            authoritySnapshot(
                                     "actor-concurrent",
                                     current.payload(),
                                     current.objectGeneration(),
@@ -390,7 +392,7 @@ final class ZLinkLocationLifecycleTest {
             }
             casCount++;
             ZLinkAuthoritySnapshot next =
-                    new ZLinkAuthoritySnapshot(
+                    authoritySnapshot(
                             "actor-v2",
                             put.payload(),
                             current.objectGeneration(),
@@ -418,7 +420,7 @@ final class ZLinkLocationLifecycleTest {
                 long generation,
                 ZLinkPlacementObjectKind kind,
                 String stableType) {
-            return new ZLinkAuthoritySnapshot(
+            return authoritySnapshot(
                     version,
                     payload,
                     generation,

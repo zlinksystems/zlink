@@ -46,8 +46,7 @@ final class ZLinkJavaRawMeshNodeInfrastructureProgressTest {
 
             var frames =
                     ZLinkJavaRawMeshNode.encodeLiveness(
-                            systems.zlink.framework.runtime.protocol.ServiceWireConstants
-                                    .COMMAND_LIVENESS_PROBE,
+                            zlink.framework.service.v1.ServiceWireV1.ServiceRecord.CommandCase.LIVENESS_PROBE,
                             1L);
             var fill = source.sendLiveness(pausedRid, frames);
             var pending = source.sendLiveness(pausedRid, frames);

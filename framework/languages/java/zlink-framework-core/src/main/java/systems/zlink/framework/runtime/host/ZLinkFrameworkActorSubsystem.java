@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.host;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.ZLinkMessageSerializer;
@@ -298,7 +299,7 @@ final class ZLinkFrameworkActorSubsystem {
                                                 RoutingId sourceNodeRid,
                                                 long sourceNodeGeneration,
                                                 ZLinkServiceM6BWireCodec.ActorMessage header,
-                                                byte[] acceptedJournalRecord,
+                                                WireRecord acceptedJournalRecord,
                                                 List<Message> parts,
                                                 String contentType,
                                                 Consumer<List<Message>> reply,
@@ -385,7 +386,7 @@ final class ZLinkFrameworkActorSubsystem {
         meshNodes.forEach(
                 (meshName, node) ->
                         node.setCanonicalActorJoinHandler(
-                                (sourceNodeRid, join) -> {
+                                (sourceNodeRid, join, payload) -> {
                                     var claim = meshDrains.tryClaim(meshName);
                                     if (claim == null) {
                                         return CompletableFuture.completedFuture(
@@ -397,7 +398,7 @@ final class ZLinkFrameworkActorSubsystem {
                                                     () ->
                                                             spots
                                                                     .admitCanonicalActorJoinForServiceWire(
-                                                                            join, sourceNodeRid))
+                                                                            join, sourceNodeRid, payload))
                                             .whenComplete((ignored, failure) -> claim.close());
                                 }));
         channels.registerRouteInternalRequestHandler(

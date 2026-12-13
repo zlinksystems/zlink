@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.spots;
 
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
 import static systems.zlink.framework.runtime.spots.ZLinkRemoteSpotRequestFixture.intercept;
@@ -42,12 +43,11 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseMissing
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseReleaseResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
+import systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTesting;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
 import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
-import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
 import systems.zlink.framework.spots.ZLinkEntrySpot;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorRequestHandler;
 import systems.zlink.framework.spots.ZLinkEntrySpotActorSendHandler;
@@ -218,9 +218,7 @@ final class ZLinkActorDestroyContractTest {
                                                                     ZLinkAuthoritySnapshot snapshot
                                                             && snapshot.objectGeneration()
                                                                     == actor.objectGeneration()
-                                                            && ZLinkAuthoritySnapshot.actorClosing(
-                                                                    snapshot.payload(),
-                                                                    snapshot.allocation())) {
+                                                            && snapshot.actorClosing()) {
                                                         observed.complete(snapshot);
                                                     }
                                                     return read;
@@ -275,7 +273,6 @@ final class ZLinkActorDestroyContractTest {
         String ownerRid = "destroy-owner";
         String callerRid = "destroy-caller";
         var key = ZLinkAuthorityKeyCodec.actor(ACTOR_ID);
-        var wire = new ZLinkServiceM6AWireCodec();
         var deadline = new DefaultZLinkFrameworkOptions().defaultRequestTimeout();
         try (var owner =
                         start(locations, ownerRid, null, localMeshDiscovery(repository, ownerRid));
@@ -307,8 +304,8 @@ final class ZLinkActorDestroyContractTest {
                     assertTrue(unadmittedPeer.recv(inbound, RecvFlags.DONT_WAIT));
                 } while (inbound.parts().getFirst().isEmpty());
                 assertEquals(
-                        ServiceWireConstants.COMMAND_HELLO,
-                        wire.decodeHeader(inbound.parts().getFirst().toByteArray()).command());
+                        ServiceRecord.HELLO_FIELD_NUMBER,
+                        ZLinkJavaRawMeshNodeTesting.observedCommand(inbound.parts().getFirst().toByteArray()));
                 assertEquals(0, caller.routeMeshRuntime().snapshot(MESH).readyPeerCount());
 
                 long started = System.nanoTime();
@@ -327,8 +324,8 @@ final class ZLinkActorDestroyContractTest {
                     assertTrue(unadmittedPeer.recv(inbound, RecvFlags.DONT_WAIT));
                     var header = inbound.parts().getFirst();
                     if (!header.isEmpty()
-                            && wire.decodeHeader(header.toByteArray()).command()
-                                    == ServiceWireConstants.COMMAND_ACTOR_DESTROY) {
+                            && ZLinkJavaRawMeshNodeTesting.observedCommand(header.toByteArray())
+                                    == ServiceRecord.ACTOR_DESTROY_FIELD_NUMBER) {
                         sent++;
                     }
                 }

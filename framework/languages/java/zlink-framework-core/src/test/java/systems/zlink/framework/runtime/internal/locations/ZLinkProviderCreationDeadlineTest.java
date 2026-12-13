@@ -16,7 +16,7 @@ final class ZLinkProviderCreationDeadlineTest {
         assertEquals(
                 ZLinkObjectCommitResult.STALE,
                 fixture.repository
-                        .commit(fixture.reservation, new byte[] {9}, cancelled::get)
+                        .commit(fixture.reservation, fixture.readyPayload(), cancelled::get)
                         .toCompletableFuture()
                         .join());
         assertEquals(1, fixture.provider.writes.size());
@@ -44,7 +44,7 @@ final class ZLinkProviderCreationDeadlineTest {
         assertEquals(
                 ZLinkObjectCommitResult.COMMITTED,
                 fixture.repository
-                        .commit(fixture.reservation, new byte[] {9}, terminal, deadlineUnixMs)
+                        .commit(fixture.reservation, fixture.readyPayload(), terminal, deadlineUnixMs)
                         .toCompletableFuture()
                         .join());
         assertEquals(2, fixture.provider.writes.size());
@@ -79,7 +79,7 @@ final class ZLinkProviderCreationDeadlineTest {
         assertEquals(
                 ZLinkObjectCommitResult.COMMITTED,
                 fixture.repository
-                        .commit(fixture.reservation, new byte[] {9}, deadlineUnixMs)
+                        .commit(fixture.reservation, fixture.readyPayload(), deadlineUnixMs)
                         .toCompletableFuture()
                         .join());
         assertEquals(2, fixture.provider.writes.size());

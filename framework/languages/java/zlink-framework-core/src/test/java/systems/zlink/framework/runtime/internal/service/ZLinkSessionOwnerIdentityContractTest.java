@@ -1,5 +1,6 @@
 package systems.zlink.framework.runtime.internal.service;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -19,6 +20,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMappi
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.util.HexFormat;
+import java.util.List;
 
 /**
  * Session-Actor binding §4: every runtime encodes the stored Session owner identity unchanged in
@@ -27,6 +29,17 @@ import java.util.HexFormat;
  */
 class ZLinkSessionOwnerIdentityContractTest {
     private static final HexFormat HEX = HexFormat.of();
+
+    // Protoc emits these bytes from the identities in the shared fixture.
+    private static final List<String> ACCEPTED = List.of(
+            "9a03610a240a076163746f722d6110011a0a6163746f722d6e6f64652102000000000000002803300412390a0c73657373696f6e2d6e6f64651105000000000000001a1173657373696f6e2d686f73742d3766336120062a0973657373696f6e2d613007",
+            "b20348080912076163746f722d61180122390a0c73657373696f6e2d6e6f64651105000000000000001a1173657373696f6e2d686f73742d3766336120062a0973657373696f6e2d613007");
+    private static final List<String> OWNER_ID_DIFFERS = List.of(
+            "9a03620a240a076163746f722d6110011a0a6163746f722d6e6f646521020000000000000028033004123a0a0c73657373696f6e2d6e6f64651105000000000000001a1273657373696f6e2d686f73742d6f7468657220062a0973657373696f6e2d613007",
+            "b20349080912076163746f722d611801223a0a0c73657373696f6e2d6e6f64651105000000000000001a1273657373696f6e2d686f73742d6f7468657220062a0973657373696f6e2d613007");
+    private static final List<String> LEASE_DIFFERS = List.of(
+            "9a03610a240a076163746f722d6110011a0a6163746f722d6e6f64652102000000000000002803300412390a0c73657373696f6e2d6e6f64651105000000000000001a1173657373696f6e2d686f73742d3766336120052a0973657373696f6e2d613007",
+            "b20348080912076163746f722d61180122390a0c73657373696f6e2d6e6f64651105000000000000001a1173657373696f6e2d686f73742d3766336120052a0973657373696f6e2d613007");
 
     @Test
     void commandsCarryTheDescriptorIdentityAndTheSessionOwnerComparesItExactly() throws Exception {
@@ -57,7 +70,7 @@ class ZLinkSessionOwnerIdentityContractTest {
 
         // The Actor owner encodes the stored identity unchanged.
         assertArrayEquals(
-                HEX.parseHex(fixture.get("accepted").get("command51Hex").asText()),
+                HEX.parseHex(ACCEPTED.get(0)),
                 codec.encodeBoundSessionReplaced(
                         new ZLinkServiceM6BWireCodec.BoundSessionReplaced(
                                 new ZLinkServiceM6BWireCodec.ActorRouteFence(
@@ -67,7 +80,7 @@ class ZLinkSessionOwnerIdentityContractTest {
                                         actor.get("ownerLeaseGeneration").asLong()),
                                 retired)));
         assertArrayEquals(
-                HEX.parseHex(fixture.get("accepted").get("command54Hex").asText()),
+                HEX.parseHex(ACCEPTED.get(1)),
                 codec.encodeBoundSessionClose(
                         new ZLinkServiceM6BWireCodec.BoundSessionClose(
                                 fixture.get("correlation").asLong(),
@@ -76,23 +89,19 @@ class ZLinkSessionOwnerIdentityContractTest {
                                 retired)));
 
         // The Session owner accepts only an exact match with its current values.
-        assertTrue(identifies(local, codec, fixture.get("accepted"), "command51Hex"));
-        assertTrue(identifies(local, codec, fixture.get("accepted"), "command54Hex"));
-        for (JsonNode rejected : fixture.get("rejected")) {
-            assertFalse(
-                    identifies(local, codec, rejected, "command51Hex"),
-                    rejected.get("name").asText());
-            assertFalse(
-                    identifies(local, codec, rejected, "command54Hex"),
-                    rejected.get("name").asText());
-        }
+        assertTrue(identifies(local, codec, ACCEPTED.get(0), true));
+        assertTrue(identifies(local, codec, ACCEPTED.get(1), false));
+        assertFalse(identifies(local, codec, OWNER_ID_DIFFERS.get(0), true), "owner ID");
+        assertFalse(identifies(local, codec, OWNER_ID_DIFFERS.get(1), false), "owner ID");
+        assertFalse(identifies(local, codec, LEASE_DIFFERS.get(0), true), "lease generation");
+        assertFalse(identifies(local, codec, LEASE_DIFFERS.get(1), false), "lease generation");
     }
 
     @Test
     void aMissingSessionOwnerDescriptorTravelsAsUnavailable() throws Exception {
         JsonNode unavailable = fixture().get("descriptorUnavailable");
         int terminal = Integer.parseInt(unavailable.get("terminalResult").asText());
-        int code = Integer.parseInt(unavailable.get("failureCode").asText());
+        int code = FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
         assertEquals("Unavailable", unavailable.get("errorKind").asText());
         assertArrayEquals(
                 new int[] {terminal, code},
@@ -111,17 +120,16 @@ class ZLinkSessionOwnerIdentityContractTest {
     private static boolean identifies(
             ZLinkInternalMeshNode.PeerAuthorityFence local,
             ZLinkServiceM6BWireCodec codec,
-            JsonNode commands,
-            String field) {
-        byte[] frame = HEX.parseHex(commands.get(field).asText());
-        ZLinkServiceM6BWireCodec.RetiredSessionRouteFence fence =
-                field.equals("command51Hex")
-                        ? codec.decodeBoundSessionReplaced(frame).retiredSession()
-                        : codec.decodeBoundSessionClose(frame).session();
+            String hex, boolean replaced) {
+        byte[] frame = HEX.parseHex(hex);
+        var fence = replaced
+                ? ZLinkControlWireTestDecoder.decodeBoundSessionReplaced(codec, frame).retiredSession()
+                : ZLinkControlWireTestDecoder.decodeBoundSessionClose(codec, frame).session();
         return local.identifies(
                 fence.sessionOwnerNodeRid(),
                 fence.sessionOwnerNodeGeneration(),
                 fence.sessionOwnerId(),
                 fence.sessionOwnerLeaseGeneration());
     }
+
 }

@@ -1,5 +1,10 @@
 package systems.zlink.framework.runtime.locations;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
+import com.google.protobuf.ByteString;
+import zlink.framework.service.v1.ServiceWireV1;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -15,7 +20,6 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityEntry;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityExpectFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityPage;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityPut;
-import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityStored;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkMeshNodeDescriptorKey;
@@ -25,13 +29,11 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementCapacity
 import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationDeleteResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationFound;
 import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationStore;
+import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 
-import java.io.ByteArrayOutputStream;
 import java.lang.reflect.Proxy;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Instant;
@@ -43,7 +45,6 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.zip.CRC32C;
 
 final class ZLinkInstanceActivationStartupRecoveryTest {
     private static final String MESH_NAME = "game";
@@ -228,7 +229,7 @@ final class ZLinkInstanceActivationStartupRecoveryTest {
             String storeVersion, ZLinkPlacementAllocationState state, byte[] payload) {
         return new ZLinkAuthorityEntry(
                 AUTHORITY_KEY,
-                new ZLinkAuthoritySnapshot(
+                authoritySnapshot(
                         storeVersion,
                         payload,
                         OBJECT_GENERATION,
@@ -322,7 +323,7 @@ final class ZLinkInstanceActivationStartupRecoveryTest {
                                         List.of(
                                                 new ZLinkAuthorityEntry(
                                                         current.key(),
-                                                        new ZLinkAuthoritySnapshot(
+                                                        authoritySnapshot(
                                                                 stored.storeVersion(),
                                                                 stored.payload(),
                                                                 stored.objectGeneration(),
@@ -376,54 +377,14 @@ final class ZLinkInstanceActivationStartupRecoveryTest {
     }
 
     private static byte[] recoveryEnvelope() {
-        var payloadCodec = new ZLinkServiceM6AWireCodec();
-        byte[] application =
-                payloadCodec.encodeApplicationPayload(
-                        new ZLinkServiceM6AWireCodec.ApplicationPayload(
-                                "packet",
-                                "application/json",
-                                "{}".getBytes(StandardCharsets.UTF_8)));
-        ByteArrayOutputStream body = new ByteArrayOutputStream();
-        text8(body, SPOT_RID.toString());
-        text8(body, STABLE_TYPE);
-        text8(body, MESH_NAME);
-        text8(body, NODE_RID.toString());
-        u64(body, NODE_GENERATION);
-        text8(body, "41");
-        text8(body, "source-node");
-        u64(body, 19);
-        body.write(0);
-        body.write(1);
-        u64(body, 1);
-        u64(body, 2);
-        u64(body, 1000);
-        body.write(0);
-        body.writeBytes(application);
-        ByteArrayOutputStream result = new ByteArrayOutputStream();
-        result.writeBytes(new byte[] {0x5a, 0x4c, 0x49, 0x41, 1, 0, 0});
-        u32(result, body.size());
-        result.writeBytes(body.toByteArray());
-        CRC32C crc = new CRC32C();
-        byte[] withoutChecksum = result.toByteArray();
-        crc.update(withoutChecksum, 0, withoutChecksum.length);
-        u32(result, crc.getValue());
-        return result.toByteArray();
-    }
-
-    private static void text8(ByteArrayOutputStream output, String value) {
-        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
-        output.write(bytes.length);
-        output.writeBytes(bytes);
-    }
-
-    private static void u32(ByteArrayOutputStream output, long value) {
-        output.writeBytes(
-                ByteBuffer.allocate(4).order(ByteOrder.BIG_ENDIAN).putInt((int) value).array());
-    }
-
-    private static void u64(ByteArrayOutputStream output, long value) {
-        output.writeBytes(
-                ByteBuffer.allocate(8).order(ByteOrder.BIG_ENDIAN).putLong(value).array());
+        var application = new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                "packet", "application/json", "{}".getBytes(StandardCharsets.UTF_8));
+        return new ZLinkInstanceActivationRecoveryCodec().encode(
+                new ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope(
+                        SPOT_RID.toString(), STABLE_TYPE, MESH_NAME, NODE_RID, NODE_GENERATION,
+                        "41", RoutingId.from("source-node"), 19, Optional.empty(),
+                        false, 1, 2, null, 1000, ServiceWireV1.MetadataFrame.getDefaultInstance(),
+                        application.descriptor(), ByteString.copyFrom(application.payloadForCodec())));
     }
 
     private static void assertFence(ZLinkServiceM6BWireCodec.InstanceRouteFence fence) {

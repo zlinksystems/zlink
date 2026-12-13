@@ -1,5 +1,8 @@
 package systems.zlink.framework.runtime.spots;
 
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+
+import zlink.framework.service.v1.ServiceWireV1;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -16,7 +19,7 @@ final class ZLinkCanonicalActorRelocationTimerTest {
                         "heartbeat",
                         TestTimerHandler.class.getName(),
                         1000,
-                        1,
+                        ServiceWireV1.TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_SKIP_LATE_TICKS,
                         1,
                         true,
                         7,
@@ -37,7 +40,7 @@ final class ZLinkCanonicalActorRelocationTimerTest {
                         List.of(),
                         timerEnvelope);
         var decoded =
-                ZLinkCanonicalActorRelocationEnvelope.decode(root, relocationId, "actor-a", true);
+                ZLinkCanonicalActorRelocationEnvelope.decode(ZLinkRelocationStreamFixture.decode(root), relocationId, "actor-a", true);
 
         assertArrayEquals(timerEnvelope, decoded.timerEnvelope());
         assertEquals(

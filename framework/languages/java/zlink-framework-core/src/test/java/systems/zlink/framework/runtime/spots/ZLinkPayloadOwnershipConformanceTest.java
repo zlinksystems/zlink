@@ -1,7 +1,7 @@
 package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -22,6 +22,9 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendRequestResul
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendTopicMessage;
 import systems.zlink.framework.spots.ZLinkSpotSubscriptionHandler;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataEntry;
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.nio.file.Files;
 import java.util.List;
@@ -62,34 +65,36 @@ final class ZLinkPayloadOwnershipConformanceTest {
 
     @Test
     void metadataCopiesOnlyAtAdmissionAndAccessorsReturnOwnerViews() {
-        byte[] routeSource = new byte[] {7, 8};
+        var routeSource = MetadataFrame.newBuilder()
+                .addItems(MetadataEntry.newBuilder().setKey("trace").setValue("7"));
         ZLinkBackendReceived route =
                 new ZLinkBackendReceived(
                         ZLinkBackendRequestResult.OK,
                         Optional.empty(),
                         Optional.empty(),
                         Optional.empty(),
-                        routeSource,
+                        routeSource.build(),
                         List.of(Message.from("route")),
                         null,
                         () -> {});
-        byte[] topicSource = new byte[] {9, 10};
+        var topicSource = MetadataFrame.newBuilder()
+                .addItems(MetadataEntry.newBuilder().setKey("trace").setValue("9"));
         ZLinkBackendTopicMessage topic =
                 new ZLinkBackendTopicMessage(
                         Optional.empty(),
                         "channel",
                         "topic",
-                        topicSource,
+                        topicSource.build(),
                         List.of(Message.from("topic")));
         try {
-            routeSource[0] = 1;
-            topicSource[0] = 2;
-            byte[] routeView = route.applicationMetadata();
-            byte[] topicView = topic.applicationMetadata();
-            assertNotSame(routeSource, routeView);
-            assertNotSame(topicSource, topicView);
-            assertEquals(7, routeView[0]);
-            assertEquals(9, topicView[0]);
+            routeSource.getItemsBuilder(0).setValue("1");
+            topicSource.getItemsBuilder(0).setValue("2");
+            var routeView = route.applicationMetadata();
+            var topicView = topic.applicationMetadata();
+            assertNotEquals(routeSource.build(), routeView);
+            assertNotEquals(topicSource.build(), topicView);
+            assertEquals("7", routeView.getItems(0).getValue());
+            assertEquals("9", topicView.getItems(0).getValue());
             assertSame(routeView, route.applicationMetadata());
             assertSame(routeView, route.applicationMetadata());
             assertSame(topicView, topic.applicationMetadata());

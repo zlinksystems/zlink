@@ -221,7 +221,9 @@ final class ZLinkRedisAggregateRelocationCapacityLiveTest {
             assertEquals(
                     ZLinkObjectCommitResult.COMMITTED,
                     repository
-                            .commit(reserved.reservation(), new byte[] {1}, () -> false)
+                            .commit(reserved.reservation(),
+                                    roomPayload(node, spotId, ZLinkServiceAuthorityPayloadCodec.State.READY),
+                                    () -> false)
                             .toCompletableFuture()
                             .get());
             return ZLinkAuthorityKeyCodec.spot(spotId);
@@ -272,18 +274,7 @@ final class ZLinkRedisAggregateRelocationCapacityLiveTest {
                                     current.authorityOwnerGeneration(),
                                     current.storeVersion(),
                                     ZLinkAuthorityGenerationTransition.NEW_OWNER,
-                                    // The commit publishes these bytes with the target
-                                    // owner location, so they are a real source authority.
-                                    new ZLinkServiceAuthorityPayloadCodec()
-                                            .encodeUser(
-                                                    ZLinkServiceAuthorityPayloadCodec.State.READY,
-                                                    "room",
-                                                    "moved-room",
-                                                    owner.ownerId(),
-                                                    owner.leaseGeneration(),
-                                                    source.meshName(),
-                                                    source.rid(),
-                                                    source.lifecycleGeneration()),
+                                    current.payload(),
                                     new byte[] {'[', ']'})),
                     new ZLinkMeshNodeDescriptorKey(target.meshName(), target.rid()),
                     target.lifecycleGeneration(),
@@ -303,9 +294,16 @@ final class ZLinkRedisAggregateRelocationCapacityLiveTest {
                     new ZLinkMeshNodeDescriptorKey(node.meshName(), node.rid()),
                     node.lifecycleGeneration(),
                     owner,
-                    new byte[] {1},
+                    roomPayload(node, spotId, ZLinkServiceAuthorityPayloadCodec.State.CREATING),
                     ZLinkPlacementCapacityBundle.spot(
                             ZLinkPlacementObjectKind.USER_SPOT, "room", 1));
+        }
+
+        private byte[] roomPayload(ZLinkMeshNodeDescriptor node, String id,
+                ZLinkServiceAuthorityPayloadCodec.State state) {
+            return new ZLinkServiceAuthorityPayloadCodec().encodeUser(
+                    state, "room", id, owner.ownerId(), owner.leaseGeneration(), node.meshName(),
+                    node.rid(), node.lifecycleGeneration());
         }
 
         @Override

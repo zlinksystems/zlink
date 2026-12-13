@@ -3,23 +3,26 @@ package systems.zlink.framework.runtime.internal.backend;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 public record ZLinkBackendTopicMessage(
         Optional<RoutingId> routingId,
         String channelName,
         String topic,
-        byte[] applicationMetadata,
+        MetadataFrame applicationMetadata,
         List<Message> parts,
         String contentType) {
     public ZLinkBackendTopicMessage {
         applicationMetadata =
-                applicationMetadata == null ? new byte[0] : applicationMetadata.clone();
+                Objects.requireNonNull(applicationMetadata, "applicationMetadata");
     }
 
     public int applicationMetadataSize() {
-        return applicationMetadata.length;
+        return applicationMetadata.getSerializedSize();
     }
 
     /** Backward-compatible constructor without an inbound content type. */
@@ -27,26 +30,21 @@ public record ZLinkBackendTopicMessage(
             Optional<RoutingId> routingId,
             String channelName,
             String topic,
-            byte[] applicationMetadata,
+            MetadataFrame applicationMetadata,
             List<Message> parts) {
         this(routingId, channelName, topic, applicationMetadata, parts, null);
     }
 
     public ZLinkBackendTopicMessage(
             Optional<RoutingId> routingId, String topic, List<Message> parts) {
-        this(routingId, null, topic, new byte[0], parts, null);
+        this(routingId, null, topic, MetadataFrame.getDefaultInstance(), parts, null);
     }
 
     public ZLinkBackendTopicMessage(
             Optional<RoutingId> routingId,
             String topic,
-            byte[] applicationMetadata,
+            MetadataFrame applicationMetadata,
             List<Message> parts) {
         this(routingId, null, topic, applicationMetadata, parts, null);
-    }
-
-    @Override
-    public byte[] applicationMetadata() {
-        return applicationMetadata;
     }
 }

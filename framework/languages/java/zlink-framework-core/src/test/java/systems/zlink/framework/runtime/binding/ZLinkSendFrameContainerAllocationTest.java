@@ -14,8 +14,11 @@ import systems.zlink.contracts.core.Zlink;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.configuration.ZLinkApplicationJobQueueProfile;
 import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueue;
+import systems.zlink.framework.runtime.internal.service.ZLinkRouteMeshApplicationWire;
 import systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata;
 import systems.zlink.framework.testsupport.ChildJvm;
+
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.lang.management.ManagementFactory;
 import java.nio.file.Files;
@@ -55,11 +58,11 @@ public final class ZLinkSendFrameContainerAllocationTest {
         for (boolean metadata : new boolean[] {false, true}) {
             try (Fixture fixture = new Fixture()) {
                 fixture.sendBatch(200, metadata);
-                long[] baseline = recordContainers(() -> baselineBatch(metadata), true);
+                long[] baseline = recordContainers(ZLinkSendFrameContainerAllocationTest::baselineBatch, true);
                 long[] actual = recordContainers(() -> fixture.sendBatch(SAMPLES, metadata), false);
                 System.out.printf(
-                        "arity=%d baselineObjects=%d actualObjects=%d baselineBytes=%d actualBytes=%d sends=%d%n",
-                        metadata ? 3 : 2, baseline[0], actual[0], baseline[1], actual[1], SAMPLES);
+                        "metadata=%s baselineObjects=%d actualObjects=%d baselineBytes=%d actualBytes=%d sends=%d%n",
+                        metadata, baseline[0], actual[0], baseline[1], actual[1], SAMPLES);
                 assertTrue(baseline[0] > 0, "the ordinary immutable list is the positive control");
                 excessObjects += Math.abs(actual[0] - baseline[0]);
                 excessBytes += Math.abs(actual[1] - baseline[1]);
@@ -73,20 +76,17 @@ public final class ZLinkSendFrameContainerAllocationTest {
                 0, excessBytes, "no frame-container bytes beyond the same-JVM immutable baseline");
     }
 
-    private static void baselineBatch(boolean metadata) {
+    private static void baselineBatch() {
         try (Message header = Message.from("header");
-                Message attributes = Message.from("metadata");
                 Message body = Message.from("body")) {
             for (int index = 0; index < SAMPLES; index++) {
-                baselineList(header, attributes, body, metadata);
+                baselineList(header, body);
             }
         }
     }
 
-    private static void baselineList(
-            Message header, Message metadata, Message body, boolean included) {
-        baselineFrames =
-                List.copyOf(included ? List.of(header, metadata, body) : List.of(header, body));
+    private static void baselineList(Message header, Message body) {
+        baselineFrames = List.copyOf(List.of(header, body));
     }
 
     @FunctionalInterface
@@ -137,8 +137,8 @@ public final class ZLinkSendFrameContainerAllocationTest {
                                                     .getName()
                                                     .equals(owner)
                                             && "baselineList".equals(method)
-                                    : (ZLinkJavaRawMeshNode.class.getName().equals(owner)
-                                                    && "encodeApplicationFrames".equals(method))
+                                    : (ZLinkRouteMeshApplicationWire.class.getName().equals(owner)
+                                                    && "messages".equals(method))
                                             || (ZLinkJavaRawServicePort.class
                                                             .getName()
                                                             .equals(owner)
@@ -184,8 +184,9 @@ public final class ZLinkSendFrameContainerAllocationTest {
         final ZLinkJavaRawMeshNode target = new ZLinkJavaRawMeshNode(context, "send-frames");
         final RoutingId targetId = RoutingId.from("send-frames-target");
         final AtomicReference<Throwable> receiveFailure = new AtomicReference<>();
-        final byte[] metadata = ZLinkApplicationMetadata.empty().with("trace", "value").encode();
+        final MetadataFrame metadata = ZLinkApplicationMetadata.empty().with("trace", "value").frame();
         volatile CountDownLatch deliveries;
+        volatile java.util.Map<String, String> expectedMetadata = java.util.Map.of();
 
         Fixture() throws Exception {
             this(null);
@@ -204,6 +205,7 @@ public final class ZLinkSendFrameContainerAllocationTest {
                         record -> {
                             try (record) {
                                 assertArrayEquals(PAYLOAD, record.parts().getFirst().toByteArray());
+                                assertEquals(expectedMetadata, ZLinkApplicationMetadata.values(record.applicationMetadata()));
                             } catch (Throwable failure) {
                                 receiveFailure.compareAndSet(null, failure);
                             } finally {
@@ -232,11 +234,12 @@ public final class ZLinkSendFrameContainerAllocationTest {
         }
 
         void sendBatch(int count, boolean included) throws Exception {
+            expectedMetadata = included ? java.util.Map.of("trace", "value") : java.util.Map.of();
             deliveries = new CountDownLatch(count);
             for (int index = 0; index < count; index++) {
                 try (Message payload = Message.from(PAYLOAD)) {
                     source.spotNode()
-                            .sendToNode(targetId, included ? metadata : null, List.of(payload))
+                            .sendToNode(targetId, included ? metadata : MetadataFrame.getDefaultInstance(), List.of(payload))
                             .toCompletableFuture()
                             .join();
                 }

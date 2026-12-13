@@ -3,9 +3,11 @@ package systems.zlink.framework.runtime.spots;
 import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import systems.zlink.framework.spots.ZLinkTimerOptions;
 import systems.zlink.framework.spots.ZLinkTimerOverrunPolicy;
 import systems.zlink.framework.spots.ZLinkTimerTick;
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -30,7 +32,6 @@ final class ZLinkSpotTimerRelocationEnvelope {
     private static final int VERSION = 1;
     private static final int MAX_TIMERS = 100_000;
     private static final int MAX_STRING_BYTES = 1024 * 1024;
-    private static final int CANONICAL_OVERRUN_POLICY_OFFSET = 1;
     private static final int ACTION_NEXT_SCHEDULED = 1;
     private static final int ACTION_PENDING_TICK = 2;
 
@@ -68,8 +69,7 @@ final class ZLinkSpotTimerRelocationEnvelope {
                                     timer.name(),
                                     timer.handlerType().getName(),
                                     timer.schedule().period().toMillis(),
-                                    timer.schedule().options().overrunPolicy().value()
-                                            + CANONICAL_OVERRUN_POLICY_OFFSET,
+                                    protobufPolicy(timer.schedule().options().overrunPolicy()),
                                     timer.schedule().options().maxCatchUpTicks(),
                                     timer.schedule().options().stopOnUnhandledException(),
                                     timer.schedule().deliveryIndex(),
@@ -90,9 +90,7 @@ final class ZLinkSpotTimerRelocationEnvelope {
                         .map(
                                 value -> {
                                     ZLinkTimerOverrunPolicy policy =
-                                            decodeOverrunPolicy(
-                                                    value.overrunPolicy()
-                                                            - CANONICAL_OVERRUN_POLICY_OFFSET);
+                                            projectPolicy(value.overrunPolicy());
                                     Duration period = Duration.ofMillis(value.periodMilliseconds());
                                     Instant next =
                                             Instant.ofEpochMilli(
@@ -149,11 +147,35 @@ final class ZLinkSpotTimerRelocationEnvelope {
         return encode(new ZLinkSpotTimerRegistry.FrozenTimers(timers));
     }
 
+    static void writeRegistration(ZLinkServiceRelocationEnvelopeCodec.Writer writer,
+            long participant, CanonicalTimer timer) throws IOException {
+        writer.write(ServiceWireV1.RelocationRecordHeader.newBuilder()
+                .setTimerRegistration(ServiceWireV1.RelocationTimerRegistration.newBuilder()
+                        .setParticipantId(participant).setName(timer.name()).setHandlerType(timer.handlerType())
+                        .setPeriodMilliseconds(timer.periodMilliseconds())
+                        .setOverrunPolicy(timer.overrunPolicy()).setMaxCatchUpTicks(timer.maxCatchUpTicks())
+                        .setStopOnUnhandledException(timer.stopOnUnhandledException())
+                        .setLastCompletedDeliveryIndex(timer.lastCompletedDeliveryIndex())
+                        .setLastCompletedScheduledIndex(timer.lastCompletedScheduledIndex())
+                        .setNextScheduledAtUnixMilliseconds(timer.nextScheduledAtUnixMilliseconds())), null);
+    }
+
+    static void writePendingTick(ZLinkServiceRelocationEnvelopeCodec.Writer writer,
+            long participant, long sequence, CanonicalTimer timer) throws IOException {
+        var tick = timer.pending();
+        writer.write(ServiceWireV1.RelocationRecordHeader.newBuilder()
+                .setPendingTimerTick(ServiceWireV1.RelocationPendingTimerTick.newBuilder()
+                        .setParticipantId(participant).setOrder(sequence).setTimerName(timer.name())
+                        .setDeliveryIndex(tick.deliveryIndex()).setScheduledIndex(tick.scheduledIndex())
+                        .setScheduledAtUnixMilliseconds(tick.scheduledAtUnixMilliseconds())
+                        .setSkippedTicks(tick.skippedTicks())), null);
+    }
+
     record CanonicalTimer(
             String name,
             String handlerType,
             long periodMilliseconds,
-            int overrunPolicy,
+            ServiceWireV1.TimerOverrunPolicyKind overrunPolicy,
             long maxCatchUpTicks,
             boolean stopOnUnhandledException,
             long lastCompletedDeliveryIndex,
@@ -282,6 +304,23 @@ final class ZLinkSpotTimerRelocationEnvelope {
         writeInstant(output, schedule.startedAt());
         output.writeLong(schedule.deliveryIndex());
         output.writeLong(schedule.lastScheduledIndex());
+    }
+
+    private static ServiceWireV1.TimerOverrunPolicyKind protobufPolicy(ZLinkTimerOverrunPolicy policy) {
+        return switch (policy) {
+            case SKIP_LATE_TICKS -> ServiceWireV1.TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_SKIP_LATE_TICKS;
+            case CATCH_UP_BOUNDED -> ServiceWireV1.TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_CATCH_UP_BOUNDED;
+            case DELAY_NEXT_TICK -> ServiceWireV1.TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_DELAY_NEXT_TICK;
+        };
+    }
+
+    private static ZLinkTimerOverrunPolicy projectPolicy(ServiceWireV1.TimerOverrunPolicyKind policy) {
+        return switch (policy) {
+            case TIMER_OVERRUN_POLICY_KIND_SKIP_LATE_TICKS -> ZLinkTimerOverrunPolicy.SKIP_LATE_TICKS;
+            case TIMER_OVERRUN_POLICY_KIND_CATCH_UP_BOUNDED -> ZLinkTimerOverrunPolicy.CATCH_UP_BOUNDED;
+            case TIMER_OVERRUN_POLICY_KIND_DELAY_NEXT_TICK -> ZLinkTimerOverrunPolicy.DELAY_NEXT_TICK;
+            default -> throw invalid(null);
+        };
     }
 
     private static ZLinkTimerOverrunPolicy decodeOverrunPolicy(int wireValue) {

@@ -252,35 +252,15 @@ final class ZLinkEndedInstanceIntentTest {
                                                                 MESH_NAME, rid),
                                                         1,
                                                         owner,
-                                                        new byte[] {1},
+                                                        spotPayload(kind, owner, rid,
+                                                                ZLinkServiceAuthorityPayloadCodec.State.CREATING),
                                                         ZLinkPlacementCapacityBundle.spot(
                                                                 kind, "room", 1)),
                                                 () -> false)
                                         .toCompletableFuture()
                                         .join())
                         .reservation();
-        byte[] ready =
-                kind == ZLinkPlacementObjectKind.USER_SPOT
-                        ? new ZLinkServiceAuthorityPayloadCodec()
-                                .encodeUser(
-                                        ZLinkServiceAuthorityPayloadCodec.State.READY,
-                                        "room",
-                                        "ended-instance-spot",
-                                        owner.ownerId(),
-                                        owner.leaseGeneration(),
-                                        MESH_NAME,
-                                        rid,
-                                        1)
-                        : new ZLinkServiceAuthorityPayloadCodec()
-                                .encodeInstance(
-                                        ZLinkServiceAuthorityPayloadCodec.State.READY,
-                                        "room",
-                                        "ended-instance-spot",
-                                        owner.ownerId(),
-                                        owner.leaseGeneration(),
-                                        MESH_NAME,
-                                        rid,
-                                        1);
+        byte[] ready = spotPayload(kind, owner, rid, ZLinkServiceAuthorityPayloadCodec.State.READY);
         assertEquals(
                 ZLinkObjectCommitResult.COMMITTED,
                 repository.commit(reservation, ready, () -> false).toCompletableFuture().join());
@@ -492,6 +472,18 @@ final class ZLinkEndedInstanceIntentTest {
             }
         }
     }
+
+    private static byte[] spotPayload(
+            ZLinkPlacementObjectKind kind, ZLinkLocationOwnerToken owner, RoutingId rid,
+            ZLinkServiceAuthorityPayloadCodec.State state) {
+        var codec = new ZLinkServiceAuthorityPayloadCodec();
+        return kind == ZLinkPlacementObjectKind.USER_SPOT
+                ? codec.encodeUser(state, "room", "ended-instance-spot", owner.ownerId(),
+                        owner.leaseGeneration(), MESH_NAME, rid, 1)
+                : codec.encodeInstance(state, "room", "ended-instance-spot", owner.ownerId(),
+                        owner.leaseGeneration(), MESH_NAME, rid, 1);
+    }
+
 
     private static void observeReleaseWait(
             AtomicLong monotonicNanos,

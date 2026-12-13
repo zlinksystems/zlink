@@ -25,7 +25,9 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepositor
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkRelocationAdapterRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec.StreamPayload;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
@@ -67,8 +69,6 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
     //  not support the exact seal/high-water barrier.
     private final ZLinkSessionRelocationPeerClient sessionSealer;
     private final Duration sessionRelocationSealTimeout;
-    private final ZLinkActorAuthorityPayloadCodec authorities =
-            new ZLinkActorAuthorityPayloadCodec();
 
     ZLinkStandaloneActorRelocationSourceBuilder(
             String meshName,
@@ -360,7 +360,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                                                 + " null")
                                                                 .clone();
 
-                                                byte[] actorJoinRecovery = null;
+                                                ZLinkServiceFrozenRecordCodec.WireRecord actorJoinRecovery = null;
                                                 if (directJoin != null) {
                                                     String relocationContentType =
                                                             admission.owned().snapshotPolicy()
@@ -453,9 +453,10 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                                                     directJoin
                                                                                             .replyContentType(),
                                                                                     directJoin
-                                                                                            .rawReply()));
+                                                                                            .rawReply(),
+                                                                                    directJoin.completionRequested()));
                                                 }
-                                                final byte[] capturedActorJoinRecovery =
+                                                final ZLinkServiceFrozenRecordCodec.WireRecord capturedActorJoinRecovery =
                                                         actorJoinRecovery;
                                                 Optional<ZLinkSpotRetireControl.SessionRouteFence>
                                                         capturedRoute =
@@ -505,7 +506,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                                                         admission,
                                                                                         fence,
                                                                                         ZLinkCanonicalActorRelocationEnvelope
-                                                                                                .encode(
+                                                                                                .encodePayload(
                                                                                                         relocationId,
                                                                                                         admission
                                                                                                                 .owned()
@@ -705,14 +706,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
                                                 "Actor authority is not Ready on the source: "
                                                         + key));
                             }
-                            var authority =
-                                    authorities
-                                            .decode(snapshot.payload())
-                                            .orElseThrow(
-                                                    () ->
-                                                            new IllegalStateException(
-                                                                    "Actor authority payload is"
-                                                                            + " invalid"));
+                            var authority = snapshot.requireActor(actorId);
                             String stableType = actors.actorType(actorId);
                             var factory = factories.get(stableType);
                             if (factory == null) {
@@ -928,7 +922,7 @@ final class ZLinkStandaloneActorRelocationSourceBuilder {
     private ZLinkSpotRetireControl.StageRequest stageRequest(
             Admission admission,
             ZLinkAggregateFence fence,
-            byte[] relocationPayload,
+            StreamPayload relocationPayload,
             Optional<ZLinkSpotRetireControl.SessionRouteFence> sessionRoute,
             String targetSpotId,
             long advertisedReceiveChunkLimitBytes) {
