@@ -20,6 +20,17 @@ using namespace zlink::framework::runtime;
 using zlink::framework::test::opaque_store::bytes;
 using namespace std::chrono_literals;
 
+constexpr std::string_view inventory_prefix_base = "zlink:v11:aggregate-inventory:";
+constexpr std::size_t fixture_participant_count = 3;
+constexpr std::size_t fixture_page_count = 1;
+constexpr std::size_t fixture_inventory_record_count =
+  1 + fixture_page_count + fixture_participant_count * 2;
+
+std::string inventory_prefix_for (std::string_view suffix)
+{
+    return std::string (inventory_prefix_base) + std::string (suffix) + ":";
+}
+
 class observed_inventory_store_t final : public location_store_t
 {
   public:
@@ -54,7 +65,7 @@ class observed_inventory_store_t final : public location_store_t
                 interrupt = true;
             if (const auto *removed = std::get_if<store_delete_t> (&mutation);
                 removed
-                && (removed->key.value.starts_with ("zlink:v11:aggregate-inventory:")
+                && (removed->key.value.starts_with (inventory_prefix_base)
                     || removed->key.value.starts_with ("zlink:v11:aggregate:")))
             {
                 if (interrupt_before_delete)
@@ -88,6 +99,28 @@ class observed_inventory_store_t final : public location_store_t
 class LocationAggregateInventory : public zlink::framework::test::location_aggregate_fixture_t
 {
   protected:
+    bool prepare_inventory (provider_location_repository_t &repository,
+                            aggregate_fence_t &fence,
+                            std::string &prefix,
+                            store_key_t &aggregate,
+                            bool terminal)
+    {
+        const auto prepared = repository.prepare_aggregate (make_request (repository))
+                                .result ().value ();
+        if (!std::holds_alternative<aggregate_prepared_t> (prepared))
+            return false;
+        fence = std::get<aggregate_prepared_t> (prepared).fence;
+        if (terminal) {
+            const auto aborted = repository.abort_aggregate (fence).result ();
+            if (!aborted || aborted.value () != aggregate_abort_result_t::aborted)
+                return false;
+        }
+        const auto suffix = aggregate_inventory::key_suffix (fence);
+        prefix = inventory_prefix_for (suffix);
+        aggregate = store_key_t{"zlink:v11:aggregate:" + suffix};
+        return true;
+    }
+
     void replace_progress (location_repository_t &repository,
                            aggregate_participant_t &participant,
                            authority_aggregate_codec::json_t progress)
@@ -160,16 +193,10 @@ class LocationAggregateInventory : public zlink::framework::test::location_aggre
     {
         observed_inventory_store_t provider;
         provider_location_repository_t repository (provider);
-        const auto prepared = repository.prepare_aggregate (make_request (repository))
-                                .result ().value ();
-        ASSERT_TRUE (std::holds_alternative<aggregate_prepared_t> (prepared));
-        const auto fence = std::get<aggregate_prepared_t> (prepared).fence;
-        ASSERT_EQ (repository.abort_aggregate (fence).result ().value (),
-                   aggregate_abort_result_t::aborted);
-
-        const auto suffix = aggregate_inventory::key_suffix (fence);
-        const std::string prefix = "zlink:v11:aggregate-inventory:" + suffix + ":";
-        const store_key_t aggregate{"zlink:v11:aggregate:" + suffix};
+        aggregate_fence_t fence;
+        std::string prefix;
+        store_key_t aggregate;
+        ASSERT_TRUE (prepare_inventory (repository, fence, prefix, aggregate, true));
         const store_key_t missing_key{prefix + std::string (missing)};
         const store_key_t root{prefix + "root"};
         provider.interrupt_before_delete = true;
@@ -197,9 +224,10 @@ class LocationAggregateInventory : public zlink::framework::test::location_aggre
         EXPECT_TRUE (std::holds_alternative<store_missing_t> (
           provider.read (aggregate).result ().value ()));
 
-        ASSERT_EQ (provider.deletion_order.size (), 8u);
+        ASSERT_EQ (provider.deletion_order.size (), fixture_inventory_record_count + 1);
         EXPECT_EQ (provider.deletion_order.back (), aggregate.value);
-        const auto children = root.value == missing_key.value ? 7u : 6u;
+        const auto children = fixture_inventory_record_count
+                              - (root.value == missing_key.value ? 1u : 2u);
         if (root.value != missing_key.value)
             EXPECT_EQ (provider.deletion_order[children], root.value);
         for (std::size_t index = 0; index < children; ++index) {
@@ -213,17 +241,10 @@ class LocationAggregateInventory : public zlink::framework::test::location_aggre
     {
         observed_inventory_store_t provider;
         provider_location_repository_t repository (provider);
-        const auto prepared = repository.prepare_aggregate (make_request (repository))
-                                .result ().value ();
-        ASSERT_TRUE (std::holds_alternative<aggregate_prepared_t> (prepared));
-        const auto fence = std::get<aggregate_prepared_t> (prepared).fence;
-        if (terminal)
-            ASSERT_EQ (repository.abort_aggregate (fence).result ().value (),
-                       aggregate_abort_result_t::aborted);
-
-        const auto suffix = aggregate_inventory::key_suffix (fence);
-        const std::string prefix = "zlink:v11:aggregate-inventory:" + suffix + ":";
-        const store_key_t aggregate{"zlink:v11:aggregate:" + suffix};
+        aggregate_fence_t fence;
+        std::string prefix;
+        store_key_t aggregate;
+        ASSERT_TRUE (prepare_inventory (repository, fence, prefix, aggregate, terminal));
         const bool damage_root_digest = field == "root-digest";
         const bool damage_aggregate_count = field == "aggregate-participant-count";
         const store_key_t affected{damage_aggregate_count
@@ -371,7 +392,7 @@ class LocationAggregateInventory : public zlink::framework::test::location_aggre
 
         if (use_provider) {
             const auto suffix = aggregate_inventory::key_suffix (fence);
-            const auto inventory_prefix = "zlink:v11:aggregate-inventory:" + suffix + ":";
+            const auto inventory_prefix = inventory_prefix_for (suffix);
             const auto rows = provider.scan ({inventory_prefix, {}, 10}).result ().value ();
             EXPECT_TRUE (std::get<store_scan_page_t> (rows).items.empty ());
             const auto &deletions = provider.deletion_order;
@@ -456,7 +477,7 @@ TEST_F (LocationAggregateInventory, SealsInventoryBeforePreparingClaim)
         const aggregate_fence_t fence{request.aggregate_id, request.aggregate_generation};
         const auto suffix = aggregate_inventory::key_suffix (fence);
         const store_key_t aggregate_key{"zlink:v11:aggregate:" + suffix};
-        const auto inventory_prefix = "zlink:v11:aggregate-inventory:" + suffix + ":";
+        const auto inventory_prefix = inventory_prefix_for (suffix);
         const store_key_t root_key{inventory_prefix + "root"};
         const std::string_view point (boundary);
         provider.interrupt_after_put = point == "page"   ? inventory_prefix + "page:0:0"
