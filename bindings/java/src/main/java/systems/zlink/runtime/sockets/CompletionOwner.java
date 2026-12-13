@@ -987,8 +987,6 @@ final class CompletionOwner implements AutoCloseable {
         // Guarded by this monitor. An active runner is represented by its thread.
         private Object runner;
         private boolean closed;
-        private Submission cachedSubmission;
-
         // Called with the strand monitor held. The existing nodes form the FIFO.
         boolean enqueue(PublicSettlement batch, PublicSettlement last) {
             if (tail == null) {
@@ -1010,11 +1008,7 @@ final class CompletionOwner implements AutoCloseable {
         // Called with the strand monitor held. The runner can release the queue
         // before ForkJoinPool finishes the task.
         private Submission takeSubmission() {
-            if (cachedSubmission == null || !cachedSubmission.isDone())
-                cachedSubmission = new Submission();
-            else
-                cachedSubmission.reinitialize();
-            return cachedSubmission;
+            return new Submission();
         }
 
         private void runScheduled() {

@@ -14,7 +14,6 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ForkJoinPool;
-import java.util.concurrent.ForkJoinTask;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -364,41 +363,43 @@ class CompletionStrandContractTest {
     }
 
     @Test
-    void submissionIsReusedAfterThePoolCompletesIt() throws Exception {
+    void eachSubmissionCompletesItsQueuedSettlementsOnce() throws Exception {
         try (Fixture fixture = new Fixture()) {
             var entered = new CompletableFuture<Void>();
             var release = new CompletableFuture<Void>();
+            var completed = new CopyOnWriteArrayList<String>();
             var first = request(fixture.a, "first").thenAccept(parts -> {
                 Message.closeAll(parts);
                 entered.complete(null);
                 release.join();
+                completed.add("first");
             });
             fixture.echo("first");
             fixture.waitFor(1);
-            Object strand = strand(fixture.a);
-            ForkJoinTask<?> task;
             try {
                 await(entered);
-                task = cachedSubmission(strand);
-                var queued = request(fixture.a, "queued").thenAccept(Message::closeAll);
+                var queued = request(fixture.a, "queued").thenAccept(parts -> {
+                    Message.closeAll(parts);
+                    completed.add("queued");
+                });
                 fixture.echo("queued");
                 fixture.waitFor(1);
-                assertSame(task, cachedSubmission(strand));
-                assertFalse(task.isDone());
                 assertFalse(queued.isDone());
                 release.complete(null);
                 await(first);
                 await(queued);
-                TestSupport.awaitCondition(task::isDone);
             } finally {
                 release.complete(null);
             }
 
-            var next = request(fixture.a, "next").thenAccept(Message::closeAll);
+            var next = request(fixture.a, "next").thenAccept(parts -> {
+                Message.closeAll(parts);
+                completed.add("next");
+            });
             fixture.echo("next");
             fixture.waitFor(1);
             await(next);
-            assertSame(task, cachedSubmission(strand));
+            assertEquals(List.of("first", "queued", "next"), completed);
         }
     }
 
@@ -408,7 +409,7 @@ class CompletionStrandContractTest {
     }
 
     @Test
-    void drainDuringTaskCleanupUsesAnotherSubmission() throws Exception {
+    void drainDuringTaskCleanupContinuesAfterFailure() throws Exception {
         checkSubmissionDuringFailureCleanup(false);
     }
 
@@ -420,6 +421,8 @@ class CompletionStrandContractTest {
             var handling = new CompletableFuture<Throwable>();
             var finishHandling = new CompletableFuture<Void>();
             var injected = new AssertionError("injected settlement failure");
+            var failingCalls = new AtomicInteger();
+            var nextCalls = new AtomicInteger();
             var first = request(fixture.a, "first").thenAccept(parts -> {
                 Message.closeAll(parts);
                 entered.complete(null);
@@ -441,16 +444,20 @@ class CompletionStrandContractTest {
             });
             try {
                 await(entered);
-                Object strand = strand(fixture.a);
-                var original = cachedSubmission(strand);
-                var failing = request(fixture.a, "failing").thenAccept(Message::closeAll);
+                var failing = request(fixture.a, "failing").thenAccept(parts -> {
+                    Message.closeAll(parts);
+                    failingCalls.incrementAndGet();
+                });
                 fixture.echo("failing");
                 fixture.waitFor(1);
                 owner(fixture.a).wrapQueuedSettlements(settlement -> () -> {
                     settlement.run();
                     throw injected;
                 });
-                var next = request(fixture.a, "next").thenAccept(Message::closeAll);
+                var next = request(fixture.a, "next").thenAccept(parts -> {
+                    Message.closeAll(parts);
+                    nextCalls.incrementAndGet();
+                });
                 if (alreadyQueued) {
                     fixture.echo("next");
                     fixture.waitFor(1);
@@ -458,27 +465,22 @@ class CompletionStrandContractTest {
                 release.complete(null);
                 await(failing);
                 assertSame(injected, await(handling));
-                assertFalse(original.isDone(), "the pool is still executing the old task");
                 if (!alreadyQueued) {
                     fixture.echo("next");
                     fixture.waitFor(1);
                 }
                 await(next);
-                var replacement = cachedSubmission(strand);
-                assertNotSame(original, replacement);
-                TestSupport.awaitCondition(replacement::isDone);
+                assertEquals(1, failingCalls.get());
+                assertEquals(1, nextCalls.get());
 
-                // Shutdown can finish while the retired task is still unwinding.
+                // The failure handler stays blocked while close runs.
                 var close = new FutureTask<Void>(() -> {
                     fixture.a.close();
                     return null;
                 });
                 Thread.ofPlatform().daemon().start(close);
                 close.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
-                assertFalse(original.isDone());
-                assertSame(replacement, cachedSubmission(strand));
                 finishHandling.complete(null);
-                TestSupport.awaitCondition(original::isDone);
             } finally {
                 release.complete(null);
                 finishHandling.complete(null);
@@ -545,15 +547,6 @@ class CompletionStrandContractTest {
                 }
             }
         });
-    }
-
-    private static ForkJoinTask<?> cachedSubmission(Object strand)
-            throws ReflectiveOperationException {
-        var field = strand.getClass().getDeclaredField("cachedSubmission");
-        field.setAccessible(true);
-        synchronized (strand) {
-            return (ForkJoinTask<?>) field.get(strand);
-        }
     }
 
     private static CompletionOwner owner(DealerSocket socket) {
