@@ -1626,6 +1626,7 @@ final class ZLinkProviderAuthorityRepository {
                             var page = ((ZLinkStoreScanPageResult) result).value();
                             CompletionStage<Void> pageRead = completed(null);
                             for (var item : page.items()) {
+                                if (decodeScannedAuthorityKey(item.key()) == null) continue;
                                 var record = decodeStored(item.key(), item.value().bytes());
                                 if (record.allocation().objectKind()
                                         != ZLinkPlacementObjectKind.ACTOR) continue;
