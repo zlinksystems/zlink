@@ -146,10 +146,11 @@ static atomic_bool destroy_returned;
 static quic_platform_mutex event_mutex = QUIC_PLATFORM_MUTEX_INITIALIZER;
 static quic_platform_cond event_changed = QUIC_PLATFORM_COND_INITIALIZER;
 static unsigned event_count;
-static bool worker_started;
+static quic_platform_wake started_wake = QUIC_PLATFORM_INVALID_WAKE;
+static bool observe_worker_wake;
 static atomic_uint idle_waits;
 static enum { WAKE_HEALTHY, WAKE_FAIL_IDLE, WAKE_FAIL_CONNECTING } wake_fault;
-enum { IDLE_WORKER_START_TIMEOUT_MS = 3000, IDLE_OBSERVATION_MS = 150 };
+enum { WORKER_START_TIMEOUT_MS = 3000, IDLE_OBSERVATION_MS = 150 };
 
 static quic_platform_wake fault_wait_handle(quic_platform_wake wake)
 {
@@ -169,17 +170,29 @@ static quic_platform_wake fault_wait_handle(quic_platform_wake wake)
 
 void zlink_quic_test_worker_started(quic_platform_wake wake)
 {
-    if (wake_fault != WAKE_FAIL_IDLE)
+    if (wake_fault == WAKE_FAIL_IDLE) {
+        quic_platform_udp_wait udp = {.socket = QUIC_PLATFORM_INVALID_SOCKET};
+        bool ready;
+        CHECK(quic_platform_wait(fault_wait_handle(wake), &udp, 0, &ready) == QUIC_PLATFORM_FATAL);
+    } else if (!observe_worker_wake) {
         return;
+    }
 
-    wake = fault_wait_handle(wake);
-    quic_platform_udp_wait udp = {.socket = QUIC_PLATFORM_INVALID_SOCKET};
-    bool ready;
-    CHECK(quic_platform_wait(wake, &udp, 0, &ready) == QUIC_PLATFORM_FATAL);
     quic_platform_mutex_lock(&event_mutex);
-    worker_started = true;
+    started_wake = wake;
     quic_platform_cond_broadcast(&event_changed);
     quic_platform_mutex_unlock(&event_mutex);
+}
+
+static quic_platform_wake wait_for_worker_wake(void)
+{
+    const uint64_t deadline = test_deadline_ms(WORKER_START_TIMEOUT_MS);
+    quic_platform_mutex_lock(&event_mutex);
+    while (started_wake == QUIC_PLATFORM_INVALID_WAKE)
+        CHECK(test_wait_until(&event_changed, &event_mutex, deadline));
+    const quic_platform_wake wake = started_wake;
+    quic_platform_mutex_unlock(&event_mutex);
+    return wake;
 }
 
 quic_platform_wake zlink_quic_test_before_wait(quic_platform_wake wake, bool has_udp)
@@ -200,11 +213,7 @@ static void test_idle_wake_fault(void)
     wake_fault = WAKE_FAIL_IDLE;
     zlink_quic_client *client = zlink_quic_client_create(&valid);
     CHECK(client);
-    const uint64_t deadline = test_deadline_ms(IDLE_WORKER_START_TIMEOUT_MS);
-    quic_platform_mutex_lock(&event_mutex);
-    while (!worker_started)
-        CHECK(test_wait_until(&event_changed, &event_mutex, deadline));
-    quic_platform_mutex_unlock(&event_mutex);
+    wait_for_worker_wake();
 
     const uint64_t started = quic_platform_monotonic_ns();
 #ifdef _WIN32
@@ -484,6 +493,52 @@ static void test_split_receive(void)
         free(wire);
     }
     zlink_quic_client_destroy(&client);
+}
+
+static void *release_event(void *event)
+{
+    zlink_quic_event_release(event);
+    return NULL;
+}
+
+static void test_event_release_lifetime(void)
+{
+    observe_worker_wake = true;
+    zlink_quic_client *client = zlink_quic_client_create(&valid);
+    CHECK(client);
+    const quic_platform_wake wake = wait_for_worker_wake();
+    zlink_quic_test_mark_connected(client);
+    CHECK(zlink_quic_test_split_receive(client, empty_packet, sizeof(empty_packet)) == 0);
+    CHECK(zlink_quic_test_split_receive(client, empty_packet, sizeof(empty_packet)) == 0);
+
+    zlink_quic_event event;
+    zlink_quic_packet_event retained;
+    CHECK(zlink_quic_client_poll(client, &event, 1) == 1);
+    CHECK(zlink_quic_client_poll_packet(client, &retained, 1) == 1);
+    CHECK(zlink_quic_client_wait(client, 0) == 0);
+    CHECK(event.type == ZLINK_QUIC_MESSAGE && event.len == sizeof(empty_packet));
+
+    /* The simulated connection leaves the worker idle, so it cannot drain the wake. */
+    quic_platform_udp_wait udp = {.socket = QUIC_PLATFORM_INVALID_SOCKET};
+    bool wake_ready;
+    CHECK(quic_platform_wait(wake, &udp, 0, &wake_ready) == QUIC_PLATFORM_TIMEOUT);
+
+    quic_platform_thread releaser;
+    CHECK(quic_platform_thread_create(&releaser, release_event, &event));
+    quic_platform_thread_join(releaser);
+    CHECK(!event.data && !event.len);
+    CHECK(quic_platform_wait(wake, &udp, 0, &wake_ready) == QUIC_PLATFORM_OK && wake_ready);
+    zlink_quic_event_release(&event);
+    CHECK(zlink_quic_client_wait(client, 0) == 0);
+
+    zlink_quic_client_destroy(&client);
+    observe_worker_wake = false;
+    CHECK(!client);
+    CHECK(retained.event.type == ZLINK_QUIC_MESSAGE && retained.event.len == sizeof(empty_packet));
+    CHECK(memcmp(retained.event.data, empty_packet, sizeof(empty_packet)) == 0);
+    zlink_quic_event_release(&retained.event);
+    zlink_quic_event_release(&retained.event);
+    CHECK(!retained.event.data && !retained.event.len);
 }
 
 static void test_event_wait(void)
@@ -876,7 +931,7 @@ int main(int argc, char **argv)
 #ifdef ZLINK_QUIC_BUNDLED_TEST
     /* The preceding case has destroyed its clients and joined their workers. */
     wake_fault = WAKE_HEALTHY;
-    worker_started = false;
+    started_wake = QUIC_PLATFORM_INVALID_WAKE;
     event_count = 0;
     atomic_store(&idle_waits, 0);
 #endif
@@ -924,6 +979,8 @@ int main(int argc, char **argv)
     puts("PASS full budget, partial ACK and retry after full ACK");
     test_split_receive();
     puts("PASS split reliable PACKETs at 64 KiB and 1 MiB");
+    test_event_release_lifetime();
+    puts("PASS reliable event release on another thread, twice and after destroy");
     test_unreliable_submit();
     puts("PASS six DATAGRAM submit results, current path limits and latest-per-channel");
     test_unreliable_receive();

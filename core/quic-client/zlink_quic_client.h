@@ -144,7 +144,8 @@ void zlink_quic_client_destroy(zlink_quic_client **client);
  * count. Returns (size_t)-1 with errno EFAULT on a released or unknown handle,
  * or EINVAL when events is NULL and max_events is nonzero. Calls are serialized within the module,
  * and the connection's I/O thread drives receive, timers and transmit.
- * Unreliable messages consumed by poll are discarded and counted. */
+ * Unreliable messages consumed by poll are discarded and counted.
+ * "`poll`로 꺼낸 이벤트는 읽은 이벤트라 `wait`를 깨우지 않지만, release 전까지 client 수신 예산을 차지한다." */
 size_t zlink_quic_client_poll(zlink_quic_client *client, zlink_quic_event *events, size_t max_events);
 
 /* §5.1 (5, 7, 9): Consumes the same queue as poll, with the same return and
@@ -155,6 +156,7 @@ size_t zlink_quic_client_poll_packet(zlink_quic_client *client,
                                      zlink_quic_packet_event *events, size_t max_events);
 
 /* §5.1 (5):
+ * "`poll`로 꺼낸 이벤트는 읽은 이벤트라 `wait`를 깨우지 않지만, release 전까지 client 수신 예산을 차지한다."
  * "connector는 고정 간격으로 poll하지 않고 `int
  * zlink_quic_client_wait(zlink_quic_client *client, uint32_t timeout_ms)`로
  * 기다린다. 읽지 않은 이벤트가 있으면 바로 1, `timeout_ms`가 지나면 0, 실패면 -1과 errno를 돌려준다.
@@ -173,7 +175,11 @@ int zlink_quic_client_wait(zlink_quic_client *client, uint32_t timeout_ms);
  * for NULL stats or an insufficient size. */
 int zlink_quic_client_get_stats(zlink_quic_client *client, zlink_quic_client_stats *stats);
 
-/* §5.1 (5): Releases the memory of a returned event. */
+/* §5.1 (5):
+ * "받은 이벤트의 메모리는 event release 함수로 돌려준다. 신뢰 수신 credit도 release에서 돌려준다."
+ * "release는 어느 스레드에서 불러도 되며, 돌려준 credit은 I/O 스레드가 고정 간격 없이 서버에 알린다(#85 S3, PM 판정 2026-12-14)."
+ * Clears the event. Releasing the same event storage again is safe.
+ * After client destruction, releases the event memory and discards its credit. */
 void zlink_quic_event_release(zlink_quic_event *event);
 
 #ifdef __cplusplus
