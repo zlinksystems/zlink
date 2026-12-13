@@ -41,7 +41,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>
     private readonly Dictionary<NetworkSyncObjectId, float> _visibility = [];
     private readonly HashSet<NetworkSyncObjectId> _previousIds = [];
     private readonly List<NetworkSyncObjectId> _deleted = [];
-    private readonly Dictionary<NetworkSyncObjectId, List<DeletionSend>> _deletions = [];
+    private readonly Dictionary<NetworkSyncObjectId, List<RemovalSend>> _deletions = [];
     private NetworkSyncObjectWriter<TObject> _writer;
     private Func<NetworkSyncObjectId, bool> _containsObject = null!;
     private NetworkSyncPlayerInput<TInput, TAction>[] _playerBuffer = [];
@@ -117,7 +117,8 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>
             Context.Handlers.AddActorPacket<InputHandler, TActor>(NetworkSyncSession.InputPacket);
         Context.Handlers.AddActorPacket<PingHandler, TActor>(NetworkSyncSession.PingPacket);
         _snapshotFragments = options.SnapshotFragments;
-        _writer = new(_objects, _payloadCodec, _deletions.ContainsKey);
+        _writer = new(_objects, _payloadCodec, id =>
+            _deletions.TryGetValue(id, out var sends) && sends.Any(static send => send.BlocksReuse));
         _containsObject = _objects.ContainsKey;
         Configure();
         _settings = new SimulationSettings
@@ -251,7 +252,7 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>
     {
         foreach (var (id, sends) in _deletions)
         {
-            sends.RemoveAll(static send => send.IsComplete);
+            sends.RemoveAll(static send => !send.BlocksReuse);
             if (sends.Count == 0)
                 _deletions.Remove(id);
         }
@@ -264,7 +265,6 @@ public abstract class NetworkSyncSpot<TSpot, TActor, TInput, TAction, TObject>
                 if (_objects.ContainsKey(id))
                     continue;
                 _deleted.Add(id);
-                _deletions.Add(id, []);
             }
             _previousIds.Clear();
             _previousIds.UnionWith(_objects.Keys);

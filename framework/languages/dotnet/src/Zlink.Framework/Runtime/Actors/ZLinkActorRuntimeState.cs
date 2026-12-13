@@ -541,6 +541,7 @@ internal sealed class ZLinkActorRuntimeState(
             $"actor_state_native_bound actor={ActorId} generation={actorRef.Generation} node={actorRef.NodeRid} previous_generation={Diagnostics.ZLinkFrameworkDebugLog.OrAbsent(NativeActorRef?.Generation)}"
         );
         NativeActorRef = actorRef;
+        RetiredLocalActorRef = null;
     }
 
     public bool BindActorInstance(IZLinkActor actor)
@@ -1263,6 +1264,16 @@ internal sealed class ZLinkActorRuntimeState(
         return result.Item1;
     }
 
+    // A retired native ref remains here until native cleanup completes or a replacement is installed.
+    // A current or staged session binding can still identify the logical Actor across relocation.
+    internal bool IsBoundSessionActorKnown() =>
+        RunState(() =>
+            NativeActorRef is not null
+            || RetiredLocalActorRef is not null
+            || _boundSession is not null
+            || _pendingSessionRoute is not null
+        );
+
     internal bool TryGetBoundSessionForInbound(out ZLinkActorBoundSession session)
     {
         var result = RunState(() =>
@@ -1478,6 +1489,12 @@ internal sealed class ZLinkActorRuntimeState(
             .ConfigureAwait(false);
     }
 
+    internal void CompleteRetiredNativeActorDestroy(ZLinkBackendActorRef actor)
+    {
+        if (RetiredLocalActorRef == actor)
+            RetiredLocalActorRef = null;
+    }
+
     private void PrepareForTransferredActivationCore()
     {
         if (Actor is not null || IsConfigured)
@@ -1496,12 +1513,6 @@ internal sealed class ZLinkActorRuntimeState(
         _dispatchMailbox.ReopenAdmission();
         _terminalLifecycleCompletion = null;
         _handlerActivationClosed = false;
-    }
-
-    public void ClearRetiredLocalActorRef(ZLinkBackendActorRef actor)
-    {
-        if (RetiredLocalActorRef == actor)
-            RetiredLocalActorRef = null;
     }
 
     internal async ValueTask WaitForPriorDestroyAsync(

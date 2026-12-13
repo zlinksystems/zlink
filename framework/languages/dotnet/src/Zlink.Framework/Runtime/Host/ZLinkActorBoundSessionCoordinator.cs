@@ -864,7 +864,7 @@ internal sealed class ZLinkActorBoundSessionCoordinator
                         ZLinkSessionOutboundDelivery.Delivered => ZLinkOneWaySubmitStatus.Submitted,
                         ZLinkSessionOutboundDelivery.Backpressured =>
                             ZLinkOneWaySubmitStatus.Backpressured,
-                        _ => ZLinkOneWaySubmitStatus.TargetNotFound,
+                        _ => ZLinkOneWaySubmitStatus.RouteNotConnected,
                     };
                     return new ZLinkOneWaySubmitResult(status);
                 }
@@ -895,28 +895,29 @@ internal sealed class ZLinkActorBoundSessionCoordinator
                         "A native Actor bound-session send does not support unreliable delivery.",
                         ZLinkRetryAdvice.DoNotRetry
                     );
-                var nativeActorRef =
-                    state.NativeActorRef
-                    ?? throw Error(
-                        ZLinkFrameworkErrorKind.NotFound,
-                        $"Actor '{actorId}' does not have a native Actor ref.",
-                        ZLinkRetryAdvice.DoNotRetry
-                    );
-                return await SendNativeBoundSessionAsync(
-                        node,
-                        nativeActorRef,
-                        session.BindingGeneration,
-                        parts,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
+                if (state.NativeActorRef is { } nativeActorRef)
+                {
+                    var submitted = await SendNativeBoundSessionAsync(
+                            node,
+                            nativeActorRef,
+                            session.BindingGeneration,
+                            parts,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                    // Native NotFound can also mean the selected target route was lost.
+                    if (submitted.Status != ZLinkOneWaySubmitStatus.TargetNotFound)
+                        return submitted;
+                }
             }
         }
 
-        // The selected route was lost before admission, either on the Actor
-        // side or at its Session owner. Shutdown still takes precedence.
         cancellationToken.ThrowIfCancellationRequested();
-        return new ZLinkOneWaySubmitResult(ZLinkOneWaySubmitStatus.RouteNotConnected);
+        return new ZLinkOneWaySubmitResult(
+            state.IsBoundSessionActorKnown()
+                ? ZLinkOneWaySubmitStatus.RouteNotConnected
+                : ZLinkOneWaySubmitStatus.TargetNotFound
+        );
     }
 
     private static async ValueTask<ZLinkOneWaySubmitResult> SendNativeBoundSessionAsync(
