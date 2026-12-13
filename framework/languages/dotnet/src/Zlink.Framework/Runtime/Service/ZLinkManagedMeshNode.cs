@@ -9136,14 +9136,10 @@ internal sealed class ZLinkManagedMeshNode : IMeshNode
             //  identity, mirroring ZLinkRuntimeErrorSink's process-failure
             //  convention, in addition to the debug task trace and the
             //  protocol-error monitor count.
-            System.Diagnostics.Trace.TraceError(
-                "ZLink relocation cutover failed for object '{0}' (kind {1},"
-                    + " relocation {2}, source node {3}): {4}",
-                cutover.Object.ObjectId,
-                cutover.Object.Kind,
-                cutover.RelocationId,
-                sourceNodeRid,
-                exception
+            ZLinkMessageFlowDelivery.SubmitTraceError(
+                $"ZLink relocation cutover failed for object '{cutover.Object.ObjectId}' "
+                    + $"(kind {cutover.Object.Kind}, relocation {cutover.RelocationId}, "
+                    + $"source node {sourceNodeRid}): {exception}"
             );
             ZLinkFrameworkDebugLog.TaskFailure("canonical-relocation-cutover", exception);
             Publish(MeshMonitorEventKind.ProtocolError, peerRid: sourceNodeRid);

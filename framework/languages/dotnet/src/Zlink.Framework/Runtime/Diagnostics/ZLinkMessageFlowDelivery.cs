@@ -121,7 +121,10 @@ internal sealed class ZLinkMessageFlowDelivery
         Shared.Submit(new ZLinkStderrRecord(Console.Error, message));
 
     internal static void SubmitTraceError(Exception exception) =>
-        Shared.Submit(new ZLinkTraceErrorRecord(exception));
+        SubmitTraceError("ZLink detached generation cleanup failed: " + exception);
+
+    internal static void SubmitTraceError(string message) =>
+        Shared.Submit(new ZLinkTraceErrorRecord(message));
 
     internal void Submit(ZLinkTelemetryRecord record)
     {
@@ -201,10 +204,7 @@ internal sealed class ZLinkMessageFlowDelivery
             else if (record is ZLinkStderrRecord stderr)
                 stderr.Writer.WriteLine(stderr.Message);
             else if (record is ZLinkTraceErrorRecord traceError)
-                Trace.TraceError(
-                    "ZLink detached generation cleanup failed: {0}",
-                    traceError.Exception
-                );
+                Trace.TraceError("{0}", traceError.Message);
         }
         catch (Exception error)
         {
@@ -312,8 +312,7 @@ internal abstract record ZLinkTelemetryRecord(ZLinkTelemetryLease? Lease);
 internal sealed record ZLinkStderrRecord(TextWriter Writer, string Message)
     : ZLinkTelemetryRecord(Lease: null);
 
-internal sealed record ZLinkTraceErrorRecord(Exception Exception)
-    : ZLinkTelemetryRecord(Lease: null);
+internal sealed record ZLinkTraceErrorRecord(string Message) : ZLinkTelemetryRecord(Lease: null);
 
 internal sealed record ZLinkMessageFlowRecord(
     ZLinkTelemetryLease Lease,
