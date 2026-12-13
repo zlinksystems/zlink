@@ -234,8 +234,6 @@ public final class NativePoller implements Poller {
         boolean shared;
         synchronized (closeLock) {
             ensureOpen();
-            if (activeWaits < 0)
-                throw new ZlinkConfigException(ConfigResult.BUSY, NativeErrno.EBUSY);
             waitHandle = handle;
             shared = activeWaits++ == 0;
         }
@@ -309,19 +307,7 @@ public final class NativePoller implements Poller {
             if (localArena != null)
                 localArena.close();
             synchronized (closeLock) {
-                if (activeWaits > 0) {
-                    activeWaits--;
-                } else if (++activeWaits == 0) {
-                    try {
-                        destroyLocked(handle);
-                    } catch (ZlinkCloseException failure) {
-                        // Deferred close has already returned. Report a destroy failure
-                        // as a warning and preserve this wait's result or exception.
-                        System.getLogger(NativePoller.class.getName()).log(
-                            System.Logger.Level.WARNING, "Deferred poller close failed",
-                            failure);
-                    }
-                }
+                activeWaits--;
             }
         }
     }
@@ -330,14 +316,10 @@ public final class NativePoller implements Poller {
     public void close() {
         synchronized (closeLock) {
             MemorySegment current = handle;
-            if (current == null || current.address() == 0 || activeWaits < 0)
+            if (current == null || current.address() == 0)
                 return;
-            if (activeWaits > 0) {
-                // Core would return BUSY during its wait. Keep the registrations
-                // alive through Java event mapping and completion draining too.
-                activeWaits = -activeWaits;
-                return;
-            }
+            if (activeWaits > 0)
+                throw new ZlinkCloseException(CloseResult.BUSY, NativeErrno.EBUSY);
             destroyLocked(current);
         }
     }

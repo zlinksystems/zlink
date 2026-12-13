@@ -221,7 +221,11 @@ public class SocketPollingContractTest {
                                         return true;
                                     }
                                 });
-                                clientPoller.close();
+                                systems.zlink.contracts.errors.ZlinkCloseException busy =
+                                    assertThrows(systems.zlink.contracts.errors.ZlinkCloseException.class,
+                                        clientPoller::close);
+                                assertEquals(systems.zlink.contracts.errors.CloseResult.BUSY,
+                                    busy.getResult());
                             } catch (Throwable failure) {
                                 callbackFailure.compareAndSet(null, failure);
                             } finally {
@@ -266,10 +270,10 @@ public class SocketPollingContractTest {
                     "public POLLIN|POLLCOMPLETION poller did not dispatch request callback");
                 received.reply().message(received.firstPart()).submit();
             }
+            assertNull(callbackFailure.get(), "request callback raised");
             assertEquals(1, wakeWait.get(TestSupport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS));
             Message.closeAll(wakeReply.get(TestSupport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS));
-            assertNull(callbackFailure.get(), "request callback raised");
-            assertThrows(IllegalStateException.class, clientPoller::size);
+            clientPoller.close();
             assertEquals("completion-reply",
                 new String(replyPayload.get(), java.nio.charset.StandardCharsets.UTF_8));
         }
@@ -348,50 +352,6 @@ public class SocketPollingContractTest {
         }
     }
 
-    @Test
-    public void deferredCloseFailurePreservesReadyEvent() throws Exception {
-        TestSupport.assumeNative();
-        try (ZlinkTimer timer = Zlink.createTimer();
-             Poller poller = Zlink.createPoller()) {
-            poller.add(timer, 11L);
-            var handle = NativePoller.class.getDeclaredField("handle");
-            handle.setAccessible(true);
-            var closeLock = NativePoller.class.getDeclaredField("closeLock");
-            closeLock.setAccessible(true);
-            Object lock = closeLock.get(poller);
-            Object originalHandle = handle.get(poller);
-            var events = new PollEvents(1);
-            var wait = new FutureTask<>(() -> poller.wait(events,
-                Duration.ofMillis(TestSupport.DEFAULT_TIMEOUT_MS)));
-            Thread.ofPlatform().daemon().start(wait);
-            try {
-                TestSupport.awaitCondition(() -> {
-                    try {
-                        poller.size();
-                        return false;
-                    } catch (ZlinkConfigException busy) {
-                        assertEquals(ConfigResult.BUSY, busy.getResult());
-                        return true;
-                    }
-                });
-                synchronized (lock) {
-                    poller.close();
-                    // Wait already captured its native handle. Only the deferred destroy sees NULL.
-                    handle.set(poller, MemorySegment.NULL);
-                }
-                timer.start(Duration.ofMillis(1), 1L);
-                assertEquals(1, wait.get(TestSupport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS));
-                assertEquals(1, events.readyCount());
-                assertEquals(11L, events.slot(0));
-                assertEquals(PollSourceKind.TIMER, events.sourceKind(0));
-            } finally {
-                synchronized (lock) {
-                    handle.set(poller, originalHandle);
-                }
-            }
-            assertEquals(1, poller.size());
-        }
-    }
 
     @Test
     public void pollerCapacityLeavesRemainingReadySource() {
