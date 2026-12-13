@@ -25,6 +25,10 @@ internal sealed partial class ZLinkProviderLocationRepository
 
     // 64 item × 1 MiB = scan page 하나의 최대 보관 bytes 64 MiB, 네 언어 같은 값(#66).
     private const int InventoryScanPageItems = 64;
+
+    // Restarts of one inventory cleanup after an expired scan, a delete conflict or a changed
+    // verified version; past this the cleanup is Unavailable (IOException), four languages alike (#66).
+    private const int InventoryCleanupRestartLimit = 8;
     private readonly SemaphoreSlim aggregateRecoveryGate = new(1, 1);
     private int aggregateStagingRecoveryCompleted;
 
@@ -2441,7 +2445,7 @@ internal sealed partial class ZLinkProviderLocationRepository
                     continue;
                 }
             }
-            if (++restart > 8)
+            if (++restart > InventoryCleanupRestartLimit)
                 throw new IOException(
                     "Aggregate inventory cleanup repeatedly expired or conflicted."
                 );
@@ -2450,7 +2454,7 @@ internal sealed partial class ZLinkProviderLocationRepository
 
         async ValueTask<bool> RestartAndRevalidateAsync()
         {
-            if (++restart > 8)
+            if (++restart > InventoryCleanupRestartLimit)
                 throw new IOException(
                     "Aggregate inventory cleanup repeatedly expired or conflicted."
                 );
