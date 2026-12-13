@@ -125,6 +125,11 @@ retry queue를 만들거나 같은 payload를 다시 submit하지 않습니다. 
 ABI 호환을 위해 set한 값을 저장할 뿐 어떤 pending도 제한하지 않습니다. Completion은 local
 admission을 뜻할 뿐 peer delivery나 application acknowledgement가 아닙니다.
 
+Binding은 비동기 제출이 보관하는 상태의 총량에 따로 상한을 두지 않습니다. 동시에 진행 중인 제출 수는 Core가 socket당 정한 completion
+reservation까지이며, 차면 새 제출은 기다리지 않고 바로 실패합니다. Core에서 끝났지만 아직 꺼내지 않은 결과(`async_result_t`)와 느린 후속 처리를
+기다리는 완료는 그 한도에 들지 않고 소비하거나 버릴 때까지 메모리에 남습니다. 메모리 상한이 필요하면 이전 제출의 admission(`admitted`)을 기다려 제출 속도를
+맞춥니다. 계약: [Submit 결과 투영](../../spec/README.ko.md#submit-결과-투영).
+
 소비하지 않은 `async_result_t`를 파괴하면 caller waiter만 detach됩니다. Core submit 전에는
 Core를 호출하지 않고 language operation을 중단할 수 있지만, successful submit 뒤에는 Core가
 계속 admission할 수 있고 socket owner가 늦게 온 completion을 drain합니다. STREAM은

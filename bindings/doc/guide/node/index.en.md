@@ -126,6 +126,15 @@ WRITABLE, so do not add a caller retry queue or resubmit the same payload.
 and limit no pending work. Completion means local admission, not peer delivery or
 an application acknowledgement.
 
+The binding sets no separate cap on the total state that asynchronous submissions
+retain. Submissions in flight are bounded by Core's per-socket completion reservation;
+when it is full, a new submission fails at once without waiting. Results that finished
+in Core but are not yet taken (`Promise`) and completions waiting for slow follow-up
+work do not count against that bound and stay in memory until consumed or dropped. If
+you need a memory bound, pace submissions by waiting for the previous submission's
+admission (`admitted`). Contract: [Submit result
+projection](../../spec/README.en.md#submit-result-projection).
+
 Before submit, cancellation means omitting the call. Node exposes no public Core
 cancel after a successful submit; abandoning a Promise only stops caller
 observation, while the socket owner drains the late completion. Set
