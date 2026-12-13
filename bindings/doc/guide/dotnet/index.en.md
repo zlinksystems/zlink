@@ -144,6 +144,11 @@ WRITABLE, so do not add a caller retry queue or resubmit the same payload.
 and limit no pending work. Completion means local admission, not peer delivery or
 an application acknowledgement.
 
+The binding puts no limit on the number or size of unfinished asynchronous
+submissions. If you do not take the result (`Task`) or the follow-up work is slower
+than submission, memory grows with the unfinished submissions and their payloads. Pace
+submission by how fast you take results.
+
 A `CancellationToken` can prevent a pre-submit call or stop the managed waiter.
 After Core accepts the payload, cancellation does not cancel Core admission or
 the request; the socket owner still drains a late completion and releases it.

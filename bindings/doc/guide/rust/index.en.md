@@ -118,6 +118,12 @@ WRITABLE, so do not add a caller retry queue or resubmit the same payload.
 and limit no pending work. Completion means local admission, not peer delivery or
 an application acknowledgement.
 
+The binding puts no limit on the number or size of unfinished asynchronous
+submissions. If you do not take the result (`Future`) or the follow-up work is slower
+than submission, memory grows with the unfinished submissions and their payloads. Pace
+submission by how fast you take results. A `Future` kept without polling it to
+completion also holds its payload until it finishes or is dropped.
+
 Dropping a Future can stop the Rust waiter. Before Core submit, abandon the
 builder without calling Core; after Core accepts the payload, admission or
 request work may continue and the socket owner drains a late completion. Call

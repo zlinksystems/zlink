@@ -137,6 +137,9 @@ retry queue를 만들거나 같은 payload를 다시 submit하지 않습니다. 
 ABI 호환을 위해 set한 값을 저장할 뿐 어떤 pending도 제한하지 않습니다. Completion은 local
 admission을 뜻할 뿐 peer delivery나 application acknowledgement가 아닙니다.
 
+Binding은 끝나지 않은 비동기 제출의 수나 크기에 상한을 두지 않습니다. 제출 결과(`Task`)를 꺼내지 않거나 후속 처리가 제출보다 느리면, 끝나지 않은 제출과 그
+payload가 쌓인 만큼 메모리를 씁니다. 결과를 꺼내는 속도로 제출 속도를 맞춥니다.
+
 `CancellationToken`은 pre-submit 호출을 막거나 managed waiter의 대기를 중단할 수 있습니다.
 Core가 payload를 접수한 뒤에는 cancellation이 Core admission이나 request를 취소하지 않으며,
 socket owner가 늦은 completion도 drain하고 해제합니다. Bind/connect 전에

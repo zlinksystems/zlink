@@ -126,6 +126,11 @@ WRITABLE, so do not add a caller retry queue or resubmit the same payload.
 and limit no pending work. Completion means local admission, not peer delivery or
 an application acknowledgement.
 
+The binding puts no limit on the number or size of unfinished asynchronous
+submissions. If you do not take the result (`Promise`) or the follow-up work is slower
+than submission, memory grows with the unfinished submissions and their payloads. Pace
+submission by how fast you take results.
+
 Before submit, cancellation means omitting the call. Node exposes no public Core
 cancel after a successful submit; abandoning a Promise only stops caller
 observation, while the socket owner drains the late completion. Set
