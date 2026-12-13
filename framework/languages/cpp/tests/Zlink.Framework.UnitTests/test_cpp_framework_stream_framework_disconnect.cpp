@@ -806,6 +806,7 @@ int stream_send_after_listener_stop_is_shutting_down ()
           .register_session ("send-after-disconnect");
         options.apply ();
         auto provider = services.build_provider ();
+        detail::bind_stream_serializers (builder, serializers);
         auto streams = detail::stream_runtime_t::from (builder);
         auto listeners = std::make_shared<runtime::listener_status_registry_t> ();
         runtime::stream_host_service_t host (
