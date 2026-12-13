@@ -205,7 +205,8 @@ task_t<void> stream_host_service_t::listener_t::send_core_frame (
     }
     trace_stream_host ("core-write", _stream, header,
                        "rid=" + rid.to_hex () + " bytes=" + std::to_string (frame_bytes)
-                         + " result=admitted");
+                         + " result=admitted",
+                       &_runtime.dispatch_options_ref ());
     co_return;
 }
 
@@ -397,7 +398,8 @@ void stream_host_service_t::listener_t::run_core_stream ()
                         if (error.internal_errno () == EMSGSIZE) {
                             trace_stream_host ("core-recv-size-rejected", _stream, std::nullopt,
                                                "errno=EMSGSIZE limit="
-                                                 + std::to_string (_stream.max_message_size));
+                                                 + std::to_string (_stream.max_message_size),
+                                               &_runtime.dispatch_options_ref ());
                             break;
                         }
                         throw;
@@ -413,7 +415,8 @@ void stream_host_service_t::listener_t::run_core_stream ()
                         trace_stream_host ("core-recv", _stream, std::nullopt,
                                            "rid=" + routing_id->to_hex ()
                                              + " header_bytes=" + std::to_string (header_bytes)
-                                             + " payload_bytes=" + std::to_string (payload_bytes));
+                                             + " payload_bytes=" + std::to_string (payload_bytes),
+                                           &_runtime.dispatch_options_ref ());
                     }
                     if (batch.exhausted ())
                         break;
@@ -885,7 +888,8 @@ bool stream_host_service_t::listener_t::dispatch_core_packet (
 {
     trace_stream_host ("core-frame", _stream, header,
                        "rid=" + rid.to_hex ()
-                         + " payload_bytes=" + std::to_string (payload.size ()));
+                         + " payload_bytes=" + std::to_string (payload.size ()),
+                       &_runtime.dispatch_options_ref ());
     if (header.kind () == stream_message_kind_t::control) {
         std::shared_ptr<core_session_t> current;
         {
@@ -937,7 +941,8 @@ bool stream_host_service_t::listener_t::dispatch_core_packet (
 
         std::lock_guard session_lock (current->gate);
         if (current->connected && !current->closing) {
-            trace_stream_host ("core-dispatch-submit", _stream, header, "rid=" + rid.to_hex ());
+            trace_stream_host ("core-dispatch-submit", _stream, header, "rid=" + rid.to_hex (),
+                               &_runtime.dispatch_options_ref ());
             auto dispatched = _ingress.publish (
               _runtime, *current->session, current->stream, _stream.name, header, payload,
               std::move (application_permit),
@@ -950,7 +955,8 @@ bool stream_host_service_t::listener_t::dispatch_core_packet (
                            ? std::string ()
                            : " kind=" + std::to_string (static_cast<int> (result.error_kind ()))
                                + " error="
-                               + (result.error () ? result.error ()->what () : "unknown")));
+                               + (result.error () ? result.error ()->what () : "unknown")),
+                    &_runtime.dispatch_options_ref ());
                   if (!result) {
                       report_packet_dispatch_error (header, result);
                       send_core_error_frame (rid, current->stream, header, result, {},
@@ -982,7 +988,8 @@ bool stream_host_service_t::listener_t::dispatch_core_packet (
           "core-dispatch-rejected", _stream, header,
           "rid=" + rid.to_hex ()
             + " kind=" + std::to_string (static_cast<int> (rejected->error_kind ()))
-            + " error=" + (rejected->error () ? rejected->error ()->what () : "unknown"));
+            + " error=" + (rejected->error () ? rejected->error ()->what () : "unknown"),
+          &_runtime.dispatch_options_ref ());
         report_packet_dispatch_error (header, *rejected);
         /* error -> close order: the protocol close is sequenced behind
          * the error-frame task terminal (disconnect_rid tears the

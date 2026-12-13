@@ -42,7 +42,8 @@ bool stream_trace_enabled ();
 void trace_stream_host_enabled (std::string_view stage,
                                 const stream_snapshot_t &stream,
                                 std::optional<stream_header_t> header = std::nullopt,
-                                std::string_view detail = {});
+                                std::string_view detail = {},
+                                const dispatch_options_t *options = nullptr);
 
 extern const char session_creation_failed_diagnostic[];
 } // namespace stream_host_detail

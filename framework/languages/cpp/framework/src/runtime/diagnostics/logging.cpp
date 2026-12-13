@@ -376,6 +376,11 @@ void diagnostic_event_sink_t::bind_log_registration (logger_t<> &logger, std::ui
           logging_state_t{logger._state->configuration, registration});
 }
 
+std::uint64_t diagnostic_event_sink_t::log_registration (const logger_t<> &logger) noexcept
+{
+    return logger._state ? logger._state->registration : 0;
+}
+
 void diagnostic_event_sink_t::log_host_termination (const logger_t<> &logger,
                                                     std::string message,
                                                     std::vector<log_field_t> fields)

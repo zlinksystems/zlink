@@ -357,7 +357,7 @@ bool stream_host_service_t::listener_t::begin_actor_binding_replacement (
                     0})
         || retired.session_routing_id != state->session_rid.to_bytes ()) {
         trace_stream_host ("actor-binding-replacement-rejected", _stream, std::nullopt,
-                           "reason=session-fence-mismatch");
+                           "reason=session-fence-mismatch", &_runtime.dispatch_options_ref ());
         detail::trace_session_binding_control_drop (
           _runtime.dispatch_options_ref (), replacement.actor_authority.target_node_routing_id,
           replacement.actor_authority.actor_id, "boundSessionReplaced",
@@ -367,12 +367,13 @@ bool stream_host_service_t::listener_t::begin_actor_binding_replacement (
     }
     if (!state->exact (replacement)) {
         trace_stream_host ("actor-binding-replacement-rejected", _stream, std::nullopt,
-                           "reason=binding-fence-mismatch");
+                           "reason=binding-fence-mismatch", &_runtime.dispatch_options_ref ());
         return false;
     }
     state->closing.store (true, std::memory_order_release);
     trace_stream_host ("actor-binding-replacement-admitted", _stream, std::nullopt,
-                       "actor=" + replacement.actor_authority.actor_id);
+                       "actor=" + replacement.actor_authority.actor_id,
+                       &_runtime.dispatch_options_ref ());
 
     const auto replacement_copy = replacement;
     const auto weak = std::weak_ptr<replacement_session_state_t> (state);

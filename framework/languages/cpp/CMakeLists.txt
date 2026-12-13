@@ -1530,7 +1530,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
   target_include_directories(test_cpp_framework_offload_executor PRIVATE
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
     ${ZLINK_FRAMEWORK_CPP_DIR}/tests/support)
-  target_link_libraries(test_cpp_framework_offload_executor PRIVATE Threads::Threads)
+  target_link_libraries(test_cpp_framework_offload_executor PRIVATE zlink::framework Threads::Threads)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_compile_definitions(test_cpp_framework_offload_executor PRIVATE ZLINK_TEST_WRAP_NOTIFY_ONE)
     target_link_options(test_cpp_framework_offload_executor PRIVATE
@@ -1556,6 +1556,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
   target_compile_definitions(test_cpp_framework_operation_registry PRIVATE
     ZLINK_COMPLETION_TERMINAL_CONFORMANCE_PATH="${ZLINK_FRAMEWORK_CPP_RUNTIME_DIR}/conformance/completion-terminal-v1.json")
   target_link_libraries(test_cpp_framework_operation_registry PRIVATE
+    zlink::framework
     zlink::framework_provider_abstractions
     zlink::cpp
     opentelemetry-cpp::metrics
@@ -1585,6 +1586,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     ${ZLINK_FRAMEWORK_CPP_DIR}/framework/src
     ${ZLINK_FRAMEWORK_CPP_DIR}/tests/support)
   target_link_libraries(bench_cpp_framework_registry_requests PRIVATE
+    zlink::framework
     nlohmann_json::nlohmann_json
     zlink::framework_provider_abstractions zlink::cpp opentelemetry-cpp::metrics Threads::Threads)
 
@@ -4245,6 +4247,21 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     LABELS "framework-unit;framework-contract;framework-observability;diagnostics"
     TIER contract
     TIMEOUT 30)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_zlink_framework_test(
+      test_cpp_framework_diagnostic_stderr
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_diagnostic_stderr.cpp
+      "framework-unit;framework-regression;framework-observability;diagnostics" unit)
+    target_use_zlink_gtest_main(test_cpp_framework_diagnostic_stderr)
+    target_link_libraries(test_cpp_framework_diagnostic_stderr PRIVATE opentelemetry-cpp::metrics)
+    target_include_directories(test_cpp_framework_diagnostic_stderr PRIVATE
+      ${ZLINK_FRAMEWORK_CPP_WIRE_DIR}/generated/cpp)
+    add_zlink_framework_test(
+      test_cpp_framework_run_failure_diagnostic
+      tests/Zlink.Framework.UnitTests/test_cpp_framework_run_failure_diagnostic.cpp
+      "framework-unit;framework-regression;framework-observability;diagnostics" unit)
+    target_use_zlink_gtest_main(test_cpp_framework_run_failure_diagnostic)
+  endif()
   add_zlink_framework_test(
     test_cpp_framework_telemetry_process_exit
     tests/Zlink.Framework.UnitTests/test_cpp_framework_telemetry_process_exit.cpp
