@@ -457,6 +457,8 @@ struct connector_options_t {
     reconnect_options_t reconnect;
     std::optional<std::chrono::milliseconds> max_admission_wait;
     bool skip_server_certificate_validation = false;
+    std::string ca_certificate_path;  // UDP(QUIC) PEM CA (common spec §6.1)
+    std::string server_name;          // UDP(QUIC) verification name; empty = endpoint host
     dispatch_mode_t dispatch_mode = dispatch_mode_t::manual;
     compression_t compression = compression_t::lz4;
     std::shared_ptr<const compression_codec_t> compression_codec;

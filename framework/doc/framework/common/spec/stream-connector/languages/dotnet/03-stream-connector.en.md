@@ -423,7 +423,7 @@ public sealed class ZlinkStreamTypedSequenceBuilder<TPayload>
 The scheme → transport mapping is owned by
 [Common Spec §3.1](../../32-stream-connector.en.md). `.NET` expresses
 this as the `ZlinkStreamTransport` enum (`Tcp`, `Tls`, `WebSocket`,
-`WebSocketSecure`).
+`WebSocketSecure`, `Udp`).
 
 - **The nullable `Transport` option isn't the path that picks the
   transport.** It's an **auxiliary value** confirming the URI scheme
@@ -432,6 +432,10 @@ this as the `ZlinkStreamTransport` enum (`Tcp`, `Tls`, `WebSocket`,
 - **TLS and WSS validate the certificate chain and host name by
   default.** `SkipServerCertificateValidation` defaults to `false` and
   is used **only for a test's self-signed certificate.**
+- **UDP (QUIC) takes `CaCertificatePath` (a PEM file) and `ServerName`.**
+  [Common Spec §6.1](../../32-stream-connector.en.md) owns the rule. The
+  connect token is not a connector option; the app puts it in its
+  authentication Request payload.
 
 ## 10. Close Reason
 

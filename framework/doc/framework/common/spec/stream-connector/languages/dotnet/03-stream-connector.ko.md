@@ -361,13 +361,16 @@ public sealed class ZlinkStreamTypedSequenceBuilder<TPayload>
 ## 9. Transport와 TLS
 
 scheme → transport 매핑은 [공통 스펙 §3.1](../../32-stream-connector.ko.md)이 소유한다. `.NET`은 이를
-`ZlinkStreamTransport` enum(`Tcp`, `Tls`, `WebSocket`, `WebSocketSecure`)으로 표현한다.
+`ZlinkStreamTransport` enum(`Tcp`, `Tls`, `WebSocket`, `WebSocketSecure`, `Udp`)으로 표현한다.
 
 - **nullable `Transport` option은 transport를 고르는 경로가 아니다.** URI scheme과 설정이 일치하는지
   확인하는 **보조 값**이며, 어긋나면 `ConfigurationError`로 실패한다.
 - **TLS와 WSS는 기본적으로 인증서 chain과 host name을 검증한다.**
   `SkipServerCertificateValidation`의 기본값은 `false`이며 **테스트의 자체 서명 인증서에만**
   사용한다.
+- **UDP(QUIC)는 `CaCertificatePath`(PEM 파일)와 `ServerName`을 받는다.** 규칙은
+  [공통 스펙 §6.1](../../32-stream-connector.ko.md)이 소유한다. 접속 토큰은 connector option이 아니라
+  앱의 인증 Request payload에 담는다.
 
 ## 10. 종료 사유
 
