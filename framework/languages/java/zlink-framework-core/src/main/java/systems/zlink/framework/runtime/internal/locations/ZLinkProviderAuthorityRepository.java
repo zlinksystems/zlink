@@ -973,8 +973,8 @@ final class ZLinkProviderAuthorityRepository {
                             List<ZLinkAuthorityEntry> items = new ArrayList<>();
                             CompletionStage<Void> visible = CompletableFuture.completedFuture(null);
                             for (ZLinkStoreScanItem item : page.items()) {
-                                String authorityKey = decodeAuthorityKey(item.key());
-                                if (!authorityKey.startsWith(prefix)) {
+                                String authorityKey = decodeScannedAuthorityKey(item.key());
+                                if (authorityKey == null || !authorityKey.startsWith(prefix)) {
                                     continue;
                                 }
                                 AuthorityRecord record = decodeScannedAuthority(item);
@@ -4903,6 +4903,7 @@ final class ZLinkProviderAuthorityRepository {
     }
 
     private static AuthorityRecord decodeScannedAuthority(ZLinkStoreScanItem item) {
+        if (decodeScannedAuthorityKey(item.key()) == null) return null;
         try {
             return decodeStored(item.key(), item.value().bytes());
         } catch (ZLinkFrameworkException failure) {
@@ -5214,6 +5215,35 @@ final class ZLinkProviderAuthorityRepository {
             case "spot" -> ZLinkAuthorityKeyCodec.spot(id);
             default -> throw new IllegalStateException("unrecognized authority key kind: " + kind);
         };
+    }
+
+    // The one place that judges a key returned by an authority scan. A key that cannot be
+    // decoded is DataLost for that row only (01-location-runtime.ko.md:521): the row is logged
+    // with its object kind, ID and Store key, left untouched and skipped so the scan continues.
+    private static String decodeScannedAuthorityKey(ZLinkStoreKey key) {
+        try {
+            return decodeAuthorityKey(key);
+        } catch (IllegalStateException | IllegalArgumentException invalid) {
+            String preimage = key.value();
+            String rest =
+                    preimage.startsWith(AUTHORITY_PREIMAGE_PREFIX)
+                            ? preimage.substring(AUTHORITY_PREIMAGE_PREFIX.length())
+                            : "";
+            int separator = rest.indexOf('\0');
+            String kind = separator < 0 ? rest : rest.substring(0, separator);
+            String id = separator < 0 ? "" : rest.substring(separator + 1);
+            System.getLogger(ZLinkProviderAuthorityRepository.class.getName())
+                    .log(
+                            System.Logger.Level.ERROR,
+                            "Unreadable authority record kind="
+                                    + kind
+                                    + " id="
+                                    + id
+                                    + " storeKey="
+                                    + preimage.replace("\0", "\\0"),
+                            invalid);
+            return null;
+        }
     }
 
     // Canonical cross-language logical key preimage
