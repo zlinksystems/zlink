@@ -239,13 +239,7 @@ export class ZLinkSpotActorPacketDispatch {
         if ('terminal' in admitted)
           return {
             terminal: admitted.terminal.catch((error: unknown) => {
-              this.reportDispatchFailure(
-                actorId,
-                header,
-                messageKind,
-                action,
-                error
-              );
+              this.reportDispatchFailure(actorId, header, messageKind, action, error);
               throw error;
             })
           };

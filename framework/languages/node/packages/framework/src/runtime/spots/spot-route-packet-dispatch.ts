@@ -155,31 +155,29 @@ export class ZLinkSpotRoutePacketDispatch {
       const applicationClaim = this.options.claimApplicationWork?.();
       try {
         await runWithFlow(inboundFlow, () =>
-          this.options.serial.execute(
-            async () => {
-              const spot = this.options.getTarget();
-              // Keep the wire payload raw until this Spot has acquired its
-              // execution authority. A rejected or superseded work item must not
-              // pay the deserialization cost.
-              const payload = decodeChannelPayload(
-                envelope,
-                this.channelCodecs(),
-                resolveMessageTypeForDecode(registrations[0]?.messageType)
+          this.options.serial.execute(async () => {
+            const spot = this.options.getTarget();
+            // Keep the wire payload raw until this Spot has acquired its
+            // execution authority. A rejected or superseded work item must not
+            // pay the deserialization cost.
+            const payload = decodeChannelPayload(
+              envelope,
+              this.channelCodecs(),
+              resolveMessageTypeForDecode(registrations[0]?.messageType)
+            );
+            for (const registration of registrations) {
+              const handler = await resolveLifecycleHandler(
+                spot,
+                registration.handlerType as Type<
+                  | ZLinkSpotPacketHandler<ZLinkSpot, unknown>
+                  | ZLinkSpotRequestHandler<ZLinkSpot, unknown, unknown>
+                >,
+                this.options.providerResolver
               );
-              for (const registration of registrations) {
-                const handler = await resolveLifecycleHandler(
-                  spot,
-                  registration.handlerType as Type<
-                    | ZLinkSpotPacketHandler<ZLinkSpot, unknown>
-                    | ZLinkSpotRequestHandler<ZLinkSpot, unknown, unknown>
-                  >,
-                  this.options.providerResolver
-                );
-                releaseApplicationJobPermitBeforeHandler();
-                response = await handler.handle(spot, payload, context);
-              }
+              releaseApplicationJobPermitBeforeHandler();
+              response = await handler.handle(spot, payload, context);
             }
-          )
+          })
         );
       } finally {
         applicationClaim?.close();
@@ -276,30 +274,28 @@ export class ZLinkSpotRoutePacketDispatch {
     try {
       let response: unknown;
       await runWithFlow(inboundFlow, () =>
-        this.options.serial.execute(
-          async () => {
-            const spot = this.options.getTarget();
-            for (const registration of registrations) {
-              const handler = await resolveLifecycleHandler(
-                spot,
-                registration.handlerType as Type<
-                  | ZLinkSpotPacketHandler<ZLinkSpot, unknown>
-                  | ZLinkSpotRequestHandler<ZLinkSpot, unknown, unknown>
-                >,
-                this.options.providerResolver
-              );
-              const handlerContext = {
-                channelName: envelope.channelName,
-                packetName: envelope.messageName,
-                metadata: zlinkMessageMetadata(envelope.metadata),
-                correlationId: envelope.correlationId ?? undefined,
-                receivedAt
-              };
-              releaseApplicationJobPermitBeforeHandler();
-              response = await handler.handle(spot, envelope.payload, handlerContext);
-            }
+        this.options.serial.execute(async () => {
+          const spot = this.options.getTarget();
+          for (const registration of registrations) {
+            const handler = await resolveLifecycleHandler(
+              spot,
+              registration.handlerType as Type<
+                | ZLinkSpotPacketHandler<ZLinkSpot, unknown>
+                | ZLinkSpotRequestHandler<ZLinkSpot, unknown, unknown>
+              >,
+              this.options.providerResolver
+            );
+            const handlerContext = {
+              channelName: envelope.channelName,
+              packetName: envelope.messageName,
+              metadata: zlinkMessageMetadata(envelope.metadata),
+              correlationId: envelope.correlationId ?? undefined,
+              receivedAt
+            };
+            releaseApplicationJobPermitBeforeHandler();
+            response = await handler.handle(spot, envelope.payload, handlerContext);
           }
-        )
+        })
       );
       if (replyable) {
         submitRouteReply(

@@ -398,7 +398,8 @@ internal object Scenarios {
         try {
             coroutineScope {
                 ZoneWorldSpec.zones().forEach { zone ->
-                    val player = Game.create(options, unique(ZoneWorldNames.d1ScenarioPlayerIdPrefix(zone)))
+                    val player =
+                        Game.create(options, unique(ZoneWorldNames.d1ScenarioPlayerIdPrefix(zone)))
                     players += player
                     ensure(player.join().error == null, "JoinWorld succeeds")
                     center(zone).also { player.moveTo(it.x, it.y) }

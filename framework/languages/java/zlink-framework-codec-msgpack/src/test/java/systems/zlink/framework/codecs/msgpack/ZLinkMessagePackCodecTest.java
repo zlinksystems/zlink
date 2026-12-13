@@ -53,5 +53,4 @@ final class ZLinkMessagePackCodecTest {
     record ProfileReply(String id) {}
 
     record PackedProfileReply(String id) {}
-
 }

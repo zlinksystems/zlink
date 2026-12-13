@@ -1003,13 +1003,7 @@ public static class Scenarios
                 continue;
 
             var bot = pair.Source == ZoneIds.NorthWest ? BotIds.NorthWestX : BotIds.SouthWestX;
-            return new BotBoundary(
-                pair.Source,
-                pair.Target,
-                source,
-                target,
-                bot
-            );
+            return new BotBoundary(pair.Source, pair.Target, source, target, bot);
         }
         throw new ScenarioFailure("Ops layout has no cross-owner X boundary");
     }
@@ -2230,8 +2224,7 @@ public static class Scenarios
         var ready = await player
             .Connector.WaitFor<ZoneStateNotify>()
             .Where(message =>
-                boundary.FindBot(message.Payload) is { } bot
-                && bot.X <= ZoneWorldSpec.ZoneSplit / 2
+                boundary.FindBot(message.Payload) is { } bot && bot.X <= ZoneWorldSpec.ZoneSplit / 2
             )
             .Timeout(BotObservationTimeout)
             .Async(ct);

@@ -1033,7 +1033,12 @@ export class ZLinkRuntimeRouteTransport implements ZLinkRouteClientTransport {
         }
       },
       (raw) =>
-        this.decodeMeshReply<TReply>(meshName, raw as ZLinkMeshCompletion, options.replyType, requestName),
+        this.decodeMeshReply<TReply>(
+          meshName,
+          raw as ZLinkMeshCompletion,
+          options.replyType,
+          requestName
+        ),
       (error) =>
         mapMeshSubmissionError(
           error,

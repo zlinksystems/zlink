@@ -18,7 +18,8 @@ import java.nio.ByteBuffer;
 public final class ZLinkProtobufMessageSerializer
         implements ZLinkMessageSerializer, ZLinkOwnedMessageSerializer {
     private static final String PARSER_METHOD_NAME = "parser";
-    public static final ZLinkProtobufMessageSerializer INSTANCE = new ZLinkProtobufMessageSerializer();
+    public static final ZLinkProtobufMessageSerializer INSTANCE =
+            new ZLinkProtobufMessageSerializer();
     private final ClassValue<Parser<?>> parsers =
             new ClassValue<>() {
                 @Override
@@ -53,8 +54,7 @@ public final class ZLinkProtobufMessageSerializer
             return protobuf;
         }
         throw new IllegalArgumentException(
-                "Protobuf codec cannot serialize value of type "
-                        + valueTypeName(value));
+                "Protobuf codec cannot serialize value of type " + valueTypeName(value));
     }
 
     public static String valueTypeName(Object value) {

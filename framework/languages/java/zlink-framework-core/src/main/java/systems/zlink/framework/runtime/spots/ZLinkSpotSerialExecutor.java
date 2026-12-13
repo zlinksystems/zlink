@@ -2,9 +2,9 @@ package systems.zlink.framework.runtime.spots;
 
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.configuration.ZLinkUserSpotExecutionMode;
-import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget;
 import systems.zlink.framework.runtime.actors.ZLinkActorSerialExecutor;
@@ -784,8 +784,7 @@ public final class ZLinkSpotSerialExecutor implements ZLinkActorDispatchTarget {
                     return timerQueues.computeIfAbsent(
                             timerName,
                             ignored ->
-                                    ZLinkSerialExecutionQueue.spotTimer(
-                                            serialExecutor, spotQueue));
+                                    ZLinkSerialExecutionQueue.spotTimer(serialExecutor, spotQueue));
                 });
     }
 

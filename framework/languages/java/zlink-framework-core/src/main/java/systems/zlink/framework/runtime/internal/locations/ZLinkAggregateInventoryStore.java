@@ -130,8 +130,8 @@ final class ZLinkAggregateInventoryStore {
         var root = new ZLinkStorePut(rootKey(fence), canonical(tree.root()), null);
         String prefix = inventoryPrefix(fence);
         return matchesSealedRoot(root, cancellation)
-                .thenCompose(sealed -> {
-                    if (sealed) return completed(tree.digest());
+                .thenCompose(rootSealed -> {
+                    if (rootSealed) return completed(tree.digest());
                     CompletionStage<Boolean> writes =
                             writeParticipantBatches(fence, participants, 0, root, cancellation, prefix);
                     for (Page page : tree.pages()) {
@@ -195,7 +195,7 @@ final class ZLinkAggregateInventoryStore {
 
         int next = nextIndex;
         return writeImmutableBatch(batch, root, cancellation, scanPrefix)
-                .thenCompose(sealed -> sealed
+                .thenCompose(rootSealed -> rootSealed
                         ? completed(true)
                         : writeParticipantBatches(fence, participants, next, root, cancellation, scanPrefix));
     }
@@ -221,7 +221,7 @@ final class ZLinkAggregateInventoryStore {
                         return failed(dataLost("aggregate inventory batch write is corrupt"));
                     }
                     return matchesSealedRoot(root, cancellation)
-                            .thenCompose(sealed -> sealed
+                            .thenCompose(rootSealed -> rootSealed
                                     ? completed(true)
                                     : verifyImmutableBatch(records, root, cancellation, scanPrefix));
                 });

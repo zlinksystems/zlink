@@ -360,8 +360,7 @@ bool public_headers_do_not_expose_runtime_dependencies (const std::filesystem::p
                 }
                 if ((relative_text
                        == "framework/include/zlink/framework/contracts/codecs/serializer.hpp"
-                     || relative_text
-                          == "zlink/framework/contracts/codecs/serializer.hpp")
+                     || relative_text == "zlink/framework/contracts/codecs/serializer.hpp")
                     && (needle == "#include <google/protobuf" || needle == "google::protobuf")) {
                     continue;
                 }
@@ -1983,9 +1982,8 @@ int main (int argc, char **argv)
     ok &= file_does_not_contain (
       root / "connector/core/packaging/vcpkg/vcpkg.json", "\"msgpack-cxx\"",
       "MessagePack dependency belongs to the framework codec extension package");
-    ok &= file_does_not_contain (
-      root / "connector/core/packaging/vcpkg/vcpkg.json", "\"protobuf\"",
-      "Connector core must not add the Framework Protobuf dependency");
+    ok &= file_does_not_contain (root / "connector/core/packaging/vcpkg/vcpkg.json", "\"protobuf\"",
+                                 "Connector core must not add the Framework Protobuf dependency");
     ok &= file_contains (root / "connector/core/packaging/vcpkg/vcpkg.json", "\"openssl\"");
     ok &= file_contains (root / "connector/core/packaging/vcpkg/vcpkg.json", "\"lz4\"");
     ok &= file_contains (root / "connector/e2e-client/packaging/vcpkg/vcpkg.json",

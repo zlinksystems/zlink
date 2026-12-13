@@ -223,10 +223,12 @@ class CreationTerminalTest : public ::testing::TestWithParam<completion_kind_t>
 
     void expect_creation_request_count (std::size_t expected)
     {
-        const auto scan =
-          provider.scan ({.prefix = std::string ("creation-request") + '\0', .cursor = std::nullopt, .limit = 10})
-            .result ()
-            .value ();
+        const auto scan = provider
+                            .scan ({.prefix = std::string ("creation-request") + '\0',
+                                    .cursor = std::nullopt,
+                                    .limit = 10})
+                            .result ()
+                            .value ();
         const auto *page = std::get_if<store_scan_page_t> (&scan);
         ASSERT_NE (page, nullptr);
         EXPECT_EQ (page->items.size (), expected);

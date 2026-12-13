@@ -314,13 +314,15 @@ class surface_t final : public ASTConsumer
 
     bool invocable_constraint (const Expr *expr, QualType parameter)
     {
-        if (const auto *concept_use = dyn_cast<ConceptSpecializationExpr> (expr->IgnoreParenImpCasts ())) {
+        if (const auto *concept_use =
+              dyn_cast<ConceptSpecializationExpr> (expr->IgnoreParenImpCasts ())) {
             const auto name = concept_use->getNamedConcept ()->getQualifiedNameAsString ();
             const auto arguments = concept_use->getTemplateArguments ();
             return (name == "std::invocable" || name == "std::regular_invocable")
                    && !arguments.empty () && arguments.front ().getKind () == TemplateArgument::Type
                    && sema ().getASTContext ().hasSameType (
-                     arguments.front ().getAsType ().getNonReferenceType ().getUnqualifiedType (), parameter);
+                     arguments.front ().getAsType ().getNonReferenceType ().getUnqualifiedType (),
+                     parameter);
         }
         if (const auto *binary = dyn_cast<BinaryOperator> (expr->IgnoreParenImpCasts ()))
             return binary->getOpcode () == BO_LAnd
@@ -344,14 +346,17 @@ class surface_t final : public ASTConsumer
             const auto *definition = record->getDefinition ();
             if (!definition)
                 return false;
-            const auto name = sema ().getASTContext ().DeclarationNames.getCXXOperatorName (OO_Call);
-            LookupResult lookup (sema (), name, parameter->getLocation (), Sema::LookupOrdinaryName);
+            const auto name =
+              sema ().getASTContext ().DeclarationNames.getCXXOperatorName (OO_Call);
+            LookupResult lookup (sema (), name, parameter->getLocation (),
+                                 Sema::LookupOrdinaryName);
             lookup.suppressDiagnostics ();
             sema ().LookupQualifiedName (lookup, const_cast<CXXRecordDecl *> (definition));
-            return !lookup.isAmbiguous () && std::any_of (lookup.begin (), lookup.end (), [] (auto it) {
-                const auto *call = dyn_cast<CXXMethodDecl> (unwrap (it));
-                return call && call->getAccess () == AS_public && !call->isDeleted ();
-            });
+            return !lookup.isAmbiguous ()
+                   && std::any_of (lookup.begin (), lookup.end (), [] (auto it) {
+                          const auto *call = dyn_cast<CXXMethodDecl> (unwrap (it));
+                          return call && call->getAccess () == AS_public && !call->isDeleted ();
+                      });
         }
         const auto *templ = method->getDescribedFunctionTemplate ();
         if (!templ)
@@ -363,9 +368,11 @@ class surface_t final : public ASTConsumer
             && method->getName () == "async" && method->getNumParams () == 1
             && templ->getTemplateParameters ()->size () == 2
             && parameter->getType ()->isRValueReferenceType ()) {
-            const auto *callback = dyn_cast<TemplateTypeParmDecl> (templ->getTemplateParameters ()->getParam (1));
+            const auto *callback =
+              dyn_cast<TemplateTypeParmDecl> (templ->getTemplateParameters ()->getParam (1));
             if (callback && callback->getName () == "TCallback"
-                && sema ().getASTContext ().hasSameType (type, QualType (callback->getTypeForDecl (), 0)))
+                && sema ().getASTContext ().hasSameType (type,
+                                                         QualType (callback->getTypeForDecl (), 0)))
                 return true;
         }
         llvm::SmallVector<const Expr *, 4> constraints;
@@ -449,9 +456,10 @@ class surface_t final : public ASTConsumer
                                                + " at " + source (member));
                           if (!fluent && !function->isStatic ()) {
                               if (checked && name.getAsString () != "defer"
-                                  && llvm::any_of (function->parameters (), [&] (const auto *parameter) {
-                                      return callable_parameter (parameter, function);
-                                  }))
+                                  && llvm::any_of (
+                                    function->parameters (), [&] (const auto *parameter) {
+                                        return callable_parameter (parameter, function);
+                                    }))
                                   ++callbacks_count;
                               else
                                   ++completes;

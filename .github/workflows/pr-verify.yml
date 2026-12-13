@@ -48,6 +48,7 @@ jobs:
       core: ${{ steps.select.outputs.core }}
       framework_java: ${{ steps.select.outputs.framework_java }}
       windows_x64_contract: ${{ steps.select.outputs.windows_x64_contract }}
+      framework_format: ${{ steps.select.outputs.framework_format }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -62,7 +63,7 @@ jobs:
           set -euo pipefail
           if [ "${EVENT}" != "pull_request" ]; then
             # 손으로 돌릴 때는 전부 돈다.
-            printf 'core=true\nframework_java=true\nwindows_x64_contract=true\n' >> "${GITHUB_OUTPUT}"
+            printf 'core=true\nframework_java=true\nwindows_x64_contract=true\nframework_format=true\n' >> "${GITHUB_OUTPUT}"
             exit 0
           fi
           git fetch --no-tags --depth=200 origin "${BASE}"
@@ -84,7 +85,18 @@ jobs:
           emit core '^(VERSION|core/|bindings/(c|cpp|python|tools)/|bindings/(go|rust)/include/|\.github/workflows/pr-verify\.yml)'
           # Terminator inventory and §16 source changes run both language gates.
           emit framework_java '^(VERSION|core/|bindings/(java|tools)/|framework/languages/java/|framework/runtime/|framework/doc/contract-inventory/terminators\.json|framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion\.ko\.md|\.github/workflows/pr-verify\.yml)'
+          # format.sh owns the formatted roots; this job only adds the two workflow files.
+          format_roots=$(bash scripts/format/format.sh --print-roots-regex)
+          emit framework_format "${format_roots}|^\.github/workflows/(pr-verify|framework-format)\.yml"
           emit windows_x64_contract '^(VERSION|core/builds/windows/.*\.ps1$|bindings/(cpp|dotnet|java|node|tools)/|framework/languages/(cpp|dotnet|java|node)/|framework/doc/contract-inventory/terminators\.json|framework/doc/framework/common/spec/server/01-execution/01-submit-and-completion\.ko\.md|scripts/(local-package/.*\.ps1|gate/rebuild-dev\.ps1)|\.github/workflows/pr-verify\.yml)'
+
+  framework-format:
+    name: Framework source format
+    needs: changes
+    if: needs.changes.outputs.framework_format == 'true'
+    uses: ./.github/workflows/framework-format.yml
+    with:
+      concurrency_key: pr-verify-format
 
   windows-x64-contract:
     name: Windows x64 static contracts

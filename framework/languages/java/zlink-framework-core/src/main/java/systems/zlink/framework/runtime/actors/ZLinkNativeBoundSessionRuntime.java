@@ -188,7 +188,11 @@ final class ZLinkNativeBoundSessionRuntime implements ZLinkSessionBoundSession {
                 }
                 Message frame = Message.from(frameBytes);
                 return submitBoundSessionFrame(
-                        spotNode, currentActorRef, sourceNodeRid, frame, options.unreliableChannel());
+                        spotNode,
+                        currentActorRef,
+                        sourceNodeRid,
+                        frame,
+                        options.unreliableChannel());
             }
         }
     }

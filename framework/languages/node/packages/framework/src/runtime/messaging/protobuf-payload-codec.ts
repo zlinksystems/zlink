@@ -46,7 +46,9 @@ export const frameworkProtobufMessageSerializer: ZLinkMessageSerializer = {
   serialize<T>(value: T): ZLinkEncodedPayload {
     const type = protobufMessageTypeOf(value);
     if (type === undefined) {
-      throw new TypeError('The payload is not an instance of a protobufjs generated message class.');
+      throw new TypeError(
+        'The payload is not an instance of a protobufjs generated message class.'
+      );
     }
     return ZLinkEncodedPayload.fromOwned(type.encode(value).finish());
   },
@@ -70,7 +72,8 @@ export const frameworkProtobufMessageSerializer: ZLinkMessageSerializer = {
     const input = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const decoded = protobufType.decode(input);
     const fields = typeof cached === 'object' ? cached : planByteFields(protobufType.$type!);
-    if (fields.length !== 0) ownDecodedBytes(decoded as Record<string, unknown>, fields, input.buffer);
+    if (fields.length !== 0)
+      ownDecodedBytes(decoded as Record<string, unknown>, fields, input.buffer);
     return decoded as T;
   }
 };
@@ -126,7 +129,11 @@ function planByteFields(root: ProtobufReflectionTypeLike): readonly ByteField[] 
   return rootFields;
 }
 
-function ownDecodedBytes(message: Record<string, unknown>, fields: readonly ByteField[], input: ArrayBufferLike): void {
+function ownDecodedBytes(
+  message: Record<string, unknown>,
+  fields: readonly ByteField[],
+  input: ArrayBufferLike
+): void {
   for (const { name, map, repeated, children } of fields) {
     if (!Object.prototype.hasOwnProperty.call(message, name)) continue;
     const value = message[name];
@@ -181,7 +188,9 @@ function protobufMessageTypeOf(value: unknown): ProtobufMessageConstructor | und
   return type !== undefined && value instanceof (constructor as Function) ? type : undefined;
 }
 
-function protobufMessageTypeFromDeclaredType(type: unknown): ProtobufMessageConstructor | undefined {
+function protobufMessageTypeFromDeclaredType(
+  type: unknown
+): ProtobufMessageConstructor | undefined {
   if (isReflectionTypeLike(type)) {
     const constructor = type.ctor;
     return isGeneratedConstructor(constructor, type) ? constructor : undefined;
@@ -216,7 +225,8 @@ function isGeneratedConstructor(
     typeof prototype === 'object' &&
     Object.prototype.hasOwnProperty.call(prototype, '$type') &&
     (prototype as { $type?: unknown }).$type === generatedType;
-  if (typeof candidate.encode !== 'function' || typeof candidate.decode !== 'function') return false;
+  if (typeof candidate.encode !== 'function' || typeof candidate.decode !== 'function')
+    return false;
   const ownsCodecMethods =
     Object.prototype.hasOwnProperty.call(value, 'encode') &&
     Object.prototype.hasOwnProperty.call(value, 'decode');
