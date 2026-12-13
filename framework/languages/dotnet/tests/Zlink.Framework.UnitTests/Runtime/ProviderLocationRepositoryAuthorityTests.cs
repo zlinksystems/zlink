@@ -9593,11 +9593,16 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         bytes[^1] ^= 1;
         var store = new InspectAuthorityBatchLocationStore(fixture.Provider);
         ZLinkStoreVersion? changedVersion = null;
-        store.ScanOverride = async request =>
+        var changed = false;
+        store.Inspect = async write =>
         {
-            if (request.Prefix == prefix && changedVersion is null)
+            if (
+                !changed
+                && write.Mutations.OfType<ZLinkStoreMutation.Delete>().Any()
+            )
             {
-                var changed = Assert.IsType<ZLinkStoreWriteResult.Applied>(
+                changed = true;
+                var replaced = Assert.IsType<ZLinkStoreWriteResult.Applied>(
                     await fixture.Provider.WriteAsync(
                         new(
                             [new ZLinkStoreCondition.Version(changedKey, current.Value.Version)],
@@ -9605,9 +9610,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
                         )
                     )
                 );
-                changedVersion = changed.PutVersions[changedKey];
+                changedVersion = replaced.PutVersions[changedKey];
             }
-            return await store.InnerScanAsync(request);
         };
         var repository = new ZLinkProviderLocationRepository(store);
 
@@ -9623,6 +9627,109 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         Assert.Equal(changedVersion, retained.Value.Version);
         Assert.Equal(bytes, retained.Value.Bytes.ToArray());
         Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(aggregate));
+    }
+
+    [Fact]
+    public async Task SharedOpaqueProvider_TerminalCleanupRevalidatesSameBytesWithNewVersion()
+    {
+        var fixture = await PrepareInventoryFixtureAsync(2);
+        var fence = fixture.Prepared.Fence;
+        var aggregate = new ZLinkStoreKey(AggregatePrefix(fence));
+        var prefix = InventoryPrefix(aggregate.Value);
+        var changedKey = new ZLinkStoreKey(prefix + "participant:1:authorityPayload");
+        var current = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(changedKey)
+        );
+        var inventoryKeys = await ScanKeysAsync(fixture.Provider, prefix);
+        var store = new InspectAuthorityBatchLocationStore(fixture.Provider);
+        var changed = false;
+        var reads = 0;
+        store.BeforeRead = (key, _) =>
+        {
+            if (key == changedKey)
+                reads++;
+            return Task.CompletedTask;
+        };
+        store.Inspect = async write =>
+        {
+            if (!changed && write.Mutations.OfType<ZLinkStoreMutation.Delete>().Any())
+            {
+                changed = true;
+                Assert.IsType<ZLinkStoreWriteResult.Applied>(
+                    await fixture.Provider.WriteAsync(
+                        new(
+                            [new ZLinkStoreCondition.Version(changedKey, current.Value.Version)],
+                            [new ZLinkStoreMutation.Put(changedKey, current.Value.Bytes.ToArray(), null)]
+                        )
+                    )
+                );
+            }
+        };
+
+        var repository = new ZLinkProviderLocationRepository(store);
+        Assert.Equal(
+            ZLinkAggregateCommitResult.Committed,
+            await repository.CommitAggregateAsync(fence)
+        );
+
+        Assert.True(changed);
+        Assert.True(reads >= 2);
+        Assert.Empty(await ScanKeysAsync(fixture.Provider, prefix));
+        Assert.Equal(inventoryKeys.Count, inventoryKeys.Distinct(StringComparer.Ordinal).Count());
+    }
+
+    [Fact]
+    public async Task SharedOpaqueProvider_TerminalCleanupVersionChurnBecomesUnavailable()
+    {
+        var fixture = await PrepareInventoryFixtureAsync(2);
+        var fence = fixture.Prepared.Fence;
+        var aggregate = new ZLinkStoreKey(AggregatePrefix(fence));
+        var prefix = InventoryPrefix(aggregate.Value);
+        var changedKey = new ZLinkStoreKey(prefix + "participant:1:authorityPayload");
+        var current = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(changedKey)
+        );
+        var store = new InspectAuthorityBatchLocationStore(fixture.Provider);
+        var reads = 0;
+        var rewrites = 0;
+        store.BeforeRead = (key, _) =>
+        {
+            if (key == changedKey)
+                reads++;
+            return Task.CompletedTask;
+        };
+        store.Inspect = async write =>
+        {
+            if (write.Mutations.OfType<ZLinkStoreMutation.Delete>().Any())
+            {
+                var latest = Assert.IsType<ZLinkStoreReadResult.Found>(
+                    await fixture.Provider.ReadAsync(changedKey)
+                );
+                Assert.IsType<ZLinkStoreWriteResult.Applied>(
+                    await fixture.Provider.WriteAsync(
+                        new(
+                            [new ZLinkStoreCondition.Version(changedKey, latest.Value.Version)],
+                            [new ZLinkStoreMutation.Put(changedKey, current.Value.Bytes.ToArray(), null)]
+                        )
+                    )
+                );
+                rewrites++;
+            }
+        };
+
+        var repository = new ZLinkProviderLocationRepository(store);
+        await Assert.ThrowsAsync<IOException>(async () =>
+            await repository.CommitAggregateAsync(fence)
+        );
+
+        Assert.True(rewrites > 8);
+        Assert.True(reads > 8);
+        var retained = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(changedKey)
+        );
+        Assert.Equal(current.Value.Bytes.ToArray(), retained.Value.Bytes.ToArray());
+        Assert.NotEqual(current.Value.Version, retained.Value.Version);
+        Assert.NotEmpty(await ScanKeysAsync(fixture.Provider, prefix));
     }
 
     [Fact]
