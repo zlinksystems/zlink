@@ -8257,9 +8257,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             replyActorCreateFailure(
                     inbound,
                     command,
-                    new ZLinkFrameworkException(
+                    ZLinkRequestFailureMapping.receivedFailure(
                             ZLinkFrameworkErrorKind.UNAVAILABLE,
-                            "Actor create target or source lifecycle is unavailable"));
+                            "Actor create target or source lifecycle is unavailable",
+                            (int) ServiceWireConstants.FRAMEWORK_ERROR_ACTOR_LOCATION_STALE,
+                            Map.of()));
             return;
         }
         CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> completion;
@@ -8471,18 +8473,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             return new UserSpotTerminalReply(
                     typed.terminalResult(), typed.failureCode(), null, null, null);
         }
-        if (current instanceof ZLinkFrameworkException typed) {
-            int[] terminal =
-                    ZLinkRequestFailureMapping.outgoing(
-                            typed.kind(), ZLinkRequestFailureMapping.causeCode(typed));
-            return new UserSpotTerminalReply(terminal[0], terminal[1], null, null, null);
-        }
-        return new UserSpotTerminalReply(
-                RequestResult.INTERNAL_ERROR.value(),
-                (int) ServiceWireConstants.FRAMEWORK_ERROR_REQUEST_FAILED,
-                null,
-                null,
-                null);
+        int[] terminal = ZLinkRequestFailureMapping.outgoing(current);
+        return new UserSpotTerminalReply(terminal[0], terminal[1], null, null, null);
     }
 
     private void sendUserSpotCreateTerminal(
