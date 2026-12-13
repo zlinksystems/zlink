@@ -1708,7 +1708,8 @@ provider_location_repository_t::matches_sealed_inventory (const store_put_t &roo
 task_t<provider_location_repository_t::inventory_batch_result_t>
 provider_location_repository_t::write_inventory_batch (const std::string &scan_prefix,
                                                        const store_put_t &root,
-                                                       std::vector<store_put_t> records)
+                                                       std::vector<store_put_t> records,
+                                                       const std::vector<store_condition_t> &guards)
 {
     constexpr std::size_t max_scan_restarts = 8;
     const bool writes_root = records.front ().key.value == root.key.value;
@@ -1720,6 +1721,7 @@ provider_location_repository_t::write_inventory_batch (const std::string &scan_p
         }
         if (!writes_root)
             request.conditions.emplace_back (missing_condition (root.key));
+        request.conditions.insert (request.conditions.end (), guards.begin (), guards.end ());
         const auto written = co_await write_async (std::move (request));
         if (std::holds_alternative<store_write_applied_t> (written))
             co_return inventory_batch_result_t::written;
@@ -1757,6 +1759,9 @@ provider_location_repository_t::write_inventory_batch (const std::string &scan_p
             if (!cursor)
                 break;
         }
+        // A refused write that matched no stored record failed on a guard, not on a record.
+        if (matched.empty ())
+            co_return inventory_batch_result_t::conflict;
         std::vector<store_put_t> missing;
         missing.reserve (records.size () - matched.size ());
         for (auto &put : records)
@@ -1770,7 +1775,8 @@ provider_location_repository_t::write_inventory_batch (const std::string &scan_p
 task_t<bool> provider_location_repository_t::write_inventory (
   const aggregate_fence_t &fence,
   const std::vector<aggregate_participant_t> &participants,
-  const aggregate_inventory::tree_t &inventory)
+  const aggregate_inventory::tree_t &inventory,
+  const std::vector<store_condition_t> &guards)
 {
     const store_put_t root{key_inventory_root (fence), to_bytes (inventory.root.dump ()),
                            std::nullopt};
@@ -1778,7 +1784,9 @@ task_t<bool> provider_location_repository_t::write_inventory (
         co_return *sealed;
 
     std::vector<store_put_t> batch;
-    const auto root_bytes = location_write_bytes (missing_condition (root.key));
+    auto root_bytes = location_write_bytes (missing_condition (root.key));
+    for (const auto &guard : guards)
+        root_bytes += location_write_bytes (guard);
     std::size_t batch_bytes = root_bytes;
     const auto prefix = inventory_prefix (aggregate_inventory::key_suffix (fence)) + ":";
     const auto put_bytes = [] (const store_mutation_t &mutation) {
@@ -1801,9 +1809,9 @@ task_t<bool> provider_location_repository_t::write_inventory (
         const auto pair_bytes = put_bytes (payload_put) + put_bytes (membership_put);
         if (root_bytes + pair_bytes > location_store_limits::write_bytes)
             throw std::invalid_argument ("aggregate inventory participant exceeds batch limits");
-        if (batch.size () + 3 > location_store_limits::write_keys
+        if (batch.size () + 3 + guards.size () > location_store_limits::write_keys
             || batch_bytes + pair_bytes > location_store_limits::write_bytes) {
-            const auto written = co_await write_inventory_batch (prefix, root, std::move (batch));
+            const auto written = co_await write_inventory_batch (prefix, root, std::move (batch), guards);
             if (written != inventory_batch_result_t::written)
                 co_return written == inventory_batch_result_t::sealed;
             batch.clear ();
@@ -1814,7 +1822,7 @@ task_t<bool> provider_location_repository_t::write_inventory (
         batch_bytes += pair_bytes;
     }
     if (!batch.empty ()) {
-        const auto written = co_await write_inventory_batch (prefix, root, std::move (batch));
+        const auto written = co_await write_inventory_batch (prefix, root, std::move (batch), guards);
         if (written != inventory_batch_result_t::written)
             co_return written == inventory_batch_result_t::sealed;
     }
@@ -1822,12 +1830,12 @@ task_t<bool> provider_location_repository_t::write_inventory (
         std::vector<store_put_t> records;
         records.push_back (
           {key_inventory_page (fence, page.body), to_bytes (page.body.dump ()), std::nullopt});
-        const auto written = co_await write_inventory_batch (prefix, root, std::move (records));
+        const auto written = co_await write_inventory_batch (prefix, root, std::move (records), guards);
         if (written != inventory_batch_result_t::written)
             co_return written == inventory_batch_result_t::sealed;
     }
     std::vector<store_put_t> records{root};
-    const auto written = co_await write_inventory_batch (prefix, root, std::move (records));
+    const auto written = co_await write_inventory_batch (prefix, root, std::move (records), guards);
     co_return written != inventory_batch_result_t::conflict;
 }
 
@@ -3397,7 +3405,10 @@ provider_location_repository_t::publish_retarget (const authority_key_t &authori
         }
         // A terminal reservation keeps its inventory until cleanup removes it, so
         // the inventory is written only while the reservation row is still missing.
-        if (!co_await write_inventory (fence, reservation.participants, inventory))
+        const std::vector<store_condition_t> authority_guard{
+          version_condition (authority_key, authority_version)};
+        if (!co_await write_inventory (fence, reservation.participants, inventory,
+                                       authority_guard))
             co_return co_await authority_conflict (authority_key,
                                                    co_await _store.read (authority_key));
         store_write_request_t reserve{

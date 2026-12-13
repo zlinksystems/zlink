@@ -13,9 +13,21 @@
 
 #include <gtest/gtest.h>
 
+#include <functional>
 #include <set>
 #include <stop_token>
 #include <type_traits>
+
+namespace zlink::framework::runtime
+{
+struct provider_location_repository_test_access_t
+{
+    static store_key_t key_authority (std::string_view value)
+    {
+        return provider_location_repository_t::key_authority (value);
+    }
+};
+} // namespace zlink::framework::runtime
 
 namespace
 {
@@ -50,6 +62,8 @@ class observed_inventory_store_t final : public location_store_t
 
     task_t<store_write_result_t> write (store_write_request_t request) override
     {
+        if (before_first_write)
+            std::exchange (before_first_write, nullptr) ();
         if (!seeded && (seed_identical_on_first_write || seed_different_on_first_write)) {
             const auto first = std::find_if (request.mutations.begin (), request.mutations.end (),
                                              [] (const auto &mutation) {
@@ -109,6 +123,7 @@ class observed_inventory_store_t final : public location_store_t
     bool seed_different_on_first_write = false;
     bool seeded = false;
     std::stop_source *cancel_after_reservation = nullptr;
+    std::function<void ()> before_first_write;
     std::optional<std::string> interrupt_after_put;
     std::optional<std::string> interrupted_read;
     std::optional<store_key_t> pause_after_read;
@@ -502,6 +517,40 @@ TEST_F (LocationAggregateInventory, AbortedRetargetRetryLeavesRemovedInventoryMi
     EXPECT_TRUE (std::holds_alternative<authority_conflict_t> (retry));
     const auto remaining = provider.scan ({inventory_prefix, {}, 10}).result ().value ();
     EXPECT_EQ (std::get<store_scan_page_t> (remaining).items.size (), 0u);
+}
+
+TEST_F (LocationAggregateInventory, LateRetargetAfterFullCleanupAppliesNoInventoryWrites)
+{
+    observed_inventory_store_t provider;
+    provider_location_repository_t repository (provider);
+    const auto request = make_request (repository);
+    const auto &actor = request.participants.front ();
+
+    // Cleanup removed pages, participants, root and the aggregate row; the authority
+    // then moves between the retarget's check and its first inventory write.
+    provider.before_first_write = [&] {
+        const auto authority_key = provider_location_repository_test_access_t::key_authority (actor.key.value);
+        const auto stored = provider.inner.read (authority_key).result ().value ();
+        const auto *found = std::get_if<store_found_t> (&stored);
+        ASSERT_NE (found, nullptr);
+        // Rewriting the same bytes still moves the Store version.
+        ASSERT_TRUE (std::holds_alternative<store_write_applied_t> (
+          provider.inner
+            .write ({{}, {store_put_t{authority_key, found->value.bytes, std::nullopt}}})
+            .result ()
+            .value ()));
+    };
+    const auto late = repository
+                        .compare_exchange_authority (actor.key, actor.expected_store_version,
+                                                     authority_retarget_t{bytes ("moved"), target})
+                        .result ()
+                        .value ();
+    EXPECT_TRUE (std::holds_alternative<authority_conflict_t> (late));
+    const auto inventory =
+      provider.inner.scan ({"zlink:v11:aggregate-inventory:", {}, 10}).result ().value ();
+    EXPECT_EQ (std::get<store_scan_page_t> (inventory).items.size (), 0u);
+    const auto aggregates = provider.inner.scan ({"zlink:v11:aggregate:", {}, 10}).result ().value ();
+    EXPECT_EQ (std::get<store_scan_page_t> (aggregates).items.size (), 0u);
 }
 
 TEST_F (LocationAggregateInventory, SealedRetryLeavesPartiallyCleanedRecordsMissing)
