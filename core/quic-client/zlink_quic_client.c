@@ -10,14 +10,12 @@
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 
-#include <arpa/inet.h>
 #include <errno.h>
 #include <limits.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 #include "zlink_quic_resolver.inc"
 
@@ -627,16 +625,16 @@ static int new_cid(ngtcp2_conn *conn, ngtcp2_cid *cid, ngtcp2_stateless_reset_to
 static int open_udp(connection *io, const struct addrinfo *addresses)
 {
     for (const struct addrinfo *addr = addresses; addr; addr = addr->ai_next) {
-        socklen_t local_len = sizeof(io->local);
-        io->udp = quic_platform_udp_open(addr->ai_family, addr->ai_addr, addr->ai_addrlen,
-                                         &io->local, &local_len);
+        quic_platform_socklen local_len = sizeof(io->local);
+        io->udp = resolver_open_udp(addr->ai_family, addr->ai_addr,
+                                    (quic_platform_socklen)addr->ai_addrlen, &io->local, &local_len);
         if (io->udp == QUIC_PLATFORM_INVALID_SOCKET)
             continue;
         memcpy(&io->remote, addr->ai_addr, addr->ai_addrlen);
         io->path.local.addr = (struct sockaddr *)&io->local;
         io->path.local.addrlen = local_len;
         io->path.remote.addr = (struct sockaddr *)&io->remote;
-        io->path.remote.addrlen = addr->ai_addrlen;
+        io->path.remote.addrlen = (ngtcp2_socklen)addr->ai_addrlen;
         break;
     }
     return io->udp == QUIC_PLATFORM_INVALID_SOCKET ? COMPLETE_UDP_ERROR : 0;
@@ -649,17 +647,9 @@ static int load_trust(SSL_CTX *context, const char *ca_file)
     if (getenv(X509_get_default_cert_file_env()) || getenv(X509_get_default_cert_dir_env()))
         return SSL_CTX_set_default_verify_paths(context);
 
-    /* Static OpenSSL may have been configured with a private OPENSSLDIR. */
-    static const char *const system_bundles[] = {
-        "/etc/ssl/certs/ca-certificates.crt",
-        "/etc/pki/tls/certs/ca-bundle.crt",
-        "/etc/ssl/cert.pem"
-    };
-    for (size_t i = 0; i < sizeof(system_bundles) / sizeof(*system_bundles); ++i) {
-        if (access(system_bundles[i], R_OK) == 0)
-            return SSL_CTX_load_verify_locations(context, system_bundles[i], NULL);
-    }
-    return SSL_CTX_set_default_verify_paths(context);
+    const char *bundle = quic_platform_default_ca_bundle();
+    return bundle ? SSL_CTX_load_verify_locations(context, bundle, NULL)
+                  : SSL_CTX_set_default_verify_paths(context);
 }
 
 static int open_tls(connection *io, const client_state *client)
@@ -876,7 +866,7 @@ static int resolve_udp(connection *io, ngtcp2_tstamp deadline)
     if (result == 0)
         result = open_udp(io, addresses);
     if (addresses)
-        freeaddrinfo(addresses);
+        resolver_free_addresses(addresses);
     return result;
 }
 
@@ -1261,6 +1251,13 @@ static void *worker(void *data)
     }
 }
 
+static char *copy_string(const char *value)
+{
+    const size_t size = strlen(value) + 1;
+    char *copy = malloc(size);
+    return copy ? memcpy(copy, value, size) : NULL;
+}
+
 static void free_client(client_state *client)
 {
     /* The client owns frames still queued when no attempt retired them. */
@@ -1279,16 +1276,16 @@ zlink_quic_client *zlink_quic_client_create(const zlink_quic_client_config *conf
 {
     if (!config || config->size < sizeof(*config) || !config->host || !*config->host ||
         !config->port || (config->server_name && !*config->server_name) ||
-        (config->ca_file && !*config->ca_file)) {
+        (config->ca_file ? !*config->ca_file : QUIC_PLATFORM_REQUIRES_CA)) {
         errno = EINVAL;
         return NULL;
     }
 
     client_state *client = calloc(1, sizeof(*client));
     if (client) {
-        client->host = strdup(config->host);
-        client->name = strdup(config->server_name ? config->server_name : config->host);
-        client->ca_file = config->ca_file ? strdup(config->ca_file) : NULL;
+        client->host = copy_string(config->host);
+        client->name = copy_string(config->server_name ? config->server_name : config->host);
+        client->ca_file = config->ca_file ? copy_string(config->ca_file) : NULL;
         snprintf(client->service, sizeof(client->service), "%u", (unsigned)config->port);
         if (!client->host || !client->name || (config->ca_file && !client->ca_file))
             goto fail_client;
@@ -1510,6 +1507,9 @@ int zlink_quic_client_close(zlink_quic_client *handle)
     if (!client)
         return -1;
 
+#ifdef ZLINK_QUIC_CLIENT_TEST
+    zlink_quic_test_call_acquired();
+#endif
     quic_platform_mutex_lock(&client->mutex);
     if (client->phase == CLIENT_CONNECTING || client->phase == CLIENT_CONNECTED) {
         client->phase = CLIENT_CLOSING;

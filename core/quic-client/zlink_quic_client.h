@@ -16,7 +16,8 @@ typedef struct zlink_quic_client zlink_quic_client;
 enum { ZLINK_QUIC_SEND_BUSY = -2 };
 
 /* §5.1 (1): Set size to the structure size. The verification name defaults
- * to host and the trust store defaults to the system store. */
+ * to host. On Linux a NULL ca_file uses the system trust store.
+ * Windows callers supply a PEM CA file. */
 typedef struct zlink_quic_client_config {
     size_t size;
     const char *host;

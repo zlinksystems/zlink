@@ -1,6 +1,21 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /* Private to the client translation unit, including in the static archive. */
-#include <netdb.h>
+#ifdef ZLINK_QUIC_CLIENT_DNS_TEST
+int zlink_quic_test_resolve(const char *, const char *, const struct addrinfo *, struct addrinfo **);
+void zlink_quic_test_free_addresses(struct addrinfo *);
+bool zlink_quic_test_start_lookup(void *(*)(void *), void *);
+quic_platform_socket zlink_quic_test_udp_open(int, const struct sockaddr *, quic_platform_socklen,
+                                              struct sockaddr_storage *, quic_platform_socklen *);
+#define resolver_get_addresses zlink_quic_test_resolve
+#define resolver_free_addresses zlink_quic_test_free_addresses
+#define resolver_start_lookup zlink_quic_test_start_lookup
+#define resolver_open_udp zlink_quic_test_udp_open
+#else
+#define resolver_get_addresses quic_platform_resolve
+#define resolver_free_addresses quic_platform_free_addresses
+#define resolver_start_lookup quic_platform_thread_create_detached
+#define resolver_open_udp quic_platform_udp_open
+#endif
 
 typedef struct resolver_request {
     quic_platform_mutex mutex;
@@ -14,9 +29,10 @@ typedef struct resolver_request {
 static void resolver_free(resolver_request *request)
 {
     if (request->addresses)
-        freeaddrinfo(request->addresses);
+        resolver_free_addresses(request->addresses);
     quic_platform_mutex_destroy(&request->mutex);
     free(request);
+    quic_platform_network_release();
 }
 
 static void *resolver_lookup(void *data)
@@ -25,7 +41,7 @@ static void *resolver_lookup(void *data)
     const struct addrinfo hints = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_DGRAM,
                                    .ai_protocol = IPPROTO_UDP, .ai_flags = AI_NUMERICSERV};
     struct addrinfo *addresses = NULL;
-    if (getaddrinfo(request->host, request->service, &hints, &addresses) != 0)
+    if (resolver_get_addresses(request->host, request->service, &hints, &addresses) != 0)
         addresses = NULL;
 
     quic_platform_mutex_lock(&request->mutex);
@@ -50,7 +66,7 @@ static resolver_request *resolver_start(const char *host, const char *service,
     const struct addrinfo hints = {.ai_family = AF_UNSPEC, .ai_socktype = SOCK_DGRAM,
                                    .ai_protocol = IPPROTO_UDP,
                                    .ai_flags = AI_NUMERICHOST | AI_NUMERICSERV};
-    const int result = getaddrinfo(host, service, &hints, addresses);
+    const int result = resolver_get_addresses(host, service, &hints, addresses);
     if (result != EAI_NONAME) {
         if (result != 0)
             *addresses = NULL;
@@ -66,10 +82,15 @@ static resolver_request *resolver_start(const char *host, const char *service,
         free(request);
         return NULL;
     }
+    if (!quic_platform_network_acquire()) {
+        quic_platform_mutex_destroy(&request->mutex);
+        free(request);
+        return NULL;
+    }
     request->wake = wake;
     memcpy(request->host, host, host_size);
     strcpy(request->service, service);
-    if (!quic_platform_thread_create_detached(resolver_lookup, request)) {
+    if (!resolver_start_lookup(resolver_lookup, request)) {
         resolver_free(request);
         return NULL;
     }

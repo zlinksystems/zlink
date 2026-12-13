@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: MPL-2.0 */
-#include "zlink_quic_platform.h"
+#include "test_zlink_quic_support.h"
 
-#include <errno.h>
+#ifndef _WIN32
 #include <fcntl.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define CHECK(expr) do { if (!(expr)) { \
     fprintf(stderr, "%s:%d: %s (errno=%d)\n", __FILE__, __LINE__, #expr, errno); \
@@ -64,6 +66,9 @@ static quic_platform_mutex gate_mutex = QUIC_PLATFORM_MUTEX_INITIALIZER;
 static quic_platform_cond gate_changed = QUIC_PLATFORM_COND_INITIALIZER;
 static unsigned arrived;
 static bool released;
+/* Set once the racing clear has returned; a post that starts after it must survive. */
+static bool clear_done;
+static bool late_post;
 
 static void *post_together(void *arg)
 {
@@ -73,14 +78,20 @@ static void *post_together(void *arg)
         quic_platform_cond_broadcast(&gate_changed);
     while (!released)
         quic_platform_cond_wait(&gate_changed, &gate_mutex);
+    const bool after_clear = clear_done;
+    late_post |= after_clear;
     quic_platform_mutex_unlock(&gate_mutex);
     quic_platform_wake_post(*wake);
     return NULL;
 }
 
-static void test_coalescing(quic_platform_wake wake)
+static void test_coalescing(quic_platform_wake wake, bool clear_during_posts)
 {
     quic_platform_thread threads[PRODUCERS];
+    arrived = 0;
+    released = false;
+    clear_done = false;
+    late_post = false;
     for (unsigned i = 0; i < PRODUCERS; ++i)
         CHECK(quic_platform_thread_create(&threads[i], post_together, &wake));
 
@@ -91,15 +102,48 @@ static void test_coalescing(quic_platform_wake wake)
     quic_platform_cond_broadcast(&gate_changed);
     quic_platform_mutex_unlock(&gate_mutex);
 
+    if (clear_during_posts) {
+        expect_wait(wake, WAKE_WAIT_MS, QUIC_PLATFORM_OK);
+        quic_platform_wake_clear(wake);
+        quic_platform_mutex_lock(&gate_mutex);
+        clear_done = true;
+        quic_platform_mutex_unlock(&gate_mutex);
+    }
     for (unsigned i = 0; i < PRODUCERS; ++i)
         quic_platform_thread_join(threads[i]);
-    expect_wait(wake, 0, QUIC_PLATFORM_OK);
-    quic_platform_wake_clear(wake);
+
+    quic_platform_udp_wait udp = {.socket = QUIC_PLATFORM_INVALID_SOCKET};
+    bool ready;
+    const quic_platform_result result = quic_platform_wait(wake, &udp, 0, &ready);
+    /* Posts that all landed before the clear may be consumed by it; a later one may not. */
+    CHECK(result == QUIC_PLATFORM_OK ||
+          (clear_during_posts && result == QUIC_PLATFORM_TIMEOUT && !late_post));
+    CHECK(ready == (result == QUIC_PLATFORM_OK) && !udp.read_ready);
+    if (ready)
+        quic_platform_wake_clear(wake);
     expect_wait(wake, 0, QUIC_PLATFORM_TIMEOUT);
 }
 
 static void test_saturated_wake(quic_platform_wake wake)
 {
+#ifdef _WIN32
+    char bytes[4096] = {0};
+    int sent = 0;
+    for (unsigned i = 0; i < 4096 && sent != SOCKET_ERROR; ++i)
+        sent = send(wake->writer, bytes, sizeof(bytes), 0);
+    CHECK(sent == SOCKET_ERROR && WSAGetLastError() == WSAEWOULDBLOCK);
+    quic_platform_wake_post(wake);
+    expect_wait(wake, WAKE_WAIT_MS, QUIC_PLATFORM_OK);
+    const uint64_t deadline = test_deadline_ms(WAKE_WAIT_MS);
+    quic_platform_udp_wait udp = {.socket = QUIC_PLATFORM_INVALID_SOCKET};
+    bool ready;
+    quic_platform_result result;
+    while ((result = quic_platform_wait(wake, &udp, TIMEOUT_MS, &ready)) == QUIC_PLATFORM_OK) {
+        CHECK(ready && quic_platform_monotonic_ns() < deadline);
+        quic_platform_wake_clear(wake);
+    }
+    CHECK(result == QUIC_PLATFORM_TIMEOUT && !ready);
+#else
     /* Linux eventfd rejects further increments at this value. */
     uint64_t full = UINT64_MAX - 1;
     CHECK(write(wake, &full, sizeof(full)) == (ssize_t)sizeof(full));
@@ -107,19 +151,20 @@ static void test_saturated_wake(quic_platform_wake wake)
     expect_wait(wake, 0, QUIC_PLATFORM_OK);
     quic_platform_wake_clear(wake);
     expect_wait(wake, 0, QUIC_PLATFORM_TIMEOUT);
+#endif
 }
 
 static void test_udp_and_wake(quic_platform_wake wake)
 {
-    int peer = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, IPPROTO_UDP);
-    CHECK(peer >= 0);
+    quic_platform_socket peer = test_udp_peer(AF_INET);
+    CHECK(peer != QUIC_PLATFORM_INVALID_SOCKET);
     struct sockaddr_in remote = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
-    socklen_t remote_len = sizeof(remote);
+    quic_platform_socklen remote_len = sizeof(remote);
     CHECK(bind(peer, (struct sockaddr *)&remote, remote_len) == 0);
     CHECK(getsockname(peer, (struct sockaddr *)&remote, &remote_len) == 0);
 
     struct sockaddr_storage local;
-    socklen_t local_len = sizeof(local);
+    quic_platform_socklen local_len = sizeof(local);
     quic_platform_socket client = quic_platform_udp_open(
         AF_INET, (struct sockaddr *)&remote, remote_len, &local, &local_len);
     CHECK(client != QUIC_PLATFORM_INVALID_SOCKET);
@@ -133,20 +178,38 @@ static void test_udp_and_wake(quic_platform_wake wake)
     CHECK(quic_platform_udp_receive(client, &data, 1, &size) == QUIC_PLATFORM_WOULD_BLOCK);
 
     const uint8_t packet = 0x45;
-    CHECK(sendto(peer, &packet, 1, 0, (struct sockaddr *)&local, local_len) == 1);
+    CHECK(sendto(peer, (const char *)&packet, 1, 0, (struct sockaddr *)&local, local_len) == 1);
     quic_platform_wake_post(wake);
     CHECK(quic_platform_wait(wake, &udp, WAKE_WAIT_MS, &ready) == QUIC_PLATFORM_OK);
     CHECK(ready && udp.read_ready);
     quic_platform_wake_clear(wake);
     CHECK(quic_platform_udp_receive(client, &data, 1, &size) == QUIC_PLATFORM_OK);
     CHECK(size == 1 && data == packet);
+
+#ifdef _WIN32
+    /* Keep the connected client socket, so the reply targets a closed port. */
+    CHECK(test_udp_peer_close(peer) == 0);
+    CHECK(quic_platform_udp_send(client, &packet, 1) == QUIC_PLATFORM_OK);
+    CHECK(quic_platform_wait(wake, &udp, WAKE_WAIT_MS, &ready) == QUIC_PLATFORM_OK);
+    CHECK(!ready && udp.read_ready);
+    CHECK(quic_platform_udp_receive(client, &data, 1, &size) == QUIC_PLATFORM_FATAL);
+#else
+    CHECK(test_udp_peer_close(peer) == 0);
+#endif
     quic_platform_udp_close(client);
-    CHECK(close(peer) == 0);
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     quic_platform_wake wake = create_wake();
+    if (argc == 2 && strcmp(argv[1], "--race") == 0) {
+        for (unsigned trial = 0; trial < TEST_RACE_TRIALS; ++trial)
+            test_coalescing(wake, true);
+        quic_platform_wake_destroy(wake);
+        printf("PASS concurrent wake producers (%u trials)\n", TEST_RACE_TRIALS);
+        return 0;
+    }
+    CHECK(argc == 1);
     expect_wait(wake, 0, QUIC_PLATFORM_TIMEOUT);
     test_wait_then_post(wake);
 
@@ -156,14 +219,30 @@ int main(void)
     expect_wait(wake, 0, QUIC_PLATFORM_OK);
     quic_platform_wake_clear(wake);
 
-    test_coalescing(wake);
+    test_coalescing(wake, false);
     test_saturated_wake(wake);
     test_udp_and_wake(wake);
     uint64_t started = quic_platform_monotonic_ns();
     expect_wait(wake, TIMEOUT_MS, QUIC_PLATFORM_TIMEOUT);
     CHECK(quic_platform_monotonic_ns() - started >= TIMEOUT_MS * UINT64_C(1000000));
 
+#ifdef _WIN32
+    SOCKET ends[] = {wake->reader, wake->writer};
+    for (size_t i = 0; i < sizeof(ends) / sizeof(*ends); ++i) {
+        DWORD flags;
+        CHECK(GetHandleInformation((HANDLE)ends[i], &flags) && !(flags & HANDLE_FLAG_INHERIT));
+    }
+    CHECK(quic_platform_network_acquire());
+    quic_platform_wake_destroy(wake);
+    for (size_t i = 0; i < sizeof(ends) / sizeof(*ends); ++i) {
+        int error, len = sizeof(error);
+        CHECK(getsockopt(ends[i], SOL_SOCKET, SO_ERROR, (char *)&error, &len) == SOCKET_ERROR);
+        CHECK(WSAGetLastError() == WSAENOTSOCK);
+    }
+    quic_platform_network_release();
+#else
     quic_platform_wake_destroy(wake);
     CHECK(fcntl(wake, F_GETFD) == -1 && errno == EBADF);
+#endif
     return 0;
 }
