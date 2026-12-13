@@ -135,13 +135,10 @@ struct tree_t
     json_t root;
 };
 
-inline tree_t build_tree (const std::vector<aggregate_participant_t> &participants)
+inline tree_t build_tree_from_entries (const std::vector<json_t> &inventory_entries)
 {
     tree_t tree;
-    std::vector<json_t> entries;
-    entries.reserve (participants.size ());
-    for (std::size_t index = 0; index != participants.size (); ++index)
-        entries.push_back (entry (participants[index], index));
+    auto entries = inventory_entries;
     for (std::size_t level = 0;; ++level) {
         std::vector<json_t> references;
         for (std::size_t offset = 0; offset < entries.size ();) {
@@ -189,7 +186,7 @@ inline tree_t build_tree (const std::vector<aggregate_participant_t> &participan
             offset += *count;
         }
         if (references.size () <= 1) {
-            tree.root = {{location_record_fields::totalCount, participants.size ()},
+            tree.root = {{location_record_fields::totalCount, inventory_entries.size ()},
                          {location_record_fields::topLevel, level},
                          {location_record_fields::topPages, std::move (references)}};
             const auto digest = detail::sha256_hex (tree.root.dump ());
@@ -198,6 +195,15 @@ inline tree_t build_tree (const std::vector<aggregate_participant_t> &participan
         }
         entries = std::move (references);
     }
+}
+
+inline tree_t build_tree (const std::vector<aggregate_participant_t> &participants)
+{
+    std::vector<json_t> entries;
+    entries.reserve (participants.size ());
+    for (std::size_t index = 0; index != participants.size (); ++index)
+        entries.push_back (entry (participants[index], index));
+    return build_tree_from_entries (entries);
 }
 
 inline std::string standalone_actor_digest (const authority_key_t &key,

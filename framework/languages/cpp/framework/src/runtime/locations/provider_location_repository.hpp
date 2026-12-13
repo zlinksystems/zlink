@@ -48,6 +48,11 @@ inline constexpr char committed[] = "committed";
 inline constexpr char aborted[] = "aborted";
 }
 
+inline constexpr std::uint32_t inventory_scan_page_items = 64;
+// Concurrent limit × 1 MiB = maximum bytes retained during verification.
+inline constexpr std::size_t inventory_verify_read_concurrency = 1;
+inline constexpr std::size_t inventory_scan_restart_limit = 8;
+
 
 /*
  * Framework-owned domain repository over the public opaque Store SPI.
@@ -348,13 +353,16 @@ class provider_location_repository_t final : public location_repository_t
     task_t<std::optional<std::vector<aggregate_participant_t>>>
     read_inventory (const aggregate_fence_t &fence,
                     const std::string &digest,
-                    inventory_rejection_t *rejection = nullptr);
+                    inventory_rejection_t *rejection = nullptr,
+                    std::vector<store_scan_item_t> *records = nullptr,
+                    bool *version_changed = nullptr,
+                    std::vector<json_t> *validated_entries = nullptr);
 
     task_t<std::optional<resolved_authority_t>> resolve_authority_async (const store_key_t &key,
                                                                          store_read_result_t &read);
 
     task_t<std::optional<resolved_authority_t>> project_authority_async (const store_key_t &key,
-                                                                        const store_found_t &row);
+                                                                         const store_found_t &row);
 
     task_t<store_write_result_t>
     write_async (store_write_request_t request,
@@ -415,7 +423,7 @@ class provider_location_repository_t final : public location_repository_t
     static store_key_t key_owner (std::string_view owner_id);
 
 
-    static std::optional<authority_key_t> authority_from_store_key (const store_key_t &key);
+    authority_key_t authority_from_store_key (const store_key_t &key);
 
     static std::string prefix_authority (std::string_view key_prefix = {});
 
@@ -591,10 +599,10 @@ class provider_location_repository_t final : public location_repository_t
                                                   std::string provider_version,
                                                   std::chrono::system_clock::time_point store_now);
 
-    static framework_exception_t authority_data_loss (const store_key_t &key,
-                                                       const char *reason);
-    static std::pair<json_t, authority_snapshot_t>
-    decode_authority_row (const store_key_t &key, const store_found_t &row,
+    framework_exception_t authority_data_loss (const store_key_t &key, const char *reason);
+    std::pair<json_t, authority_snapshot_t>
+    decode_authority_row (const store_key_t &key,
+                          const store_found_t &row,
                           std::optional<actor_authority_payload_t> *actor = nullptr);
 
     static bool same_fence (const object_reservation_fence_t &left,
