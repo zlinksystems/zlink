@@ -523,7 +523,7 @@ TEST_F (LocationAggregateInventory, CleanupRevalidatesSameBytesAfterDeleteConfli
     std::string prefix;
     store_key_t aggregate;
     ASSERT_TRUE (prepare_inventory (repository, fence, prefix, aggregate, true));
-    const auto key = prefix + "page:0";
+    const auto key = prefix + "participant:2:membershipMutation";
     provider.injected_inventory_key = key;
     provider.tracked_inventory_key = key;
     provider.inject_before_inventory_delete = true;
@@ -547,7 +547,7 @@ TEST_F (LocationAggregateInventory, CleanupReportsDataLostWhenConflictedRecordCh
     std::string prefix;
     store_key_t aggregate;
     ASSERT_TRUE (prepare_inventory (repository, fence, prefix, aggregate, true));
-    const auto key = store_key_t{prefix + "page:0"};
+    const auto key = store_key_t{prefix + "participant:2:membershipMutation"};
     const auto before = std::get<store_found_t> (provider.read (key).result ().value ());
     provider.injected_inventory_key = key.value;
     provider.injected_inventory_bytes = bytes ("damaged");
@@ -571,7 +571,7 @@ TEST_F (LocationAggregateInventory, CleanupReturnsUnavailableAfterRepeatedDelete
     std::string prefix;
     store_key_t aggregate;
     ASSERT_TRUE (prepare_inventory (repository, fence, prefix, aggregate, true));
-    const auto key = store_key_t{prefix + "page:0"};
+    const auto key = store_key_t{prefix + "participant:2:membershipMutation"};
     const auto before = std::get<store_found_t> (provider.read (key).result ().value ());
     provider.injected_inventory_key = key.value;
     provider.inject_before_inventory_delete = true;
