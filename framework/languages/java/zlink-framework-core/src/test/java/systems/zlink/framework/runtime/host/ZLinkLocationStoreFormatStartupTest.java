@@ -337,10 +337,32 @@ final class ZLinkLocationStoreFormatStartupTest {
         put(store, healthyKey, legacyAggregateRecord(healthyId, 0));
         put(store, brokenRootKey, "{}");
 
+        var logged = new ArrayList<String>();
+        var capture =
+                new java.util.logging.Handler() {
+                    @Override
+                    public void publish(java.util.logging.LogRecord record) {
+                        logged.add(record.getMessage());
+                    }
+
+                    @Override
+                    public void flush() {}
+
+                    @Override
+                    public void close() {}
+                };
+        var root = java.util.logging.Logger.getLogger("");
+        root.addHandler(capture);
         try (var host = start(store)) {
             startup(host);
+        } finally {
+            root.removeHandler(capture);
         }
 
+        // 01-location-runtime.ko.md:521: every DataLost is logged with the Store key
+        assertTrue(
+                logged.stream().anyMatch(message -> message.contains("storeKey=" + brokenKey.value())),
+                logged.toString());
         assertNull(value(store, healthyKey));
         assertArrayEquals(broken, bytes(store, brokenKey));
         assertEquals("{}", value(store, brokenRootKey));
