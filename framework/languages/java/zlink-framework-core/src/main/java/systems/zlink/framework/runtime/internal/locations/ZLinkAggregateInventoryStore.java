@@ -9,6 +9,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
 import systems.zlink.framework.locationprovider.ZLinkStoreCondition;
@@ -22,10 +24,8 @@ import systems.zlink.framework.locationprovider.ZLinkStoreScanExpired;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanPage;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanPageResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
-import systems.zlink.framework.locationprovider.ZLinkStoreVersionCondition;
 import systems.zlink.framework.locationprovider.ZLinkStoreVersion;
-import systems.zlink.framework.errors.ZLinkFrameworkException;
-import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.locationprovider.ZLinkStoreVersionCondition;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteApplied;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 
@@ -309,7 +309,8 @@ final class ZLinkAggregateInventoryStore {
                             if (!(result instanceof ZLinkStoreReadFound found))
                                 return failed(missingValue(key));
                             byte[] bytes = found.value().bytes();
-                            if (pageVersions != null) pageVersions.put(key.value(), found.value().version());
+                            if (pageVersions != null)
+                                pageVersions.put(key.value(), found.value().version());
                             if (bytes.length > MAX_PAGE_BYTES
                                     || !reference.sha256().equals(hash(bytes))) {
                                 throw dataLost(
@@ -375,8 +376,8 @@ final class ZLinkAggregateInventoryStore {
                                                                 pageIndices,
                                                                 entries,
                                                                 pageKeys,
-                                                                                                cancellation,
-                                                                                                pageVersions));
+                                                                cancellation,
+                                                                pageVersions));
                             }
                             if (remaining != 0) {
                                 throw dataLost("aggregate inventory index count is invalid");
@@ -529,8 +530,7 @@ final class ZLinkAggregateInventoryStore {
             int restartCount) {
         return verifyForDelete(fence, digest, cancellation)
                 .thenCompose(
-                        versions -> delete(
-                                inventoryPrefix(fence), null, cancellation, 0, versions))
+                        versions -> delete(inventoryPrefix(fence), null, cancellation, 0, versions))
                 .exceptionallyCompose(
                         failure -> {
                             Throwable cause = failure;
@@ -555,81 +555,170 @@ final class ZLinkAggregateInventoryStore {
                                 return completed((java.util.Map<String, ZLinkStoreVersion>) null);
                             }
                             byte[] expected = digest;
-                            ZLinkStoreVersion rootVersion = ((ZLinkStoreReadFound) read).value().version();
+                            ZLinkStoreVersion rootVersion =
+                                    ((ZLinkStoreReadFound) read).value().version();
                             // Pages and participant records are deleted before the root, so a root
                             // whose children are already gone is an interrupted cleanup; every
                             // other mismatch is DataLost.
                             var pageKeys = new java.util.HashSet<String>();
                             var pageVersions = new java.util.HashMap<String, ZLinkStoreVersion>();
-                            return loadEntries(fence, -1, expected, pageKeys, cancellation, pageVersions)
-                                    .thenCompose(entries -> verifyParticipantVersions(fence, entries, cancellation)
-                                            .thenCompose(versions -> requireNoUnlistedRecord(
-                                                    fence, entries.size(), pageKeys, cancellation)
-                                            .thenApply(ignored -> {
-                                                var allVersions = new java.util.HashMap<>(pageVersions);
-                                                allVersions.putAll(versions);
-                                                allVersions.put(rootKey(fence).value(), rootVersion);
-                                                return java.util.Map.copyOf(allVersions);
-                                            })))
+                            return loadEntries(
+                                            fence,
+                                            -1,
+                                            expected,
+                                            pageKeys,
+                                            cancellation,
+                                            pageVersions)
+                                    .thenCompose(
+                                            entries ->
+                                                    verifyParticipantVersions(
+                                                                    fence, entries, cancellation)
+                                                            .thenCompose(
+                                                                    versions ->
+                                                                            requireNoUnlistedRecord(
+                                                                                            fence,
+                                                                                            entries
+                                                                                                    .size(),
+                                                                                            pageKeys,
+                                                                                            cancellation)
+                                                                                    .thenApply(
+                                                                                            ignored -> {
+                                                                                                var
+                                                                                                        allVersions =
+                                                                                                                new java
+                                                                                                                        .util
+                                                                                                                        .HashMap<>(
+                                                                                                                        pageVersions);
+                                                                                                allVersions
+                                                                                                        .putAll(
+                                                                                                                versions);
+                                                                                                allVersions
+                                                                                                        .put(
+                                                                                                                rootKey(
+                                                                                                                                fence)
+                                                                                                                        .value(),
+                                                                                                                rootVersion);
+                                                                                                return java
+                                                                                                        .util
+                                                                                                        .Map
+                                                                                                        .copyOf(
+                                                                                                                allVersions);
+                                                                                            })))
                                     .handle(
                                             (versions, failure) -> {
                                                 Throwable cause =
                                                         failure
-                                                                        instanceof
-                                                                        java.util.concurrent
-                                                                                .CompletionException
-                                                                && failure.getCause() != null
+                                                                                instanceof
+                                                                                java.util.concurrent
+                                                                                        .CompletionException
+                                                                        && failure.getCause()
+                                                                                != null
                                                                 ? failure.getCause()
                                                                 : failure;
                                                 if (cause == null
-                                                        || cause.getCause() instanceof MissingInventoryValue) {
-                                                    return CompletableFuture.<java.util.Map<String, ZLinkStoreVersion>>completedFuture(null);
+                                                        || cause.getCause()
+                                                                instanceof MissingInventoryValue) {
+                                                    return CompletableFuture
+                                                            .<java.util.Map<
+                                                                            String,
+                                                                            ZLinkStoreVersion>>
+                                                                    completedFuture(null);
                                                 }
-                                                return CompletableFuture.<java.util.Map<String, ZLinkStoreVersion>>failedFuture(cause);
+                                                return CompletableFuture
+                                                        .<java.util.Map<String, ZLinkStoreVersion>>
+                                                                failedFuture(cause);
                                             })
                                     .thenCompose(stage -> stage);
                         });
     }
 
     private CompletionStage<java.util.Map<String, ZLinkStoreVersion>> verifyParticipantVersions(
-            ZLinkAggregateFence fence, List<ObjectNode> entries, ZLinkStoreCancellation cancellation) {
+            ZLinkAggregateFence fence,
+            List<ObjectNode> entries,
+            ZLinkStoreCancellation cancellation) {
         var versions = new java.util.HashMap<String, ZLinkStoreVersion>();
         CompletionStage<Void> reads = completed(null);
         for (ObjectNode entry : entries) {
             int index = number(entry, "index");
             var payloadKey = participantPayloadKey(fence, index);
             var membershipKey = participantMembershipKey(fence, index);
-            reads = reads.thenCompose(ignored -> provider.read(payloadKey, cancellation)
-                    .thenCompose(payloadRead -> {
-                        if (!(payloadRead instanceof ZLinkStoreReadFound payloadFound))
-                            return failed(missingValue(payloadKey));
-                        byte[] payload = payloadFound.value().bytes();
-                        if (payload.length > MAX_PAGE_BYTES || !hash(payload).equals(text(entry, "authorityPayloadSha256")))
-                            return failed(dataLost("aggregate participant checksum is invalid: " + payloadKey.value()));
-                        versions.put(payloadKey.value(), payloadFound.value().version());
-                        return provider.read(membershipKey, cancellation).thenAccept(membershipRead -> {
-                            if (!(membershipRead instanceof ZLinkStoreReadFound membershipFound))
-                                throw missingValue(membershipKey);
-                            byte[] membership = membershipFound.value().bytes();
-                            if (membership.length == 0 || membership.length > MAX_PAGE_BYTES
-                                    || !hash(membership).equals(text(entry, "membershipMutationSha256")))
-                                throw dataLost("aggregate participant checksum is invalid: " + membershipKey.value());
-                            versions.put(membershipKey.value(), membershipFound.value().version());
-                        });
-                    }));
+            reads =
+                    reads.thenCompose(
+                            ignored ->
+                                    provider.read(payloadKey, cancellation)
+                                            .thenCompose(
+                                                    payloadRead -> {
+                                                        if (!(payloadRead
+                                                                instanceof
+                                                                ZLinkStoreReadFound payloadFound))
+                                                            return failed(missingValue(payloadKey));
+                                                        byte[] payload =
+                                                                payloadFound.value().bytes();
+                                                        if (payload.length > MAX_PAGE_BYTES
+                                                                || !hash(payload)
+                                                                        .equals(
+                                                                                text(
+                                                                                        entry,
+                                                                                        "authorityPayloadSha256")))
+                                                            return failed(
+                                                                    dataLost(
+                                                                            "aggregate participant checksum is invalid: "
+                                                                                    + payloadKey
+                                                                                            .value()));
+                                                        versions.put(
+                                                                payloadKey.value(),
+                                                                payloadFound.value().version());
+                                                        return provider.read(
+                                                                        membershipKey, cancellation)
+                                                                .thenAccept(
+                                                                        membershipRead -> {
+                                                                            if (!(membershipRead
+                                                                                    instanceof
+                                                                                    ZLinkStoreReadFound
+                                                                                            membershipFound))
+                                                                                throw missingValue(
+                                                                                        membershipKey);
+                                                                            byte[] membership =
+                                                                                    membershipFound
+                                                                                            .value()
+                                                                                            .bytes();
+                                                                            if (membership.length
+                                                                                            == 0
+                                                                                    || membership
+                                                                                                    .length
+                                                                                            > MAX_PAGE_BYTES
+                                                                                    || !hash(membership)
+                                                                                            .equals(
+                                                                                                    text(
+                                                                                                            entry,
+                                                                                                            "membershipMutationSha256")))
+                                                                                throw dataLost(
+                                                                                        "aggregate participant checksum is invalid: "
+                                                                                                + membershipKey
+                                                                                                        .value());
+                                                                            versions.put(
+                                                                                    membershipKey
+                                                                                            .value(),
+                                                                                    membershipFound
+                                                                                            .value()
+                                                                                            .version());
+                                                                        });
+                                                    }));
         }
         return reads.thenApply(ignored -> java.util.Map.copyOf(versions));
     }
 
     private static RuntimeException missingValue(ZLinkStoreKey key) {
         return new ZLinkAggregateRelocationCoordinator.RelocationDataLostException(
-                "aggregate inventory value is missing: " + key.value(), new MissingInventoryValue());
+                "aggregate inventory value is missing: " + key.value(),
+                new MissingInventoryValue());
     }
 
     private static final class VerifiedVersionChanged extends RuntimeException {}
 
     private static ZLinkFrameworkException restartLimit() {
-        return new ZLinkFrameworkException(ZLinkFrameworkErrorKind.UNAVAILABLE,
+        return new ZLinkFrameworkException(
+                ZLinkFrameworkErrorKind.UNAVAILABLE,
                 "aggregate inventory cleanup repeatedly expired or conflicted");
     }
 
@@ -656,8 +745,7 @@ final class ZLinkAggregateInventoryStore {
             ZLinkStoreCancellation cancellation,
             int restartCount) {
         return provider.scan(
-                        new ZLinkStoreScanRequest(
-                        prefix, cursor, INVENTORY_SCAN_PAGE_ITEMS),
+                        new ZLinkStoreScanRequest(prefix, cursor, INVENTORY_SCAN_PAGE_ITEMS),
                         cancellation)
                 .thenCompose(
                         result -> {
@@ -694,27 +782,41 @@ final class ZLinkAggregateInventoryStore {
             ZLinkStoreCancellation cancellation,
             int restartCount,
             java.util.Map<String, ZLinkStoreVersion> verifiedVersions) {
-        return provider.scan(new ZLinkStoreScanRequest(
-                        prefix, cursor, INVENTORY_SCAN_PAGE_ITEMS), cancellation)
+        return provider.scan(
+                        new ZLinkStoreScanRequest(prefix, cursor, INVENTORY_SCAN_PAGE_ITEMS),
+                        cancellation)
                 .thenCompose(
                         result -> {
                             if (result instanceof ZLinkStoreScanExpired) {
                                 if (restartCount >= MAX_CLEANUP_RESTARTS) {
                                     return failed(restartLimit());
                                 }
-                                return delete(prefix, null, cancellation, restartCount + 1, verifiedVersions);
+                                return delete(
+                                        prefix,
+                                        null,
+                                        cancellation,
+                                        restartCount + 1,
+                                        verifiedVersions);
                             }
                             ZLinkStoreScanPage page = ((ZLinkStoreScanPageResult) result).value();
                             List<ZLinkStoreCondition> conditions = new ArrayList<>();
                             List<ZLinkStoreMutation> mutations = new ArrayList<>();
                             for (var item : page.items()) {
                                 if (item.key().value().equals(prefix + "root")) continue;
-                                ZLinkStoreVersion verified = verifiedVersions == null ? null : verifiedVersions.get(item.key().value());
-                                if (verifiedVersions != null && (verified == null || !verified.equals(item.value().version())))
+                                ZLinkStoreVersion verified =
+                                        verifiedVersions == null
+                                                ? null
+                                                : verifiedVersions.get(item.key().value());
+                                if (verifiedVersions != null
+                                        && (verified == null
+                                                || !verified.equals(item.value().version())))
                                     return failed(new VerifiedVersionChanged());
                                 conditions.add(
                                         new ZLinkStoreVersionCondition(
-                                                item.key(), verified == null ? item.value().version() : verified));
+                                                item.key(),
+                                                verified == null
+                                                        ? item.value().version()
+                                                        : verified));
                                 mutations.add(new ZLinkStoreDelete(item.key()));
                             }
                             CompletionStage<Void> deleted =
@@ -731,7 +833,8 @@ final class ZLinkAggregateInventoryStore {
                                                                         ZLinkStoreWriteApplied) {
                                                                     return completed(null);
                                                                 }
-                                                                if (restartCount >= MAX_CLEANUP_RESTARTS) {
+                                                                if (restartCount
+                                                                        >= MAX_CLEANUP_RESTARTS) {
                                                                     return failed(restartLimit());
                                                                 }
                                                                 return delete(
@@ -744,18 +847,24 @@ final class ZLinkAggregateInventoryStore {
                             return deleted.thenCompose(
                                     ignored ->
                                             page.nextCursor() == null
-                                                    ? deleteRoot(prefix, cancellation, restartCount, verifiedVersions)
-                                                            : delete(
+                                                    ? deleteRoot(
+                                                            prefix,
+                                                            cancellation,
+                                                            restartCount,
+                                                            verifiedVersions)
+                                                    : delete(
                                                             prefix,
                                                             page.nextCursor(),
                                                             cancellation,
-                                                                    restartCount,
-                                                                    verifiedVersions));
+                                                            restartCount,
+                                                            verifiedVersions));
                         });
     }
 
     private CompletionStage<Void> deleteRoot(
-            String prefix, ZLinkStoreCancellation cancellation, int restartCount,
+            String prefix,
+            ZLinkStoreCancellation cancellation,
+            int restartCount,
             java.util.Map<String, ZLinkStoreVersion> verifiedVersions) {
         var root = new ZLinkStoreKey(prefix + "root");
         return provider.read(root, cancellation)
@@ -764,14 +873,23 @@ final class ZLinkAggregateInventoryStore {
                             if (!(read instanceof ZLinkStoreReadFound found)) {
                                 return completed(null);
                             }
-                            ZLinkStoreVersion verified = verifiedVersions == null ? null : verifiedVersions.get(root.value());
-                            if (verifiedVersions != null && (verified == null || !verified.equals(found.value().version())))
+                            ZLinkStoreVersion verified =
+                                    verifiedVersions == null
+                                            ? null
+                                            : verifiedVersions.get(root.value());
+                            if (verifiedVersions != null
+                                    && (verified == null
+                                            || !verified.equals(found.value().version())))
                                 return failed(new VerifiedVersionChanged());
                             return provider.write(
                                             new ZLinkStoreWriteRequest(
                                                     List.of(
                                                             new ZLinkStoreVersionCondition(
-                                                                    root, verified == null ? found.value().version() : verified)),
+                                                                    root,
+                                                                    verified == null
+                                                                            ? found.value()
+                                                                                    .version()
+                                                                            : verified)),
                                                     List.of(new ZLinkStoreDelete(root))),
                                             cancellation)
                                     .thenCompose(
@@ -783,7 +901,10 @@ final class ZLinkAggregateInventoryStore {
                                                     return failed(restartLimit());
                                                 }
                                                 return delete(
-                                                        prefix, null, cancellation, restartCount + 1,
+                                                        prefix,
+                                                        null,
+                                                        cancellation,
+                                                        restartCount + 1,
                                                         verifiedVersions);
                                             });
                         });
