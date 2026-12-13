@@ -240,10 +240,10 @@ final class ZLinkBoundSessionRuntime implements ZLinkSessionBoundSession {
             int channel = options.unreliableChannel();
             try (ZLinkFlowContext.Scope flowScope =
                     actorRuntime != null ? actorRuntime.enterApplicationFlow() : null) {
-                var destroyed = ZLinkActorRuntime.boundPushDestroyFailure(actor);
-                if (destroyed != null) {
+                var authorityFailure = ZLinkActorRuntime.boundSessionAuthorityFailure(actor);
+                if (authorityFailure != null) {
                     payload.close();
-                    return CompletableFuture.failedFuture(destroyed);
+                    return CompletableFuture.failedFuture(authorityFailure);
                 }
                 ZLinkStreamHeader header = metadataPolicy.actorToSession(options).header();
                 if (actorSlot.number() != 0) {

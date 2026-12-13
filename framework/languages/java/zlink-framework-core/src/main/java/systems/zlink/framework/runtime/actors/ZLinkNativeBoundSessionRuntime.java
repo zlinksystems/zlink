@@ -174,7 +174,7 @@ final class ZLinkNativeBoundSessionRuntime implements ZLinkSessionBoundSession {
             try (var flowScope = actorRuntime.enterApplicationFlow()) {
                 ZLinkBackendActorRef currentActorRef;
                 try {
-                    currentActorRef = actorRuntime.actorRefForBoundPush(actor);
+                    currentActorRef = actorRuntime.actorRefForBoundSession(actor);
                 } catch (ZLinkFrameworkException failure) {
                     payload.close();
                     return CompletableFuture.failedFuture(failure);

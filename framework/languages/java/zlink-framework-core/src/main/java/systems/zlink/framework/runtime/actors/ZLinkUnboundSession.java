@@ -27,10 +27,10 @@ final class ZLinkUnboundSession implements ZLinkBoundSession {
     }
 
     private static ZLinkFrameworkException terminalFailure(ZLinkActorContextState state) {
-        var destroyed = state.boundPushDestroyFailure();
-        return destroyed == null
+        var authorityFailure = state.boundSessionAuthorityFailure();
+        return authorityFailure == null
                 ? ZLinkActorContextState.sessionNotBound(state.actorId())
-                : destroyed;
+                : authorityFailure;
     }
 
     private record UnboundSendCall(ZLinkActorContextState state)

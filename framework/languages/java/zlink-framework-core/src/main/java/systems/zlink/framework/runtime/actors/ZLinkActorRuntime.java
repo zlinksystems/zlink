@@ -32,6 +32,7 @@ import systems.zlink.framework.locations.ZLinkLocationOptions;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkFlowOrigin;
+import systems.zlink.framework.runtime.actors.ZLinkActorContextState.AuthorityEnd;
 import systems.zlink.framework.runtime.channels.ZLinkChannelRuntime;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
@@ -1176,7 +1177,9 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                                 if (!effective.accepted()) {
                                                     discardLocalActor(
                                                             actor.context().actorId(),
-                                                            releaseLocationOnReject);
+                                                            releaseLocationOnReject,
+                                                            0L,
+                                                            AuthorityEnd.ABSENT);
                                                     throw new ActorCreateRejected(
                                                             effective.reply());
                                                 }
@@ -1273,7 +1276,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                 return spotNode.destroyActor(staged, defaultRequestTimeout);
             }
         }
-        return discardLocalActor(actorId, false, objectGeneration);
+        return discardLocalActor(actorId, false, objectGeneration, AuthorityEnd.ABSENT);
     }
 
     public CompletionStage<ZLinkActor> materializeTransferredActor(
@@ -1630,7 +1633,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                         () -> spotNode.destroyActor(actorRef, defaultRequestTimeout),
                         () -> locations.releaseActor(actorType, actor.context().actorId()),
                         () -> removeActorSessionRouteForContext(context),
-                        context::clearAfterDestroy,
+                        () -> context.clearRetiredState(AuthorityEnd.ABSENT),
                         () -> actorRegistry.removeAsync(actor.context().actorId(), actor),
                         () -> dispatches.removeAsync(actor.context().actorId())));
     }
@@ -1686,7 +1689,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             ZLinkBackendActorRef actorRef, DefaultActorContext context) {
         return ZLinkHandlerStages.completeAll(
                 List.of(
-                        context::clearAfterDestroy,
+                        () -> context.clearRetiredState(AuthorityEnd.ABSENT),
                         () -> spotNode.destroyActor(actorRef, defaultRequestTimeout)));
     }
 
@@ -2291,9 +2294,9 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                         () ->
                                 ZLinkHandlerStages.fromRunnable(
                                         () -> actorTimerDisposer.accept(actorId)),
-                        () -> actorRegistry.removeAsync(actorId, actor),
                         () -> removeActorSessionRouteForContext(context),
-                        context::clearAfterDestroy,
+                        () -> context.clearRetiredState(AuthorityEnd.MOVED),
+                        () -> actorRegistry.removeAsync(actorId, actor),
                         () ->
                                 actorRef == null
                                         ? CompletableFuture.completedFuture(null)
@@ -2348,15 +2351,14 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             context.execution.discard();
             return CompletableFuture.completedFuture(null);
         }
-        return discardLocalActor(actorId, true);
-    }
-
-    private CompletionStage<Void> discardLocalActor(String actorId, boolean releaseLocation) {
-        return discardLocalActor(actorId, releaseLocation, 0L);
+        return discardLocalActor(actorId, true, 0L, AuthorityEnd.MOVED);
     }
 
     private CompletionStage<Void> discardLocalActor(
-            String actorId, boolean releaseLocation, long objectGeneration) {
+            String actorId,
+            boolean releaseLocation,
+            long objectGeneration,
+            AuthorityEnd authorityEnd) {
         ActorStateSnapshot state =
                 inStateLane(
                         () -> {
@@ -2387,9 +2389,9 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                             releaseLocation
                                                     ? locations.releaseActor(actorType, actorId)
                                                     : CompletableFuture.completedFuture(null),
-                                    () -> actorRegistry.removeAsync(actorId, actor),
                                     () -> removeActorSessionRouteForContext(context),
-                                    context::clearAfterDestroy));
+                                    () -> context.clearRetiredState(authorityEnd),
+                                    () -> actorRegistry.removeAsync(actorId, actor)));
                 });
     }
 
@@ -2517,11 +2519,17 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                                                     locations.releaseActorExact(
                                                                             entry.actorType(),
                                                                             currentRef))
+                                                    .thenRun(
+                                                            () -> {
+                                                                context.state.endAuthority(
+                                                                        AuthorityEnd.ABSENT);
+                                                                context.state.clearRetiredState();
+                                                            })
                                                     .thenCompose(
                                                             ignored ->
                                                                     actorRegistry.removeAsync(
-                                                                            actorId, entry.actor()))
-                                                    .thenRun(context.state::clearAfterDestroy))
+                                                                            actorId,
+                                                                            entry.actor())))
                             .thenApply(ignored -> true);
                 });
     }
@@ -2898,13 +2906,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
     CompletionStage<Void> closeNativeSessionBinding(
             ZLinkActor actor, ZLinkInternalSpotNode node, Duration timeout) {
         return closeNativeSessionBinding(
-                () -> {
-                    var destroyed = boundPushDestroyFailure(actor);
-                    return destroyed == null
-                            ? node.closeActorBoundSessionAsync(
-                                    requireContext(actor).actorRef(), timeout)
-                            : CompletableFuture.failedFuture(destroyed);
-                });
+                () -> node.closeActorBoundSessionAsync(actorRefForBoundSession(actor), timeout));
     }
 
     CompletionStage<Void> closeNativeSessionBindingForDestroy(
@@ -3329,23 +3331,22 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         return refFor(actor);
     }
 
-    ZLinkBackendActorRef actorRefForBoundPush(ZLinkActor actor) {
+    ZLinkBackendActorRef actorRefForBoundSession(ZLinkActor actor) {
         DefaultActorContext context = actorRegistry.context(actor);
         ZLinkBackendActorRef ref = context == null ? null : context.actorRef();
-        if (ref != null) {
-            return ref;
+        var authorityFailure = boundSessionAuthorityFailure(actor);
+        if (authorityFailure != null) {
+            throw authorityFailure;
         }
-        var destroyed = boundPushDestroyFailure(actor);
-        if (destroyed != null) {
-            throw destroyed;
+        if (ref == null) {
+            throw ZLinkActorContextState.missingAuthority(actor.context().actorId());
         }
-        throw new ZLinkConfigurationException(
-                "actor is not managed by this runtime: " + actor.context().actorId());
+        return ref;
     }
 
-    static ZLinkFrameworkException boundPushDestroyFailure(ZLinkActor actor) {
+    static ZLinkFrameworkException boundSessionAuthorityFailure(ZLinkActor actor) {
         return actor != null && actor.context() instanceof DefaultActorContext context
-                ? context.state.boundPushDestroyFailure()
+                ? context.state.boundSessionAuthorityFailure()
                 : null;
     }
 
@@ -4922,6 +4923,10 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                                         () ->
                                                 inStateLane(
                                                         () -> {
+                                                            source.context()
+                                                                    .state
+                                                                    .endAuthority(
+                                                                            AuthorityEnd.MOVED);
                                                             actorRegistry.remove(
                                                                     actorId, source.actor());
                                                             return null;
@@ -4932,7 +4937,7 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
         return ZLinkHandlerStages.completeAll(
                 List.of(
                         () -> ZLinkHandlerStages.fromRunnable(context::closeHandlerInstances),
-                        () -> ZLinkHandlerStages.fromRunnable(context.state::clearAfterDestroy)));
+                        () -> ZLinkHandlerStages.fromRunnable(context.state::clearRetiredState)));
     }
 
     /** A committed relocation ends the local Actor stay. The handoff owns its retained route. */
@@ -4971,9 +4976,9 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
                         ZLinkHandlerStages.completeAll(
                                 List.of(
                                         () -> locations.releaseActor(entry.actorType(), actorId),
-                                        () -> actorRegistry.removeAsync(actorId, actor),
                                         () -> removeActorSessionRouteForContext(context),
-                                        context::clearAfterDestroy)));
+                                        () -> context.clearRetiredState(AuthorityEnd.SHUTDOWN),
+                                        () -> actorRegistry.removeAsync(actorId, actor))));
     }
 
     final class ActorRegistry {
@@ -5491,11 +5496,12 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             return ZLinkHandlerStages.fromRunnable(this::closeHandlerInstances);
         }
 
-        CompletionStage<Void> clearAfterDestroy() {
+        CompletionStage<Void> clearRetiredState(AuthorityEnd authorityEnd) {
+            state.endAuthority(authorityEnd);
             return ZLinkHandlerStages.completeAll(
                     List.of(
                             this::closeDestroyResources,
-                            () -> ZLinkHandlerStages.fromRunnable(state::clearAfterDestroy)));
+                            () -> ZLinkHandlerStages.fromRunnable(state::clearRetiredState)));
         }
 
         void closeHandlerInstances() {

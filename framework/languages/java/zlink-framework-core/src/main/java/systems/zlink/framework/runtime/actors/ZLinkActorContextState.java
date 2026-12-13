@@ -23,6 +23,26 @@ final class ZLinkActorContextState {
     private final String actorId;
     private final String meshName;
     private volatile ZLinkBackendActorRef actorRef;
+    private volatile AuthorityEnd authorityEnd;
+
+    enum AuthorityEnd {
+        ABSENT(ZLinkFrameworkErrorKind.NOT_FOUND, "Actor authority is absent"),
+        MOVED(ZLinkFrameworkErrorKind.UNAVAILABLE, "Actor authority is no longer local"),
+        SHUTDOWN(ZLinkFrameworkErrorKind.SHUTTING_DOWN, "Actor owner is shutting down");
+
+        private final ZLinkFrameworkErrorKind kind;
+        private final String message;
+
+        AuthorityEnd(ZLinkFrameworkErrorKind kind, String message) {
+            this.kind = kind;
+            this.message = message;
+        }
+
+        private ZLinkFrameworkException failure(String actorId) {
+            return new ZLinkFrameworkException(kind, message + ": " + actorId);
+        }
+    }
+
     private ZLinkBoundSession boundSession;
     // The local token identifies this context attachment for cleanup. The SpotNode record
     // owns the Session-issued binding fence, including across relocation.
@@ -202,13 +222,17 @@ final class ZLinkActorContextState {
                                 .FRAMEWORK_ERROR_ACTOR_SESSION_NOT_BOUND);
     }
 
-    // Relocation and teardown can also clear the ref. Destroy closes its own admission first.
-    ZLinkFrameworkException boundPushDestroyFailure() {
-        if (actorRef == null && destroyAdmissionClosed) {
-            return new ZLinkFrameworkException(
-                    ZLinkFrameworkErrorKind.NOT_FOUND, "actor was destroyed: " + actorId);
-        }
-        return null;
+    void endAuthority(AuthorityEnd end) {
+        authorityEnd = end;
+    }
+
+    ZLinkFrameworkException boundSessionAuthorityFailure() {
+        var end = authorityEnd;
+        return end == null ? null : end.failure(actorId);
+    }
+
+    static ZLinkFrameworkException missingAuthority(String actorId) {
+        return AuthorityEnd.ABSENT.failure(actorId);
     }
 
     /** The unbound facade reports failures at submission, including after Actor destroy. */
@@ -315,7 +339,7 @@ final class ZLinkActorContextState {
         return CompletableFuture.completedFuture(null);
     }
 
-    void clearAfterDestroy() {
+    void clearRetiredState() {
         actor = null;
         boundSession = null;
         entrySpotNodeRid = null;
@@ -328,7 +352,7 @@ final class ZLinkActorContextState {
         moving = false;
         actorRef = null;
         moveCompletion.completeExceptionally(
-                new ZLinkConfigurationException("actor was destroyed while moving: " + actorId));
+                new ZLinkConfigurationException("Actor context retired while moving: " + actorId));
     }
 
     void reopenDestroyAdmission() {
