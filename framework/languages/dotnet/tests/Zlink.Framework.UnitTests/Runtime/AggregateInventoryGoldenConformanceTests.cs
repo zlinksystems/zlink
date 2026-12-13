@@ -526,6 +526,10 @@ public sealed class AggregateInventoryWriteTests
             new[] { 6, 5, 4 },
             store.Writes.Take(3).Select(write => write.Mutations.Count)
         );
+        var rootGuard = new ZLinkStoreCondition.Missing(
+            ZLinkAggregateInventory.RootKey(Prefix, fence)
+        );
+        Assert.All(store.Writes.Take(3), write => Assert.Contains(rootGuard, write.Conditions));
         Assert.Equal(3, store.Scans.Count);
         Assert.All(store.Scans, request => Assert.Null(request.Cursor));
     }
