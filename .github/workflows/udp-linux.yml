@@ -424,7 +424,10 @@ jobs:
             }
             foreach ($path in @("$artifact/$scenario-server.csv", "$artifact/$scenario-client.csv")) {
               $rows = Get-Content $path
-              foreach ($row in $rows | Where-Object { $_ -match '^traffic,' }) {
+              # Data rows only; the CSV header is also prefixed "traffic,".
+              $traffic = @($rows | Where-Object { $_ -match '^traffic,\d' })
+              if ($traffic.Count -eq 0) { throw "$scenario has no traffic rows: $path" }
+              foreach ($row in $traffic) {
                 if (($row -split ',')[11] -ne '0') { throw "$scenario send errors were nonzero: $row" }
               }
               $closed = $rows | Where-Object { $_ -match '^sample,1,closed,' } | Select-Object -Last 1
