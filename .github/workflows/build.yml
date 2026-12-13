@@ -1153,7 +1153,6 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/core/v')
     permissions:
       contents: write
-      pull-requests: write
     steps:
       - name: Checkout main
         uses: actions/checkout@v5
@@ -1168,14 +1167,15 @@ jobs:
         run: |
           bash scripts/dev/release-check.sh --write core "${{ needs.read-versions.outputs.libzlink_version }}"
 
-      - name: Open a PR to main if anything changed
+      # Repository settings do not let Actions open pull requests, and no App secret is kept for it
+      # (PM decision, 12-14). The job pushes the branch and leaves the PR to the release bot.
+      - name: Push the recipe branch for a PR to main
         env:
-          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.read-versions.outputs.libzlink_version }}
         run: |
           set -euo pipefail
           if git diff --quiet -- vcpkg/ports/zlink core/packaging/conan; then
-            echo "No recipe changes for core ${VERSION}; nothing to open a PR for."
+            echo "No recipe changes for core ${VERSION}; nothing to push."
             exit 0
           fi
           branch="release-recipes/core-v${VERSION}"
@@ -1186,12 +1186,4 @@ jobs:
           git add vcpkg/ports/zlink core/packaging/conan
           git commit -m "${title}"
           git push --force origin "HEAD:${branch}"
-          if gh pr view "${branch}" --json state -q .state >/dev/null 2>&1; then
-            echo "A PR for ${branch} already exists; the branch was updated instead."
-          else
-            gh pr create \
-              --base main \
-              --head "${branch}" \
-              --title "${title}" \
-              --body "core/v${VERSION} 릴리스 태그·자산에 맞춰 vcpkg port와 Conan recipe(버전·SHA512·sha256)를 scripts/dev/release-check.sh --write로 갱신했다."
-          fi
+          echo "Open ${branch} as a PR to main (recipe update for core/v${VERSION})." >> "${GITHUB_STEP_SUMMARY}"
