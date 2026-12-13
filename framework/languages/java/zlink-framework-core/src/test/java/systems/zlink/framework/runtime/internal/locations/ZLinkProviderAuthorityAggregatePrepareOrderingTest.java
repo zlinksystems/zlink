@@ -264,8 +264,7 @@ final class ZLinkProviderAuthorityAggregatePrepareOrderingTest {
                                             mutation instanceof ZLinkStorePut put
                                                     && put.key().value().contains(":participant:"));
             if (!participant) return delegate.write(request, cancellation);
-            if (participantWriters.incrementAndGet() == 2)
-                bothParticipantWriters.complete(null);
+            if (participantWriters.incrementAndGet() == 2) bothParticipantWriters.complete(null);
             return bothParticipantWriters.thenCompose(
                     ignored -> delegate.write(request, cancellation));
         }

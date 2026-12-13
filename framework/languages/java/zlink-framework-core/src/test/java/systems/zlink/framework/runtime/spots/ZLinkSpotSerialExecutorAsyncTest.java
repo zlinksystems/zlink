@@ -12,18 +12,17 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkExecutionLanePolicy;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
-import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
-
 import systems.zlink.framework.runtime.actors.ZLinkActorSerialExecutor;
+import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ForkJoinPool;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 final class ZLinkSpotSerialExecutorAsyncTest {
     @Test
@@ -315,7 +314,8 @@ final class ZLinkSpotSerialExecutorAsyncTest {
                                 holder.get()
                                         .executeTimer(
                                                 "late",
-                                                ignored -> CompletableFuture.completedFuture(null)));
+                                                ignored ->
+                                                        CompletableFuture.completedFuture(null)));
                     }
                 };
         var serials = externalActorSpot(new ZLinkStateLane(laneExecutor));
@@ -356,7 +356,9 @@ final class ZLinkSpotSerialExecutorAsyncTest {
                         false,
                         new ZLinkStateLane());
         serials.closeAsync().toCompletableFuture().get(5, TimeUnit.SECONDS);
-        assertTrue(rejected(operation -> spotQueue.enqueue(operation, null)), "Spot queue accepted work after close");
+        assertTrue(
+                rejected(operation -> spotQueue.enqueue(operation, null)),
+                "Spot queue accepted work after close");
     }
 
     // Control: with an owned executor close() does reject (shutdown), so the check can fail.
@@ -386,12 +388,14 @@ final class ZLinkSpotSerialExecutorAsyncTest {
                 lane);
     }
 
-    private static ZLinkFrameworkErrorKind failureKind(CompletableFuture<?> stage) throws Exception {
+    private static ZLinkFrameworkErrorKind failureKind(CompletableFuture<?> stage)
+            throws Exception {
         try {
             stage.get(5, TimeUnit.SECONDS);
         } catch (java.util.concurrent.ExecutionException failure) {
             Throwable cause = failure.getCause();
-            while (cause instanceof java.util.concurrent.CompletionException && cause.getCause() != null) {
+            while (cause instanceof java.util.concurrent.CompletionException
+                    && cause.getCause() != null) {
                 cause = cause.getCause();
             }
             return ((ZLinkFrameworkException) cause).kind();

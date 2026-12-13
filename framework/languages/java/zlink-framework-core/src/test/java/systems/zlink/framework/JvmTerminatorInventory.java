@@ -12,11 +12,11 @@ import java.io.IOException;
 import java.lang.module.ModuleFinder;
 import java.lang.reflect.GenericArrayType;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.lang.reflect.ParameterizedType;
 import java.lang.reflect.Type;
 import java.lang.reflect.WildcardType;
 import java.net.URISyntaxException;
-import java.lang.reflect.Modifier;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
@@ -54,7 +54,11 @@ public final class JvmTerminatorInventory {
     }
 
     public static JsonNode packageLanguage(String packageName, String language) throws IOException {
-        return manifest().required("packages").required(packageName).required("languages").required(language);
+        return manifest()
+                .required("packages")
+                .required(packageName)
+                .required("languages")
+                .required(language);
     }
 
     private static JsonNode manifest() throws IOException {
@@ -69,29 +73,40 @@ public final class JvmTerminatorInventory {
 
     static void assertOutputFilter(JsonNode inventory, List<String> expected, Class<?>... anchors)
             throws Exception {
-        assertEquals(new TreeSet<>(expected), names(inventory.required("callTypeFilter").required("outputs")));
+        assertEquals(
+                new TreeSet<>(expected),
+                names(inventory.required("callTypeFilter").required("outputs")));
         var actual = new TreeSet<String>();
         for (Class<?> anchor : anchors) {
-            Path output = Path.of(anchor.getProtectionDomain().getCodeSource().getLocation().toURI());
+            Path output =
+                    Path.of(anchor.getProtectionDomain().getCodeSource().getLocation().toURI());
             Path project = output;
             while (project != null && !Files.isRegularFile(project.resolve("build.gradle.kts"))) {
                 project = project.getParent();
             }
-            assertTrue(project != null, "Cannot resolve Gradle project output for " + anchor.getName());
+            assertTrue(
+                    project != null,
+                    "Cannot resolve Gradle project output for " + anchor.getName());
             if (Files.exists(output.resolve("module-info.class"))) {
                 var modules = ModuleFinder.of(output).findAll();
                 assertEquals(1, modules.size(), "Expected one JPMS module in " + output);
-                assertFalse(modules.iterator().next().descriptor().isAutomatic(), "Automatic module " + output);
+                assertFalse(
+                        modules.iterator().next().descriptor().isAutomatic(),
+                        "Automatic module " + output);
             }
             actual.add(project.getFileName().toString());
         }
-        assertEquals(new TreeSet<>(expected), actual, "Manifest outputs must identify scanned Gradle class outputs");
+        assertEquals(
+                new TreeSet<>(expected),
+                actual,
+                "Manifest outputs must identify scanned Gradle class outputs");
     }
 
     public static String outputId(Class<?> anchor) throws URISyntaxException {
         Path output = Path.of(anchor.getProtectionDomain().getCodeSource().getLocation().toURI());
         for (Path project = output; project != null; project = project.getParent()) {
-            if (Files.isRegularFile(project.resolve("build.gradle.kts"))) return project.getFileName().toString();
+            if (Files.isRegularFile(project.resolve("build.gradle.kts")))
+                return project.getFileName().toString();
         }
         throw new AssertionError("Cannot resolve Gradle project output for " + anchor.getName());
     }
@@ -113,7 +128,11 @@ public final class JvmTerminatorInventory {
 
         // Exported types and types reached through their return signatures are callable.
         var pending = new ArrayDeque<Type>();
-        surface.values().forEach(methods -> methods.forEach(method -> pending.add(method.getGenericReturnType())));
+        surface.values()
+                .forEach(
+                        methods ->
+                                methods.forEach(
+                                        method -> pending.add(method.getGenericReturnType())));
         var visited = new HashSet<Type>();
         while (!pending.isEmpty()) {
             Type type = pending.removeFirst();
@@ -131,12 +150,16 @@ public final class JvmTerminatorInventory {
                     pending.add(returned.componentType());
                 } else if (returned.getPackageName().startsWith("systems.zlink.")) {
                     var codeSource = returned.getProtectionDomain().getCodeSource();
-                    if (codeSource == null) throw new AssertionError("ZLink return type has no output: " + returned.getName());
+                    if (codeSource == null)
+                        throw new AssertionError(
+                                "ZLink return type has no output: " + returned.getName());
                     Path output = Path.of(codeSource.getLocation().toURI()).toRealPath();
                     if (!scannedOutputs.contains(output)) {
                         if (isExcludedOutput(output)) continue;
                         if (!isPublishedOutput(output)) {
-                            throw new AssertionError("Return type is outside scanned ZLink outputs: " + returned.getName());
+                            throw new AssertionError(
+                                    "Return type is outside scanned ZLink outputs: "
+                                            + returned.getName());
                         }
                         continue;
                     }
@@ -146,7 +169,13 @@ public final class JvmTerminatorInventory {
                         methods.forEach(method -> pending.add(method.getGenericReturnType()));
                     }
                 } else if (returned.getProtectionDomain().getCodeSource() != null
-                        && scannedOutputs.contains(Path.of(returned.getProtectionDomain().getCodeSource().getLocation().toURI()).toRealPath())
+                        && scannedOutputs.contains(
+                                Path.of(
+                                                returned.getProtectionDomain()
+                                                        .getCodeSource()
+                                                        .getLocation()
+                                                        .toURI())
+                                        .toRealPath())
                         && !surface.containsKey(returned)) {
                     var methods = publicMethods(returned);
                     surface.put(returned, methods);
@@ -161,7 +190,10 @@ public final class JvmTerminatorInventory {
     private static boolean isExcludedOutput(Path output) throws IOException {
         var language = language("Java");
         String file = output.getFileName().toString();
-        String artifact = file.endsWith(".jar") ? file.substring(0, file.length() - 4).replaceFirst("-\\d.*$", "") : file;
+        String artifact =
+                file.endsWith(".jar")
+                        ? file.substring(0, file.length() - 4).replaceFirst("-\\d.*$", "")
+                        : file;
         if (Files.isDirectory(output)) {
             for (Path project = output; project != null; project = project.getParent()) {
                 if (Files.isRegularFile(project.resolve("build.gradle.kts"))) {
@@ -176,14 +208,16 @@ public final class JvmTerminatorInventory {
         for (var exclusion : language.required("excludedBuildBindings")) {
             String name = text(exclusion.required("name"));
             if (name.equals("systems.zlink:zlink")
-                    && (artifact.equals("zlink") || output.toString().contains("/bindings/java/"))) return true;
+                    && (artifact.equals("zlink") || output.toString().contains("/bindings/java/")))
+                return true;
         }
         return false;
     }
 
     private static boolean isPublishedOutput(Path output) {
         String artifact = output.getFileName().toString();
-        if (artifact.endsWith(".jar")) artifact = artifact.substring(0, artifact.length() - 4).replaceFirst("-\\d.*$", "");
+        if (artifact.endsWith(".jar"))
+            artifact = artifact.substring(0, artifact.length() - 4).replaceFirst("-\\d.*$", "");
         if (Files.isDirectory(output)) {
             for (Path project = output; project != null; project = project.getParent()) {
                 if (Files.isRegularFile(project.resolve("build.gradle.kts"))) {
@@ -196,37 +230,44 @@ public final class JvmTerminatorInventory {
         return Arrays.asList(packages.split(",")).contains(artifact);
     }
 
-    private static void scanOutput(Map<Class<?>, List<Method>> surface, Class<?> anchor, Path output)
-            throws IOException {
+    private static void scanOutput(
+            Map<Class<?>, List<Method>> surface, Class<?> anchor, Path output) throws IOException {
         int previousSize = surface.size();
         if (Files.isDirectory(output) && !Files.exists(output.resolve("module-info.class"))) {
-                // The classpath-only extensions publish all their public classes.
-                try (var files = Files.walk(output)) {
-                    for (Path file : files.filter(path -> path.toString().endsWith(".class")).toList()) {
-                        addPublicClass(surface, anchor, output.relativize(file).toString().replace('\\', '/'));
-                    }
+            // The classpath-only extensions publish all their public classes.
+            try (var files = Files.walk(output)) {
+                for (Path file :
+                        files.filter(path -> path.toString().endsWith(".class")).toList()) {
+                    addPublicClass(
+                            surface, anchor, output.relativize(file).toString().replace('\\', '/'));
                 }
+            }
         } else {
-                var modules = ModuleFinder.of(output).findAll();
-                assertEquals(1, modules.size(), "Expected one Java module in " + output);
-                var module = modules.iterator().next();
-                var exports = new HashSet<String>();
-                module.descriptor().exports().stream().filter(export -> !export.isQualified())
-                        .forEach(export -> exports.add(export.source()));
-                try (var reader = module.open(); var entries = reader.list()) {
-                    for (String entry : entries.filter(name -> name.endsWith(".class")).toList()) {
-                        int separator = entry.lastIndexOf('/');
-                        if (module.descriptor().isAutomatic()
-                                || (separator >= 0 && exports.contains(entry.substring(0, separator).replace('/', '.')))) {
-                            addPublicClass(surface, anchor, entry);
-                        }
+            var modules = ModuleFinder.of(output).findAll();
+            assertEquals(1, modules.size(), "Expected one Java module in " + output);
+            var module = modules.iterator().next();
+            var exports = new HashSet<String>();
+            module.descriptor().exports().stream()
+                    .filter(export -> !export.isQualified())
+                    .forEach(export -> exports.add(export.source()));
+            try (var reader = module.open();
+                    var entries = reader.list()) {
+                for (String entry : entries.filter(name -> name.endsWith(".class")).toList()) {
+                    int separator = entry.lastIndexOf('/');
+                    if (module.descriptor().isAutomatic()
+                            || (separator >= 0
+                                    && exports.contains(
+                                            entry.substring(0, separator).replace('/', '.')))) {
+                        addPublicClass(surface, anchor, entry);
                     }
                 }
+            }
         }
         assertTrue(surface.size() > previousSize, "No new public classes found in " + output);
     }
 
-    private static void addPublicClass(Map<Class<?>, List<Method>> surface, Class<?> anchor, String entry) {
+    private static void addPublicClass(
+            Map<Class<?>, List<Method>> surface, Class<?> anchor, String entry) {
         if (entry.endsWith("package-info.class") || entry.endsWith("module-info.class")) return;
         String name = entry.substring(0, entry.length() - ".class".length()).replace('/', '.');
         Class<?> type = loadClass(name, anchor);
@@ -265,7 +306,14 @@ public final class JvmTerminatorInventory {
             String suffix,
             Set<String> emptyTerminatorTypes,
             Map<String, Class<?>> javaBlockingTypes) {
-        assertSurface(language, surface, prefix, suffix, emptyTerminatorTypes, javaBlockingTypes, Method::getName);
+        assertSurface(
+                language,
+                surface,
+                prefix,
+                suffix,
+                emptyTerminatorTypes,
+                javaBlockingTypes,
+                Method::getName);
     }
 
     public static void assertSurface(
@@ -280,25 +328,60 @@ public final class JvmTerminatorInventory {
         assertEquals(prefix, text(filter.required("namePrefix")));
         assertEquals(suffix, text(filter.required("nameSuffix")));
 
-        assertSurface(language, language.required("terminators"), surface,
+        assertSurface(
+                language,
+                language.required("terminators"),
+                surface,
                 type -> type.isInterface() && matches(type, prefix, suffix),
-                emptyTerminatorTypes, javaBlockingTypes, Map.of(), methodName, method -> false, false);
+                emptyTerminatorTypes,
+                javaBlockingTypes,
+                Map.of(),
+                methodName,
+                method -> false,
+                false);
     }
 
     static void assertPackageSurface(
-            JsonNode inventory, String language, Map<Class<?>, List<Method>> surface,
-            Predicate<Class<?>> callFilter, Set<String> emptyTypes,
-            Map<String, Set<String>> otherTerminators, Predicate<Method> callback) throws IOException {
-        assertSurface(inventory, language(language).required("terminators"), surface,
-                callFilter, emptyTypes, Map.of(), otherTerminators, Method::getName, callback, true);
+            JsonNode inventory,
+            String language,
+            Map<Class<?>, List<Method>> surface,
+            Predicate<Class<?>> callFilter,
+            Set<String> emptyTypes,
+            Map<String, Set<String>> otherTerminators,
+            Predicate<Method> callback)
+            throws IOException {
+        assertSurface(
+                inventory,
+                language(language).required("terminators"),
+                surface,
+                callFilter,
+                emptyTypes,
+                Map.of(),
+                otherTerminators,
+                Method::getName,
+                callback,
+                true);
     }
 
     public static void assertKotlinPackageMembers(
-            JsonNode inventory, Map<Class<?>, List<Method>> surface,
-            Predicate<Class<?>> callFilter, Set<String> emptyTypes,
-            Map<String, Set<String>> otherTerminators, Function<Method, String> methodName) throws IOException {
-        assertSurface(inventory, language("Kotlin").required("terminators"), surface,
-                callFilter, emptyTypes, Map.of(), otherTerminators, methodName, method -> false, true);
+            JsonNode inventory,
+            Map<Class<?>, List<Method>> surface,
+            Predicate<Class<?>> callFilter,
+            Set<String> emptyTypes,
+            Map<String, Set<String>> otherTerminators,
+            Function<Method, String> methodName)
+            throws IOException {
+        assertSurface(
+                inventory,
+                language("Kotlin").required("terminators"),
+                surface,
+                callFilter,
+                emptyTypes,
+                Map.of(),
+                otherTerminators,
+                methodName,
+                method -> false,
+                true);
     }
 
     public static Set<String> sectionNames(String language) throws IOException {
@@ -306,15 +389,23 @@ public final class JvmTerminatorInventory {
     }
 
     private static Set<String> sectionNames(JsonNode terminators) {
-        return Set.of(text(terminators.required("async")), text(terminators.required("blocking")),
+        return Set.of(
+                text(terminators.required("async")),
+                text(terminators.required("blocking")),
                 text(terminators.required("yield")));
     }
 
     private static void assertSurface(
-            JsonNode inventory, JsonNode terminators, Map<Class<?>, List<Method>> surface,
-            Predicate<Class<?>> callFilter, Set<String> emptyTerminatorTypes,
-            Map<String, Class<?>> javaBlockingTypes, Map<String, Set<String>> otherTerminators,
-            Function<Method, String> methodName, Predicate<Method> callback, boolean allowEmpty) {
+            JsonNode inventory,
+            JsonNode terminators,
+            Map<Class<?>, List<Method>> surface,
+            Predicate<Class<?>> callFilter,
+            Set<String> emptyTerminatorTypes,
+            Map<String, Class<?>> javaBlockingTypes,
+            Map<String, Set<String>> otherTerminators,
+            Function<Method, String> methodName,
+            Predicate<Method> callback,
+            boolean allowEmpty) {
         JsonNode rows = inventory.required("callTypes");
         assertTrue(rows.isArray(), "callTypes must be an array");
         Map<String, JsonNode> expected = new TreeMap<>();
@@ -361,7 +452,9 @@ public final class JvmTerminatorInventory {
                     }
                 });
 
-        assertFalse(!allowEmpty && actual.isEmpty() && expected.isEmpty(), "Public call inventory is empty");
+        assertFalse(
+                !allowEmpty && actual.isEmpty() && expected.isEmpty(),
+                "Public call inventory is empty");
         for (String type : difference(actual.keySet(), expected.keySet())) {
             differences.add(type + ": public call type is missing from " + MANIFEST_PATH);
         }
@@ -384,7 +477,8 @@ public final class JvmTerminatorInventory {
                     Set<String> exceptions = otherTerminators.getOrDefault(name, Set.of());
                     Set<String> sectionOtherNames = new TreeSet<>(other);
                     sectionOtherNames.retainAll(sectionNames);
-                    assertEquals(exceptions, sectionOtherNames, name + " non-contract §16 method names");
+                    assertEquals(
+                            exceptions, sectionOtherNames, name + " non-contract §16 method names");
                     assertTrue(java.util.Collections.disjoint(exceptions, expectedNames), name);
                     expectedNames.addAll(other);
 
@@ -394,10 +488,14 @@ public final class JvmTerminatorInventory {
                     for (Method method : surface.get(type)) {
                         if (method.getDeclaringClass() == Object.class) continue;
                         String exposedName = methodName.apply(method);
-                        if (Modifier.isStatic(method.getModifiers()) || returnsCallBuilder(type, method)) {
+                        if (Modifier.isStatic(method.getModifiers())
+                                || returnsCallBuilder(type, method)) {
                             if (sectionNames.contains(exposedName)) {
-                                differences.add(name + "." + exposedName
-                                        + ": §16 terminator is static or returns a call builder");
+                                differences.add(
+                                        name
+                                                + "."
+                                                + exposedName
+                                                + ": §16 terminator is static or returns a call builder");
                             }
                         } else {
                             boolean sectionMethod = sectionNames.contains(exposedName);
@@ -407,7 +505,9 @@ public final class JvmTerminatorInventory {
                             else actualNames.add(exposedName);
                         }
                     }
-                    assertEquals(optionalNames(row, "callbackTerminators"), actualCallbacks,
+                    assertEquals(
+                            optionalNames(row, "callbackTerminators"),
+                            actualCallbacks,
                             name + " callback terminators");
                     Class<?> javaOwner = javaBlockingTypes.get(name);
                     if (javaOwner != null) {
@@ -420,16 +520,20 @@ public final class JvmTerminatorInventory {
                                             + ": blocking method belongs to "
                                             + javaOwner.getName());
                         }
-                        var blockingMethods = publicMethods(javaOwner).stream()
-                                .filter(
-                                        method ->
-                                                method.getName().equals(blocking)
-                                                        && !Modifier.isStatic(method.getModifiers())
-                                                        && !returnsCallBuilder(
-                                                                javaOwner, method)).toList();
+                        var blockingMethods =
+                                publicMethods(javaOwner).stream()
+                                        .filter(
+                                                method ->
+                                                        method.getName().equals(blocking)
+                                                                && !Modifier.isStatic(
+                                                                        method.getModifiers())
+                                                                && !returnsCallBuilder(
+                                                                        javaOwner, method))
+                                        .toList();
                         if (!blockingMethods.isEmpty()) {
                             actualNames.add(blocking);
-                            blockingMethods.forEach(method -> countOverload(overloads, blocking, false));
+                            blockingMethods.forEach(
+                                    method -> countOverload(overloads, blocking, false));
                         } else {
                             differences.add(
                                     javaOwner.getName()
@@ -488,32 +592,46 @@ public final class JvmTerminatorInventory {
 
     public static void countOverload(
             Map<String, Map<String, Integer>> overloads, String method, boolean callback) {
-        var counts = overloads.computeIfAbsent(method, ignored -> {
-            var initial = new TreeMap<String, Integer>();
-            initial.put("regular", 0);
-            initial.put("callback", 0);
-            return initial;
-        });
+        var counts =
+                overloads.computeIfAbsent(
+                        method,
+                        ignored -> {
+                            var initial = new TreeMap<String, Integer>();
+                            initial.put("regular", 0);
+                            initial.put("callback", 0);
+                            return initial;
+                        });
         counts.merge(callback ? "callback" : "regular", 1, Integer::sum);
     }
 
     public static void compareOverloads(
-            JsonNode row, String owner, Map<String, Map<String, Integer>> counts, List<String> differences) {
+            JsonNode row,
+            String owner,
+            Map<String, Map<String, Integer>> counts,
+            List<String> differences) {
         var mapper = new ObjectMapper();
         var actual = mapper.createObjectNode();
-        counts.forEach((method, count) -> {
-            if (count.get("regular") > 1 || count.get("callback") > 1) {
-                actual.set(method, mapper.valueToTree(count));
-            }
-        });
-        var expected = row.has("overloadCounts") ? row.get("overloadCounts") : mapper.createObjectNode();
+        counts.forEach(
+                (method, count) -> {
+                    if (count.get("regular") > 1 || count.get("callback") > 1) {
+                        actual.set(method, mapper.valueToTree(count));
+                    }
+                });
+        var expected =
+                row.has("overloadCounts") ? row.get("overloadCounts") : mapper.createObjectNode();
         var methods = new TreeSet<String>();
         actual.fieldNames().forEachRemaining(methods::add);
         expected.fieldNames().forEachRemaining(methods::add);
         for (String method : methods) {
             if (!java.util.Objects.equals(actual.get(method), expected.get(method))) {
-                differences.add(owner + "." + method + ": overload counts public " + actual.get(method)
-                        + ", manifest " + expected.get(method));
+                differences.add(
+                        owner
+                                + "."
+                                + method
+                                + ": overload counts public "
+                                + actual.get(method)
+                                + ", manifest "
+                                + expected.get(method));
             }
         }
         if (!expected.isObject()) differences.add(owner + ": overloadCounts must be an object");

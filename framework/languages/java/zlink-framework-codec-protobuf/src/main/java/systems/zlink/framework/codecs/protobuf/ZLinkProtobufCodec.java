@@ -21,5 +21,4 @@ public final class ZLinkProtobufCodec implements ZLinkStreamTypedCodec {
     public <T> T decode(ZLinkStreamEncodedPayload payload, Class<T> type) {
         return ZLinkProtobufStreamCodec.INSTANCE.decode(payload, type);
     }
-
 }
