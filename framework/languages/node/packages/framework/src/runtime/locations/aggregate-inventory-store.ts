@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { ServiceRelocationMembership } from '../foundation/service-relocation-runtime';
 import {
   ZLinkFrameworkErrorKind,
+  ZLinkFrameworkException,
   type ZLinkLocationStore,
   type ZLinkStoreKey,
   type ZLinkStoreScanCursor
@@ -79,14 +80,26 @@ type InventoryRequest = ZLinkAggregateFence & {
   readonly participants: readonly ZLinkAggregateParticipant[];
 };
 
-export class ZLinkAggregateInventoryError extends Error {}
+/** Lost or corrupt inventory; callers outside the Location runtime see a DataLost Framework error. */
+export class ZLinkAggregateInventoryError extends ZLinkFrameworkException {
+  constructor(message: string) {
+    super(ZLinkFrameworkErrorKind.DataLost, message);
+  }
+}
 
-export class ZLinkAggregateInventoryConflictError extends ZLinkAggregateInventoryError {
+/** Internal: an immutable inventory record holds a different value. Repositories map it to conflict. */
+export class ZLinkAggregateInventoryConflictError extends Error {
   readonly kind = 'conflict' as const;
 }
 
-class AggregateInventoryDataLostError extends ZLinkAggregateInventoryError {
-  readonly kind = ZLinkFrameworkErrorKind.DataLost;
+/** Both inventory failures, for callers that translate either one. */
+export function isAggregateInventoryFailure(
+  error: unknown
+): error is ZLinkAggregateInventoryError | ZLinkAggregateInventoryConflictError {
+  return (
+    error instanceof ZLinkAggregateInventoryError ||
+    error instanceof ZLinkAggregateInventoryConflictError
+  );
 }
 
 export function standaloneActorInventoryDigest(
@@ -718,7 +731,7 @@ function requireImmutableMatch(
 }
 
 function dataLost(fence: ZLinkAggregateFence, reason: string): ZLinkAggregateInventoryError {
-  return new AggregateInventoryDataLostError(
+  return new ZLinkAggregateInventoryError(
     `Aggregate '${fence.aggregateId.value}:${fence.aggregateGeneration}' inventory ${reason}.`
   );
 }

@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
   ZLinkFrameworkErrorKind,
+  ZLinkFrameworkException,
   ZLinkInMemoryProviderLocationStore,
   ZLinkAggregateInventoryStore,
   ZLinkAggregateInventoryConflictError,
@@ -147,8 +148,10 @@ test('aggregate inventory restarts an expired scan and rejects a corrupt write',
   const corrupt = new ZLinkInMemoryProviderLocationStore();
   t.mock.method(corrupt, 'write', async () => ({ kind: 'corrupt' }));
   const corruptScans = t.mock.method(corrupt, 'scan');
-  await assert.rejects(new ZLinkAggregateInventoryStore(corrupt).store(request), {
-    kind: ZLinkFrameworkErrorKind.DataLost
+  await assert.rejects(new ZLinkAggregateInventoryStore(corrupt).store(request), (error) => {
+    assert.ok(error instanceof ZLinkFrameworkException);
+    assert.equal(error.kind, ZLinkFrameworkErrorKind.DataLost);
+    return true;
   });
   assert.equal(corruptScans.mock.callCount(), 0);
 });
@@ -176,14 +179,11 @@ test('aggregate inventory retry preserves immutable conflict after a partial bat
     conditions: [{ kind: 'missing', key: conflictingKey }],
     mutations: [{ kind: 'put', key: conflictingKey, bytes: Buffer.from('different') }]
   });
-  await assert.rejects(
-    plan.write(),
-    (error) => {
-      assert.ok(error instanceof ZLinkAggregateInventoryConflictError);
-      assert.equal(error.kind, 'conflict');
-      return true;
-    }
-  );
+  await assert.rejects(plan.write(), (error) => {
+    assert.ok(error instanceof ZLinkAggregateInventoryConflictError);
+    assert.equal(error.kind, 'conflict');
+    return true;
+  });
 });
 
 for (const boundary of ['first page', 'inventory root', 'preparing claim']) {

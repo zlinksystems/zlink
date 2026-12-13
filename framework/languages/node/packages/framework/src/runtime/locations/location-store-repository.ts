@@ -86,7 +86,7 @@ import {
 import {
   encodeAggregateStorageJson,
   ZLinkAggregateInventoryConflictError,
-  ZLinkAggregateInventoryError,
+  isAggregateInventoryFailure,
   ZLinkAggregateInventoryStore,
   type StoredAggregateInventoryEntry
 } from './aggregate-inventory-store';
@@ -3958,7 +3958,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
             continue;
           if (!(
             error instanceof MissingAggregateParticipantValue ||
-            error instanceof ZLinkAggregateInventoryError ||
+            isAggregateInventoryFailure(error) ||
             error instanceof TypeError ||
             error instanceof SyntaxError ||
             error instanceof RangeError
