@@ -376,7 +376,8 @@ class process_telemetry_delivery_t
     void deliver (const queued_log_t &log) noexcept
     {
         try {
-            diagnostic_event_sink_t::write_log_record (*log.configuration, log.record, logger_failure);
+            diagnostic_event_sink_t::write_log_record (*log.configuration, log.record,
+                                                       logger_failure);
         }
         catch (...) {
             failure (provider_role_t::logger);
