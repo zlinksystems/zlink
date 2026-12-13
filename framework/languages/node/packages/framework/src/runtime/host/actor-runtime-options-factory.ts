@@ -80,7 +80,6 @@ export interface ZLinkActorRuntimeOptionsFactoryOptions {
   readonly actorMeshName: (actorType: string) => string | undefined;
   readonly createLocationSpotRouteResolver: () => ZLinkSpotRouteResolver | undefined;
   readonly createActorLocationResolver: () => ZLinkStoreLocationResolvers | undefined;
-  readonly hasDestroyedActorRef: (actorId: string) => boolean;
   readonly forgetDestroyedActorRef: (actorId: string) => void;
   readonly rememberDestroyedActorRef: (actorId: string, actorRef: ActorRef) => void;
   /**
@@ -252,14 +251,7 @@ export class ZLinkActorRuntimeOptionsFactory {
           routedTransport: this.options.routeTransport,
           targetProvider: () => {
             const state = this.options.actorManager()?.getState(actorId);
-            requireBoundSessionPushOwner(
-              actorId,
-              state,
-              owner,
-              state === undefined &&
-                owner === undefined &&
-                this.options.hasDestroyedActorRef(actorId)
-            );
+            requireBoundSessionPushOwner(actorId, state, owner);
             const actorRef = state?.nativeActorRef;
             const meshName =
               state?.meshName ??

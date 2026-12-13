@@ -27,11 +27,15 @@ const {
   ZLinkStreamFrameMessageFactory
 } = require('../../packages/framework/dist/runtime/streams/stream-frame-factory');
 
+const {
+  resolveLifecycleHandler
+} = require('../../packages/framework/dist/runtime/handlers/handler-instance-scope');
+
 const actorId = 'player';
 const actorType = 'Player';
 
 async function fixture({ reject = false, routePresent = false } = {}) {
-  const refs = new Map();
+  const restoreError = new Error('Transfer restore failed');
   const registry = new ServiceStatefulRegistry('source', 1n);
   const entry = registry.createEntrySpot().ref;
   const statefulNode = {
@@ -48,7 +52,12 @@ async function fixture({ reject = false, routePresent = false } = {}) {
         owner
       ).ref,
     destroyActor: (actor) => registry.destroyActor(actor),
-    discardRelocatedActor: (actor) => registry.destroyActor(actor)
+    discardRelocatedActor: (actor) => registry.destroyActor(actor),
+    closeActorBoundSession(actor, generation) {
+      assert.equal(actor.actorId, actorId);
+      assert.equal(generation, 2n);
+      attempts.push('native close');
+    }
   };
   const completions = {
     async submit(operation) {
@@ -59,15 +68,25 @@ async function fixture({ reject = false, routePresent = false } = {}) {
   let manager;
   let bound;
   let discard;
-  let submissions = 0;
+  const attempts = [];
   const routes = new ZLinkActorSessionBindingRegistry();
-  const service = new ZLinkBoundSessionService(routes, new ZLinkStreamFrameMessageFactory({}), {});
+  const frames = new ZLinkStreamFrameMessageFactory({});
+  const service = new ZLinkBoundSessionService(routes, frames, {
+    transport: {
+      async disconnect(id, { bindingToken }) {
+        assert.equal(id, actorId);
+        assert.equal(bindingToken, 'binding');
+        attempts.push('stream close');
+      }
+    }
+  });
   if (routePresent) {
     const submit = async () => {
-      submissions += 1;
+      attempts.push('stream');
       return { status: 'submitted' };
     };
     const context = {
+      routingId: 'session',
       bindLocal() {},
       stream: { submitRaw: submit, submitUnreliableFrame: submit }
     };
@@ -82,14 +101,42 @@ async function fixture({ reject = false, routePresent = false } = {}) {
   const options = {
     registration: { messageSerializers: new Map(), requestTimeoutMs: 1000 },
     streamBindingRuntime: {
-      submitLocalBoundSession: service.submitLocalBoundSession.bind(service),
-      sendBoundSession: service.sendBoundSession.bind(service),
-      disconnectBoundSession: service.disconnectBoundSession.bind(service),
+      async submitLocalBoundSession(...args) {
+        attempts.push('local submit');
+        return await service.submitLocalBoundSession(...args);
+      },
+      async sendBoundSession(...args) {
+        attempts.push('fallback send');
+        return await service.sendBoundSession(...args);
+      },
+      async disconnectBoundSession(...args) {
+        attempts.push('fallback disconnect');
+        return await service.disconnectBoundSession(...args);
+      },
+      createJsonFrameMessage: frames.createJsonFrameMessage.bind(frames),
+      disconnectNativeBoundSession: service.disconnectNativeBoundSession.bind(service),
       unbindActor: (id) => routes.unbindActor(id)
     },
-    admission: undefined,
-    metrics: undefined,
-    terminateActorActivation: undefined,
+    routeTransport: {
+      submitInfrastructure() {
+        attempts.push('routed submit');
+        return { status: 'submitted' };
+      }
+    },
+    actorTransferRegistry: {
+      async restore() { throw restoreError; }
+    },
+    boundSessionRoute: (sessionNodeRid) => ({
+      routerChannelId: 'mesh',
+      targetNodeRid: sessionNodeRid,
+      spotId: 'entry'
+    }),
+    actorPacketTargetForState: () => undefined,
+    createLocationSpotRouteResolver: () => undefined,
+    shutdownSignal: () => undefined,
+    invalidateActorRoute() {},
+    meshNode: () => statefulNode,
+    meshCompletions: () => completions,
     actorManager: () => manager,
     actorMeshName: () => 'mesh',
     locationLifecycle: () => ({
@@ -103,14 +150,11 @@ async function fixture({ reject = false, routePresent = false } = {}) {
     primaryMeshNodeOrUndefined: () => statefulNode,
     primaryMeshCompletions: () => completions,
     primaryMeshName: () => 'mesh',
-    hasDestroyedActorRef: (id) => refs.has(id),
-    forgetDestroyedActorRef: (id) => refs.delete(id),
-    rememberDestroyedActorRef: (id, ref) => refs.set(id, ref),
+    forgetDestroyedActorRef() {},
+    rememberDestroyedActorRef() {},
     notifyEntrySpotActorCreated: async () => ({ accepted: !reject })
   };
-  const factory = new ZLinkActorRuntimeOptionsFactory(
-    new Proxy(options, { get: (target, key) => (key in target ? target[key] : () => undefined) })
-  );
+  const factory = new ZLinkActorRuntimeOptionsFactory(options);
   manager = new DefaultZLinkActorManager(
     {
       ...factory.createActorManagerOptions(),
@@ -131,9 +175,11 @@ async function fixture({ reject = false, routePresent = false } = {}) {
   return {
     manager,
     statefulNode,
-    completions,
+    registry,
+    routes,
+    restoreError,
     bound: () => bound,
-    submissions: () => submissions,
+    attempts,
     discard: () => discard(new Error('Location owner was fenced'))
   };
 }
@@ -228,39 +274,106 @@ for (const [path, scenario] of Object.entries(cases)) {
       );
       const bound = runtime.bound();
       assert.ok(bound);
-      const kind = await invoke(bound).then(
-        () => 'Submitted',
-        (error) => {
-          assert.equal(typeof error.kind, 'number', error.stack);
-          return ZLinkFrameworkErrorKind[error.kind];
-        }
-      );
+      const kind = await publicKind(invoke(bound));
       t.diagnostic(`public kind=${kind}`);
       assert.equal(kind, scenario.expected);
-      assert.equal(runtime.submissions(), 0);
+      if (path === 'current-binding-absent') {
+        assert.deepEqual(runtime.attempts, [
+          operation === 'disconnect' ? 'fallback disconnect' : 'local submit'
+        ]);
+      } else {
+        assert.deepEqual(runtime.attempts, []);
+      }
     });
   }
 }
-test('Session owner fences the retired source on the committed binding', async () => {
-  const registry = new ZLinkActorSessionBindingRegistry();
-  const source = { nodeRid: 'source', objectGeneration: 1n, bindingGeneration: 2n };
-  const target = { ...source, nodeRid: 'target' };
-  const actor = { actorId, ref: { actorId, ...source } };
-  const context = { bindLocal() {} };
-  const sessionRid = 'session';
-  const token = 'binding-token';
-  await registry.bind(context, actor, token, undefined, sessionRid);
-  const previous = await registry.route(actorId);
-  assert.equal(await registry.routeForSessionBinding(actorId, sessionRid, 2n, source), previous);
+async function publicKind(result) {
+  return await result.then(
+    () => 'Submitted',
+    (error) => {
+      assert.equal(typeof error.kind, 'number', error.stack);
+      return ZLinkFrameworkErrorKind[error.kind];
+    }
+  );
+}
 
-  await registry.replace(previous, context, actor, token, undefined, sessionRid, () => {
-    actor.ref = { actorId, ...target };
+const transferState = () => ZLinkMessage.fromEncoded(ZLinkEncodedPayload.from(Buffer.alloc(0)));
+
+for (const [operation, invoke] of Object.entries(operations)) {
+  test(`failed materialization followed by ActorId reuse / ${operation}`, async (t) => {
+    const { manager, bound, attempts, restoreError } = await fixture();
+    await assert.rejects(
+      manager.materializeTransferredActor(actorId, actorType, 'adapter', transferState()),
+      (error) => error === restoreError
+    );
+    const rejectedBoundSession = bound();
+    const state = manager.getState(actorId);
+    const { actor } = await manager.materializeTransferredActor(
+      actorId, actorType, undefined, transferState()
+    );
+    assert.equal(manager.getState(actorId), state);
+    assert.notEqual(actor.context.boundSession, rejectedBoundSession);
+    const kind = await publicKind(invoke(rejectedBoundSession));
+    t.diagnostic(`public kind=${kind}`);
+    assert.equal(kind, 'NotFound');
+    assert.deepEqual(attempts, []);
+    assert.equal(await publicKind(invoke(actor.context.boundSession)), 'InvalidOperation');
   });
-  const current = await registry.route(actorId);
-  assert.equal(await registry.routeForSessionBinding(actorId, sessionRid, 2n, source), undefined);
-  assert.equal(await registry.routeForSessionBinding(actorId, sessionRid, 2n, target), current);
 
-  const submit = async () => 'submitted';
-  assert.equal(await registry.submitCurrent(actorId, token, submit, source), undefined);
-  assert.equal(await registry.submitCurrent(actorId, token, submit, target), 'submitted');
-});
+  test(`standalone source retires before handler disposal / ${operation}`, async (t) => {
+    const { manager, routes, attempts } = await fixture({ routePresent: true });
+    const { actor } = await manager.createReservedActorResult(actorId, actorType);
+    let entered;
+    let release;
+    const disposing = new Promise((resolve) => { entered = resolve; });
+    const finishDisposal = new Promise((resolve) => { release = resolve; });
+    class Handler {
+      async dispose() {
+        entered();
+        await finishDisposal;
+      }
+    }
+    await resolveLifecycleHandler(actor, Handler);
+    const { nativeActorRef } = manager.getState(actorId);
+    const completion = manager.completeRelocationSource(actorId, nativeActorRef);
+    try {
+      await disposing;
+      assert.ok(await routes.route(actorId));
+      const kind = await publicKind(invoke(actor.context.boundSession));
+      t.diagnostic(`public kind=${kind}`);
+      assert.equal(kind, 'Unavailable');
+      assert.deepEqual(attempts, []);
+    } finally {
+      release();
+      await completion;
+    }
+  });
+}
+
+for (const [operation, invoke] of Object.entries(operations)) {
+  test(`remote Session route shares the Actor owner fence / ${operation}`, async () => {
+    const { manager, registry, attempts, discard } = await fixture();
+    const { actor } = await manager.createReservedActorResult(actorId, actorType);
+    const state = manager.getState(actorId);
+    state.markLocationOwned();
+    registry.installSessionBinding({
+      actor: state.nativeActorRef,
+      sessionOwnerNodeRid: 'remote-session-owner',
+      sessionRid: 'remote-session',
+      sessionOwnerNodeGeneration: 1n,
+      sessionOwnerId: 'owner',
+      sessionOwnerLeaseGeneration: 1n,
+      bindingGeneration: 2n
+    });
+
+    assert.equal(await publicKind(invoke(actor.context.boundSession)), 'Submitted');
+    const submissions = operation === 'disconnect'
+      ? ['native close']
+      : ['local submit', 'routed submit'];
+    assert.deepEqual(attempts, submissions);
+
+    await discard();
+    assert.equal(await publicKind(invoke(actor.context.boundSession)), 'Unavailable');
+    assert.deepEqual(attempts, submissions);
+  });
+}

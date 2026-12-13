@@ -1,4 +1,3 @@
-import type { ServiceSessionPushSource } from '../foundation/service-session-binding-ingress-port';
 import type { ActorRef, ZLinkSessionActor } from '../../contracts';
 import type { ZLinkBackendActorSessionNode } from '../backend';
 import type { ZLinkSubmitResult } from '../messaging/submission-result';
@@ -88,11 +87,7 @@ export interface ZLinkSessionBindingIdentity {
 
 export interface ZLinkRemoteBoundSessionPort extends ZLinkStreamActorLifecyclePort {
   createJsonFrameMessage: ZLinkStreamFrameMessageFactory['createJsonFrameMessage'];
-  sendLocalBoundSessionFrame(
-    actorId: string,
-    frame: Buffer,
-    source?: ServiceSessionPushSource
-  ): Promise<boolean>;
+  sendLocalBoundSessionFrame(actorId: string, frame: Buffer): Promise<boolean>;
   closeSessionBinding(
     actorId: string,
     expected: ZLinkSessionBindingIdentity,

@@ -1,4 +1,3 @@
-import type { ServiceSessionPushSource } from './service-session-binding-ingress-port';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { ZLinkStateLane, startOutsideStateLane } from '../execution/state-lane';
 import { requestTerminalError } from '../messaging/request-deadline';
@@ -360,12 +359,8 @@ export interface ServiceSessionDelivery {
    * Delivers the M6A application frame after the binding fence has
    * been validated. The stream adapter owns multipart decoding at that point.
    */
-  readonly deliver: (
-    sessionRid: string,
-    payloadFrame: Uint8Array,
-    source: ServiceSessionPushSource
-  ) => Promise<boolean>;
-  readonly close?: (source: ServiceSessionPushSource) => Promise<void>;
+  readonly deliver: (sessionRid: string, payloadFrame: Uint8Array) => Promise<boolean>;
+  readonly close?: () => Promise<void>;
   /** Enqueues the replacement lifecycle callback on the owning STREAM session. */
   readonly onBindingReplaced?: (
     actorId: string,
@@ -2186,7 +2181,7 @@ export class ServiceStatefulRuntime {
     deliver: ServiceSessionDelivery['deliver'],
     onBindingReplaced?: ServiceSessionDelivery['onBindingReplaced'],
     actorAuthority?: StreamSessionActorAuthorityFence,
-    close?: ServiceSessionDelivery['close']
+    close?: () => Promise<void>
   ): ServiceStatefulPendingOperation {
     const deadlineMs = performance.now() + timeoutMs;
     const pending = this.operations.register(timeoutMs, 'registry', undefined, deadlineMs);
@@ -2546,11 +2541,7 @@ export class ServiceStatefulRuntime {
       }
       try {
         const delivered = await this.enqueueBoundSessionSubmission(delivery, () =>
-          delivery.deliver(delivery.binding.sessionRid, encodeApplicationPayload(payload), {
-            nodeRid: this.nodeRid,
-            objectGeneration: actor.generation,
-            bindingGeneration: expectedBindingGeneration
-          })
+          delivery.deliver(delivery.binding.sessionRid, encodeApplicationPayload(payload))
         );
         return delivered ? SubmitResult.Ok : SubmitResult.NotConnected;
       } catch (error) {
@@ -4466,11 +4457,7 @@ export class ServiceStatefulRuntime {
             'Session close is already terminal.'
           );
         }
-        return delivery.close!({
-          nodeRid: ingress.sourceRoutingId,
-          objectGeneration: record.actor.generation,
-          bindingGeneration: record.session.retiredBindingGeneration
-        });
+        return delivery.close!();
       });
       this.replyWire(ingress, record.correlation, RequestResult.Ok, 0);
     } catch (error) {
@@ -4701,8 +4688,8 @@ export class ServiceStatefulRuntime {
     // Session–Actor binding §3 item 3, §8.1: this Session owner's binding
     // record alone decides whether command 36 names the current binding
     // (ActorId, ObjectGeneration, binding generation; SessionRid is the
-    // record's own). The transport boundary authenticates the source peer;
-    // delivery checks it against the Session owner's committed Actor route.
+    // record's own). The transport boundary has already authenticated the
+    // source peer, and the header's route fields are not compared here.
     if (payloadFrame === undefined) return 'protocolError';
     const delivery = this.sessionDeliveries.get(actorKey(record.actor.actor));
     if (
@@ -4715,11 +4702,7 @@ export class ServiceStatefulRuntime {
     const sessionRid = delivery.binding.sessionRid;
     try {
       const delivered = await this.enqueueBoundSessionSubmission(delivery, () =>
-        delivery.deliver(sessionRid, payloadFrame, {
-          nodeRid: ingress.sourceRoutingId,
-          objectGeneration: record.actor.actor.generation,
-          bindingGeneration: record.expectedBindingGeneration
-        })
+        delivery.deliver(sessionRid, payloadFrame)
       );
       if (!delivered) {
         this.traceRejectedBoundSessionSend(ingress, record, payloadFrame);

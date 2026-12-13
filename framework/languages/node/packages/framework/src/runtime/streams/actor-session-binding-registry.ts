@@ -1,4 +1,3 @@
-import type { ServiceSessionPushSource } from '../foundation/service-session-binding-ingress-port';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { logDiagnostic, type ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
 import { ZLinkStreamHeaderFlags, type ZLinkStreamFrameHeader } from './protocol';
@@ -42,12 +41,7 @@ export const DEFAULT_TERMINAL_RELOCATION_CAPACITY = 4096;
 
 export interface ZLinkActorSessionBindingActor {
   readonly actorId: string;
-  readonly ref: {
-    readonly actorId: string;
-    readonly nodeRid?: RoutingId;
-    readonly objectGeneration?: bigint;
-    readonly bindingGeneration?: bigint;
-  };
+  readonly ref: { readonly actorId: string; readonly bindingGeneration?: bigint };
 }
 
 export interface ZLinkActorSessionBindingContext<TActor extends ZLinkActorSessionBindingActor> {
@@ -463,16 +457,12 @@ export class ZLinkActorSessionBindingRegistry<
   async submitCurrent<T>(
     actorId: string,
     bindingToken: string,
-    submit: (route: ZLinkActorSessionRoute<TContext, TActor>) => Promise<T>,
-    source?: ServiceSessionPushSource
+    submit: (route: ZLinkActorSessionRoute<TContext, TActor>) => Promise<T>
   ): Promise<T | undefined> {
     const { submission } = await this.lane.run(() => {
       const route = this.routeCore(actorId);
       return {
-        submission:
-          route?.bindingToken === bindingToken && this.matchesPushSource(route, source)
-            ? submit(route)
-            : undefined
+        submission: route?.bindingToken === bindingToken ? submit(route) : undefined
       };
     });
     // Transport completion must not hold the registry lane.
@@ -483,35 +473,16 @@ export class ZLinkActorSessionBindingRegistry<
   async routeForSessionBinding(
     actorId: string,
     sessionRid: RoutingId,
-    bindingGeneration?: bigint,
-    source?: ServiceSessionPushSource
+    bindingGeneration?: bigint
   ): Promise<ZLinkActorSessionRoute<TContext, TActor> | undefined> {
     return await this.lane.run(() => {
       const route = this.routeCore(actorId);
-      if (route === undefined || !routingIdsEqual(route.sessionIdentity, sessionRid)) {
-        return undefined;
-      }
-      const actor = route.actor.ref;
-      if (bindingGeneration !== undefined && actor.bindingGeneration !== bindingGeneration) {
-        return undefined;
-      }
-      return this.matchesPushSource(route, source) ? route : undefined;
+      const generation = route?.actor.ref.bindingGeneration;
+      return routingIdsEqual(route?.sessionIdentity, sessionRid) &&
+        (bindingGeneration === undefined || generation === bindingGeneration)
+        ? route
+        : undefined;
     });
-  }
-
-  private matchesPushSource(
-    route: ZLinkActorSessionRoute<TContext, TActor>,
-    source: ServiceSessionPushSource | undefined
-  ): boolean {
-    if (source === undefined) return true;
-    const actor = route.actor.ref;
-    // While a seal is open, both sides use the same binding for pushes.
-    // Command 44 publishes the new owner without retaining the inbound
-    // Message Follow route as authority to push.
-    return (
-      (route.sealId !== undefined || routingIdsEqual(actor.nodeRid, source.nodeRid)) &&
-      (source.objectGeneration === undefined || actor.objectGeneration === source.objectGeneration)
-    );
   }
 
   private routeCore(actorId: string): ZLinkActorSessionRoute<TContext, TActor> | undefined {

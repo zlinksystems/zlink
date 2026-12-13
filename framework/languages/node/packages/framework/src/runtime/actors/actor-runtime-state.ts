@@ -16,6 +16,7 @@ import {
   createInternalFrameworkException
 } from '../framework-errors-internal';
 import { routingIdsEqual } from '../routing-id';
+import type { DefaultZLinkActorContext } from './actor-context';
 import { lookupNativeActorRef } from './actor-native-lookup';
 
 export interface ZLinkRemoteBoundSessionTarget {
@@ -177,21 +178,10 @@ export function startActorTeardown(
   return { accepted, terminal: ready.then(teardown) };
 }
 
-export type ZLinkActorCleanupReason = 'unpublished' | 'ownership-lost' | 'destroyed';
-
 export class ZLinkActorRuntimeState {
   private creationTask: Promise<ZLinkActorCreationAttemptResult> | undefined;
   private configured = false;
-  private context: ZLinkActorContext | undefined;
-  private cleanupReasonValue: ZLinkActorCleanupReason | undefined;
-
-  get cleanupReason(): ZLinkActorCleanupReason | undefined {
-    return this.cleanupReasonValue;
-  }
-
-  ownsContext(context: ZLinkActorContext): boolean {
-    return this.context === context;
-  }
+  private context: DefaultZLinkActorContext | undefined;
   private actorTypeValue: string | undefined;
   private meshNameValue: string | undefined;
   private actorValue: ZLinkActor | undefined;
@@ -433,11 +423,12 @@ export class ZLinkActorRuntimeState {
     }
   }
 
-  ensureContext(createContext: () => ZLinkActorContext): ZLinkActorContext {
-    if (this.context === undefined) {
-      this.cleanupReasonValue = undefined;
-      this.context = createContext();
-    }
+  ownsContext(context: ZLinkActorContext): boolean {
+    return this.context === context;
+  }
+
+  ensureContext(createContext: () => DefaultZLinkActorContext): DefaultZLinkActorContext {
+    this.context ??= createContext();
     return this.context;
   }
 
@@ -483,7 +474,7 @@ export class ZLinkActorRuntimeState {
 
   clearFailedCreation(task: Promise<ZLinkActorCreationAttemptResult>): boolean {
     if (this.creationTask === task && this.actorValue === undefined) {
-      this.cleanupReasonValue = 'unpublished';
+      this.context?.markAuthorityAbsent();
       this.context = undefined;
       this.creationTask = undefined;
       this.actorTypeValue = undefined;
@@ -612,8 +603,8 @@ export class ZLinkActorRuntimeState {
     this.spotMembershipEpochValue = 0n;
   }
 
-  clearAfterDestroy(reason?: ZLinkActorCleanupReason): void {
-    this.cleanupReasonValue = reason;
+  clearAfterDestroy(authorityAbsent = false): void {
+    if (authorityAbsent) this.context?.markAuthorityAbsent();
     this.creationTask = undefined;
     this.configured = false;
     this.context = undefined;

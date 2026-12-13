@@ -59,11 +59,10 @@ export class ZLinkActorCreationCoordinator {
             return;
           }
           if (state.actor !== undefined) lifecycle.discardExecution(state.actor);
-          if (state.cleanupReason === 'ownership-lost') return;
           try {
             await this.options.actorDestroyedCleanup?.(actorId);
           } finally {
-            state.clearAfterDestroy('ownership-lost');
+            state.clearAfterDestroy();
           }
         },
         () => this.createActorAfterClaim(actorId, actorType, state, createRequest, true, signal)

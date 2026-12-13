@@ -55,6 +55,8 @@ export const ZLINK_ACTOR_JOIN_ENTRY_SPOT_RUNTIME = Symbol('zlink.actor.join-entr
 export class DefaultZLinkActorContext implements ZLinkActorContext {
   readonly boundSession: ZLinkBoundSession;
   private resolvedMeshName: string | undefined;
+  // A retained bound Session keeps the terminal of the context that created it.
+  private authorityAbsentValue = false;
 
   constructor(
     private readonly state: ZLinkActorRuntimeState,
@@ -65,6 +67,14 @@ export class DefaultZLinkActorContext implements ZLinkActorContext {
   ) {
     this.boundSession =
       boundSessionFactory?.(state.actorId, { state, context: this }) ?? new UnboundZLinkSession();
+  }
+
+  get authorityAbsent(): boolean {
+    return this.authorityAbsentValue;
+  }
+
+  markAuthorityAbsent(): void {
+    this.authorityAbsentValue = true;
   }
 
   get meshName(): string {
