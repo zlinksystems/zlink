@@ -1264,6 +1264,15 @@ internal sealed class ZLinkActorRuntimeState(
         return result.Item1;
     }
 
+    // A remote binding or source retirement can outlive the local native ref.
+    internal bool IsBoundSessionActorKnown() =>
+        RunState(() =>
+            NativeActorRef is not null
+            || RetiredLocalActorRef is not null
+            || _boundSession is not null
+            || _pendingSessionRoute is not null
+        );
+
     internal bool TryGetBoundSessionForInbound(out ZLinkActorBoundSession session)
     {
         var result = RunState(() =>

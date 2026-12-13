@@ -91,10 +91,14 @@ public sealed partial class EntrySpotActorDispatchTests
     }
 
     [Theory]
-    [InlineData(null)]
-    [InlineData((byte)7)]
-    public async Task Bound_push_completes_unavailable_when_its_selected_binding_is_removed(
-        byte? channel
+    [InlineData(null, false, ZLinkFrameworkErrorKind.Unavailable)]
+    [InlineData((byte)7, false, ZLinkFrameworkErrorKind.Unavailable)]
+    [InlineData(null, true, ZLinkFrameworkErrorKind.NotFound)]
+    [InlineData((byte)7, true, ZLinkFrameworkErrorKind.NotFound)]
+    public async Task Bound_push_completion_distinguishes_unbind_from_actor_destroy(
+        byte? channel,
+        bool destroyActor,
+        ZLinkFrameworkErrorKind expectedError
     )
     {
         var node = new CapturingSpotNode();
@@ -109,7 +113,8 @@ public sealed partial class EntrySpotActorDispatchTests
             var owner = RoutingId.From("remote-session-node");
             var session = RoutingId.From("session-rid");
             var token = ZLinkActorBoundSessionBindingToken.Native(session);
-            runtime.GetOrCreateActorState(actor.ActorId).BindNativeActorRef(actor);
+            var state = runtime.GetOrCreateActorState(actor.ActorId);
+            state.BindNativeActorRef(actor);
             runtime.BindActorSession(
                 actor.ActorId,
                 owner,
@@ -130,7 +135,10 @@ public sealed partial class EntrySpotActorDispatchTests
                 if (removed)
                     return;
                 Assert.True(runtime.TryGetActorBoundSessionForOutbound(actor.ActorId, out _));
-                runtime.RemoveActorSessionBinding(actor.ActorId, token);
+                if (destroyActor)
+                    state.ClearAfterDestroy();
+                else
+                    runtime.RemoveActorSessionBinding(actor.ActorId, token);
                 removed = true;
             });
             var call = new ZLinkBoundSessionService(runtime)
@@ -145,7 +153,7 @@ public sealed partial class EntrySpotActorDispatchTests
             );
 
             Assert.True(removed);
-            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
+            Assert.Equal(expectedError, failure.Kind);
             Assert.Empty(node.BoundSessionPushes);
             MessageFlowDeliveryTests.WaitForDelivery();
             Assert.DoesNotContain(observer.Events, flow => flow.Action == "drop");

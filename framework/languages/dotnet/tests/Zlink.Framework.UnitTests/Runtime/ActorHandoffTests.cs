@@ -12,6 +12,7 @@ using Zlink.Framework.Runtime.Dispatch;
 using Zlink.Framework.Runtime.Host;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
+using Zlink.Framework.Runtime.Messaging;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
@@ -1511,10 +1512,8 @@ public sealed class ActorHandoffTests : IAsyncLifetime
         Assert.Equal(source, state.RetiredLocalActorRef);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task BoundSessionPush_AfterSourceMigration_IsUnavailable(bool asynchronous)
+    [Fact]
+    public async Task BoundSessionPush_AfterSourceMigration_IsUnavailable()
     {
         var state = _states.Track(new ZLinkActorRuntimeState("actor-1"));
         var source = ActorRef("node-a", 1);
@@ -1536,33 +1535,52 @@ public sealed class ActorHandoffTests : IAsyncLifetime
 
         var coordinator = CreateBoundSessionPushCoordinator(state);
         using var frame = Message.From("push");
-        var failure = asynchronous
-            ? await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            ZLinkOneWaySubmitOutcome.EnsureAccepted(
                 await coordinator.SendIfBoundToAsync(
                     state.ActorId,
                     bindingToken,
                     [frame],
                     CancellationToken.None
-                )
+                ),
+                "Bound session send"
             )
-            : Assert.Throws<ZLinkFrameworkException>(() =>
-                coordinator.Send(state.ActorId, [frame])
-            );
+        );
 
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
     }
 
     [Fact]
-    public void BoundSessionPush_AfterActorDestroy_IsNotFound()
+    public async Task BoundSessionPush_AfterActorDestroy_IsNotFound()
     {
         var state = _states.Track(new ZLinkActorRuntimeState("actor-1"));
-        state.BindNativeActorRef(ActorRef("node-a", 1));
+        var actor = ActorRef("node-a", 1);
+        var session = RoutingId.From("session-1");
+        var bindingToken = ZLinkActorBoundSessionBindingToken.Native(session);
+        state.BindNativeActorRef(actor);
+        state.BindSession(
+            actor.NodeRid,
+            session,
+            bindingToken,
+            objectGeneration: actor.Generation,
+            authorityOwnerGeneration: 1,
+            meshName: ZLinkMeshName.FromBoundary("mesh-a", "meshName"),
+            ownerLeaseGeneration: 1
+        );
         state.ClearAfterDestroy();
 
         var coordinator = CreateBoundSessionPushCoordinator(state);
         using var frame = Message.From("push");
-        var failure = Assert.Throws<ZLinkFrameworkException>(() =>
-            coordinator.Send(state.ActorId, [frame])
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            ZLinkOneWaySubmitOutcome.EnsureAccepted(
+                await coordinator.SendIfBoundToAsync(
+                    state.ActorId,
+                    bindingToken,
+                    [frame],
+                    CancellationToken.None
+                ),
+                "Bound session send"
+            )
         );
 
         Assert.Equal(ZLinkFrameworkErrorKind.NotFound, failure.Kind);

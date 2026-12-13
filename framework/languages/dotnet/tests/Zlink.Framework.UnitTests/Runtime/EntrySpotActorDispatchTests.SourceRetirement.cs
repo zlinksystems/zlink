@@ -946,10 +946,18 @@ public sealed partial class EntrySpotActorDispatchTests
                 await creationStarted.Task.WaitAsync(timeout.Token);
                 Assert.Equal(source, Assert.Single(node.DestroyedActors));
                 Assert.Null(state.NativeActorRef);
-                Assert.True(state.TryGetBoundSessionForOutbound(out _));
+                Assert.True(state.TryGetBoundSessionForOutbound(out var route));
                 using var frame = Message.From("push");
-                failure = Assert.Throws<ZLinkFrameworkException>(() =>
-                    runtime.SendActorBoundSession(source.ActorId, [frame])
+                failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+                    ZLinkOneWaySubmitOutcome.EnsureAccepted(
+                        await runtime.SendActorBoundSessionIfCurrentAsync(
+                            source.ActorId,
+                            route.BindingToken,
+                            [frame],
+                            CancellationToken.None
+                        ),
+                        "Bound session send"
+                    )
                 );
             }
             finally
