@@ -91,6 +91,7 @@ public final class ZLinkRequestAdmissionAdapterAllocationTest {
                 REQUESTS, control, actual, terminals.get());
         assertEquals(REQUESTS, control.objects());
         assertEquals(REQUESTS, terminals.get());
+        // +1 object per request is the cleanup barrier stage (observeReply).
         assertEquals(
                 3L * REQUESTS,
                 actual.objects(),

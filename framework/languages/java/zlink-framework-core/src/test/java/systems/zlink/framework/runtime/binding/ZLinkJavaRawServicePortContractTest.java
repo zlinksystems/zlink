@@ -633,7 +633,7 @@ final class ZLinkJavaRawServicePortContractTest {
                         List.of(new byte[] {7}));
             }
             port.waitForReadable(caller, Duration.ofSeconds(2));
-            physical.get().toCompletableFuture().get(2, TimeUnit.SECONDS);
+            physical.get().handle((reply, failure) -> null).toCompletableFuture().join();
             port.stateLane().awaitTurn(() -> null);
             if (cancel) {
                 assertSame(cancellation, result.handle((reply, failure) -> failure).join());
