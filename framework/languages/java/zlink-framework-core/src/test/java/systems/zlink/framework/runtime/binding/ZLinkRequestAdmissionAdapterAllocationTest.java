@@ -92,8 +92,8 @@ public final class ZLinkRequestAdmissionAdapterAllocationTest {
         assertEquals(REQUESTS, control.objects());
         assertEquals(REQUESTS, terminals.get());
         assertEquals(
-                2L * REQUESTS,
+                3L * REQUESTS,
                 actual.objects(),
-                "one admission forwarder and one reply observer, without a getter adapter");
+                "admission forwarder, reply observer, and cancellation link, without a getter adapter");
     }
 }

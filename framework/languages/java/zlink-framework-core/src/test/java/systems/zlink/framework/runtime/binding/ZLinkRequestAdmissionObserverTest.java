@@ -10,6 +10,7 @@ import systems.zlink.contracts.sockets.SubmitResult;
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
 
@@ -36,6 +37,65 @@ final class ZLinkRequestAdmissionObserverTest {
         verify(true);
     }
 
+    @Test
+    void cancellingObservedReplyCancelsBindingReply() {
+        var reply = new CompletableFuture<List<Message>>();
+        RequestSubmission submission =
+                new RequestSubmission() {
+                    public SubmitResult result() {
+                        return SubmitResult.OK;
+                    }
+
+                    public CompletableFuture<Void> admitted() {
+                        throw new AssertionError("accepted request has no admission wait");
+                    }
+
+                    public CompletableFuture<List<Message>> reply() {
+                        return reply;
+                    }
+                };
+
+        var observed =
+                ZLinkJavaSocketSupport.observeReply(submission, null, null, (parts, failure) -> {});
+
+        assertTrue(observed.toCompletableFuture().cancel(false));
+        assertTrue(reply.isCancelled());
+    }
+
+    @Test
+    void observerFailureCompletesObservedReplyExceptionally() {
+        var reply = new CompletableFuture<List<Message>>();
+        var failure = new IllegalStateException("observer failed");
+        RequestSubmission submission =
+                new RequestSubmission() {
+                    public SubmitResult result() {
+                        return SubmitResult.OK;
+                    }
+
+                    public CompletableFuture<Void> admitted() {
+                        throw new AssertionError("accepted request has no admission wait");
+                    }
+
+                    public CompletableFuture<List<Message>> reply() {
+                        return reply;
+                    }
+                };
+
+        var observed =
+                ZLinkJavaSocketSupport.observeReply(
+                        submission,
+                        null,
+                        null,
+                        (parts, error) -> {
+                            throw failure;
+                        });
+        reply.complete(List.of());
+
+        var completion =
+                assertThrows(CompletionException.class, observed.toCompletableFuture()::join);
+        assertSame(failure, completion.getCause());
+    }
+
     private static void verify(boolean consumesAdmission) {
         for (int outcome = 0; outcome < 3; outcome++) {
             int admissionObservers = 0, replyObservers = 0;
@@ -58,13 +118,13 @@ final class ZLinkRequestAdmissionObserverTest {
                                 return reply;
                             }
                         };
-                assertSame(
-                        reply,
+                var observed =
                         ZLinkJavaSocketSupport.observeReply(
                                 submission,
                                 null,
                                 consumer,
-                                (parts, failure) -> terminals.incrementAndGet()));
+                                (parts, failure) -> terminals.incrementAndGet());
+                assertNotSame(reply, observed);
                 if (outcome == 0) {
                     admitted.complete(null);
                     if (consumer != null) assertTrue(consumer.isDone());
