@@ -234,7 +234,7 @@ jobs:
             "-DZLINK_QUIC_OPENSSL_ROOT=$env:QUIC_OPENSSL_PREFIX" `
             "-DOPENSSL_ROOT_DIR=$env:QUIC_OPENSSL_PREFIX" -DOPENSSL_USE_STATIC_LIBS=TRUE
           cmake --build $build --parallel 4 --target libzlink libzlink-static
-          if (!(Test-Path "$build/bin/msquic.dll")) { throw 'Missing build-tree msquic.dll' }
+          if (!(Test-Path "$build/bin/zlinkquic.dll")) { throw 'Missing build-tree zlinkquic.dll' }
           cmake --install $build --prefix $prefix
       - name: Verify installed PE dependencies and run bind smoke
         run: |
@@ -249,17 +249,17 @@ jobs:
           cmake --build $consumerBuild --parallel 4
 
           $coreImports = dumpbin /imports "$prefix/bin/zlink.dll" | Out-String
-          if ($coreImports -notmatch '(?im)^\s*msquic\.dll\s*$' -or
+          if ($coreImports -notmatch '(?im)^\s*zlinkquic\.dll\s*$' -or
               $coreImports -notmatch '\bMsQuicOpenVersion\b' -or $coreImports -notmatch '\bMsQuicClose\b') {
-            throw 'Core DLL must import the MsQuic API from msquic.dll'
+            throw 'Core DLL must import the MsQuic API from zlinkquic.dll'
           }
-          $msquicExports = dumpbin /exports "$prefix/bin/msquic.dll" | Out-String
-          if ($msquicExports -notmatch '\bMsQuicOpenVersion\b' -or $msquicExports -notmatch '\bMsQuicClose\b') {
+          $quicExports = dumpbin /exports "$prefix/bin/zlinkquic.dll" | Out-String
+          if ($quicExports -notmatch '\bMsQuicOpenVersion\b' -or $quicExports -notmatch '\bMsQuicClose\b') {
             throw 'Missing MsQuic exports'
           }
-          $msquicDeps = dumpbin /dependents "$prefix/bin/msquic.dll" | Out-String
-          if ($msquicDeps -match '\b(?:libssl|libcrypto)[^\s]*\.dll\b') {
-            throw 'msquic.dll must link OpenSSL statically'
+          $quicDeps = dumpbin /dependents "$prefix/bin/zlinkquic.dll" | Out-String
+          if ($quicDeps -match '\b(?:libssl|libcrypto)[^\s]*\.dll\b') {
+            throw 'zlinkquic.dll must link OpenSSL statically'
           }
           $shared = "$consumerBuild/quic-server-shared.exe"
           $static = "$consumerBuild/quic-server-static.exe"
@@ -267,7 +267,7 @@ jobs:
           $staticDeps = dumpbin /dependents $static | Out-String
           if ($sharedDeps -notmatch '(?im)^\s*zlink\.dll\s*$' -or
               $staticDeps -match '(?im)^\s*zlink\.dll\s*$' -or
-              $staticDeps -notmatch '(?im)^\s*msquic\.dll\s*$') {
+              $staticDeps -notmatch '(?im)^\s*zlinkquic\.dll\s*$') {
             throw 'Installed consumers must link the selected Core library'
           }
           Write-Host 'PASS Core and MsQuic PE dependencies and exports'
@@ -282,23 +282,23 @@ jobs:
 
           # Removing the DLL must fail at load, and removing its import library must fail package configuration.
           $PSNativeCommandUseErrorActionPreference = $false
-          $dll = "$prefix/bin/msquic.dll"
-          $implib = "$prefix/lib/msquic.lib"
+          $dll = "$prefix/bin/zlinkquic.dll"
+          $implib = "$prefix/lib/zlinkquic.lib"
           Move-Item -LiteralPath $dll -Destination "$dll.hidden"
           try {
             & $static @pem
-            if ($LASTEXITCODE -ne -1073741515) { throw 'Expected STATUS_DLL_NOT_FOUND without msquic.dll' }
+            if ($LASTEXITCODE -ne -1073741515) { throw 'Expected STATUS_DLL_NOT_FOUND without zlinkquic.dll' }
           } finally {
             Move-Item -LiteralPath "$dll.hidden" -Destination $dll
           }
           Move-Item -LiteralPath $implib -Destination "$implib.hidden"
           try {
             $missingLib = cmake @configure -B "$consumerBuild-missing-lib" 2>&1 | Out-String
-            if ($LASTEXITCODE -eq 0 -or $missingLib -notmatch 'msquic\.lib') {
-              throw "Expected package configuration to fail without msquic.lib: $missingLib"
+            if ($LASTEXITCODE -eq 0 -or $missingLib -notmatch 'zlinkquic\.lib') {
+              throw "Expected package configuration to fail without zlinkquic.lib: $missingLib"
             }
           } finally {
             Move-Item -LiteralPath "$implib.hidden" -Destination $implib
           }
-          Write-Host 'PASS missing msquic.dll and msquic.lib controls'
+          Write-Host 'PASS missing zlinkquic.dll and zlinkquic.lib controls'
           exit 0

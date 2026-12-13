@@ -59,6 +59,9 @@ function(zlink_add_msquic)
     # defaults. Seed them before it can replace the selected inputs.
     set(QUIC_TLS_LIB openssl CACHE STRING "TLS provider for vendored msquic" FORCE)
     set(QUIC_STATIC_LINK_CRT OFF)
+    # Windows ships its own Schannel msquic.dll in System32. A distinct name
+    # keeps the loader from substituting it, which would fail every PEM bind.
+    set(QUIC_LIBRARY_NAME zlinkquic CACHE STRING "Vendored msquic library name" FORCE)
     set(QUIC_STATIC_LINK_PARTIAL_CRT OFF)
     # Feed the vendor's external OpenSSL path the exact static inputs found
     # above. Its shared build otherwise searches for import libraries too.
