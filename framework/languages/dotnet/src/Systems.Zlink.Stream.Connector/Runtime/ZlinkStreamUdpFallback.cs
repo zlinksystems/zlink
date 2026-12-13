@@ -86,9 +86,17 @@ internal static class ZlinkStreamUdpFallback
 
     private static IZlinkStreamConnection? GetUdpWinner(Attempt attempt)
     {
-        if (attempt.Error?.SourceException is ZlinkQuicDisconnect failure)
+        var error = attempt.Error?.SourceException;
+        if (error is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+            throw ZlinkStreamConnector.Error(
+                ZlinkStreamErrorCode.ConfigurationError,
+                "The current environment does not support the UDP transport.",
+                error
+            );
+
+        if (error is ZlinkQuicDisconnect failure)
         {
-            // UDP transport spec ¡×5.1 (6). This path sees disconnects before transport readiness.
+            // UDP transport spec Â§5.1 (6). This path sees disconnects before transport readiness.
             if (failure.Reason is not (
                 ZlinkQuicDisconnectReason.CertVerifyFailed or ZlinkQuicDisconnectReason.AlpnMismatch
                 or ZlinkQuicDisconnectReason.NoDatagram or ZlinkQuicDisconnectReason.Refused

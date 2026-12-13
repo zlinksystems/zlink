@@ -1,6 +1,7 @@
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Net.WebSockets;
+using System.Runtime.InteropServices;
 using System.Security.Authentication;
 using System.Security.Cryptography.X509Certificates;
 
@@ -50,6 +51,9 @@ internal static class ZlinkStreamTransportFactory
             );
 
         var udp = options.Udp!;
+        if (string.IsNullOrWhiteSpace(udp.CaCertificatePath) && RequiresQuicCaFile())
+            throw ConfigurationError("Supply a PEM CA file for UDP on Windows, Android, and iOS.");
+
         var fallback = udp.FallbackEndpoint;
         var fallbackTransport =
             fallback.Scheme == TlsScheme
@@ -64,6 +68,17 @@ internal static class ZlinkStreamTransportFactory
             udpFallbackDelay ?? UdpFallbackDelay,
             cancellationToken
         );
+    }
+
+    private static bool RequiresQuicCaFile()
+    {
+#if (UNITY_ANDROID || UNITY_IOS) && !UNITY_EDITOR
+        return true;
+#else
+        return RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
+            || RuntimeInformation.IsOSPlatform(OSPlatform.Create("ANDROID"))
+            || RuntimeInformation.IsOSPlatform(OSPlatform.Create("IOS"));
+#endif
     }
 
     private static ValueTask<IZlinkStreamConnection> ConnectStreamOrWebSocketAsync(

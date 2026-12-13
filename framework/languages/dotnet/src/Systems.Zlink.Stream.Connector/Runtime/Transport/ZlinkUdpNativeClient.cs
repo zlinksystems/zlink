@@ -57,7 +57,11 @@ internal interface IZlinkUdpClient : IDisposable
 {
     void Connect();
 
+    bool WaitForEvent();
+
     ZlinkUdpEvent Poll();
+
+    void Close();
 
     ZlinkUdpReceiveDrops GetReceiveDrops();
 
@@ -74,7 +78,8 @@ internal interface IZlinkUdpClient : IDisposable
 internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
 {
     private const int SendBusy = -2;
-    private const int InvalidConfigErrno = 22; // EINVAL on the Unix QUIC client platforms.
+    // The ABI treats every duration as finite and reserves zero for a readiness probe.
+    private const uint EventWaitTimeoutMilliseconds = uint.MaxValue;
 
     internal enum SubmitResult
     {
@@ -113,20 +118,7 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
         };
         var handle = Native.Create(ref config);
         if (handle == IntPtr.Zero)
-        {
-            var nativeError = Marshal.GetLastWin32Error();
-            // Windows P/Invoke captures GetLastError. The native ABI reports CRT errno,
-            // so identify rejected Windows config from the fields that create validates.
-            var invalidConfig = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
-                ? caCertificatePath is null or "" || serverName is ""
-                : nativeError == InvalidConfigErrno;
-            if (invalidConfig)
-                throw ZlinkStreamConnector.Error(
-                    ZlinkStreamErrorCode.ConfigurationError,
-                    "Invalid QUIC client configuration. Supply a PEM CA file on Windows, Android, and iOS."
-                );
             throw new IOException("Could not create the QUIC client.");
-        }
 
         wrapper._client.Initialize(handle);
         return wrapper;
@@ -136,6 +128,20 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
     {
         if (Native.Connect(_client) != 0)
             throw new IOException("Could not start the QUIC handshake.");
+    }
+
+    public bool WaitForEvent() =>
+        Native.Wait(_client, EventWaitTimeoutMilliseconds) switch
+        {
+            1 => true,
+            0 => false,
+            _ => throw new IOException("Could not wait for a QUIC client event."),
+        };
+
+    public void Close()
+    {
+        if (Native.Close(_client) != 0)
+            throw new IOException("Could not close the QUIC client.");
     }
 
     public ZlinkUdpEvent Poll()
@@ -346,8 +352,7 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
         [DllImport(
             Library,
             EntryPoint = "zlink_quic_client_create",
-            CallingConvention = CallingConvention.Cdecl,
-            SetLastError = true
+            CallingConvention = CallingConvention.Cdecl
         )]
         internal static extern IntPtr Create(ref NativeConfig config);
 
@@ -364,6 +369,20 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
             CallingConvention = CallingConvention.Cdecl
         )]
         internal static extern int Connect(ClientHandle client);
+
+        [DllImport(
+            Library,
+            EntryPoint = "zlink_quic_client_wait",
+            CallingConvention = CallingConvention.Cdecl
+        )]
+        internal static extern int Wait(ClientHandle client, uint timeoutMilliseconds);
+
+        [DllImport(
+            Library,
+            EntryPoint = "zlink_quic_client_close",
+            CallingConvention = CallingConvention.Cdecl
+        )]
+        internal static extern int Close(ClientHandle client);
 
         [DllImport(
             Library,

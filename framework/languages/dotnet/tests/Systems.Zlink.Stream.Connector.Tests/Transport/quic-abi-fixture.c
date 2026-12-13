@@ -12,10 +12,17 @@ static volatile LONG destroyed;
 static volatile LONG invalid;
 static volatile LONG released;
 static volatile LONG connections;
+static volatile LONG waits;
+static volatile LONG polls;
+static volatile LONG wait_returns;
+static LONG closed;
+static SRWLOCK event_lock = SRWLOCK_INIT;
+static CONDITION_VARIABLE event_changed = CONDITION_VARIABLE_INIT;
 
 EXPORT void test_reset(int mode) {
     state = mode;
     entered = resumed = destroyed = invalid = released = connections = 0;
+    waits = polls = wait_returns = closed = 0;
 }
 EXPORT LONG test_status(int field) {
     switch (field) {
@@ -23,6 +30,9 @@ EXPORT LONG test_status(int field) {
     case 1: return destroyed;
     case 2: return invalid;
     case 3: return released;
+    case 5: return waits;
+    case 6: return polls;
+    case 7: return wait_returns;
     default: return connections;
     }
 }
@@ -62,6 +72,26 @@ int zlink_quic_client_connect(zlink_quic_client *client) {
     InterlockedIncrement(&connections);
     return 0;
 }
+int zlink_quic_client_close(zlink_quic_client *client) {
+    AcquireSRWLockExclusive(&event_lock);
+    closed = 1;
+    WakeConditionVariable(&event_changed);
+    ReleaseSRWLockExclusive(&event_lock);
+    return 0;
+}
+int zlink_quic_client_wait(zlink_quic_client *client, uint32_t timeout_ms) {
+    AcquireSRWLockExclusive(&event_lock);
+    InterlockedIncrement(&waits);
+    while (!closed && state != 6 && state != 7 && state != 8) {
+        if (!SleepConditionVariableSRW(&event_changed, &event_lock, timeout_ms, 0)) {
+            ReleaseSRWLockExclusive(&event_lock);
+            return 0;
+        }
+    }
+    InterlockedIncrement(&wait_returns);
+    ReleaseSRWLockExclusive(&event_lock);
+    return 1;
+}
 int zlink_quic_client_send(zlink_quic_client *client, const uint8_t *data, size_t len) {
     call_native(1);
     return 0;
@@ -69,9 +99,10 @@ int zlink_quic_client_send(zlink_quic_client *client, const uint8_t *data, size_
 size_t zlink_quic_client_poll_packet(zlink_quic_client *client,
                                     zlink_quic_packet_event *packet, size_t max) {
     call_native(2);
+    InterlockedIncrement(&polls);
     if (state == 3)
         return (size_t)-1;
-    if (state == 6 || state == 7) {
+    if (state == 6 || state == 7 || state == 8) {
         state = 0;
         *packet = (zlink_quic_packet_event) {0};
         packet->event.type = ZLINK_QUIC_CONNECTED;

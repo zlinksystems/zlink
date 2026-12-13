@@ -4,9 +4,10 @@ namespace Systems.Zlink.Stream.Connector.Runtime.Transport;
 
 internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStreamConnection
 {
-    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(2);
+    private static readonly TimeSpan ReliableSendBusyRetryDelay = TimeSpan.FromMilliseconds(2);
 
     private readonly object _clientGate = new();
+    private readonly SemaphoreSlim _reader = new(1, 1);
     private IZlinkUdpClient? _client = client;
     private bool _disconnected;
 
@@ -41,19 +42,58 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
 
     private async ValueTask<ZlinkUdpEvent> ReadEventAsync(CancellationToken cancellationToken)
     {
+        await _reader.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            using var stopWaiting = cancellationToken.Register(CloseClient);
+            return await Task.Run(() => WaitAndPoll(cancellationToken)).ConfigureAwait(false);
+        }
+        finally
+        {
+            _reader.Release();
+        }
+    }
+
+    private ZlinkUdpEvent WaitAndPoll(CancellationToken cancellationToken)
+    {
         while (true)
         {
+            IZlinkUdpClient reader;
             lock (_clientGate)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var entry = GetClient().Poll();
+                reader = GetClient();
+            }
+
+            bool ready;
+            try
+            {
+                ready = reader.WaitForEvent();
+            }
+            catch (ObjectDisposedException)
+            {
+                // Shutdown may dispose the handle before P/Invoke takes its reference.
+                lock (_clientGate)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    _ = GetClient();
+                }
+                throw;
+            }
+
+            lock (_clientGate)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var current = GetClient();
+                if (!ready)
+                    continue;
+
+                var entry = current.Poll();
                 if (entry.Type == ZlinkUdpEventType.Disconnected)
                     _disconnected = true;
                 if (entry.Type != ZlinkUdpEventType.None)
                     return entry;
             }
-
-            await Task.Delay(PollInterval, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -157,23 +197,38 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
                 cancellationToken.ThrowIfCancellationRequested();
                 if (GetSendClient().TrySendReliable(buffer))
                     return;
-                // The native client releases its send budget while processing ACKs.
+                // ACKs release native send budget without producing a receive event.
             }
 
-            await Task.Delay(PollInterval, cancellationToken).ConfigureAwait(false);
+            await Task.Delay(ReliableSendBusyRetryDelay, cancellationToken).ConfigureAwait(false);
         }
     }
 
     public ValueTask CloseAsync(CancellationToken cancellationToken)
     {
+        CloseClient();
+        return default;
+    }
+
+    private void CloseClient()
+    {
         lock (_clientGate)
         {
             var closing = _client;
-            _client = null;
-            closing?.Dispose();
-        }
+            if (closing is null)
+                return;
 
-        return default;
+            _client = null;
+            try
+            {
+                // Wait pins the SafeHandle. Signal native close before requesting destroy.
+                closing.Close();
+            }
+            finally
+            {
+                closing.Dispose();
+            }
+        }
     }
 
     private IZlinkUdpClient GetSendClient() =>
