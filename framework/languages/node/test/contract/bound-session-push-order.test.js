@@ -312,3 +312,53 @@ test('bound push distinguishes local graceful close from peer disconnect', async
     assert.deepEqual(frames, []);
   }
 });
+
+test('a bound push still waiting in the Session FIFO fails after binding replacement', async () => {
+  const { withTestSessionOwners } = require('./fixtures/session-owner-descriptors');
+  const { RequestResult, SubmitResult } = require('../../packages/framework/dist/runtime/backend/runtime-values');
+  const { encodeMultipartApplicationPayload, decodeApplicationPayloadView } = require('../../packages/framework/dist/runtime/foundation/service-wire-m6a-codec');
+  const { sessionBindingControlPorts } = require('./fixtures/session-binding-control');
+  const mesh = withTestSessionOwners(new ServiceStatefulRuntime(
+    { ...sessionBindingControlPorts(), setServiceIngress() {} }, 'local-owner', 1n
+  ));
+  const entered = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const calls = [];
+  try {
+    const actor = mesh.createActor('actor').ref;
+    const bind = async (rid) => {
+      const result = await mesh.bindSession(rid, actor, 1000, async (sessionRid, frame) => {
+        const packetName = decodeApplicationPayloadView(frame).packetName;
+        calls.push([sessionRid, packetName]);
+        if (packetName === 'first') {
+          entered.resolve();
+          await release.promise;
+        }
+        return true;
+      }).promise;
+      assert.equal(result.terminalResult, RequestResult.Ok);
+      return result.streamBinding.bindingGeneration;
+    };
+    const firstBinding = await bind('first-session');
+    const push = (generation, name) => mesh.sendBoundSession(
+      actor, generation, decodeApplicationPayloadView(
+        encodeMultipartApplicationPayload([Buffer.from(name)], name, 'application/octet-stream')
+      )
+    );
+    const first = push(firstBinding, 'first');
+    await entered.promise;
+    const waiting = push(firstBinding, 'waiting');
+    try {
+      const replacement = await bind('replacement-session');
+      assert.equal(await push(replacement, 'replacement'), SubmitResult.Ok);
+    } finally {
+      release.resolve();
+    }
+    assert.equal(await first, SubmitResult.Ok);
+    assert.equal(await waiting, SubmitResult.NotConnected);
+    assert.deepEqual(calls, [['first-session', 'first'], ['replacement-session', 'replacement']]);
+  } finally {
+    release.resolve();
+    mesh.close();
+  }
+});
