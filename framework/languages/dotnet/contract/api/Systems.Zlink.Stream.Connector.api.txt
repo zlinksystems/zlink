@@ -373,7 +373,6 @@ assembly Systems.Zlink.Stream.Connector
     method Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamTypedWaitBuilder<TPayload?> Where(System.Func<Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamMessage<TPayload?>, System.Boolean> predicate [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
   type sealed-class Systems.Zlink.Stream.Connector.Contracts.ZlinkStreamUdpOptions required-members
     ctor ZlinkStreamUdpOptions()
-    property required System.UInt64 ClientId { get; init; } [nullability=read:not-null,write:not-null]
-    property required System.Func<System.Threading.CancellationToken, System.Threading.Tasks.ValueTask<System.ReadOnlyMemory<System.Byte>>> ConnectTokenProvider { get; init; } [nullability=read:not-null,write:not-null]
+    property System.String? CaCertificatePath { get; init; } [nullability=read:nullable,write:nullable]
     property required System.Uri FallbackEndpoint { get; init; } [nullability=read:not-null,write:not-null]
-    property required System.UInt64 ProtocolId { get; init; } [nullability=read:not-null,write:not-null]
+    property System.String? ServerName { get; init; } [nullability=read:nullable,write:nullable]

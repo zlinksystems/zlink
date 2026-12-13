@@ -74,6 +74,7 @@ internal interface IZlinkUdpClient : IDisposable
 internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
 {
     private const int SendBusy = -2;
+    private const int InvalidConfigErrno = 22; // EINVAL on the Unix QUIC client platforms.
 
     internal enum SubmitResult
     {
@@ -95,7 +96,11 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
 
     private ZlinkUdpNativeClient() { }
 
-    internal static IZlinkUdpClient Create(Uri endpoint, string? caFile = null)
+    internal static IZlinkUdpClient Create(
+        Uri endpoint,
+        string? caCertificatePath = null,
+        string? serverName = null
+    )
     {
         var wrapper = new ZlinkUdpNativeClient();
         var config = new NativeConfig
@@ -103,12 +108,27 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
             Size = (UIntPtr)Marshal.SizeOf<NativeConfig>(),
             Host = endpoint.IdnHost,
             Port = checked((ushort)endpoint.Port),
-            ServerName = endpoint.IdnHost,
-            CaFile = caFile,
+            ServerName = serverName ?? endpoint.IdnHost,
+            CaFile = caCertificatePath,
         };
-        wrapper._client.Initialize(Native.Create(ref config));
-        if (wrapper._client.IsInvalid)
+        var handle = Native.Create(ref config);
+        if (handle == IntPtr.Zero)
+        {
+            var nativeError = Marshal.GetLastWin32Error();
+            // Windows P/Invoke captures GetLastError. The native ABI reports CRT errno,
+            // so identify rejected Windows config from the fields that create validates.
+            var invalidConfig = RuntimeInformation.IsOSPlatform(OSPlatform.Windows)
+                ? caCertificatePath is null or "" || serverName is ""
+                : nativeError == InvalidConfigErrno;
+            if (invalidConfig)
+                throw ZlinkStreamConnector.Error(
+                    ZlinkStreamErrorCode.ConfigurationError,
+                    "Invalid QUIC client configuration. Supply a PEM CA file on Windows, Android, and iOS."
+                );
             throw new IOException("Could not create the QUIC client.");
+        }
+
+        wrapper._client.Initialize(handle);
         return wrapper;
     }
 
@@ -326,7 +346,8 @@ internal sealed class ZlinkUdpNativeClient : IZlinkUdpClient
         [DllImport(
             Library,
             EntryPoint = "zlink_quic_client_create",
-            CallingConvention = CallingConvention.Cdecl
+            CallingConvention = CallingConvention.Cdecl,
+            SetLastError = true
         )]
         internal static extern IntPtr Create(ref NativeConfig config);
 

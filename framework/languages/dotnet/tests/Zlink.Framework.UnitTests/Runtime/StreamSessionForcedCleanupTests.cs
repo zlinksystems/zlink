@@ -689,7 +689,6 @@ public sealed partial class StreamSessionForcedCleanupTests
         {
             await runtime.StartAsync(cancellation);
             const ulong protocolId = 42;
-            const ulong clientId = 7;
             var key = new byte[32];
             int port;
             using (var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0)))
@@ -710,14 +709,6 @@ public sealed partial class StreamSessionForcedCleanupTests
             backend.Bind(bindAddress);
             var endpoint = new Uri($"udp://{spotAddress}");
             node.Start();
-            var token = ZLinkUdpConnectTokenIssuer.Issue(
-                new ZLinkUdpConnectTokenKeys(key),
-                protocolId,
-                clientId,
-                endpoint.Authority,
-                [],
-                10
-            );
             await using var connector = ZlinkStreamConnectorFactory.Create(
                 new ZlinkStreamConnectorOptions
                 {
@@ -727,11 +718,9 @@ public sealed partial class StreamSessionForcedCleanupTests
                     Reconnect = new ZlinkStreamReconnectOptions { Enabled = false },
                     Udp = new ZlinkStreamUdpOptions
                     {
-                        ProtocolId = protocolId,
-                        ClientId = clientId,
                         FallbackEndpoint = new Uri("tls://127.0.0.1:1"),
-                        ConnectTokenProvider = _ =>
-                            ValueTask.FromResult<ReadOnlyMemory<byte>>(token),
+                        CaCertificatePath = Environment.GetEnvironmentVariable("ZLINK_QUIC_TEST_CA_FILE"),
+                        ServerName = Environment.GetEnvironmentVariable("ZLINK_QUIC_TEST_SERVER_NAME"),
                     },
                 }
             );
