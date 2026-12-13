@@ -350,7 +350,7 @@ test('ZLinkActorManager create find and getOrCreate follow dotnet actor semantic
   assert.deepEqual(events, ['create:alice', 'configure:alice']);
 });
 
-test('source retirement removes the registry after handler cleanup failure and restores a fresh instance', async () => {
+test('source retirement detaches before handler disposal and releases the ActorId after disposal failure', async () => {
   class PlayerActor {
     constructor(context) {
       this.context = context;
@@ -362,12 +362,14 @@ test('source retirement removes the registry after handler cleanup failure and r
     }
   }
 
+  let startCleanup;
+  const cleanupStarted = new Promise((resolve) => { startCleanup = resolve; });
   let releaseCleanup;
+  const cleanupReleased = new Promise((resolve) => { releaseCleanup = resolve; });
   class BlockingHandler {
     dispose() {
-      return new Promise((resolve) => {
-        releaseCleanup = resolve;
-      });
+      startCleanup();
+      return cleanupReleased;
     }
   }
   const manager = createActorManager({
@@ -378,11 +380,16 @@ test('source retirement removes the registry after handler cleanup failure and r
     create: (type) => new type()
   });
 
-  const completion = manager.completeRelocationSource('alice');
-  await new Promise((resolve) => setImmediate(resolve));
-  assert.notEqual(manager.getState('alice'), undefined);
-  releaseCleanup();
-  await completion;
+  let completed = false;
+  const completion = manager.completeRelocationSource('alice').then(() => { completed = true; });
+  try {
+    await cleanupStarted;
+    assert.equal(manager.getState('alice'), undefined);
+    assert.equal(completed, false);
+  } finally {
+    releaseCleanup();
+    await completion;
+  }
   assert.equal(manager.getState('alice'), undefined);
 
   let disposeCalls = 0;
