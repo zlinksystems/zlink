@@ -184,6 +184,17 @@ thread must keep `wait()` looping while a blocking request or CompletionStage is
 pending. `wait()` drains native completions and settles or cleans Java state;
 calling a blocking terminal between waits on the same thread can stall it.
 
+While a socket is open, non-async continuations such as `whenComplete` and
+`thenApply` registered before a public-poller completion run in order on that
+socket's completion strand in `ForkJoinPool.commonPool()`, off the poller's
+`wait()` thread. Strands for different sockets can run in parallel. Without a
+poller owner, blocking terminal calls such as `submit_sync()` complete inline
+on the calling thread. When close returns with settlements still queued behind an
+active continuation, its runner completes each exactly once. A late drain
+after close appends to an active strand without waiting. An idle closed strand
+completes a late batch inline on the draining thread, which can be the poller's
+`wait()` thread.
+
 Calling `recv(..., RecvFlags.NONE)` directly blocks the current Java thread in
 native recv. This surface is a low-level socket API. On a framework path
 handling many sessions/handlers, don't put this call directly on a handler

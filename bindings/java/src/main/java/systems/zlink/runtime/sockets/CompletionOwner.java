@@ -34,6 +34,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.RecursiveAction;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -96,6 +98,7 @@ final class CompletionOwner implements AutoCloseable {
     private final ReentrantLock inlineDrainLock = new ReentrantLock();
     private final ConcurrentLinkedQueue<Pending<?>> retries =
         new ConcurrentLinkedQueue<>();
+    private final CompletionStrand strand = new CompletionStrand();
     private PublicSettlement publicSettlementHead;
     private PublicSettlement publicSettlementTail;
     private boolean finalized;
@@ -142,7 +145,7 @@ final class CompletionOwner implements AutoCloseable {
         synchronized (core.ownerLock) {
             removeUnpublishedSendLocked(token);
             state = new Pending<>(token, PendingKind.RETRY_SEND, target,
-                retained, 0);
+                retained, 0, false);
             state.armWritable(attempt.completionId());
             rejectClosed = core.isClosed();
             if (!rejectClosed)
@@ -175,7 +178,7 @@ final class CompletionOwner implements AutoCloseable {
         ensurePublicOwner();
         int timeoutMs = timeoutMillis(timeout);
         Pending<List<Message>> state = register(PendingKind.REQUEST, target,
-            List.of(), timeoutMs);
+            List.of(), timeoutMs, false);
         SubmitAttempt attempt;
         List<Message> retained;
         try {
@@ -219,9 +222,15 @@ final class CompletionOwner implements AutoCloseable {
                                         Duration timeout) {
         MemorySegment handle = core.submitHandle();
         try {
+            CompletionStrand active = CompletionStrand.ACTIVE.get();
+            boolean crossStrand = active != null && active != strand;
             Pending<List<Message>> state = submitRequestWithFlags(handle, target, parts,
-                timeout, SendFlags.NONE.value());
-            drainInline(state);
+                timeout, SendFlags.NONE.value(), crossStrand);
+            if (crossStrand) {
+                drainCrossStrand(state);
+            } else {
+                drainInline(state);
+            }
             return state.future.join();
         } catch (java.util.concurrent.CompletionException failure) {
             if (failure.getCause() instanceof RuntimeException runtime) {
@@ -233,10 +242,10 @@ final class CompletionOwner implements AutoCloseable {
 
     private Pending<List<Message>> submitRequestWithFlags(
             MemorySegment handle, RoutingId target, List<Message> parts,
-            Duration timeout, int flags) {
+            Duration timeout, int flags, boolean privateReply) {
         Pending<List<Message>> state = null;
         try {
-            state = register(PendingKind.REQUEST, null, List.of(), 0);
+            state = register(PendingKind.REQUEST, null, List.of(), 0, privateReply);
             SubmitAttempt attempt;
             attempt = submitPartsAttempt(handle, target, parts,
                 flags, timeoutMillis(timeout), state.context(), true,
@@ -385,12 +394,12 @@ final class CompletionOwner implements AutoCloseable {
 
     private <T> Pending<T> register(PendingKind kind, RoutingId target,
                                     List<Message> retained,
-                                    int requestTimeoutMs) {
+                                    int requestTimeoutMs, boolean privateReply) {
         synchronized (core.ownerLock) {
             core.ensureOpenForSubmitLocked();
             long token = nextContextTokenLocked();
             Pending<T> state = new Pending<>(token, kind, target, retained,
-                requestTimeoutMs);
+                requestTimeoutMs, privateReply);
             pending.put(token, state);
             return state;
         }
@@ -450,17 +459,38 @@ final class CompletionOwner implements AutoCloseable {
     }
 
     int drain() {
-        PublicSettlement settlements = null;
+        drainLock.lock();
         try {
-            drainLock.lock();
-            try {
-                return drainLocked(true);
-            } finally {
-                settlements = detachPublicSettlements();
-                drainLock.unlock();
-            }
+            return drainLocked(true);
         } finally {
-            completePublicSettlements(settlements);
+            finishDrain();
+        }
+    }
+
+    private void finishDrain() {
+        if (publicSettlementHead == null) {
+            drainLock.unlock();
+            return;
+        }
+
+        CompletionStrand.Submission submission = null;
+        boolean completeInline;
+        // Keep the handoff ordered with respect to the next capture.
+        synchronized (strand) {
+            PublicSettlement tail = publicSettlementTail;
+            PublicSettlement head = detachPublicSettlements();
+            drainLock.unlock();
+            boolean schedule = strand.enqueue(head, tail);
+            completeInline = schedule && strand.closed;
+            if (completeInline)
+                strand.runner = Thread.currentThread();
+            else if (schedule)
+                submission = strand.takeSubmission();
+        }
+        if (completeInline) {
+            strand.completeQueued(true);
+        } else if (submission != null) {
+            ForkJoinPool.commonPool().execute(submission);
         }
     }
 
@@ -480,40 +510,64 @@ final class CompletionOwner implements AutoCloseable {
         return head;
     }
 
-    private static void completePublicSettlements(PublicSettlement state) {
-        while (state != null) {
-            PublicSettlement next = state.next;
-            state.next = null;
-            state.complete();
-            state = next;
-        }
-    }
-
     private void drainInline(Pending<List<Message>> target) {
+        if (hasPublicOwner())
+            return;
+        // Wait without the native or ownership locks. A running continuation
+        // can itself use a blocking terminal after the poller releases ownership.
+        boolean acquired = strand.enterInline();
         inlineDrainLock.lock();
         try {
             if (hasPublicOwner())
                 return;
             while (!target.future.isDone()) {
-                PublicSettlement settlements = null;
+                drainLock.lock();
                 try {
-                    drainLock.lock();
-                    try {
+                    // A final public drain may have captured the target before
+                    // the poller released ownership. Consume it before reading.
+                    if (!strand.hasQueued()) {
                         receiveOneBlocking();
                         drainLocked(true);
-                    } catch (RuntimeException | Error failure) {
-                        target.reject(failure, true);
-                        throw failure;
-                    } finally {
-                        settlements = detachPublicSettlements();
+                    }
+                } catch (RuntimeException | Error failure) {
+                    target.reject(failure, true);
+                    throw failure;
+                } finally {
+                    synchronized (strand) {
+                        if (publicSettlementHead != null) {
+                            PublicSettlement tail = publicSettlementTail;
+                            strand.enqueue(detachPublicSettlements(), tail);
+                        }
                         drainLock.unlock();
                     }
-                } finally {
-                    completePublicSettlements(settlements);
+                    strand.completeQueued(false);
                 }
             }
         } finally {
             inlineDrainLock.unlock();
+            if (acquired)
+                strand.completeQueued(true);
+        }
+    }
+
+    private void drainCrossStrand(Pending<List<Message>> target) {
+        // Holding a user continuation on one strand must not wait for another
+        // strand's user continuation. Only this call can observe its own reply.
+        while (!target.future.isDone()) {
+            drainLock.lock();
+            try {
+                if (hasPublicOwner())
+                    return;
+                if (!target.future.isDone()) {
+                    receiveOneBlocking();
+                    drainLocked(true);
+                }
+            } catch (RuntimeException | Error failure) {
+                target.reject(failure, true);
+                throw failure;
+            } finally {
+                finishDrain();
+            }
         }
     }
 
@@ -819,6 +873,7 @@ final class CompletionOwner implements AutoCloseable {
             earlyWritable.clear();
         }
         retries.clear();
+        strand.close();
     }
 
     private static SubmitAttempt classifyFailure(SubmitResult result, int errno,
@@ -902,6 +957,179 @@ final class CompletionOwner implements AutoCloseable {
             implements RequestSubmission {
     }
 
+    // Test seam. Wrap captured settlements so tests can observe each complete()
+    // invocation, including attempts a CompletableFuture would ignore.
+    void wrapQueuedSettlements(java.util.function.UnaryOperator<Runnable> wrap) {
+        synchronized (strand) {
+            PublicSettlement original = strand.head;
+            strand.head = null;
+            strand.tail = null;
+            while (original != null) {
+                Runnable completion = wrap.apply(original::complete);
+                PublicSettlement observed = new PublicSettlement() {
+                    @Override
+                    void complete() {
+                        completion.run();
+                    }
+                };
+                strand.enqueue(observed, observed);
+                original = original.next;
+            }
+        }
+    }
+
+    private static final class CompletionStrand {
+        private static final Object SCHEDULED = new Object();
+        private static final ThreadLocal<CompletionStrand> ACTIVE = new ThreadLocal<>();
+
+        private PublicSettlement head;
+        private PublicSettlement tail;
+        // Guarded by this monitor. An active runner is represented by its thread.
+        private Object runner;
+        private boolean closed;
+        // Called with the strand monitor held. The existing nodes form the FIFO.
+        boolean enqueue(PublicSettlement batch, PublicSettlement last) {
+            if (tail == null) {
+                head = batch;
+            } else {
+                tail.next = batch;
+            }
+            tail = last;
+            if (runner != null)
+                return false;
+            runner = SCHEDULED;
+            return true;
+        }
+
+        synchronized boolean hasQueued() {
+            return head != null;
+        }
+
+        // Called with the strand monitor held. The runner can release the queue
+        // before ForkJoinPool finishes the task.
+        private Submission takeSubmission() {
+            return new Submission();
+        }
+
+        private void runScheduled() {
+            synchronized (this) {
+                if (runner != SCHEDULED)
+                    return;
+                runner = Thread.currentThread();
+            }
+            completeQueued(true);
+        }
+
+        boolean enterInline() {
+            Thread current = Thread.currentThread();
+            boolean interrupted = false;
+            synchronized (this) {
+                if (runner == current)
+                    return false;
+                while (runner != null) {
+                    try {
+                        wait();
+                    } catch (InterruptedException failure) {
+                        interrupted = true;
+                    }
+                }
+                runner = current;
+            }
+            if (interrupted)
+                current.interrupt();
+            return true;
+        }
+
+        void close() {
+            boolean acquired;
+            synchronized (this) {
+                closed = true;
+                Thread current = Thread.currentThread();
+                acquired = runner == SCHEDULED;
+                if (acquired)
+                    runner = current;
+                if (runner != current)
+                    return;
+                // An active runner on another thread finishes its own queue.
+                // Waiting for user code here could deadlock a closing caller.
+            }
+            completeQueued(acquired);
+        }
+
+        void completeQueued(boolean releaseWhenEmpty) {
+            CompletionStrand previous = ACTIVE.get();
+            ACTIVE.set(this);
+            try {
+                runQueue(releaseWhenEmpty);
+            } finally {
+                if (previous == null) {
+                    ACTIVE.remove();
+                } else {
+                    ACTIVE.set(previous);
+                }
+            }
+        }
+
+        private void runQueue(boolean releaseWhenEmpty) {
+            while (true) {
+                PublicSettlement next;
+                synchronized (this) {
+                    next = head;
+                    if (next == null) {
+                        if (releaseWhenEmpty) {
+                            runner = null;
+                            notifyAll();
+                        }
+                        return;
+                    }
+                    head = next.next;
+                    if (head == null)
+                        tail = null;
+                    next.next = null;
+                }
+                try {
+                    next.complete();
+                } catch (RuntimeException | Error failure) {
+                    if (releaseWhenEmpty)
+                        resumeAfterFailure();
+                    throw failure;
+                }
+            }
+        }
+
+        private void resumeAfterFailure() {
+            Submission submission;
+            synchronized (this) {
+                submission = head == null ? null : takeSubmission();
+                runner = submission == null ? null : SCHEDULED;
+                notifyAll();
+            }
+            if (submission != null)
+                ForkJoinPool.commonPool().execute(submission);
+        }
+
+        private final class Submission extends RecursiveAction {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            protected void compute() {
+                try {
+                    runScheduled();
+                } catch (RuntimeException | Error failure) {
+                    Thread thread = Thread.currentThread();
+                    Thread.UncaughtExceptionHandler handler = thread.getUncaughtExceptionHandler();
+                    if (handler != null) {
+                        try {
+                            handler.uncaughtException(thread, failure);
+                        } catch (Throwable ignored) {
+                            // Match ForkJoinPool.execute(Runnable) exception reporting.
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private abstract static class PublicSettlement {
         private PublicSettlement next;
 
@@ -937,6 +1165,8 @@ final class CompletionOwner implements AutoCloseable {
         private boolean dispatched;
         private long completionId;
         private boolean requestAdmitted;
+        // A cross-strand blocking request's stages are private to submitRequestBlocking.
+        private final boolean privateReply;
         private Object terminalValue;
         private Throwable terminalFailure;
         private boolean retryActive;
@@ -944,12 +1174,13 @@ final class CompletionOwner implements AutoCloseable {
         private boolean closeRequested;
 
         Pending(long token, PendingKind kind, RoutingId target,
-                List<Message> retained, int requestTimeoutMs) {
+                List<Message> retained, int requestTimeoutMs, boolean privateReply) {
             this.token = token;
             this.kind = kind;
             this.target = target;
             this.retained = retained;
             this.requestTimeoutMs = requestTimeoutMs;
+            this.privateReply = privateReply;
         }
 
         MemorySegment context() {
@@ -1172,7 +1403,7 @@ final class CompletionOwner implements AutoCloseable {
             if (!prepareSettlement(value, failure)) {
                 return;
             }
-            if (inline) {
+            if (inline && !privateReply) {
                 enqueuePublicSettlement(this);
             } else {
                 complete();

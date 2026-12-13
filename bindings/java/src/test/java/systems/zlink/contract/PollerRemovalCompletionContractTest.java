@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import systems.zlink.TestSupport;
 import systems.zlink.contracts.core.Context;
@@ -22,7 +23,7 @@ import systems.zlink.contracts.sockets.RouterSocket;
 
 public class PollerRemovalCompletionContractTest {
     @Test
-    public void removingEarlierTimerKeepsLaterCompletionOwner() {
+    public void removingEarlierTimerKeepsLaterCompletionOwner() throws Exception {
         TestSupport.assumeNative();
 
         try (Context context = Zlink.createContext();
@@ -47,8 +48,8 @@ public class PollerRemovalCompletionContractTest {
             PollEvents events = new PollEvents(1);
             assertEquals(1, poller.wait(events, Duration.ofSeconds(2)));
             assertEquals(2, events.slot(0));
+            List<Message> parts = reply.get(TestSupport.DEFAULT_TIMEOUT_MS, TimeUnit.MILLISECONDS);
             assertTrue(reply.isDone());
-            List<Message> parts = reply.join();
             try {
                 assertEquals("request", parts.get(0).toUtf8String());
             } finally {
