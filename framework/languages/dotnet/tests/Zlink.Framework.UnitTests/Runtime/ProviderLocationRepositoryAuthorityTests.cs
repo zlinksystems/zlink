@@ -6680,7 +6680,9 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         provider.ThrowAfterNextWrite = true;
         // The page, payload, membership bytes, inventory root, claim and authority marker
         // precede the final Prepared response.
-        provider.SkipWritesBeforeThrow = 6;
+        // Participant payload and membership records now share one atomic batch,
+        // so the final Prepared write moves one Store call earlier.
+        provider.SkipWritesBeforeThrow = 5;
         var reconciled = Assert.IsType<ZLinkAggregatePrepareResult.AlreadyPrepared>(
             await repository.PrepareAggregateAsync(request)
         );
