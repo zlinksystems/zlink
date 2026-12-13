@@ -232,13 +232,13 @@ int quic_packet_round_trip (const char *cert, const char *key)
 
     const zlink_routing_id_t *source = nullptr;
     message_t header, body;
-    const auto quiet_until = std::chrono::steady_clock::now () + 150ms;
-    do {
-        require (zlink_stream_recv_packet (server.get (), &source, &header.value, &body.value,
-                                           ZLINK_RECV_FLAGS_DONTWAIT) == ZLINK_RECV_NO_DATA,
-                 "connector sent reliable bytes before the application's Request");
-        std::this_thread::sleep_for (1ms);
-    } while (std::chrono::steady_clock::now () < quiet_until);
+    require (zlink_stream_recv_packet (server.get (), &source, &header.value, &body.value,
+                                       ZLINK_RECV_FLAGS_NONE) == ZLINK_RECV_OK && source,
+             "receive heartbeat before the application Request");
+    const auto ping = detail::header_codec_t{}.decode (header.bytes ());
+    require (ping && ping.value ().kind == sc::message_kind_t::control
+               && ping.value ().name == detail::heartbeat_ping_name && body.bytes ().empty (),
+             "the connected client sends a heartbeat ping before the application Request");
 
     const std::vector<std::uint8_t> application_token{'{', '}'};
     auto reply = std::make_shared<std::promise<sc::result_t<std::string>>> ();
@@ -247,13 +247,22 @@ int quic_packet_round_trip (const char *cert, const char *key)
                                  .payload = application_token})
       .timeout (2s)
       .submit<std::string> ([reply] (auto result) { reply->set_value (std::move (result)); });
-    require (zlink_stream_recv_packet (server.get (), &source, &header.value, &body.value,
-                                       ZLINK_RECV_FLAGS_NONE) == ZLINK_RECV_OK && source,
-             "server received the application Request");
-    auto request = detail::header_codec_t{}.decode (header.bytes ());
-    require (request && request.value ().kind == sc::message_kind_t::request
+    const auto request_deadline = std::chrono::steady_clock::now () + 2s;
+    auto request = ping;
+    do {
+        require (std::chrono::steady_clock::now () < request_deadline,
+                 "application Request did not arrive");
+        require (zlink_stream_recv_packet (server.get (), &source, &header.value, &body.value,
+                                           ZLINK_RECV_FLAGS_NONE) == ZLINK_RECV_OK && source,
+                 "receive reliable PACKET on server");
+        request = detail::header_codec_t{}.decode (header.bytes ());
+        require (request && (request.value ().kind != sc::message_kind_t::control
+                             || request.value ().name == detail::heartbeat_ping_name),
+                 "only heartbeat ping can precede the application Request");
+    } while (request.value ().kind == sc::message_kind_t::control);
+    require (request.value ().kind == sc::message_kind_t::request
                && request.value ().name == "Authenticate" && body.bytes () == application_token,
-             "first reliable PACKET is the application Request");
+             "first application PACKET is the authentication Request");
     auto response = request.value ();
     response.kind = sc::message_kind_t::response;
     response.name.clear ();
@@ -345,6 +354,12 @@ int quic_packet_round_trip (const char *cert, const char *key)
                    && idle_client.is_connected (),
                  "idle client did not remain connected without inbound messages");
     }
+    options.heartbeat.timeout = 200ms;
+    auto silent_client = sc::connector_factory_t::create (options);
+    require (static_cast<bool> (silent_client.connect ()), "connect QUIC client to silent peer");
+    require (silent_client.wait_for ("NoMessage", 2s).error_code () == code::disconnected
+               && silent_client.state () == sc::connection_state_t::disconnected,
+             "heartbeat timeout disconnects without an application write");
     return 0;
 }
 } // namespace
