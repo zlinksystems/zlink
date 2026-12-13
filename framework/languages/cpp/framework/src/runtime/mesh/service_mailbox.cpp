@@ -22,6 +22,23 @@ bool has_original (const service_mailbox_record_t &record) noexcept
 }
 } // namespace
 
+bool service_mailbox_record_t::decode_bound_session_push (std::uint64_t admitted_generation)
+{
+    if (parts ().size () != 2 || reply_token () || admitted_generation == 0)
+        return false;
+    auto send = protocol::decode_bound_session_send (protocol::message_bytes (parts ().front ()));
+    if (send.actor.target_node_routing_id != source_routing_id
+        || send.actor.target_node_generation != admitted_generation)
+        return false;
+    auto frames = protocol::decode_application_parts (parts ().back ().copy ());
+    // 02-session-actor-binding.en.md:331-335 and
+    // 06-wire-protocol.en.md:205-206 (2d19d784cb) require rejection before dispatch.
+    if (send.channel && frames.size () != 1)
+        return false;
+    application.emplace_bound_session_push (std::move (send), std::move (frames));
+    return true;
+}
+
 const protocol::service_wire_header_t &service_mailbox_record_t::service_header () const
 {
     if (!_service_header) {

@@ -628,7 +628,8 @@ task_t<zlink::submit_result_t> public_host_runtime_t::send_bound_session (
   std::uint64_t authority_owner_generation,
   std::uint64_t owner_lease_generation,
   const std::vector<zlink::message_t> &parts,
-  zlink::framework::detail::backend::raw_send_stage_trace_t trace)
+  zlink::framework::detail::backend::raw_send_stage_trace_t trace,
+  std::optional<std::uint8_t> channel)
 {
     /* Session-Actor binding §3 item 3: the push source sends by SessionRid
      * and binding generation to the registered route. The Session owner
@@ -641,7 +642,7 @@ task_t<zlink::submit_result_t> public_host_runtime_t::send_bound_session (
                                       actor.object_generation (), local.routing_id ().to_bytes (),
                                       local.lifecycle_generation (), authority_owner_generation,
                                       owner_lease_generation},
-        expected_binding_generation},
+        expected_binding_generation, channel},
       encode_application (parts), std::move (trace));
 }
 

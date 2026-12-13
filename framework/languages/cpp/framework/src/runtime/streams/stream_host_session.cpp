@@ -313,13 +313,6 @@ stream_host_service_t::listener_t::create_session (service_provider_t &services,
                {"error_message", std::move (summary.message)}});
         }
         if (first_packet) {
-            const auto mode = detail::dispatch_options_access_t::effective_message_flow (
-              _runtime.dispatch_options_ref ());
-            auto flow_scope = flow_context_t::enter (
-              flow_context_t::tracing (mode) && first_packet->flow_id ()
-                ? std::optional<std::string> (*first_packet->flow_id ())
-                : std::nullopt,
-              first_packet->flow_origin (), mode, flow_origin_t::inbound, std::nullopt);
             report_packet_failure (*first_packet, [&] {
                 return std::pair{dispatch_error_reason_t::session_creation_failed, exception};
             });
@@ -472,6 +465,7 @@ void stream_host_service_t::listener_t::configure_disconnect (
 {
     const auto mesh = _mesh_node;
     auto gateway = _services->get_required<detail::actor_gateway_runtime_t> ();
+    auto &owner = mesh->native_node ();
     detail::session_actor_manager_access_t::bind_disconnect (
       actors,
       [mesh, connection] (const actor_ref_t &actor, std::uint64_t token) {
@@ -498,7 +492,9 @@ void stream_host_service_t::listener_t::configure_disconnect (
               co_await mesh->retire_application_actor_session (binding, session_rid,
                                                                session_binding_retirement_timeout);
           }
-      });
+      },
+      std::shared_ptr<runtime::stateful::stream_session_registry_t> (owner.shared_from_this (),
+                                                                     &owner.sessions ()));
 }
 
 request_task_t<void> stream_host_service_t::listener_t::bind_actor_session (

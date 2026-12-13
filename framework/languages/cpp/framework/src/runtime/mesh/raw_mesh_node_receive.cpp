@@ -263,23 +263,14 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
               raw_mesh_pump_result_t::infrastructure);
         }
         if (header.kind == protocol::command::boundSessionSend) {
-            if (header.flags != 0 || received->parts ().size () != 2 || received->reply_token ()) {
+            if (!received->decode_bound_session_push (admitted->descriptor.lifecycle_generation))
                 return reject ();
-            }
-            const auto send = protocol::decode_bound_session_send (
-              protocol::message_bytes (received->parts ().front ()));
-            if (send.actor.target_node_routing_id != received->source_routing_id
-                || send.actor.target_node_routing_id != admitted->descriptor.node_routing_id
-                || send.actor.target_node_generation != admitted->descriptor.lifecycle_generation) {
-                return reject ();
-            }
-            (void) protocol::decode_application_payload (
-              protocol::message_bytes (received->parts ().back ()), false);
-            return enqueue_received (route_received ("bound-session:" + send.actor.actor_id,
-                                                     service_mailbox_domain_t::application,
-                                                     std::nullopt,
-                                                     admitted->descriptor.lifecycle_generation),
-                                     raw_mesh_pump_result_t::application);
+            auto owner =
+              "bound-session:" + received->application.bound_session_push ()->head.actor.actor_id;
+            return enqueue_received (
+              route_received (std::move (owner), service_mailbox_domain_t::application,
+                              std::nullopt, admitted->descriptor.lifecycle_generation),
+              raw_mesh_pump_result_t::application);
         }
         if (header.kind == protocol::command::boundSessionBind) {
             if (header.flags != 0 || received->parts ().size () != 1 || !received->reply_token ()) {

@@ -534,7 +534,8 @@ void close_bound_actors (const std::shared_ptr<connector_state_t> &state)
     {
         std::lock_guard<std::mutex> lock (state->lifecycle_mutex);
         actors.reserve (state->actors_by_slot.size ());
-        for (const auto &[_, actor] : state->actors_by_slot) {
+        for (const auto &entry : state->actors_by_slot) {
+            const auto &actor = entry.actor;
             actor_access_t::close (actor);
             actors.push_back (actor);
         }
@@ -1744,8 +1745,8 @@ std::vector<std::shared_ptr<actor_t>> connector_t::actors () const
     std::lock_guard<std::mutex> lock (state->lifecycle_mutex);
     std::vector<std::shared_ptr<actor_t>> actors;
     actors.reserve (state->actors_by_slot.size ());
-    for (const auto &[_, actor] : state->actors_by_slot)
-        actors.push_back (actor);
+    for (const auto &entry : state->actors_by_slot)
+        actors.push_back (entry.actor);
     return actors;
 }
 

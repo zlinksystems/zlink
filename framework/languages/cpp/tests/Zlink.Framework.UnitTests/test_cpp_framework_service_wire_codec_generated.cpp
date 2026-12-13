@@ -164,6 +164,23 @@ template <class Result> outcome encoded (Result result, const std::vector<std::u
             result.value == input ? codec::error_code::ok : codec::error_code::constraint};
 }
 
+outcome bound_session_send_head (const std::vector<std::vector<std::uint8_t>> &frames)
+{
+    if (frames.size () != 1)
+        return {false, codec::error_code::constraint};
+    codec::reader_t reader (frames.front ());
+    codec::boundSessionSend_36_t record;
+    const auto decoded = codec::decode_head_boundSessionSend_36 (reader, record);
+    if (decoded != codec::error_code::ok)
+        return {false, decoded};
+    codec::writer_t writer;
+    const auto error = codec::encode_head_boundSessionSend_36 (writer, record);
+    if (error != codec::error_code::ok)
+        return {false, error, true};
+    const auto exact = writer.data == frames.front ();
+    return {exact, exact ? codec::error_code::ok : codec::error_code::constraint, true};
+}
+
 outcome command (std::uint8_t id,
                  const std::vector<std::vector<std::uint8_t>> &frames,
                  const codec::codec_context_t &context)
@@ -763,10 +780,13 @@ int main ()
           load_json (protocolRoot / entry.at ("goldenFixture").get<std::string> ());
         const auto kind = entry.at ("kind").get<std::string> ();
         const auto &surface = entry.at ("surface");
+        // The record 36 golden contains only the head. Runtime ingress tests
+        // supply and validate the separate framework multipart frame.
+        const bool head_only = surface.at ("format") == "bound-session-send-v1";
         const auto verify = [&] (const nlohmann::json &item, bool expected) {
             const auto input = bytes (fixture, item);
-            const auto result =
-              kind == "command"
+            const auto result = head_only ? bound_session_send_head (input)
+              : kind == "command"
                 ? command (surface.at ("commandId").get<std::uint8_t> (), input, context)
                 : (input.size () == 1
                      ? type (surface.at ("type").get<std::string> (), input.front (), context)

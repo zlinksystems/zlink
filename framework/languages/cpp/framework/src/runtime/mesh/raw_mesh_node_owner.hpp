@@ -367,12 +367,9 @@ class raw_mesh_node_owner_t
       physical_receiver_t receiver = {},
       std::shared_ptr<foundation::operation_registry_t> registered = {},
       std::optional<foundation::operation_registry_t::clock_t::time_point> deadline = {});
-    task_t<bool> send_bound_session (const std::vector<std::uint8_t> &session_owner_routing_id,
-                                     const protocol::bound_session_send_t &record,
-                                     protocol::application_payload_t application_payload);
     task_t<zlink::submit_result_t>
     send_bound_session_result (const std::vector<std::uint8_t> &session_owner_routing_id,
-                               const protocol::bound_session_send_t &record,
+                               protocol::bound_session_send_t record,
                                protocol::application_payload_t application_payload,
                                detail::backend::raw_send_stage_trace_t trace = {});
     task_t<bool>

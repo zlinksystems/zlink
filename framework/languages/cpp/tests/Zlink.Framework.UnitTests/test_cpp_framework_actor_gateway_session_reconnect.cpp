@@ -182,13 +182,9 @@ int reconnect_push_reaches_new_session_across_two_hosts ()
                 throw framework_exception_t (framework_error_kind_t::not_configured,
                                              "current reconnect route is unavailable");
             }
-            auto delivery =
-              session_owner.admit_bound_session_delivery (actor, current->binding_generation);
-            if (!delivery) {
-                throw framework_exception_t (framework_error_kind_t::not_configured,
-                                             "new Session host rejected the push");
-            }
-            co_await (*delivery) (std::move (packet_name), codec, payload);
+            session_owner
+              .dispatch_bound_session_send (actor, std::move (packet_name), codec, payload)
+              .value ();
             co_return;
         };
     };
@@ -211,7 +207,7 @@ int reconnect_push_reaches_new_session_across_two_hosts ()
     }
     const auto stale_capability_push =
       (*staged_old_sink) ("reconnected-push", stream_codec_t::message_pack,
-                          zlink::message_t::from ("payload"), std::nullopt)
+                          zlink::message_t::from ("payload"), std::nullopt, nullptr)
         .result ();
     if (!stale_capability_push)
         return 6;

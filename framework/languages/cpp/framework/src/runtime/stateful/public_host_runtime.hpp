@@ -369,8 +369,6 @@ struct bound_session_bind_operation_result_t
 
 struct bound_session_operations_t
 {
-    using delivery_capability_t =
-      std::function<task_t<stateful::stateful_error_t> (std::vector<zlink::message_t>)>;
     /* Session-Actor binding §4: the owner token of the Session owner's
      * admitted MeshNode descriptor of that lifecycle that passed the owner
      * lease check, or nullopt when there is none. */
@@ -385,8 +383,10 @@ struct bound_session_operations_t
       std::function<bool (
         std::uint32_t, std::uint32_t, std::optional<protocol::stream_bind_reply_tail_t>)>)>
       bind;
-    std::function<stateful::stateful_error_t (const protocol::bound_session_send_t &,
-                                              std::vector<zlink::message_t>)>
+    std::function<task_t<void> (const protocol::bound_session_send_t &,
+                                const stateful::stream_binding_t &,
+                                std::vector<zlink::message_t>,
+                                std::optional<message_flow_reason_t> *)>
       send;
     std::function<void (const protocol::bound_session_replaced_t &)> replaced;
     std::function<bool (const protocol::session_relocation_route_t &,
@@ -395,8 +395,6 @@ struct bound_session_operations_t
       commit_relocation_route;
     std::function<bool (const protocol::session_relocation_route_t &, std::uint64_t)>
       prepare_relocation_target_route;
-    std::function<std::optional<delivery_capability_t> (const protocol::bound_session_send_t &)>
-      capture_send;
 };
 
 using user_spot_create_completion_t =
@@ -903,7 +901,8 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                         std::uint64_t authority_owner_generation,
                         std::uint64_t owner_lease_generation,
                         const std::vector<zlink::message_t> &parts,
-                        zlink::framework::detail::backend::raw_send_stage_trace_t trace = {});
+                        zlink::framework::detail::backend::raw_send_stage_trace_t trace = {},
+                        std::optional<std::uint8_t> channel = std::nullopt);
     task_t<zlink::submit_result_t> request_to_actor (
       const actor_ref_t &target,
       const std::vector<zlink::message_t> &parts,
@@ -1200,7 +1199,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                                 std::function<void ()> before_application_handler,
                                 std::string actor_type,
                                 const mesh::service_mailbox_t::application_dispatch_t &dispatch);
-    task_t<bool> dispatch_bound_session_send (const mesh::service_mailbox_record_t &record);
+    task_t<bool> dispatch_bound_session_send (mesh::service_mailbox_record_t &record);
 
     host_options_t _options;
     // A local admission can report a drop after the host is gone; its callbacks share
@@ -1243,7 +1242,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
     std::function<std::optional<location_owner_token_t> ()> _instance_spot_owner;
     std::function<std::optional<location_owner_token_t> ()> _session_route_owner_resolver;
     std::function<void (const protocol::message_follow_notice_t &)> _message_follow_handler;
-    bound_session_operations_t _bound_session_operations;
+    std::shared_ptr<const bound_session_operations_t> _bound_session_operations;
     std::function<void (const protocol::session_relocation_route_t &)>
       _late_session_route_update_reporter;
     std::shared_ptr<stateful::relocation_store_port_t> _session_relocations;

@@ -76,6 +76,22 @@ class service_mailbox_t;
 class service_mailbox_application_t
 {
   public:
+    struct bound_session_push_t
+    {
+        protocol::bound_session_send_t head;
+        std::vector<zlink::message_t> parts;
+    };
+
+    bound_session_push_t *bound_session_push () noexcept
+    {
+        return std::get_if<bound_session_push_t> (&_original);
+    }
+
+    bound_session_push_t &emplace_bound_session_push (protocol::bound_session_send_t head,
+                                                      std::vector<zlink::message_t> parts)
+    {
+        return _original.emplace<bound_session_push_t> (std::move (head), std::move (parts));
+    }
     service_mailbox_application_t () = default;
     service_mailbox_application_t (host::local_application_dispatch_t &&original) :
         _original (std::move (original))
@@ -152,7 +168,8 @@ class service_mailbox_application_t
 
     std::variant<std::monostate,
                  host::local_application_dispatch_t,
-                 std::shared_ptr<host::local_application_dispatch_t>>
+                 std::shared_ptr<host::local_application_dispatch_t>,
+                 bound_session_push_t>
       _original;
 };
 
@@ -244,6 +261,7 @@ struct service_mailbox_record_t
         return record;
     }
     const std::vector<zlink::message_t> &parts () const { return _received.parts (); }
+    bool decode_bound_session_push (std::uint64_t admitted_generation);
     // The service prefix stays immutable between whole-parts replacements.
     std::span<zlink::message_t> body_parts ()
     {
@@ -256,6 +274,8 @@ struct service_mailbox_record_t
         _received.parts () = std::move (parts);
         _service_header.reset ();
         _application_kind.reset ();
+        if (application.bound_session_push ())
+            application.reset ();
     }
     std::vector<zlink::message_t> take_parts ()
     {

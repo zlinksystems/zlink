@@ -247,7 +247,14 @@ class connector_state_t : public std::enable_shared_from_this<connector_state_t>
       admission_position_handlers;
     std::vector<handler_entry_t<std::function<void (std::optional<close_reason_t>)>>>
       disconnected_handlers;
-    std::vector<std::pair<std::uint16_t, std::shared_ptr<actor_t>>> actors_by_slot;
+    struct actor_slot_t
+    {
+        std::uint16_t slot;
+        std::shared_ptr<actor_t> actor;
+        std::uint16_t generation = 0;
+    };
+    std::vector<actor_slot_t> actors_by_slot;
+    std::uint64_t stale_unreliable_drops = 0;
     std::map<std::string, std::shared_ptr<actor_t>, std::less<>> actors_by_id;
     actor_handlers_t actor_bound_handlers;
     actor_handlers_t actor_unbound_handlers;
