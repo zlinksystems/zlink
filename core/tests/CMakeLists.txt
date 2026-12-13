@@ -315,7 +315,9 @@ set(TESTUTIL_SOURCES
   testutil.cpp
   testutil.hpp
   testutil_monitoring.cpp
-  testutil_monitoring.hpp)
+  testutil_monitoring.hpp
+  testutil_unity.cpp
+  testutil_unity.hpp)
 
 # Compile test helpers once. Their only Core dependency is the public header;
 # the interface target supplies the shared runtime to public API tests.
