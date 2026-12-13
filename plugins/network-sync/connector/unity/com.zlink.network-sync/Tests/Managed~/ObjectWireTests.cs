@@ -85,7 +85,6 @@ public sealed class ObjectWireTests
         // Fragment 0 never arrives at tick 3. Fragment 2 still updates a different object.
         await transport.ReceiveObjects(Packet(3, 2, [new SnapshotRecord(7, "11"u8.ToArray())]));
         await transport.ReceiveObjects(Packet(4, 0, [new SnapshotRecord(8, "12"u8.ToArray())], [7]));
-        await transport.ReceiveObjects(Packet(4, 1, [], [7], reliable: true));
         await transport.ReceiveObjects(Packet(3, 1, [new SnapshotRecord(7, "13"u8.ToArray())]));
         Assert.False(client.Objects.TryGet(new NetworkSyncObjectId(7), out _));
         Assert.True(client.Objects.TryGet(new NetworkSyncObjectId(8), out var second));
@@ -99,6 +98,26 @@ public sealed class ObjectWireTests
         Assert.Empty(removed);
         await client.Advance(TimeSpan.Zero, 0);
         Assert.Equal(new uint[] { 7, 8, 7 }, appeared);
+        Assert.Equal(new uint[] { 7 }, removed);
+    }
+
+    [Fact]
+    public async Task RepeatedRemovalOfAnAbsentObjectRaisesRemovedOnce()
+    {
+        var (connector, transport) = TestConnector.Create();
+        using var client = new NetworkSyncClient<int, int, int>();
+        client.Attach(connector, "match");
+        var removed = new List<uint>();
+        client.Objects.Removed += id => removed.Add(id.Value);
+
+        await transport.ReceiveObjects(Packet(3, 0, [new SnapshotRecord(7, "11"u8.ToArray())]));
+        await client.Advance(TimeSpan.Zero, 0);
+        // A removal resent at a later opportunity can reach a client that already applied it.
+        await transport.ReceiveObjects(Packet(4, 0, [], [7], reliable: true));
+        await transport.ReceiveObjects(Packet(5, 0, [], [7], reliable: true));
+        await client.Advance(TimeSpan.Zero, 0);
+
+        Assert.False(client.Objects.TryGet(new NetworkSyncObjectId(7), out _));
         Assert.Equal(new uint[] { 7 }, removed);
     }
 
