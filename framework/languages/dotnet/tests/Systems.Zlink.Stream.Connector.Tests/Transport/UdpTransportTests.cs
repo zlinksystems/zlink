@@ -449,7 +449,10 @@ public sealed partial class StreamConnectorTests
 
         await connector.Connect.Async();
         Assert.Equal(1, native.ConnectCalls);
-        await SendUdpEchoAsync(connector);
+        var send = SendUdpEchoAsync(connector).AsTask();
+        await native.FirstBusySend.Task.WaitAsync(UdpTestTimeout);
+        native.RestoreSendBudget();
+        await send.WaitAsync(UdpTestTimeout);
         Assert.Equal("payload"u8.ToArray(), await received.WaitAsync(UdpTestTimeout));
 
         var packet = DecodePacket(Assert.Single(native.Frames));
@@ -488,6 +491,85 @@ public sealed partial class StreamConnectorTests
             );
             Assert.Equal(ZlinkStreamErrorCode.Disconnected, rejected.Error.Code);
             await Assert.ThrowsAsync<IOException>(() => write.WaitAsync(UdpTestTimeout));
+        }
+        finally
+        {
+            await connection.CloseAsync(CancellationToken.None);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UdpBusySendRetriesOnlyAfterWaitReturns(bool withEvent)
+    {
+        var native = new FakeUdpClient { ConnectImmediately = true, BusySends = 1 };
+        var connection = await UdpStreamConnection.ConnectAsync(native, CancellationToken.None);
+        try
+        {
+            // Dispatch can send a frame (for example a pong) before it asks for another read.
+            var header = ControlHeader(new ZlinkStreamHeaderCodec(), "$zlink.pong");
+            var frame = ZlinkStreamFrameCodec.Encode(header, "outbound"u8);
+            var write = connection.WriteAsync(frame, CancellationToken.None).AsTask();
+            await native.FirstBusySend.Task.WaitAsync(UdpTestTimeout);
+            await Task.Delay(100);
+            Assert.Equal(1, native.SendAttempts);
+            Assert.True(SpinWait.SpinUntil(() => native.WaitCalls == 2, UdpTestTimeout));
+            Assert.Equal(1, native.PollCalls);
+            Assert.False(write.IsCompleted);
+
+            if (withEvent)
+                native.EnqueueEvent(new(
+                    ZlinkUdpEventType.Message,
+                    Data: ZlinkStreamFrameCodec.Encode(header, "inbound"u8)
+                ));
+            else
+                native.RestoreSendBudget();
+            await write.WaitAsync(UdpTestTimeout);
+            Assert.Equal(2, native.WaitCalls);
+            Assert.Equal(2, native.SendAttempts);
+            Assert.Equal(withEvent ? 2 : 1, native.PollCalls);
+            Assert.Equal(frame, Assert.Single(native.Frames));
+
+            var first = await connection.ReadFrameAsync(CancellationToken.None)
+                .AsTask().WaitAsync(UdpTestTimeout);
+            Assert.Equal(withEvent ? "inbound"u8.ToArray() : "outbound"u8.ToArray(),
+                first.Payload.ToArray());
+            if (withEvent)
+            {
+                var echo = await connection.ReadFrameAsync(CancellationToken.None)
+                    .AsTask().WaitAsync(UdpTestTimeout);
+                Assert.Equal("outbound"u8.ToArray(), echo.Payload.ToArray());
+            }
+        }
+        finally
+        {
+            await connection.CloseAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task UdpCancelledBusySendIsNotRetriedWhenBudgetReturns()
+    {
+        var native = new FakeUdpClient { ConnectImmediately = true, BusySends = 1 };
+        var connection = await UdpStreamConnection.ConnectAsync(native, CancellationToken.None);
+        try
+        {
+            using var cancellation = new CancellationTokenSource();
+            var write = connection.WriteAsync(new byte[] { 1 }, cancellation.Token).AsTask();
+            await native.FirstBusySend.Task.WaitAsync(UdpTestTimeout);
+            cancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                write.WaitAsync(UdpTestTimeout));
+
+            var read = connection.ReadFrameAsync(CancellationToken.None).AsTask();
+            native.RestoreSendBudget();
+            Assert.True(SpinWait.SpinUntil(() => native.WaitCalls == 3, UdpTestTimeout));
+            Assert.Equal(1, native.SendAttempts);
+            Assert.Empty(native.Frames);
+
+            await connection.CloseAsync(CancellationToken.None);
+            await Assert.ThrowsAsync<IOException>(() => read.WaitAsync(UdpTestTimeout));
         }
         finally
         {
@@ -1344,15 +1426,24 @@ public sealed partial class StreamConnectorTests
         private readonly object _eventGate = new();
         private readonly Queue<ZlinkUdpEvent> _events = new();
         private bool _closed;
+        private bool _sendBudgetReady;
+        private bool _waitActive;
+        private int _waitCalls;
+        private int _pollCalls;
+        private int _sendAttempts;
         internal List<byte[]> Frames { get; } = [];
         internal TaskCompletionSource Disposed { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource FirstBusySend { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal Action<ZlinkUdpEvent>? OnEventPolled { get; init; }
         internal Func<byte[], byte[]>? Reply { get; init; }
         internal List<byte> UnreliableChannels { get; } = [];
         internal bool ConnectImmediately { get; init; }
         internal int BusySends { get; init; }
-        internal int SendAttempts { get; private set; }
+        internal int SendAttempts => Volatile.Read(ref _sendAttempts);
+        internal int WaitCalls => Volatile.Read(ref _waitCalls);
+        internal int PollCalls => Volatile.Read(ref _pollCalls);
         internal int ConnectCalls { get; private set; }
         internal int Disposals { get; private set; }
 
@@ -1376,14 +1467,36 @@ public sealed partial class StreamConnectorTests
         {
             lock (_eventGate)
             {
-                while (_events.Count == 0 && !_closed)
-                    Monitor.Wait(_eventGate);
-                return true;
+                if (_waitActive)
+                    throw new IOException("Concurrent native wait.");
+                _waitActive = true;
+                try
+                {
+                    Interlocked.Increment(ref _waitCalls);
+                    while (_events.Count == 0 && !_sendBudgetReady && !_closed)
+                        Monitor.Wait(_eventGate);
+                    _sendBudgetReady = false;
+                    return _events.Count != 0;
+                }
+                finally
+                {
+                    _waitActive = false;
+                }
+            }
+        }
+
+        internal void RestoreSendBudget()
+        {
+            lock (_eventGate)
+            {
+                _sendBudgetReady = true;
+                Monitor.Pulse(_eventGate);
             }
         }
 
         public ZlinkUdpEvent Poll()
         {
+            Interlocked.Increment(ref _pollCalls);
             ZlinkUdpEvent entry;
             lock (_eventGate)
             {
@@ -1400,8 +1513,11 @@ public sealed partial class StreamConnectorTests
 
         public bool TrySendReliable(ReadOnlyMemory<byte> frame)
         {
-            if (++SendAttempts <= BusySends)
+            if (Interlocked.Increment(ref _sendAttempts) <= BusySends)
+            {
+                FirstBusySend.TrySetResult();
                 return false;
+            }
             var copy = frame.ToArray();
             Frames.Add(copy);
             EnqueueEvent(new(ZlinkUdpEventType.Message, Data: Reply?.Invoke(copy) ?? copy));
