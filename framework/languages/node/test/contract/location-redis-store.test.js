@@ -245,7 +245,8 @@ test('redis Store serializes concurrent first-use connection', async (t) => {
 });
 
 test('redis Location Store reuses a Lua script and recovers after SCRIPT FLUSH', async (t) => {
-  const redis = await startIsolatedRedis();
+  const redis = await startIsolatedRedis(t);
+  if (redis === undefined) return;
   t.after(() => redis.stop());
   const client = await redis.connect();
   const prefix = testPrefix('script-cache');

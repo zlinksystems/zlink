@@ -34,7 +34,8 @@ for (const scenario of [
       const spotId = `user-spot-${runId}`;
       const targetRoutingId = `owner-${runId}`;
       const nextRoutingId = `next-${runId}`;
-      const redis = await startIsolatedRedis();
+      const redis = await startIsolatedRedis(t);
+      if (redis === undefined) return;
       const children = [];
       const externalFlowDirectory = process.env.ZLINK_NODE_BOOTSTRAP_FLOW_DIR;
       let flowDirectory = externalFlowDirectory;

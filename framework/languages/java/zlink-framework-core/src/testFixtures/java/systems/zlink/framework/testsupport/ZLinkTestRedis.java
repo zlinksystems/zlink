@@ -36,7 +36,18 @@ public final class ZLinkTestRedis {
     }
 
     public static IsolatedRedis startIsolated() throws IOException, InterruptedException {
-        Path executable = redisServerExecutable();
+        // As in #4542, a configured endpoint requires Redis. Isolated tests start
+        // their own server and skip only when both the endpoint and executable are absent.
+        Path executable;
+        try {
+            executable = redisServerExecutable();
+        } catch (IOException missing) {
+            String provided = System.getenv("ZLINK_REDIS_TEST_ENDPOINT");
+            if (provided == null || provided.isBlank()) {
+                Assumptions.abort(missing.getMessage() + " ZLINK_REDIS_TEST_ENDPOINT is not set");
+            }
+            throw missing;
+        }
         int port;
         try (var reservation = new ServerSocket()) {
             reservation.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0));
@@ -106,8 +117,12 @@ public final class ZLinkTestRedis {
                 if (Files.readString(log).contains("Ready to accept connections")) return;
                 process.waitFor(20, TimeUnit.MILLISECONDS);
             }
+            String reason = process.isAlive()
+                    ? "redis-server startup timed out"
+                    : "redis-server exited with code " + process.exitValue();
             throw new IOException(
-                    "Cannot start isolated Redis at " + endpoint + ":\n" + Files.readString(log));
+                    "Cannot start isolated Redis at " + endpoint + ": " + reason + "\n"
+                            + Files.readString(log));
         }
 
         @Override

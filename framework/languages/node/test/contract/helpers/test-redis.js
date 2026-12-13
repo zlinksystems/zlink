@@ -56,7 +56,7 @@ function redisServerExecutable() {
         throw error;
     }
   }
-  throw new Error(`Install ${name} on PATH or in ~/.local/bin to run isolated Redis tests.`);
+  return undefined;
 }
 
 function freeLoopbackPort() {
@@ -73,8 +73,16 @@ function freeLoopbackPort() {
   });
 }
 
-async function startIsolatedRedis() {
+async function startIsolatedRedis(t) {
+  // As in #4542, a configured endpoint requires Redis. Isolated tests start
+  // their own server and skip only when both the endpoint and executable are absent.
   const executable = redisServerExecutable();
+  if (executable === undefined) {
+    const message = 'Install redis-server on PATH or in ~/.local/bin to run isolated Redis tests.';
+    if (providedEndpoint !== undefined) throw new Error(message);
+    t.skip(`${message} ZLINK_REDIS_TEST_ENDPOINT is not set`);
+    return undefined;
+  }
   const port = await freeLoopbackPort();
   const endpoint = `127.0.0.1:${port}`;
   const url = `redis://${endpoint}`;
@@ -121,7 +129,7 @@ async function startIsolatedRedis() {
   } catch (error) {
     await stop();
     throw new Error(
-      `Cannot start isolated Redis at ${endpoint} using ${executable}\n${output}`,
+      `Cannot start isolated Redis at ${endpoint} using ${executable}: ${error.message}\n${output}`,
       { cause: error }
     );
   } finally {
