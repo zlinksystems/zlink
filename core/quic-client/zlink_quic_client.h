@@ -17,7 +17,7 @@ enum { ZLINK_QUIC_SEND_BUSY = -2 };
 
 /* §5.1 (1): Set size to the structure size. The verification name defaults
  * to host. On Linux a NULL ca_file uses the system trust store.
- * Windows and Android callers supply a PEM CA file. */
+ * Windows, Android and iOS callers supply a PEM CA file. */
 typedef struct zlink_quic_client_config {
     size_t size;
     const char *host;

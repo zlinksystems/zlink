@@ -45,12 +45,19 @@ if(WIN32)
   set(OPENSSL_MSVC_STATIC_RT OFF)
   find_package(OpenSSL 3.5.10 EXACT REQUIRED COMPONENTS SSL Crypto)
   target_link_libraries(ZlinkClientOpenSSL::CRYPTO INTERFACE ws2_32 crypt32 advapi32 user32)
-elseif(ANDROID)
+elseif(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
   # Use the selected staging prefix in FindOpenSSL and the vendored ngtcp2 probe.
   set(OPENSSL_INCLUDE_DIR "${ZLINK_CLIENT_OPENSSL_INCLUDE}")
   set(OPENSSL_SSL_LIBRARY "${ZLINK_CLIENT_OPENSSL_SSL}")
   set(OPENSSL_CRYPTO_LIBRARY "${ZLINK_CLIENT_OPENSSL_CRYPTO}")
-  find_package(OpenSSL 3.5.10 EXACT REQUIRED COMPONENTS SSL Crypto)
+  if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    if(NOT ZLINK_IOS_OPENSSL_VERSION)
+      message(FATAL_ERROR "Use build-ios.sh to select the pinned iOS OpenSSL inputs")
+    endif()
+    find_package(OpenSSL ${ZLINK_IOS_OPENSSL_VERSION} EXACT REQUIRED COMPONENTS SSL Crypto)
+  else()
+    find_package(OpenSSL 3.5.10 EXACT REQUIRED COMPONENTS SSL Crypto)
+  endif()
 else()
   find_package(OpenSSL 3.5 REQUIRED COMPONENTS SSL Crypto)
 endif()
@@ -67,15 +74,7 @@ set(ZLINK_QUIC_CLIENT_LINK_DEPS
   ${platform_libraries})
 target_link_libraries(zlink_quic_client PRIVATE ${ZLINK_QUIC_CLIENT_LINK_DEPS})
 
-add_library(zlink_quic_client_native SHARED zlink_quic_client.c)
-target_include_directories(zlink_quic_client_native PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
-target_compile_features(zlink_quic_client_native PRIVATE c_std_11)
-set_target_properties(zlink_quic_client_native PROPERTIES
-  OUTPUT_NAME zlink_quic_client POSITION_INDEPENDENT_CODE ON)
-target_link_libraries(zlink_quic_client_native PRIVATE ${ZLINK_QUIC_CLIENT_LINK_DEPS})
-if(WIN32)
-  # The static client and the DLL import library need distinct filenames.
-  set_target_properties(zlink_quic_client PROPERTIES OUTPUT_NAME zlink_quic_client_static)
+if(WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
   set(client_header "${CMAKE_CURRENT_SOURCE_DIR}/zlink_quic_client.h")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${client_header}")
   file(READ "${client_header}" declarations)
@@ -88,13 +87,36 @@ if(WIN32)
   string(REGEX REPLACE "[ \t\r\n]*\\(" "" symbols "${declarations}")
   list(SORT symbols)
   string(JOIN "\n" entries ${symbols})
-  set(exports "${CMAKE_CURRENT_BINARY_DIR}/zlink_quic_client.def")
   set(abi_symbols "${CMAKE_CURRENT_BINARY_DIR}/zlink_quic_client.symbols")
-  file(GENERATE OUTPUT "${exports}" CONTENT "EXPORTS\n${entries}\n")
   file(GENERATE OUTPUT "${abi_symbols}" CONTENT "${entries}\n")
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  # The packager needs the actual archives, including the static link closure.
+  file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/zlink_quic_client.inputs" CONTENT
+"$<TARGET_FILE:zlink_quic_client>
+$<TARGET_FILE:ngtcp2_crypto_ossl_static>
+$<TARGET_FILE:ngtcp2_static>
+$<TARGET_FILE:ZlinkClientOpenSSL::SSL>
+$<TARGET_FILE:ZlinkClientOpenSSL::CRYPTO>
+")
+else()
+  add_library(zlink_quic_client_native SHARED zlink_quic_client.c)
+  target_include_directories(zlink_quic_client_native PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(zlink_quic_client_native PRIVATE c_std_11)
+  set_target_properties(zlink_quic_client_native PROPERTIES
+    OUTPUT_NAME zlink_quic_client POSITION_INDEPENDENT_CODE ON)
+  target_link_libraries(zlink_quic_client_native PRIVATE ${ZLINK_QUIC_CLIENT_LINK_DEPS})
+endif()
+
+if(WIN32)
+  # The static client and the DLL import library need distinct filenames.
+  set_target_properties(zlink_quic_client PROPERTIES OUTPUT_NAME zlink_quic_client_static)
+  set(exports "${CMAKE_CURRENT_BINARY_DIR}/zlink_quic_client.def")
+  file(GENERATE OUTPUT "${exports}" CONTENT "EXPORTS\n${entries}\n")
   target_sources(zlink_quic_client_native PRIVATE "${exports}")
   set_property(TARGET zlink_quic_client_native APPEND PROPERTY LINK_DEPENDS "${exports}")
-else()
+elseif(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
   # Keep the static ngtcp2 and OpenSSL symbols private to the shared module.
   target_link_options(zlink_quic_client_native PRIVATE LINKER:--exclude-libs,ALL)
 
@@ -150,7 +172,7 @@ add_executable(zlink_quic_client_dns_test test_zlink_quic_client_dns.c zlink_qui
 target_compile_features(zlink_quic_client_dns_test PRIVATE c_std_11)
 target_link_libraries(zlink_quic_client_dns_test PRIVATE ${ZLINK_QUIC_CLIENT_LINK_DEPS})
 target_compile_definitions(zlink_quic_client_dns_test PRIVATE ZLINK_QUIC_CLIENT_DNS_TEST)
-if(WIN32 OR ANDROID)
+if(WIN32 OR ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
   set(test_ca "${CMAKE_CURRENT_SOURCE_DIR}/../tests/certs/gen/ca.crt")
   set(test_ca_path "${test_ca}")
   if(ANDROID)
@@ -167,6 +189,21 @@ foreach(case destroy close timeout failure numeric reconnect race)
   add_test(NAME zlink_quic_client_dns_${case} COMMAND zlink_quic_client_dns_test ${case})
   set_tests_properties(zlink_quic_client_dns_${case} PROPERTIES TIMEOUT 15)
 endforeach()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  # Each simulator case starts with `simctl spawn`, which the CTest TIMEOUT also
+  # counts. On macos-15-intel the spawn-to-first-output time ranged 1.2-10.9 s
+  # over 16 runs and once passed 15 s with no case output (udp-ios run
+  # 49122547122, Z:/logs/mcp/s2f7/rep-49122547122.log). Add this allowance to
+  # each case budget; the deadlines inside the cases stay as they are.
+  set(ZLINK_QUIC_SIMULATOR_SPAWN_ALLOWANCE_SECONDS 20)
+  get_property(quic_tests DIRECTORY PROPERTY TESTS)
+  foreach(quic_test IN LISTS quic_tests)
+    get_test_property(${quic_test} TIMEOUT case_budget)
+    math(EXPR case_budget "${case_budget} + ${ZLINK_QUIC_SIMULATOR_SPAWN_ALLOWANCE_SECONDS}")
+    set_tests_properties(${quic_test} PROPERTIES TIMEOUT ${case_budget})
+  endforeach()
+endif()
 
 if(ANDROID)
   install(TARGETS zlink_quic_client_native LIBRARY DESTINATION "lib/${ANDROID_ABI}")

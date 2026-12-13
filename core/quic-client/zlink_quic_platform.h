@@ -28,19 +28,30 @@ typedef int quic_platform_socklen;
 #include <poll.h>
 #include <pthread.h>
 #include <sys/socket.h>
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#if TARGET_OS_IOS
+#define ZLINK_QUIC_PLATFORM_IOS 1
+#endif
+#endif
 
 typedef pthread_mutex_t quic_platform_mutex;
 typedef pthread_cond_t quic_platform_cond;
 typedef pthread_t quic_platform_thread;
-typedef int quic_platform_wake;
 typedef int quic_platform_socket;
 typedef socklen_t quic_platform_socklen;
 
 #define QUIC_PLATFORM_MUTEX_INITIALIZER PTHREAD_MUTEX_INITIALIZER
 #define QUIC_PLATFORM_COND_INITIALIZER PTHREAD_COND_INITIALIZER
+#ifdef ZLINK_QUIC_PLATFORM_IOS
+typedef struct quic_ios_wake *quic_platform_wake;
+#define QUIC_PLATFORM_INVALID_WAKE NULL
+#else
+typedef int quic_platform_wake;
 #define QUIC_PLATFORM_INVALID_WAKE (-1)
+#endif
 #define QUIC_PLATFORM_INVALID_SOCKET (-1)
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(ZLINK_QUIC_PLATFORM_IOS)
 #define QUIC_PLATFORM_REQUIRES_CA true
 #else
 #define QUIC_PLATFORM_REQUIRES_CA false
@@ -62,7 +73,7 @@ static inline void quic_platform_thread_join(quic_platform_thread thread);
 
 /* A post leaves the wake readable even before the I/O thread enters wait.
  * Concurrent posts can coalesce. On Windows a permanent post failure makes wait return FATAL.
- * A POSIX eventfd post fails only on an internal error and stops the process.
+ * A POSIX wake post fails only on an internal error and stops the process.
  * The I/O thread alone clears the wake, then rechecks the command
  * predicates. Keep the wake alive through the last producer and join the I/O
  * thread before destroying it. */

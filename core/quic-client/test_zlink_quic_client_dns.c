@@ -382,6 +382,7 @@ static void close_completion_race(void)
 
 int main(int argc, char **argv)
 {
+    test_log_case_start();
     CHECK(argc == 2);
     if (strcmp(argv[1], "destroy") == 0)
         destroy_during_lookup();
