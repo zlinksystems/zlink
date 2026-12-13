@@ -224,12 +224,28 @@ class LocationAggregateInventory : public zlink::framework::test::location_aggre
         const auto suffix = aggregate_inventory::key_suffix (fence);
         const std::string prefix = "zlink:v11:aggregate-inventory:" + suffix + ":";
         const store_key_t aggregate{"zlink:v11:aggregate:" + suffix};
-        const store_key_t affected{prefix + std::string (field)};
+        const bool damage_root_digest = field == "root-digest";
+        const bool damage_aggregate_count = field == "aggregate-participant-count";
+        const store_key_t affected{damage_aggregate_count
+                                     ? aggregate.value
+                                     : prefix + (damage_root_digest ? "root" : std::string (field))};
         store_write_request_t damage;
         if (remove) {
             ASSERT_TRUE (std::holds_alternative<store_found_t> (
               provider.read (affected).result ().value ()));
             damage.mutations.push_back (store_delete_t{affected});
+        } else if (damage_root_digest) {
+            const auto root_before = std::get<store_found_t> (
+              provider.read (affected).result ().value ());
+            auto root = nlohmann::json::parse (root_before.value.bytes);
+            root["digestSha256"] = "invalid";
+            damage.mutations.push_back (store_put_t{affected, bytes (root.dump ()), {}});
+        } else if (damage_aggregate_count) {
+            const auto aggregate_before = std::get<store_found_t> (
+              provider.read (affected).result ().value ());
+            auto record = nlohmann::json::parse (aggregate_before.value.bytes);
+            record["participantCount"] = record.at ("participantCount").get<std::size_t> () + 1;
+            damage.mutations.push_back (store_put_t{affected, bytes (record.dump ()), {}});
         } else {
             damage.mutations.push_back (store_put_t{affected, bytes ("damaged"), {}});
         }
@@ -514,6 +530,21 @@ TEST_F (LocationAggregateInventory, PreservesTerminalInventoryWithDamagedPartici
         SCOPED_TRACE (field);
         preserve_damaged_inventory (field, true);
     }
+}
+
+TEST_F (LocationAggregateInventory, PreservesTerminalInventoryWithMismatchedRootDigest)
+{
+    preserve_damaged_inventory ("root-digest", true);
+}
+
+TEST_F (LocationAggregateInventory, PreservesTerminalInventoryWithMismatchedPageDigest)
+{
+    preserve_damaged_inventory ("page:0:0", true);
+}
+
+TEST_F (LocationAggregateInventory, PreservesTerminalInventoryWithMismatchedParticipantCount)
+{
+    preserve_damaged_inventory ("aggregate-participant-count", true);
 }
 
 TEST_F (LocationAggregateInventory, ResumesTerminalCleanupWithMissingRoot)

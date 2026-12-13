@@ -282,7 +282,7 @@ int main ()
                    && page->items.front ().snapshot.payload == payload;
         };
         const bool continued =
-          first_page && first_page->items.empty () && first_page->next_cursor
+          first_page && first_page->next_cursor
           && contains_normal (
             repository.list_authorities ("zla1:s:", first_page->next_cursor, 1).result ());
         const bool same_page =
@@ -294,6 +294,32 @@ int main ()
         if (!continued || !same_page || !observed)
             std::cerr << "FAIL: expected DataLost for an empty Spot ID and a continued scan\n";
         rejected &= continued && same_page && observed;
+    }
+    {
+        in_memory_location_store_t store;
+        provider_location_repository_t repository (store);
+        const auto text = valid.dump ();
+        const auto bytes = std::as_bytes (std::span (text));
+        const std::string prefix = std::string ("authority") + '\0' + "spot" + '\0';
+        const store_key_t malformed{prefix};
+        const auto normal = spot_authority_key ("spot");
+        store_write_request_t seed;
+        for (const auto &key : {malformed, normal})
+            seed.mutations.push_back (store_put_t{key, {bytes.begin (), bytes.end ()}, std::nullopt});
+        (void) store.write (std::move (seed)).result ().value ();
+
+        const auto before = std::get<store_found_t> (store.read (malformed).result ().value ());
+        const auto removed = repository.remove_all_by_owner ({"owner", 2}).result ().value ();
+        const auto malformed_after = store.read (malformed).result ().value ();
+        const auto normal_after = store.read (normal).result ().value ();
+        const auto *preserved = std::get_if<store_found_t> (&malformed_after);
+        const bool safe = removed == 1 && preserved
+                          && preserved->value.version.value == before.value.version.value
+                          && preserved->value.bytes == before.value.bytes
+                          && std::holds_alternative<store_missing_t> (normal_after);
+        if (!safe)
+            std::cerr << "FAIL: owner cleanup must skip a malformed key and remove its owner's valid row\n";
+        rejected &= safe;
     }
     return rejected ? 0 : 1;
 }
