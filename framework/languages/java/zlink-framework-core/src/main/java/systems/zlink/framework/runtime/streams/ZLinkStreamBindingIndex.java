@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.streams;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
+import systems.zlink.contracts.sockets.SubmitResult;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
@@ -152,7 +153,7 @@ public final class ZLinkStreamBindingIndex {
                                     failure instanceof CompletionException
                                             ? failure.getCause()
                                             : failure;
-                            if (!(cause instanceof ZlinkSubmitException)) {
+                            if (!(cause instanceof ZlinkSubmitException submit)) {
                                 throw new CompletionException(cause);
                             }
                             if (flow != null) {
@@ -162,7 +163,10 @@ public final class ZLinkStreamBindingIndex {
                                         current.session().sessionRid,
                                         cause);
                             }
-                            return false;
+                            if (submit.getResult() == SubmitResult.NOT_CONNECTED) {
+                                return false;
+                            }
+                            throw new CompletionException(submit);
                         });
     }
 

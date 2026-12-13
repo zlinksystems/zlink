@@ -5646,8 +5646,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     }
 
     /**
-     * The one ready condition for a route to a Session owner: the push submits on it, and a
-     * relocation target waits for it before relay-ready (relocation §4.3).
+     * A push to a remote Session owner and the relocation target's relay-ready check share this
+     * route admission condition (relocation §4.3).
      */
     private boolean sessionOwnerRouteReady(RoutingId sessionOwner, long sessionOwnerGeneration) {
         ZLinkServiceTopologyRegistry currentTopology = topology;
@@ -8125,7 +8125,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 || !command.reservation().targetNodeRid().equals(routingId)
                 || command.reservation().targetNodeGeneration()
                         != localDescriptor.lifecycleGeneration()) {
-            replyUserSpotCreateFailure(inbound, command, 107, 33);
+            var pair =
+                    ZLinkRequestFailureMapping.outgoing(
+                            ZLinkFrameworkErrorKind.UNAVAILABLE,
+                            (int) ServiceWireConstants.FRAMEWORK_ERROR_SPOT_MOVING);
+            replyUserSpotCreateFailure(inbound, command, pair[0], pair[1]);
             return;
         }
         UserSpotOperationKey operationKey =
@@ -8149,17 +8153,10 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                                 command.stableType(),
                                                 command.reservation(),
                                                 command.deadlineUnixMs()))),
-                        command.deadlineUnixMs());
+                        command.deadlineUnixMs(),
+                        true);
         if (admission.fingerprintMismatch()) {
-            replyUserSpotCreateFailure(inbound, command, 110, 0);
-            return;
-        }
-        if (admission.expiredNew()) {
-            replyUserSpotCreateFailure(inbound, command, 101, 0);
-            return;
-        }
-        if (admission.slot() == null) {
-            replyUserSpotCreateFailure(inbound, command, 108, 0);
+            replyUserSpotCreateFailure(inbound, command, RequestResult.INVALID_ARGUMENT.value(), 0);
             return;
         }
         if (!admission.owner()) {
@@ -10329,6 +10326,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
 
     UserSpotTerminalAdmission admitUserSpotOperation(
             UserSpotOperationKey key, byte[] fingerprint, long deadlineUnixMs) {
+        return admitUserSpotOperation(key, fingerprint, deadlineUnixMs, false);
+    }
+
+    private UserSpotTerminalAdmission admitUserSpotOperation(
+            UserSpotOperationKey key, byte[] fingerprint, long deadlineUnixMs, boolean creation) {
         return inUserSpotTerminalStateLane(
                 () -> {
                     long now = currentTimeMillis.getAsLong();
@@ -10348,7 +10350,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 ? new UserSpotTerminalAdmission(existing, false, false, false)
                                 : new UserSpotTerminalAdmission(null, false, true, false);
                     }
-                    if (deadlineUnixMs < now) {
+                    // Creation must consult the durable outcome or abort its exact reservation.
+                    if (!creation && deadlineUnixMs < now) {
                         return new UserSpotTerminalAdmission(null, false, false, true);
                     }
                     UserSpotTerminalSlot created =

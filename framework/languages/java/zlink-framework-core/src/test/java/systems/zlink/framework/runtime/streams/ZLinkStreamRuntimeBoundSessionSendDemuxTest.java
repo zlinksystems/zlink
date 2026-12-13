@@ -3,6 +3,7 @@ package systems.zlink.framework.runtime.streams;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -24,6 +25,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec
 
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
@@ -55,11 +57,11 @@ final class ZLinkStreamRuntimeBoundSessionSendDemuxTest {
         assertFalse(routes.dispatch(null));
         assertEquals(0, accepted.get());
 
-        routes.publish("first", 37, accepted, true);
+        routes.publish("first", 37, accepted, SubmitResult.OK);
         assertTrue(routes.dispatch(null));
         assertEquals(1, accepted.get());
 
-        routes.publish("second", 37, accepted, true);
+        routes.publish("second", 37, accepted, SubmitResult.OK);
         assertFalse(routes.dispatch(null));
         assertEquals(1, accepted.get(), "an ambiguous command 36 must not enter either owner FIFO");
     }
@@ -70,12 +72,12 @@ final class ZLinkStreamRuntimeBoundSessionSendDemuxTest {
         ZLinkMessageFlowTracer flow = flow();
         var routes = new Routes();
         try {
-            routes.publish("stale", 36, accepted, true);
+            routes.publish("stale", 36, accepted, SubmitResult.OK);
             assertFalse(routes.dispatch(flow));
             assertEquals(0, accepted.get());
             assertEquals(1, flow.tracedCount(), "a push refused as not current is traced");
 
-            routes.publish("current", 37, accepted, true);
+            routes.publish("current", 37, accepted, SubmitResult.OK);
             assertTrue(routes.dispatch(flow));
             assertEquals(1, accepted.get());
             assertEquals(1, flow.tracedCount(), "an admitted push adds no rejection trace");
@@ -108,16 +110,16 @@ final class ZLinkStreamRuntimeBoundSessionSendDemuxTest {
         logger.addHandler(observer);
         try {
             var routes = new Routes();
-            routes.publish("stale", 36, accepted, true);
+            routes.publish("stale", 36, accepted, SubmitResult.OK);
             assertFalse(routes.dispatch(flow));
             assertEquals(0, accepted.get(), "a stale binding must not reach the backend");
             assertEquals(1, flow.tracedCount(), "a push refused as not current is traced");
 
-            routes.publish("session", 37, accepted, false);
+            routes.publish("session", 37, accepted, SubmitResult.NOT_CONNECTED);
             assertFalse(routes.dispatch(flow));
             assertEquals(2, flow.tracedCount(), "a physical rejection adds one trace");
 
-            routes.publish("current", 38, accepted, true);
+            routes.publish("current", 38, accepted, SubmitResult.OK);
             assertTrue(routes.dispatch(
                     new ZLinkBoundSessionPushCodec.Header(COMMAND.actor(), 38, CHANNEL), flow));
             assertEquals(2, accepted.get());
@@ -134,6 +136,19 @@ final class ZLinkStreamRuntimeBoundSessionSendDemuxTest {
         } finally {
             logger.removeHandler(observer);
             flow.telemetryHost().close();
+        }
+    }
+
+    @Test
+    void command36PreservesBackendShutdownAndUnreliableCapabilityResults() {
+        for (SubmitResult result : List.of(SubmitResult.TERMINATED, SubmitResult.NOT_SUPPORTED)) {
+            AtomicInteger submitted = new AtomicInteger();
+            var routes = new Routes();
+            routes.publish("session", 37, submitted, result);
+
+            var failure = assertThrows(CompletionException.class, () -> routes.dispatch(null));
+            assertEquals(result, ((ZlinkSubmitException) failure.getCause()).getResult());
+            assertEquals(1, submitted.get());
         }
     }
 
@@ -166,7 +181,7 @@ final class ZLinkStreamRuntimeBoundSessionSendDemuxTest {
                     .join();
         }
 
-        void publish(String session, long generation, AtomicInteger accepted, boolean admit) {
+        void publish(String session, long generation, AtomicInteger accepted, SubmitResult result) {
             RoutingId sessionRid = RoutingId.from(session);
             var stream =
                     new ZLinkStreamRuntimeIngressTest.FakeStream() {
@@ -182,10 +197,10 @@ final class ZLinkStreamRuntimeBoundSessionSendDemuxTest {
                             assertEquals(CHANNEL, channel);
                             assertEquals(UDP_GENERATION, udpGeneration);
                             accepted.incrementAndGet();
-                            return admit
+                            return result == SubmitResult.OK
                                     ? CompletableFuture.completedFuture(null)
                                     : CompletableFuture.failedFuture(
-                                            new ZlinkSubmitException(SubmitResult.NOT_CONNECTED));
+                                            new ZlinkSubmitException(result));
                         }
                     };
             var owner = new ZLinkSessionActorsRuntime(stream, sessionRid, null, null);
