@@ -262,11 +262,7 @@ try {
                 }
             }
             if ($failure) { throw $failure }
-            if ($native) {
-                Write-Host 'PASS Windows native V2 10/10'
-            } else {
-                Write-Host 'PASS Windows V2 10/10'
-            }
+            Write-Host "PASS $Step $trials/$trials"
         }
     }
 } finally {

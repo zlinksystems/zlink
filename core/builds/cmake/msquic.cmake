@@ -80,6 +80,9 @@ function(zlink_add_msquic)
     # msquic_winuser.h's inline QuicAddr* helpers call ntdll's RtlIpv4/6
     # string functions, so every target that includes msquic.h needs ntdll.
     target_link_libraries(msquic INTERFACE ntdll)
+    # Windows loads one shared msquic for the server and any in-process
+    # client, so its global counters include both registrations.
+    target_compile_definitions(msquic INTERFACE ZLINK_MSQUIC_SHARED_LIBRARY)
     set_property(TARGET OpenSSLQuic APPEND PROPERTY INTERFACE_LINK_LIBRARIES
       ws2_32 crypt32 advapi32 user32)
     return()

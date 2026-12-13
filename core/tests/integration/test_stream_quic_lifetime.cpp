@@ -413,8 +413,9 @@ void test_missing_client_certificate ()
     expect_quiet ();
 }
 
-// Embedded Linux MsQuic exposes only the fixture client's counters here.
-#ifdef ZLINK_TEST_SHARED_MSQUIC
+// Embedded Linux MsQuic exposes only the fixture client's counters here; the
+// shared Windows library counts the server's connections as well.
+#ifdef ZLINK_MSQUIC_SHARED_LIBRARY
 constexpr unsigned counted_endpoints_per_connection = 2;
 #else
 constexpr unsigned counted_endpoints_per_connection = 1;
