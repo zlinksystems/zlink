@@ -165,7 +165,7 @@ spot_node_runtime_t::prepare_remote_actor_to_spot (std::string transfer_id,
     auto location_claim = claim_pending_actor_location_before_activation (
       _state, pending->source_actor, pending->source_spot_id, committed, *plan.context,
       claimed_location);
-    auto release_context_reservation = [&] (bool reconcile) {
+    auto release_context_reservation = [&] {
         _state->lane
           .run ([&] {
               const auto reservation = _state->pending_actor_contexts.find (key);
@@ -175,19 +175,11 @@ spot_node_runtime_t::prepare_remote_actor_to_spot (std::string transfer_id,
               }
               decrement_actor_count_unlocked (*plan.context);
               _state->pending_actor_contexts.erase (reservation);
-              const auto cleanup = _state->actor_cleanups.find (key);
-              if (!reconcile
-                  && (cleanup == _state->actor_cleanups.end ()
-                      || cleanup->second.generation < committed.object_generation ())) {
-                  _state->actor_cleanups.insert_or_assign (
-                    key, spot_node_builder_state_t::actor_cleanup_t{committed.object_generation (),
-                                                                    std::nullopt});
-              }
           })
           .get ();
     };
     if (!location_claim) {
-        release_context_reservation (false);
+        release_context_reservation ();
         fail_handoff_backlog (_state,
                               _state->actor_transfer_coordinator->fail_commit (transfer_id, false));
         return result_t<actor_join_reply_t>::failure (
@@ -196,7 +188,7 @@ spot_node_runtime_t::prepare_remote_actor_to_spot (std::string transfer_id,
     }
 
     auto fail_target_commit = [&] (bool reconcile) {
-        release_context_reservation (reconcile);
+        release_context_reservation ();
         if (claimed_location) {
             release_actor_location (_state, committed);
         }
@@ -346,7 +338,7 @@ spot_node_runtime_t::prepare_remote_actor_to_spot (std::string transfer_id,
                 return false;
             detail::record_actor_instance_index_unlocked (*_state, committed, actor.get ());
             _state->actor_instances[key] = std::move (actor);
-            _state->actor_cleanups.erase (key);
+            _state->destroyed_actor_keys.erase (key);
             // Core installs the target Actor during the finalize transfer fence.
             decrement_actor_count_unlocked (target);
             _state->pending_actor_contexts.erase (reservation);

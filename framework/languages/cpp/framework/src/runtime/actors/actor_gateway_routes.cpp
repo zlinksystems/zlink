@@ -1574,11 +1574,11 @@ void actor_gateway_runtime_t::on_membership (actor_gateway_state_t::membership_q
     });
 }
 
-void actor_gateway_runtime_t::bind_bound_session_cleanup_query (
-  actor_gateway_state_t::bound_session_cleanup_query_t query)
+void actor_gateway_runtime_t::bind_actor_destroyed_query (
+  actor_gateway_state_t::actor_destroyed_query_t query)
 {
     _state->sync ([this, query = std::move (query)] () mutable {
-        _state->bound_session_cleanup_query = std::move (query);
+        _state->actor_destroyed_query = std::move (query);
     });
 }
 

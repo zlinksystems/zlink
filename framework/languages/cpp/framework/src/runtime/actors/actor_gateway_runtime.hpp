@@ -341,8 +341,7 @@ class actor_gateway_state_t
                                             const zlink::message_t &,
                                             std::optional<std::uint8_t>)>;
     using membership_query_t = std::function<std::optional<spot_id_t> (const actor_ref_t &)>;
-    using bound_session_cleanup_query_t =
-      std::function<std::optional<result_t<void>> (const actor_ref_t &)>;
+    using actor_destroyed_query_t = std::function<bool (const actor_ref_t &)>;
     using join_barrier_reserver_t =
       std::function<result_t<std::shared_ptr<deferred_barrier_t>> (const actor_ref_t &)>;
 
@@ -435,7 +434,7 @@ class actor_gateway_state_t
     bound_session_sender_t bound_session_sender;
     bound_session_closer_t bound_session_closer;
     membership_query_t membership_query;
-    bound_session_cleanup_query_t bound_session_cleanup_query;
+    actor_destroyed_query_t actor_destroyed_query;
     join_barrier_reserver_t join_barrier_reserver;
     serializer_registry_t *serializers = nullptr;
     dispatch_options_t dispatch;
@@ -644,8 +643,7 @@ class actor_gateway_runtime_t
     void on_relay (actor_gateway_state_t::relay_dispatcher_t dispatcher);
     void offload_session_relay (bool enabled = true);
     void on_membership (actor_gateway_state_t::membership_query_t query);
-    void
-    bind_bound_session_cleanup_query (actor_gateway_state_t::bound_session_cleanup_query_t query);
+    void bind_actor_destroyed_query (actor_gateway_state_t::actor_destroyed_query_t query);
     void on_join_barrier (actor_gateway_state_t::join_barrier_reserver_t reserver);
     void on_disconnect (actor_gateway_state_t::disconnect_dispatcher_t dispatcher);
     void on_bound_session (actor_gateway_state_t::bound_session_registrar_t registrar);

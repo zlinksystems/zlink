@@ -356,7 +356,7 @@ task_t<bool> spot_node_runtime_t::materialize_actor_relocation_state (
             detail::record_actor_instance_index_unlocked (*_state, committed, actor.get ());
             _state->actor_instances.emplace (key, actor);
             _state->actor_types_by_id.insert_or_assign (target.key, frozen.stable_type);
-            _state->actor_cleanups.erase (key);
+            _state->destroyed_actor_keys.erase (key);
             detail::record_actor_context_route_unlocked (*_state, key, target.node_id, *context,
                                                          committed.object_generation ());
             const auto staged_fence = runtime::protocol::actor_route_fence_t{

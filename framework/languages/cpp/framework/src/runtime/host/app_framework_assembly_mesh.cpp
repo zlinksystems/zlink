@@ -284,10 +284,9 @@ void app_state_t::framework_assembly_t::bind_mesh_membership (const mesh_assembl
         const auto owner = node.lock ();
         return owner ? detail::spot_node_runtime_t (owner).actor_spot (actor) : std::nullopt;
     });
-    actor_gateway_runtime.bind_bound_session_cleanup_query ([node] (const actor_ref_t &actor) {
+    actor_gateway_runtime.bind_actor_destroyed_query ([node] (const actor_ref_t &actor) {
         const auto owner = node.lock ();
-        return owner ? detail::spot_node_runtime_t (owner).bound_session_cleanup_failure (actor)
-                     : std::nullopt;
+        return owner && detail::spot_node_runtime_t (owner).actor_destroyed (actor);
     });
 }
 
