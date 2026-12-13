@@ -45,7 +45,6 @@
 #ifdef ZLINK_WITH_QUIC_SERVER
 #include <chrono>
 #ifdef _WIN32
-#include <psapi.h>
 #else
 #include <poll.h>
 #include <spawn.h>
@@ -248,129 +247,6 @@ bool test_socket_readable (fd_t fd_, int timeout_ms_)
     const int result = poll (&ready, 1, timeout_ms_);
 #endif
     return result > 0 && (ready.revents & POLLIN) != 0;
-}
-
-std::vector<std::pair<int, int>> test_process_tcp_socket_buffers (uint16_t port_)
-{
-    std::vector<std::pair<int, int>> buffers;
-#ifndef _WIN32
-    DIR *directory = opendir ("/proc/self/fd");
-    TEST_ASSERT_NOT_NULL (directory);
-    while (const auto *entry = readdir (directory)) {
-        char *end = nullptr;
-        const long fd = strtol (entry->d_name, &end, 10);
-        if (*end)
-            continue;
-        sockaddr_in local = {}, remote = {};
-        socklen_t size = sizeof local;
-        if (getsockname (fd, reinterpret_cast<sockaddr *> (&local), &size) != 0
-            || local.sin_family != AF_INET || ntohs (local.sin_port) != port_)
-            continue;
-        size = sizeof remote;
-        if (getpeername (fd, reinterpret_cast<sockaddr *> (&remote), &size) != 0)
-            continue;
-        int send_bytes = 0, receive_bytes = 0;
-        size = sizeof send_bytes;
-        TEST_ASSERT_EQUAL_INT (0, getsockopt (fd, SOL_SOCKET, SO_SNDBUF, &send_bytes, &size));
-        size = sizeof receive_bytes;
-        TEST_ASSERT_EQUAL_INT (0, getsockopt (fd, SOL_SOCKET, SO_RCVBUF, &receive_bytes, &size));
-        buffers.emplace_back (send_bytes, receive_bytes);
-    }
-    TEST_ASSERT_EQUAL_INT (0, closedir (directory));
-#else
-    (void) port_;
-#endif
-    return buffers;
-}
-
-size_t test_process_handle_count ()
-{
-#ifdef _WIN32
-    DWORD count = 0;
-    TEST_ASSERT_TRUE (GetProcessHandleCount (GetCurrentProcess (), &count));
-    return count;
-#else
-    DIR *directory = opendir ("/proc/self/fd");
-    TEST_ASSERT_NOT_NULL (directory);
-    size_t count = 0;
-    while (const auto *entry = readdir (directory)) {
-        if (entry->d_name[0] != '.')
-            ++count;
-    }
-    TEST_ASSERT_EQUAL_INT (0, closedir (directory));
-    return count - 1; // Exclude the directory descriptor.
-#endif
-}
-
-const char *test_process_handle_metric ()
-{
-#ifdef _WIN32
-    return "Handles";
-#else
-    return "FDs";
-#endif
-}
-
-size_t test_process_resident_kib ()
-{
-#ifdef _WIN32
-    PROCESS_MEMORY_COUNTERS memory = {};
-    memory.cb = sizeof memory;
-    TEST_ASSERT_TRUE (GetProcessMemoryInfo (GetCurrentProcess (), &memory, sizeof memory));
-    return memory.WorkingSetSize / 1024;
-#else
-    FILE *file = fopen ("/proc/self/smaps_rollup", "r");
-    if (!file)
-        return 0;
-    char line[128];
-    size_t kib = 0;
-    while (fgets (line, sizeof line, file)) {
-        if (sscanf (line, "Rss: %zu kB", &kib) == 1)
-            break;
-    }
-    fclose (file);
-    return kib;
-#endif
-}
-
-const char *test_process_resident_metric ()
-{
-#ifdef _WIN32
-    return "WorkingSet_KiB";
-#else
-    return "RSS_KiB";
-#endif
-}
-
-size_t test_process_peak_resident_kib ()
-{
-#ifdef _WIN32
-    PROCESS_MEMORY_COUNTERS memory = {};
-    memory.cb = sizeof memory;
-    TEST_ASSERT_TRUE (GetProcessMemoryInfo (GetCurrentProcess (), &memory, sizeof memory));
-    return memory.PeakWorkingSetSize / 1024;
-#else
-    FILE *file = fopen ("/proc/self/status", "r");
-    if (!file)
-        return 0;
-    char line[128];
-    size_t kib = 0;
-    while (fgets (line, sizeof line, file)) {
-        if (sscanf (line, "VmHWM: %zu kB", &kib) == 1)
-            break;
-    }
-    fclose (file);
-    return kib;
-#endif
-}
-
-const char *test_process_peak_resident_metric ()
-{
-#ifdef _WIN32
-    return "PeakWorkingSet_KiB";
-#else
-    return "VmHWM_KiB";
-#endif
 }
 
 bool trim_test_process_heap ()

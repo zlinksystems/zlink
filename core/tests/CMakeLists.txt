@@ -315,9 +315,7 @@ set(TESTUTIL_SOURCES
   testutil.cpp
   testutil.hpp
   testutil_monitoring.cpp
-  testutil_monitoring.hpp
-  testutil_unity.cpp
-  testutil_unity.hpp)
+  testutil_monitoring.hpp)
 
 # Compile test helpers once. Their only Core dependency is the public header;
 # the interface target supplies the shared runtime to public API tests.
@@ -331,9 +329,15 @@ target_include_directories(testutil-common PUBLIC
 target_compile_definitions(testutil-common PRIVATE ZLINK_NO_EXPORT)
 target_link_libraries(testutil-common PUBLIC
   ${OPTIONAL_LIBRARIES} ${CMAKE_THREAD_LIBS_INIT} unity)
+add_library(testutil-process STATIC testutil_process.cpp)
+target_include_directories(testutil-process PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_CURRENT_BINARY_DIR}"
+  "${ZLINK_CORE_SOURCE_DIR}/include")
+target_compile_definitions(testutil-process PRIVATE ZLINK_NO_EXPORT)
 if(WIN32 AND ZLINK_WITH_QUIC_SERVER)
-  target_link_libraries(testutil-common PRIVATE psapi)
+  target_link_libraries(testutil-process PRIVATE psapi)
 endif()
+target_link_libraries(testutil-common PUBLIC testutil-process)
 add_library(testutil INTERFACE)
 target_link_libraries(testutil INTERFACE testutil-common libzlink)
 set(TESTUTIL_LIB testutil)
@@ -1370,7 +1374,11 @@ endif()
 function(link_quic_core_and_msquic target embed_core_objects)
   if(WIN32)
     # Core and the executable use the same MsQuic DLL.
-    target_link_libraries(${target} PRIVATE testutil msquic)
+    if(embed_core_objects)
+      target_link_libraries(${target} PRIVATE testutil-process libzlink msquic)
+    else()
+      target_link_libraries(${target} PRIVATE testutil msquic)
+    endif()
     return()
   endif()
 
@@ -1383,7 +1391,7 @@ function(link_quic_core_and_msquic target embed_core_objects)
       target_sources(${target} PRIVATE $<TARGET_OBJECTS:zlink-udp-objects>)
     endif()
     target_link_libraries(${target} PRIVATE ${ZLINK_MSQUIC_PLATFORM_LIBRARIES}
-      objects testutil-common $<TARGET_PROPERTY:libzlink-static,INTERFACE_LINK_LIBRARIES>)
+      objects testutil-process $<TARGET_PROPERTY:libzlink-static,INTERFACE_LINK_LIBRARIES>)
   else()
     target_link_libraries(${target} PRIVATE testutil ${ZLINK_MSQUIC_PLATFORM_LIBRARIES})
   endif()
