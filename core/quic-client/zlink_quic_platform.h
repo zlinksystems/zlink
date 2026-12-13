@@ -40,7 +40,11 @@ typedef socklen_t quic_platform_socklen;
 #define QUIC_PLATFORM_COND_INITIALIZER PTHREAD_COND_INITIALIZER
 #define QUIC_PLATFORM_INVALID_WAKE (-1)
 #define QUIC_PLATFORM_INVALID_SOCKET (-1)
+#ifdef __ANDROID__
+#define QUIC_PLATFORM_REQUIRES_CA true
+#else
 #define QUIC_PLATFORM_REQUIRES_CA false
+#endif
 #endif
 
 static inline bool quic_platform_mutex_init(quic_platform_mutex *mutex);
