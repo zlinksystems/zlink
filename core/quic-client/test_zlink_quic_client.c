@@ -18,7 +18,6 @@ static const zlink_quic_client_config valid = {
     .size = sizeof(valid), .host = "127.0.0.1", .port = 1,
     .ca_file = ZLINK_QUIC_TEST_CA_FILE
 };
-static const uint8_t token[ZLINK_QUIC_CONNECT_TOKEN_BYTES + 1];
 /* A valid PACKET with an empty header and body, so a state check is not
  * mixed with an argument error whose precedence the contract leaves open. */
 static const uint8_t empty_packet[6];
@@ -81,9 +80,9 @@ static void test_input(void)
     errno = 0;
     CHECK(zlink_quic_client_send(client, empty_packet, sizeof(empty_packet)) == -1 && errno == ENOTCONN);
     CHECK(zlink_quic_client_poll_packet(client, NULL, 1) == (size_t)-1 && errno == EINVAL);
-    CHECK(zlink_quic_client_connect(client, token, sizeof(token)) == -1 && errno == EINVAL);
-    CHECK(zlink_quic_client_connect(client, token, sizeof(token) - 2) == -1 && errno == EINVAL);
-    CHECK(zlink_quic_client_connect(client, NULL, sizeof(token) - 1) == -1 && errno == EINVAL);
+    errno = 0;
+    CHECK(zlink_quic_client_connect(NULL) == -1 && errno == EFAULT);
+    CHECK(zlink_quic_client_connect(client) == 0);
     zlink_quic_client_destroy(&client);
     CHECK(!client);
     zlink_quic_client_destroy(&client);
@@ -93,7 +92,7 @@ static void test_input(void)
 static void check_invalid_handle(zlink_quic_client *stale)
 {
     errno = 0;
-    CHECK(zlink_quic_client_connect(stale, token, sizeof(token) - 1) == -1 && errno == EFAULT);
+    CHECK(zlink_quic_client_connect(stale) == -1 && errno == EFAULT);
     errno = 0;
     CHECK(zlink_quic_client_close(stale) == -1 && errno == EFAULT);
     errno = 0;
@@ -449,10 +448,12 @@ static void test_disconnect_once(bool break_wake)
     quic_platform_mutex_lock(&event_mutex);
     unsigned previous = event_count;
     quic_platform_mutex_unlock(&event_mutex);
-    CHECK(zlink_quic_client_connect(client, token, sizeof(token) - 1) == 0);
+    CHECK(zlink_quic_client_connect(client) == 0);
     /* Hold a silent endpoint open until the worker has sent a QUIC Initial. */
     CHECK(test_udp_peer_ready(fd, 3000));
     if (!break_wake) {
+        errno = 0;
+        CHECK(zlink_quic_client_connect(client) == -1 && errno == EALREADY);
         errno = 0;
         CHECK(zlink_quic_client_send(client, empty_packet, sizeof(empty_packet)) == -1 && errno == ENOTCONN);
         CHECK(zlink_quic_client_close(client) == 0);

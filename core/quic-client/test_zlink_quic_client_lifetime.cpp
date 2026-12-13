@@ -28,7 +28,6 @@ constexpr int wait_ms = 3000;
 constexpr int connect_outcome_wait_ms = 35000;
 constexpr std::array<uint8_t, 7> packet = {{0, 0, 0, 0, 0, 1, 42}};
 using clock_type = std::chrono::steady_clock;
-using token_t = std::array<uint8_t, ZLINK_QUIC_CONNECT_TOKEN_BYTES>;
 
 unsigned directory_entries (const char *path_)
 {
@@ -159,9 +158,8 @@ void check_stale (zlink_quic_client *handle_)
     errno = 0;
     const auto count = zlink_quic_client_poll (handle_, &event, 1);
     require (count == size_t (-1) && errno == EFAULT, "stale poll", count, errno);
-    const token_t token = {};
     errno = 0;
-    const int rc = zlink_quic_client_connect (handle_, token.data (), token.size ());
+    const int rc = zlink_quic_client_connect (handle_);
     require (rc == -1 && errno == EFAULT, "stale connect", rc, errno);
     zlink_quic_client_destroy (&handle_);
     require (!handle_, "stale destroy");
@@ -352,12 +350,12 @@ void test_connected_lifetime ()
             require (handle && retired.insert (handle).second, "reused handle");
             if (previous)
                 check_stale (previous);
-            token_t token = {};
-            const uint64_t attempt = static_cast<uint64_t> (round) * 100 + trial;
-            memcpy (token.data (), &attempt, sizeof attempt);
-            TEST_ASSERT_EQUAL_INT (
-              0, zlink_quic_client_connect (handle, token.data (), token.size ()));
+            TEST_ASSERT_EQUAL_INT (0, zlink_quic_client_connect (handle));
             wait_connected (handle);
+            uint8_t auth[6 + 2048] = {0, 0, 0, 0, 8, 0};
+            const uint64_t attempt = static_cast<uint64_t> (round) * 100 + trial;
+            memcpy (auth + 6, &attempt, sizeof attempt);
+            TEST_ASSERT_EQUAL_INT (0, zlink_quic_client_send (handle, auth, sizeof auth));
             if (previous)
                 check_stale (previous);
             close_first += race (handle, schedule);

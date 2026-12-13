@@ -147,8 +147,7 @@ static void wait_for_lookup_cleanup(unsigned total)
 
 static void connect_client(zlink_quic_client *client)
 {
-    const uint8_t token[ZLINK_QUIC_CONNECT_TOKEN_BYTES] = {0};
-    CHECK(zlink_quic_client_connect(client, token, sizeof(token)) == 0);
+    CHECK(zlink_quic_client_connect(client) == 0);
 }
 
 static zlink_quic_client *create_client(const char *host, uint16_t port)

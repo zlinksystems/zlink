@@ -49,7 +49,7 @@ void test_cross_platform_v2 ()
         TEST_ASSERT_EQUAL_MEMORY (rid.data, source->data, rid.size);
 
         if (exchange == 0) {
-            uint8_t token[ZLINK_QUIC_CONNECT_TOKEN_BYTES];
+            uint8_t token[v2_token_bytes];
             v2_fill (token, sizeof token, trial);
             TEST_ASSERT_EQUAL_UINT (0, zlink_msg_size (&header));
             TEST_ASSERT_EQUAL_UINT (sizeof token, zlink_msg_size (&body));

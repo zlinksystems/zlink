@@ -36,7 +36,6 @@ enum {
     CHANNEL_COUNT = UINT8_MAX + 1,
     /* Match the 0.36.0 UDP event queue's default slot count. */
     UNRELIABLE_RECEIVE_SLOTS = 4096,
-    TOKEN_FRAME_SIZE = PACKET_PREFIX_SIZE + ZLINK_QUIC_CONNECT_TOKEN_BYTES,
     /* Match ZLINK_HWM_BYTES_DFLT in core/include/zlink/socket/api.h. */
     RELIABLE_SEND_BUDGET = 4096000,
     RECEIVE_WINDOW = 8192000,
@@ -88,14 +87,12 @@ typedef struct client_state {
     quic_platform_wake wake;
     quic_platform_thread thread;
 
-    /* Client mutex. The worker owns the frame after taking the connect command. */
     quic_platform_mutex mutex;
     quic_platform_cond commands_changed;
     ngtcp2_tstamp connect_started;
     bool connect_pending;
     bool stopping;
     client_phase phase;
-    uint8_t frame[TOKEN_FRAME_SIZE];
     send_frame *send_head;
     send_frame *send_tail;
     send_frame *send_next;
@@ -569,7 +566,7 @@ static size_t unreliable_body_limit(size_t udp_payload, size_t dcid_size)
     return body_limit < UNRELIABLE_BODY_MAX ? body_limit : UNRELIABLE_BODY_MAX;
 }
 
-static void publish_received(connection *io)
+static client_phase publish_received(connection *io)
 {
     client_state *client = io->client;
     quic_platform_mutex_lock(&client->mutex);
@@ -582,7 +579,7 @@ static void publish_received(connection *io)
         client->unreliable_body_limit = unreliable_body_limit(
             ngtcp2_conn_get_path_max_tx_udp_payload_size2(io->quic),
             ngtcp2_conn_get_dcid2(io->quic)->datalen);
-    if (client->phase == CLIENT_CONNECTING && io->send_offset >= TOKEN_FRAME_SIZE && !io->pending) {
+    if (io->stream >= 0 && client->phase == CLIENT_CONNECTING && !client->stopping) {
         client->phase = CLIENT_CONNECTED;
         event_node *node = client->connected_event;
         client->connected_event = NULL;
@@ -597,7 +594,9 @@ static void publish_received(connection *io)
         io->received_cost = 0;
         io->received_datagrams = 0;
     }
+    const client_phase phase = client->phase;
     quic_platform_mutex_unlock(&client->mutex);
+    return phase;
 }
 
 static ngtcp2_conn *get_conn(ngtcp2_crypto_conn_ref *ref)
@@ -917,17 +916,10 @@ static int transmit_stream(connection *io, send_frame *next, ngtcp2_tstamp now, 
     *progress = false;
     if (!io->pending) {
         client_state *client = io->client;
-        send_frame *frame = NULL;
         ngtcp2_vec bytes = {0};
-        if (io->stream >= 0) {
-            if (io->send_offset < TOKEN_FRAME_SIZE) {
-                bytes.base = client->frame + io->send_offset;
-                bytes.len = TOKEN_FRAME_SIZE - io->send_offset;
-            } else if (next) {
-                frame = next;
-                bytes.len = (size_t)(frame->end - io->send_offset);
-                bytes.base = frame->data + (frame->size - bytes.len);
-            }
+        if (next) {
+            bytes.len = (size_t)(next->end - io->send_offset);
+            bytes.base = next->data + (next->size - bytes.len);
         }
         ngtcp2_ssize consumed = -1;
         ngtcp2_ssize size = ngtcp2_conn_writev_stream(
@@ -939,9 +931,9 @@ static int transmit_stream(connection *io, send_frame *next, ngtcp2_tstamp now, 
                                         sizeof(io->packet), now);
         else if (size >= 0 && consumed > 0) {
             io->send_offset += (uint64_t)consumed;
-            if (frame && io->send_offset == frame->end) {
+            if (next && io->send_offset == next->end) {
                 quic_platform_mutex_lock(&client->mutex);
-                client->send_next = frame->next;
+                client->send_next = next->next;
                 quic_platform_mutex_unlock(&client->mutex);
             }
         }
@@ -1189,7 +1181,9 @@ static void run_attempt(client_state *client, ngtcp2_tstamp started)
                 break;
             }
             result = ngtcp2_conn_open_bidi_stream(io.quic, &io.stream, NULL);
-            if (result == NGTCP2_ERR_STREAM_ID_BLOCKED)
+            if (result == 0)
+                phase = publish_received(&io);
+            else if (result == NGTCP2_ERR_STREAM_ID_BLOCKED)
                 result = 0;
             if (result)
                 break;
@@ -1202,8 +1196,6 @@ static void run_attempt(client_state *client, ngtcp2_tstamp started)
         }
         bool progress;
         result = transmit(&io, commands.send_next, quic_platform_monotonic_ns(), &progress);
-        if (phase == CLIENT_CONNECTING && progress && io.send_offset >= TOKEN_FRAME_SIZE)
-            publish_received(&io);
         if (result)
             break;
         if (!progress && !udp.read_ready) {
@@ -1223,7 +1215,6 @@ static void run_attempt(client_state *client, ngtcp2_tstamp started)
         reason = disconnect_reason(&io, result, phase == CLIENT_CONNECTED);
     finish_quic(&io, client, result, reason);
     free_connection(&io);
-    OPENSSL_cleanse(client->frame, sizeof(client->frame));
     quic_platform_mutex_lock(&client->mutex);
     retire_frames(client, UINT64_MAX);
     client->send_next = NULL;
@@ -1346,7 +1337,7 @@ fail_client:
     return NULL;
 }
 
-int zlink_quic_client_connect(zlink_quic_client *handle, const uint8_t *token, size_t token_len)
+int zlink_quic_client_connect(zlink_quic_client *handle)
 {
     const ngtcp2_tstamp started = quic_platform_monotonic_ns();
     client_state *client = acquire(handle);
@@ -1354,9 +1345,7 @@ int zlink_quic_client_connect(zlink_quic_client *handle, const uint8_t *token, s
         return -1;
     int error = 0;
     quic_platform_mutex_lock(&client->mutex);
-    if (token_len != ZLINK_QUIC_CONNECT_TOKEN_BYTES || !token) {
-        error = EINVAL;
-    } else if (client->phase != CLIENT_IDLE) {
+    if (client->phase != CLIENT_IDLE) {
         error = EALREADY;
     } else {
         event_node *connected = calloc(1, sizeof(*connected));
@@ -1366,11 +1355,10 @@ int zlink_quic_client_connect(zlink_quic_client *handle, const uint8_t *token, s
             free(disconnected);
             error = ENOMEM;
         } else {
-            encode_packet(client->frame, 0, token, token_len);
             memset(client->next_sequence, 0, sizeof(client->next_sequence));
             client->connected_event = connected;
             client->disconnected_event = disconnected;
-            client->send_end = TOKEN_FRAME_SIZE;
+            client->send_end = 0;
             client->phase = CLIENT_CONNECTING;
             client->connect_started = started;
             client->connect_pending = true;
@@ -1661,7 +1649,6 @@ void zlink_quic_test_mark_connected(zlink_quic_client *handle)
     client_state *client = acquire(handle);
     quic_platform_mutex_lock(&client->mutex);
     client->phase = CLIENT_CONNECTED;
-    client->send_end = TOKEN_FRAME_SIZE;
     quic_platform_mutex_unlock(&client->mutex);
     release(client);
 }
@@ -1709,7 +1696,7 @@ void zlink_quic_test_ack(zlink_quic_client *handle, uint64_t offset, uint64_t le
     quic_platform_mutex_lock(&client->mutex);
     client->send_next = NULL; /* Simulate ngtcp2 having accepted the queued frames. */
     quic_platform_mutex_unlock(&client->mutex);
-    acked_stream_data(NULL, 0, TOKEN_FRAME_SIZE + offset, len, &io, NULL);
+    acked_stream_data(NULL, 0, offset, len, &io, NULL);
     release(client);
 }
 

@@ -55,9 +55,11 @@ namespace
 {
 constexpr int wait_ms = 3000;
 using clock_type = std::chrono::steady_clock;
-using token_t = std::array<uint8_t, ZLINK_QUIC_CONNECT_TOKEN_BYTES>;
+constexpr size_t token_bytes = 2048;
+using token_t = std::array<uint8_t, token_bytes>;
 using bytes_t = std::vector<uint8_t>;
 constexpr size_t packet_prefix = 6;
+constexpr int silent_stream_observation_ms = 100;
 constexpr size_t mib = 1024 * 1024;
 constexpr size_t receive_window = 8192000;
 // Expected queue cost on the Linux test ABI: 48-byte node plus 42 bytes
@@ -117,17 +119,24 @@ uint16_t bind_core_listener (int cap_ = 0, uint64_t rcvhwm_ = 0, uint64_t sndhwm
     return static_cast<uint16_t> (atoi (strrchr (endpoint, ':') + 1));
 }
 
-void connect_client (uint16_t port_, const char *name_, const char *ca_, const token_t &token_)
+void connect_client (uint16_t port_, const char *name_, const char *ca_)
 {
     const zlink_quic_client_config config = {sizeof config, "127.0.0.1", port_, name_, ca_};
     client = zlink_quic_client_create (&config);
     TEST_ASSERT_NOT_NULL (client);
-    TEST_ASSERT_EQUAL_INT (0, zlink_quic_client_connect (client, token_.data (), token_.size ()));
+    TEST_ASSERT_EQUAL_INT (0, zlink_quic_client_connect (client));
 }
 
 bytes_t packet_for (const bytes_t &body_, const bytes_t &header_ = {});
 bytes_t receive_server_packet (const zlink_routing_id_t &rid_, const bytes_t &expected_,
                             zlink_stream_udp_message_info_t *info_ = nullptr);
+
+bytes_t send_test_token ()
+{
+    const auto auth = packet_for (bytes_t (token_bytes));
+    TEST_ASSERT_EQUAL_INT (0, zlink_quic_client_send (client, auth.data (), auth.size ()));
+    return auth;
+}
 
 void test_first_packet ()
 {
@@ -136,13 +145,20 @@ void test_first_packet ()
     for (size_t i = 0; i < submitted.size (); ++i)
         submitted[i] = static_cast<uint8_t> (i * 7 + i / 256);
     const auto expected = submitted;
-    connect_client (port, nullptr, certificates.ca_cert.c_str (), submitted);
-    submitted.fill (0);
+    connect_client (port, nullptr, certificates.ca_cert.c_str ());
 
     next_server_event (ZLINK_EVENT_ACCEPTED);
     const auto rid = next_server_event (ZLINK_EVENT_CONNECTION_READY).routing_id;
-    receive_server_packet (rid, packet_for (bytes_t (expected.begin (), expected.end ())));
+    zlink_pollitem_t readable = {server, 0, ZLINK_POLLIN, 0};
+    TEST_ASSERT_EQUAL_INT_MESSAGE (
+      0, zlink_poll (&readable, 1, silent_stream_observation_ms, nullptr),
+      "Server received data before the client polled CONNECTED");
+
     expect_client_event (ZLINK_QUIC_CONNECTED);
+    auto wire = packet_for (bytes_t (submitted.begin (), submitted.end ()));
+    TEST_ASSERT_EQUAL_INT (0, zlink_quic_client_send (client, wire.data (), wire.size ()));
+    std::fill (wire.begin (), wire.end (), 0);
+    receive_server_packet (rid, packet_for (bytes_t (expected.begin (), expected.end ())));
 
     TEST_ASSERT_EQUAL_INT (0, zlink_quic_client_close (client));
     TEST_ASSERT_EQUAL_INT (0, zlink_quic_client_close (client));
@@ -154,10 +170,11 @@ void test_first_packet ()
 
 void test_peer_close ()
 {
-    connect_client (bind_core_listener (), nullptr, certificates.ca_cert.c_str (), {});
+    connect_client (bind_core_listener (), nullptr, certificates.ca_cert.c_str ());
     next_server_event (ZLINK_EVENT_ACCEPTED);
     const auto ready = next_server_event (ZLINK_EVENT_CONNECTION_READY);
     expect_client_event (ZLINK_QUIC_CONNECTED);
+    send_test_token ();
     TEST_ASSERT_EQUAL_INT (ZLINK_CONNECT_OK, zlink_disconnect_rid (server, &ready.routing_id));
     expect_client_event (ZLINK_QUIC_DISCONNECTED, ZLINK_QUIC_CLOSED_BY_PEER);
     static const uint8_t empty_packet[6] = {};
@@ -198,14 +215,13 @@ bytes_t receive_server_packet (const zlink_routing_id_t &rid_, const bytes_t &ex
 
 zlink_routing_id_t connect_reliable (uint16_t port_)
 {
-    const token_t token = {};
-    connect_client (port_, nullptr, certificates.ca_cert.c_str (), token);
+    connect_client (port_, nullptr, certificates.ca_cert.c_str ());
     next_server_event (ZLINK_EVENT_ACCEPTED);
     const auto rid = next_server_event (ZLINK_EVENT_CONNECTION_READY).routing_id;
-    receive_server_packet (rid, packet_for (bytes_t (token.begin (), token.end ())));
     auto event = next_client_event (true);
     TEST_ASSERT_EQUAL_INT (ZLINK_QUIC_CONNECTED, event.type);
     zlink_quic_event_release (&event);
+    receive_server_packet (rid, send_test_token ());
     return rid;
 }
 
@@ -888,7 +904,7 @@ void test_unpolled_status_rss ()
         int result;
         do {
             errno = 0;
-            result = zlink_quic_client_connect (client, token.data (), token.size ());
+            result = zlink_quic_client_connect (client);
             if (result != 0) {
                 TEST_ASSERT_EQUAL_INT (EALREADY, errno);
                 msleep (1);
@@ -897,12 +913,11 @@ void test_unpolled_status_rss ()
         TEST_ASSERT_EQUAL_INT (0, result);
         next_server_event (ZLINK_EVENT_ACCEPTED, true);
         const auto rid = next_server_event (ZLINK_EVENT_CONNECTION_READY, true).routing_id;
-        receive_server_packet (rid, packet_for (bytes_t (token.begin (), token.end ())));
-        // Core can see the token before the client publishes CONNECTED.
-        // Wait for client send admission while leaving the status events queued.
+        const auto auth = packet_for (bytes_t (token.begin (), token.end ()));
+        // Leave CONNECTED queued while waiting for reliable send admission.
         const auto admission_deadline = clock_type::now () + std::chrono::milliseconds (wait_ms);
         do {
-            result = zlink_quic_client_send (client, wire.data (), wire.size ());
+            result = zlink_quic_client_send (client, auth.data (), auth.size ());
             if (result == 0)
                 break;
             TEST_ASSERT_EQUAL_INT (-1, result);
@@ -910,6 +925,8 @@ void test_unpolled_status_rss ()
             msleep (1);
         } while (clock_type::now () < admission_deadline);
         TEST_ASSERT_EQUAL_INT (0, result);
+        receive_server_packet (rid, auth);
+        TEST_ASSERT_EQUAL_INT (0, zlink_quic_client_send (client, wire.data (), wire.size ()));
         receive_server_packet (rid, wire);
         TEST_ASSERT_EQUAL_INT (0, zlink_quic_client_close (client));
         next_server_event (ZLINK_EVENT_DISCONNECTED, true);
@@ -921,7 +938,7 @@ void test_unpolled_status_rss ()
     }
     zlink_quic_event event = {};
     TEST_ASSERT_EQUAL_UINT64 (0, zlink_quic_client_poll (client, &event, 1));
-    printf ("V9 reconnect attempts=%u status events=%u with zero wire bytes\n", attempts,
+    printf ("V9 reconnect attempts=%u status events=%u without polling during attempts\n", attempts,
             2 * attempts);
 }
 
@@ -953,10 +970,11 @@ void test_large_echo ()
 void test_refused ()
 {
     const uint16_t port = bind_core_listener (1);
-    connect_client (port, nullptr, certificates.ca_cert.c_str (), {});
+    connect_client (port, nullptr, certificates.ca_cert.c_str ());
     expect_client_event (ZLINK_QUIC_CONNECTED);
+    send_test_token ();
     other_client = client;
-    connect_client (port, nullptr, certificates.ca_cert.c_str (), {});
+    connect_client (port, nullptr, certificates.ca_cert.c_str ());
     auto event = next_client_event ();
     TEST_ASSERT_EQUAL_INT (ZLINK_QUIC_DISCONNECTED, event.type);
     TEST_ASSERT_EQUAL_INT (ZLINK_QUIC_REFUSED, event.reason);
@@ -968,10 +986,11 @@ void test_system_trust ()
 {
     // This case runs last. Set the default trust file before starting its workers.
     TEST_ASSERT_EQUAL_INT (0, setenv ("SSL_CERT_FILE", certificates.ca_cert.c_str (), 1));
-    connect_client (bind_core_listener (), "localhost", nullptr, {});
+    connect_client (bind_core_listener (), "localhost", nullptr);
     next_server_event (ZLINK_EVENT_ACCEPTED);
     next_server_event (ZLINK_EVENT_CONNECTION_READY);
     expect_client_event (ZLINK_QUIC_CONNECTED);
+    send_test_token ();
     zlink_quic_client_destroy (&client);
     TEST_ASSERT_NULL (client);
     next_server_event (ZLINK_EVENT_DISCONNECTED);
@@ -980,25 +999,35 @@ void test_system_trust ()
 void test_wrong_ca ()
 {
     // The fixture leaf is a valid PEM with a different trust identity from the issuer.
-    connect_client (bind_core_listener (), "localhost", certificates.server_cert.c_str (), {});
+    connect_client (bind_core_listener (), "localhost", certificates.server_cert.c_str ());
     expect_client_event (ZLINK_QUIC_DISCONNECTED, ZLINK_QUIC_CERT_VERIFY_FAILED);
 }
 
 void test_wrong_name ()
 {
-    connect_client (bind_core_listener (), "wrong.example", certificates.ca_cert.c_str (), {});
+    connect_client (bind_core_listener (), "wrong.example", certificates.ca_cert.c_str ());
     expect_client_event (ZLINK_QUIC_DISCONNECTED, ZLINK_QUIC_CERT_VERIFY_FAILED);
 }
 
-QUIC_STATUS QUIC_API on_truncated_stream (HQUIC stream_, void *context_, QUIC_STREAM_EVENT *event_)
+struct raw_peer_t
+{
+    const QUIC_BUFFER *reply = nullptr;
+    std::atomic<uint64_t> received_bytes{0};
+    std::atomic<bool> closed_by_peer{false};
+};
+
+raw_peer_t raw_peer;
+
+QUIC_STATUS QUIC_API on_raw_stream (HQUIC stream_, void *context_, QUIC_STREAM_EVENT *event_)
 {
     if (event_->Type == QUIC_STREAM_EVENT_SHUTDOWN_COMPLETE)
         api->StreamClose (stream_);
-    if (event_->Type == QUIC_STREAM_EVENT_RECEIVE
-        && event_->RECEIVE.AbsoluteOffset + event_->RECEIVE.TotalBufferLength
-             == packet_prefix + ZLINK_QUIC_CONNECT_TOKEN_BYTES) {
-        const auto reply = static_cast<const QUIC_BUFFER *> (context_);
-        if (QUIC_FAILED (api->StreamSend (stream_, reply, 1, QUIC_SEND_FLAG_FIN, nullptr)))
+    if (event_->Type == QUIC_STREAM_EVENT_RECEIVE) {
+        auto &peer = *static_cast<raw_peer_t *> (context_);
+        peer.received_bytes += event_->RECEIVE.TotalBufferLength;
+        if (peer.reply && event_->RECEIVE.AbsoluteOffset + event_->RECEIVE.TotalBufferLength
+                            == packet_prefix + token_bytes
+            && QUIC_FAILED (api->StreamSend (stream_, peer.reply, 1, QUIC_SEND_FLAG_FIN, nullptr)))
             api->StreamShutdown (stream_, QUIC_STREAM_SHUTDOWN_FLAG_ABORT, 0);
     }
     return QUIC_STATUS_SUCCESS;
@@ -1008,11 +1037,16 @@ QUIC_STATUS QUIC_API on_connection (HQUIC handle_, void *context_, QUIC_CONNECTI
 {
     if (event_->Type == QUIC_CONNECTION_EVENT_SHUTDOWN_COMPLETE)
         api->ConnectionClose (handle_);
+    if (context_
+        && (event_->Type == QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_PEER
+            || (event_->Type == QUIC_CONNECTION_EVENT_SHUTDOWN_INITIATED_BY_TRANSPORT
+                && event_->SHUTDOWN_INITIATED_BY_TRANSPORT.Status == QUIC_STATUS_SUCCESS)))
+        static_cast<raw_peer_t *> (context_)->closed_by_peer = true;
     if (event_->Type == QUIC_CONNECTION_EVENT_PEER_STREAM_STARTED) {
         const auto stream = event_->PEER_STREAM_STARTED.Stream;
         if (!context_)
             return QUIC_STATUS_NOT_SUPPORTED;
-        api->SetCallbackHandler (stream, reinterpret_cast<void *> (on_truncated_stream), context_);
+        api->SetCallbackHandler (stream, reinterpret_cast<void *> (on_raw_stream), context_);
     }
     return QUIC_STATUS_SUCCESS;
 }
@@ -1026,7 +1060,7 @@ QUIC_STATUS QUIC_API on_listener (HQUIC, void *context_, QUIC_LISTENER_EVENT *ev
     return api->ConnectionSetConfiguration (handle, configuration);
 }
 
-uint16_t start_raw_listener (const char *alpn_, bool datagram_, QUIC_BUFFER *reply_ = nullptr)
+uint16_t start_raw_listener (const char *alpn_, bool datagram_, raw_peer_t *peer_ = nullptr)
 {
     TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_SUCCESS, MsQuicOpen2 (&api));
     const QUIC_REGISTRATION_CONFIG config = {"zlink-quic-interop", QUIC_EXECUTION_PROFILE_LOW_LATENCY};
@@ -1034,7 +1068,7 @@ uint16_t start_raw_listener (const char *alpn_, bool datagram_, QUIC_BUFFER *rep
     QUIC_SETTINGS settings = {};
     settings.IsSet.DatagramReceiveEnabled = TRUE;
     settings.DatagramReceiveEnabled = datagram_;
-    if (reply_) {
+    if (peer_) {
         settings.IsSet.PeerBidiStreamCount = TRUE;
         settings.PeerBidiStreamCount = 1;
     }
@@ -1049,7 +1083,7 @@ uint16_t start_raw_listener (const char *alpn_, bool datagram_, QUIC_BUFFER *rep
     TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_SUCCESS, api->ConfigurationLoadCredential (
       configuration, &credentials));
     TEST_ASSERT_EQUAL_UINT (QUIC_STATUS_SUCCESS, api->ListenerOpen (
-      registration, on_listener, reply_, &listener));
+      registration, on_listener, peer_, &listener));
     QUIC_ADDR address = {};
     QuicAddrSetFamily (&address, QUIC_ADDRESS_FAMILY_INET);
     QuicAddrSetToLoopback (&address);
@@ -1065,27 +1099,49 @@ void test_bad_packet_disconnects ()
     // One valid header-only frame followed by a body declared as 2 B but
     // terminated by FIN after 1 B.
     static uint8_t data[] = {0, 2, 0, 0, 0, 0, 0xab, 0xcd, 0, 0, 0, 0, 0, 2, 0xee};
-    static QUIC_BUFFER reply = {sizeof data, data};
-    connect_client (start_raw_listener ("zlink-stream/1", true, &reply), nullptr,
-                    certificates.ca_cert.c_str (), {});
+    static const QUIC_BUFFER reply = {sizeof data, data};
+    raw_peer.reply = &reply;
+    connect_client (start_raw_listener ("zlink-stream/1", true, &raw_peer), nullptr,
+                    certificates.ca_cert.c_str ());
     expect_client_event (ZLINK_QUIC_CONNECTED);
+    send_test_token ();
     receive_client_wire (packet_for ({}, {0xab, 0xcd}), true);
     expect_client_event (ZLINK_QUIC_DISCONNECTED, ZLINK_QUIC_PROTOCOL_ERROR);
     zlink_quic_event event;
     TEST_ASSERT_EQUAL_UINT (0, zlink_quic_client_poll (client, &event, 1));
 }
 
+void test_close_without_sending ()
+{
+    connect_client (start_raw_listener ("zlink-stream/1", true, &raw_peer), nullptr,
+                    certificates.ca_cert.c_str ());
+    expect_client_event (ZLINK_QUIC_CONNECTED);
+    // Give any unsolicited STREAM data time to arrive before shutdown can discard it.
+    const auto observation_end =
+      clock_type::now () + std::chrono::milliseconds (silent_stream_observation_ms);
+    while (!raw_peer.received_bytes && clock_type::now () < observation_end)
+        msleep (1);
+    TEST_ASSERT_EQUAL_INT (0, zlink_quic_client_close (client));
+    expect_client_event (ZLINK_QUIC_DISCONNECTED, ZLINK_QUIC_CLOSED_BY_APP);
+
+    const auto deadline = clock_type::now () + std::chrono::milliseconds (wait_ms);
+    while (!raw_peer.closed_by_peer && clock_type::now () < deadline)
+        msleep (1);
+    TEST_ASSERT_TRUE (raw_peer.closed_by_peer.load ());
+    TEST_ASSERT_EQUAL_UINT64 (0, raw_peer.received_bytes.load ());
+}
+
 void test_wrong_alpn ()
 {
     connect_client (start_raw_listener ("different-protocol", true), nullptr,
-                    certificates.ca_cert.c_str (), {});
+                    certificates.ca_cert.c_str ());
     expect_client_event (ZLINK_QUIC_DISCONNECTED, ZLINK_QUIC_ALPN_MISMATCH);
 }
 
 void test_no_datagram ()
 {
     connect_client (start_raw_listener ("zlink-stream/1", false), nullptr,
-                    certificates.ca_cert.c_str (), {});
+                    certificates.ca_cert.c_str ());
     expect_client_event (ZLINK_QUIC_DISCONNECTED, ZLINK_QUIC_NO_DATAGRAM);
 }
 
@@ -1100,7 +1156,7 @@ void test_closed_port ()
     socklen_t length = sizeof address;
     TEST_ASSERT_EQUAL_INT (0, getsockname (fd, reinterpret_cast<sockaddr *> (&address), &length));
     TEST_ASSERT_EQUAL_INT (0, close (fd));
-    connect_client (ntohs (address.sin_port), nullptr, certificates.ca_cert.c_str (), {});
+    connect_client (ntohs (address.sin_port), nullptr, certificates.ca_cert.c_str ());
     // Linux delivers loopback ICMP port unreachable to the connected UDP socket.
     expect_client_event (ZLINK_QUIC_DISCONNECTED, ZLINK_QUIC_NETWORK_ERROR);
 }
@@ -1109,6 +1165,9 @@ void test_closed_port ()
 void setUp ()
 {
     certificates = make_tls_test_files ();
+    raw_peer.reply = nullptr;
+    raw_peer.received_bytes = 0;
+    raw_peer.closed_by_peer = false;
 }
 
 void tearDown ()
@@ -1173,6 +1232,7 @@ int main (int argc, char **argv)
     if (argc != 1)
         return 2;
     RUN_TEST (test_first_packet);
+    RUN_TEST (test_close_without_sending);
     RUN_TEST (test_reliable_echo);
     RUN_TEST (test_datagram_echo);
 #ifdef ZLINK_QUIC_CLIENT_INTEROP_TEST

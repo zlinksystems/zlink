@@ -9,6 +9,7 @@ enum
     v2_wait_ms = 10000,
     v2_disconnect_settle_ms = 50,
     v2_packet_prefix = 6,
+    v2_token_bytes = 2048,
     v2_header_size = 3,
     /* UNRELIABLE_BODY_MAX in zlink_quic_client.c and 02-udp-transport.md §3.4
      * cap the DATAGRAM header plus body at 890 bytes before any lower path limit. */

@@ -63,8 +63,7 @@ static void check_packaged_client(const char *ca_file)
 
     /* Receiving the Initial proves the product loaded the PEM, initialized TLS
      * and sent through ngtcp2 from the packaged archive. */
-    const uint8_t token[ZLINK_QUIC_CONNECT_TOKEN_BYTES] = {0};
-    CHECK(zlink_quic_client_connect(client, token, sizeof(token)) == 0);
+    CHECK(zlink_quic_client_connect(client) == 0);
     struct pollfd ready = {.fd = peer, .events = POLLIN};
     CHECK(poll(&ready, 1, 5000) == 1 && (ready.revents & POLLIN));
     uint8_t packet[1500];
