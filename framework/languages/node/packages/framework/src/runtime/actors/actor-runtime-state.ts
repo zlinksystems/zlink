@@ -177,10 +177,21 @@ export function startActorTeardown(
   return { accepted, terminal: ready.then(teardown) };
 }
 
+export type ZLinkActorCleanupReason = 'unpublished' | 'ownership-lost' | 'destroyed';
+
 export class ZLinkActorRuntimeState {
   private creationTask: Promise<ZLinkActorCreationAttemptResult> | undefined;
   private configured = false;
   private context: ZLinkActorContext | undefined;
+  private cleanupReasonValue: ZLinkActorCleanupReason | undefined;
+
+  get cleanupReason(): ZLinkActorCleanupReason | undefined {
+    return this.cleanupReasonValue;
+  }
+
+  ownsContext(context: ZLinkActorContext): boolean {
+    return this.context === context;
+  }
   private actorTypeValue: string | undefined;
   private meshNameValue: string | undefined;
   private actorValue: ZLinkActor | undefined;
@@ -423,7 +434,10 @@ export class ZLinkActorRuntimeState {
   }
 
   ensureContext(createContext: () => ZLinkActorContext): ZLinkActorContext {
-    this.context ??= createContext();
+    if (this.context === undefined) {
+      this.cleanupReasonValue = undefined;
+      this.context = createContext();
+    }
     return this.context;
   }
 
@@ -469,6 +483,8 @@ export class ZLinkActorRuntimeState {
 
   clearFailedCreation(task: Promise<ZLinkActorCreationAttemptResult>): boolean {
     if (this.creationTask === task && this.actorValue === undefined) {
+      this.cleanupReasonValue = 'unpublished';
+      this.context = undefined;
       this.creationTask = undefined;
       this.actorTypeValue = undefined;
       this.createRequestPayloadValue = undefined;
@@ -596,7 +612,8 @@ export class ZLinkActorRuntimeState {
     this.spotMembershipEpochValue = 0n;
   }
 
-  clearAfterDestroy(): void {
+  clearAfterDestroy(reason?: ZLinkActorCleanupReason): void {
+    this.cleanupReasonValue = reason;
     this.creationTask = undefined;
     this.configured = false;
     this.context = undefined;

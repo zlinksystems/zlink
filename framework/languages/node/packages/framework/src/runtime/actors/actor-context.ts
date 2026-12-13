@@ -63,7 +63,8 @@ export class DefaultZLinkActorContext implements ZLinkActorContext {
     private readonly messageSerializers: ReadonlyMap<string, ZLinkMessageSerializer> | undefined,
     private readonly meshNameProvider: ZLinkActorManagerOptions['actorMeshNameProvider']
   ) {
-    this.boundSession = boundSessionFactory?.(state.actorId) ?? new UnboundZLinkSession();
+    this.boundSession =
+      boundSessionFactory?.(state.actorId, { state, context: this }) ?? new UnboundZLinkSession();
   }
 
   get meshName(): string {

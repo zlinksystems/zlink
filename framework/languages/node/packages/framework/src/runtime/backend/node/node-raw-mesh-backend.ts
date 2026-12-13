@@ -1,3 +1,7 @@
+import {
+  createInternalFrameworkException,
+  ZLinkFrameworkInternalErrorKind
+} from '../../framework-errors-internal';
 import { NODE_MAX_TIMER_DELAY_MS } from '../../execution/deadline-timer';
 import type { ServiceActorRouteFence } from '../../foundation/service-stateful-wire-codec';
 import type { MeshOperationSubmission } from '../mesh-completion-table';
@@ -6,7 +10,8 @@ import type { PendingOperation } from '../../foundation/operation-registry';
 import { routingIdsEqual } from '../../routing-id';
 import { requestDurableService } from '../../foundation/durable-service-request';
 import { encodeRoutingIdStorageHex, toBackendRoutingId } from '../../routing-id';
-import { streamFrameWithActorSlot } from '../../streams/protocol';
+import { streamFrameWithActorSlot, ZLinkStreamMessageKind } from '../../streams/protocol';
+import { decodeStreamWireFrame, decodeStreamWireHeader } from '@zlink-systems/stream-wire';
 import {
   RoutingId as BindingRoutingId,
   ConfigError,
@@ -82,7 +87,10 @@ import {
   StreamSessionRuntimeState
 } from '../../foundation/service-runtime-contracts';
 
-import { serviceSessionBindingIngressPortIfRegistered } from '../../foundation/service-session-binding-ingress-port';
+import {
+  serviceSessionBindingIngressPortIfRegistered,
+  type ServiceSessionPushSource
+} from '../../foundation/service-session-binding-ingress-port';
 import type {
   ServiceActorRef,
   ServiceSessionBinding,
@@ -2536,10 +2544,26 @@ class RawStreamSessionService implements StreamSessionService {
         sessionRid,
         actor,
         timeoutMs,
-        (_targetSessionRid, payloadFrame) => this.deliver(sessionKey, actor.actorId, payloadFrame),
+        (_targetSessionRid, payloadFrame, source) =>
+          this.deliver(sessionKey, actor.actorId, payloadFrame, source),
         onBindingReplaced,
         actorAuthority,
-        close
+        close === undefined
+          ? undefined
+          : async (source) => {
+              const owner = serviceSessionBindingIngressPortIfRegistered(this);
+              if (
+                owner !== undefined &&
+                (await owner.actorSlot(actor.actorId, sessionRid, source)) === undefined
+              ) {
+                throw createInternalFrameworkException(
+                  ZLinkFrameworkInternalErrorKind.ActorLocationStale,
+                  `Actor '${actor.actorId}' no longer owns the current Session binding.`,
+                  true
+                );
+              }
+              await close();
+            }
       )
     );
   }
@@ -2581,21 +2605,29 @@ class RawStreamSessionService implements StreamSessionService {
   private async deliver(
     sessionRid: string,
     actorId: string,
-    payload: Uint8Array
+    payload: Uint8Array,
+    source: ServiceSessionPushSource
   ): Promise<boolean> {
     const target = this.sessionTargets.get(sessionRid);
-    const actorSlot =
-      target === undefined
-        ? undefined
-        : await serviceSessionBindingIngressPortIfRegistered(this)?.actorSlot(actorId, target);
-    if (this.closed) throw new ZLinkBackendResultError('submit', SubmitResult.Terminated);
-    if (target === undefined || actorSlot === undefined) return false;
+    if (target === undefined) return false;
     const parts = decodeMultipartParts(
       decodeApplicationPayloadView(payload).payload,
       borrowMultipartPart
     );
     if (parts.length === 0) return false;
-    parts[0] = streamFrameWithActorSlot(parts[0]!, actorSlot);
+    const frame = decodeStreamWireFrame(parts[0]!);
+    const header = decodeStreamWireHeader(frame.header);
+    const actorSlot = await serviceSessionBindingIngressPortIfRegistered(this)?.actorSlot(
+      actorId,
+      target,
+      header.kind === ZLinkStreamMessageKind.Send ||
+        header.kind === ZLinkStreamMessageKind.Unreliable
+        ? source
+        : undefined
+    );
+    if (this.closed) throw new ZLinkBackendResultError('submit', SubmitResult.Terminated);
+    if (actorSlot === undefined) return false;
+    parts[0] = streamFrameWithActorSlot({ header, payload: frame.payload }, actorSlot);
     try {
       let submit = this.stream.send(target as unknown as BindingRoutingId).message(parts[0]!);
       for (let index = 1; index < parts.length; index++) {

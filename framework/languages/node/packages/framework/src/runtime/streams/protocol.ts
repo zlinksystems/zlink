@@ -42,12 +42,17 @@ const EMPTY_STREAM_METADATA: ReadonlyMap<string, string> = new Map();
 
 export { ZlinkStreamCodec as ZLinkStreamCodec } from '@zlink-systems/stream-wire';
 
-export function streamFrameWithActorSlot(frame: Uint8Array, actorSlot: number): Buffer {
-  const decoded = decodeStreamWireFrame(frame);
-  const header = decodeStreamWireHeader(decoded.header);
+export function streamFrameWithActorSlot(
+  frame: Uint8Array | { readonly header: ZLinkStreamWireHeader; readonly payload: Uint8Array },
+  actorSlot: number
+): Buffer {
+  if (frame instanceof Uint8Array) {
+    const decoded = decodeStreamWireFrame(frame);
+    frame = { header: decodeStreamWireHeader(decoded.header), payload: decoded.payload };
+  }
   const encoded = encodeStreamWireFrame(
-    encodeStreamWireHeader({ ...header, actorSlot }),
-    decoded.payload
+    encodeStreamWireHeader({ ...frame.header, actorSlot }),
+    frame.payload
   );
   return Buffer.from(encoded.buffer, encoded.byteOffset, encoded.byteLength);
 }

@@ -1,3 +1,4 @@
+import type { ServiceSessionPushSource } from '../foundation/service-session-binding-ingress-port';
 import { scheduleDeadline } from '../execution/deadline-timer';
 import { logDiagnostic, type ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
 import type { ActorRef, RoutingId, ZLinkActor } from '../../contracts';
@@ -117,15 +118,19 @@ export class ZLinkRemoteBoundSessionRelay {
     return await this.receiveBoundSessionFrame(response);
   }
 
-  private async receiveBoundSessionFrame(input: {
-    readonly actorId: string;
-    readonly frame: Buffer;
-    readonly actorPacketTarget?: unknown;
-  }): Promise<boolean> {
+  private async receiveBoundSessionFrame(
+    input: {
+      readonly actorId: string;
+      readonly frame: Buffer;
+      readonly actorPacketTarget?: unknown;
+    },
+    source?: ServiceSessionPushSource
+  ): Promise<boolean> {
     await this.options.updateRemoteActorPacketTarget(input.actorId, input.actorPacketTarget);
-    return await this.options
-      .streamBindingRuntime()
-      .sendLocalBoundSessionFrame(input.actorId, input.frame);
+    const runtime = this.options.streamBindingRuntime();
+    return source === undefined
+      ? await runtime.sendLocalBoundSessionFrame(input.actorId, input.frame)
+      : await runtime.sendLocalBoundSessionFrame(input.actorId, input.frame, source);
   }
 
   async receiveRoutedBoundSessionError(
@@ -142,10 +147,20 @@ export class ZLinkRemoteBoundSessionRelay {
       .sendLocalBoundSessionError(actorId, packetName, requestSeq, error, metadata);
   }
 
-  async receiveRemoteBoundSessionSend(payload: unknown): Promise<{ readonly ok: boolean }> {
-    return {
-      ok: await this.receiveBoundSessionFrame(decodeRemoteBoundSessionSendPayload(payload))
-    };
+  async receiveRemoteBoundSessionSend(
+    payload: unknown,
+    sourceNodeRid?: RoutingId
+  ): Promise<{ readonly ok: boolean }> {
+    const decoded = decodeRemoteBoundSessionSendPayload(payload);
+    const source =
+      sourceNodeRid === undefined
+        ? undefined
+        : {
+            nodeRid: sourceNodeRid,
+            objectGeneration:
+              decoded.actorGeneration === undefined ? undefined : BigInt(decoded.actorGeneration)
+          };
+    return { ok: await this.receiveBoundSessionFrame(decoded, source) };
   }
 
   async receiveRemoteBoundSessionResponse(payload: unknown): Promise<{ readonly ok: boolean }> {

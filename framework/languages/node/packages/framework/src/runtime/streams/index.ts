@@ -1,3 +1,4 @@
+import type { ServiceSessionPushSource } from '../foundation/service-session-binding-ingress-port';
 import type { ZLinkTelemetryLease } from '../diagnostics/message-flow-delivery';
 import type { ZLinkDiagnosticLease } from '../diagnostics/diagnostic-log';
 import {
@@ -401,7 +402,7 @@ export class ZLinkStreamRuntimeManager {
           node.nativeSessionServices.push(service);
           const bindingOwner = actorSessionBindingRuntimeOwner(this.options.bindingRuntime);
           registerServiceSessionBindingIngressPort(service, {
-            actorSlot: (actorId, sessionRid) => bindingOwner.actorSlot(actorId, sessionRid)
+            actorSlot: bindingOwner.actorSlot
           });
           nativeSessionRoutes.set(meshName, {
             service,
@@ -646,8 +647,15 @@ export class ZLinkStreamBindingRuntime {
       acceptSessionRelocationRoute: (value, apply) =>
         this.routes.acceptSessionRelocationRoute(value, apply),
       clearSessionRelocationResults: () => this.routes.clearSessionRelocationResults(),
-      actorSlot: async (actorId, sessionRid) =>
-        (await this.routes.routeForSessionBinding(actorId, sessionRid))?.actorSlot,
+      actorSlot: async (actorId, sessionRid, source) =>
+        (
+          await this.routes.routeForSessionBinding(
+            actorId,
+            sessionRid,
+            source?.bindingGeneration,
+            source
+          )
+        )?.actorSlot,
       relocationSnapshot: (actorId, sealId) => this.routes.relocationSnapshot(actorId, sealId),
       applyRelocation: (...args) => this.routes.applyRelocation(...args),
       observeRelocationTerminal: (...args) => this.routes.observeRelocationTerminal(...args),
@@ -852,8 +860,12 @@ export class ZLinkStreamBindingRuntime {
     );
   }
 
-  async sendLocalBoundSessionFrame(actorId: string, frame: Buffer): Promise<boolean> {
-    return await this.boundSessions.sendLocalBoundSessionFrame(actorId, frame);
+  async sendLocalBoundSessionFrame(
+    actorId: string,
+    frame: Buffer,
+    source?: ServiceSessionPushSource
+  ): Promise<boolean> {
+    return await this.boundSessions.sendLocalBoundSessionFrame(actorId, frame, source);
   }
 
   async sendLocalBoundSessionError(

@@ -47,6 +47,7 @@ import type { ZLinkActorManagerOptions } from './actor-runtime-contracts';
 import {
   startActorTeardown,
   ZLinkActorRuntimeState,
+  type ZLinkActorCleanupReason,
   toFrameworkActorRef,
   type ZLinkActorCreationAttemptResult
 } from './actor-runtime-state';
@@ -160,7 +161,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
     this.transferredActorRollback = new ZLinkTransferredActorRollbackCoordinator(
       this.states,
       options,
-      (actorId, state) => this.finalizeDestroyedActor(actorId, state)
+      (actorId, state) => this.finalizeRolledBackActor(actorId, state)
     );
   }
 
@@ -498,7 +499,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
       if (nativeRef !== undefined) node.discardRelocatedActor?.(nativeRef);
       this.relocationStaged.delete(actorId);
       const failedState = this.states.get(actorId);
-      await this.finalizeActorState(failedState);
+      await this.finalizeActorState(failedState, 'unpublished');
       throw error;
     }
   }
@@ -511,7 +512,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
   }
 
   async abortRelocationActor(actorId: string): Promise<void> {
-    await this.releaseLocalActor(actorId);
+    await this.releaseLocalActor(actorId, undefined, 'unpublished');
   }
 
   async completeRelocationSource(
@@ -543,7 +544,8 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
 
   private async releaseLocalActor(
     actorId: string,
-    exactNativeActorRef?: ZLinkBackendActorRef
+    exactNativeActorRef?: ZLinkBackendActorRef,
+    reason?: ZLinkActorCleanupReason
   ): Promise<void> {
     const state = this.states.get(actorId);
     if (state === undefined) return;
@@ -554,7 +556,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
       failures.push(error);
     }
     try {
-      await this.completeCoreRelocationSource(actorId, state);
+      await this.finalizeActorState(state, reason);
     } catch (error) {
       failures.push(error);
     }
@@ -605,7 +607,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
             failures.push(error);
           }
         })();
-        state.clearAfterDestroy();
+        state.clearAfterDestroy('ownership-lost');
         if (this.detachActorStateRegistration(state))
           this.options.metrics?.change(METRIC_NAMES.ActorCount, -1);
         const disposal = (async () => {
@@ -631,12 +633,15 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
     }
   }
 
-  private async finalizeActorState(state: ZLinkActorRuntimeState | undefined): Promise<void> {
+  private async finalizeActorState(
+    state: ZLinkActorRuntimeState | undefined,
+    reason?: ZLinkActorCleanupReason
+  ): Promise<void> {
     if (state === undefined) return;
     try {
       await this.disposeActorHandlers(state);
     } finally {
-      state.clearAfterDestroy();
+      state.clearAfterDestroy(reason);
       this.detachActorStateRegistration(state);
     }
   }
@@ -649,7 +654,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
     return true;
   }
 
-  private async finalizeDestroyedActor(
+  private async finalizeRolledBackActor(
     actorId: string,
     state: ZLinkActorRuntimeState
   ): Promise<void> {
@@ -657,7 +662,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
     try {
       await this.options.actorDestroyedCleanup?.(actorId);
     } finally {
-      await this.finalizeActorState(state);
+      await this.finalizeActorState(state, 'unpublished');
       this.options.metrics?.change(METRIC_NAMES.ActorCount, -1);
     }
   }
@@ -702,7 +707,7 @@ export class DefaultZLinkActorManager implements ZLinkActorManager {
             current
           );
         }
-        state.clearAfterDestroy();
+        state.clearAfterDestroy('destroyed');
         if (this.detachActorStateRegistration(state)) {
           this.options.metrics?.change(METRIC_NAMES.ActorCount, -1);
         }

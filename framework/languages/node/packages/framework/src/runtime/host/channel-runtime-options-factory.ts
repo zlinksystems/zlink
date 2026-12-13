@@ -64,10 +64,11 @@ export class ZLinkChannelRuntimeOptionsFactory {
       [
         ZLINK_REMOTE_BOUND_SESSION_SEND_PACKET,
         {
-          handle: async (payload) => {
+          handle: async (payload, context) => {
             const { ok } =
               await this.options.boundSessionRelay.boundSessions.receiveRemoteBoundSessionSend(
-                payload
+                payload,
+                context.sourceNodeRid
               );
             if (!ok) {
               // A rejected relocation-fenced outbound must not read as a

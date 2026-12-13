@@ -1,4 +1,4 @@
-import type { RoutingId } from '../../contracts';
+import type { ServiceSessionBindingIngressPort } from '../foundation/service-session-binding-ingress-port';
 import type {
   ServiceSessionRelocationSeal,
   ServiceSessionRelocationRoute
@@ -20,7 +20,7 @@ export interface ZLinkActorSessionBindingRuntimeOwner {
     apply: () => Promise<void>
   ): Promise<boolean>;
   clearSessionRelocationResults(): Promise<void>;
-  actorSlot(actorId: string, sessionRid: RoutingId): Promise<number | undefined>;
+  actorSlot: ServiceSessionBindingIngressPort['actorSlot'];
   relocationSnapshot(
     actorId: string,
     sealId: string

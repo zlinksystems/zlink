@@ -4,6 +4,7 @@ import type {
   ActorRef,
   Type,
   ZLinkActor,
+  ZLinkActorContext,
   ZLinkActorFactory,
   ZLinkBoundSession,
   ZLinkMessage,
@@ -102,7 +103,15 @@ export interface ZLinkActorRuntimeLocationLookup {
   resolveActorRef(actorId: string, signal?: AbortSignal): Promise<ActorRef | undefined>;
 }
 
-export type ZLinkActorBoundSessionFactory = (actorId: string) => ZLinkBoundSession;
+export interface ZLinkBoundSessionActorOwner {
+  readonly state: ZLinkActorRuntimeState;
+  readonly context: ZLinkActorContext;
+}
+
+export type ZLinkActorBoundSessionFactory = (
+  actorId: string,
+  owner?: ZLinkBoundSessionActorOwner
+) => ZLinkBoundSession;
 
 export interface ZLinkActorJoinCoordinator {
   /**

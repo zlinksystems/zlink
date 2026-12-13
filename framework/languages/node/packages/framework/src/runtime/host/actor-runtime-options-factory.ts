@@ -29,6 +29,7 @@ import type {
   ZLinkStreamActorLifecyclePort
 } from '../streams/stream-binding-runtime-ports';
 import { ZLinkNativeFallbackBoundSession } from '../streams/native-fallback-bound-session';
+import { requireBoundSessionPushOwner } from '../streams/bound-session-service';
 import type { ZLinkActorTransferRuntime } from './actor-transfer-runtime';
 import type { ZLinkRuntimeAdmissionGate } from '../admission';
 import type { ZLinkRemoteActorPacketTarget, ZLinkRemoteBoundSessionTarget } from '../actors';
@@ -245,18 +246,20 @@ export class ZLinkActorRuntimeOptionsFactory {
       },
       nativeActorCompletionTableProvider: this.options.primaryMeshCompletions,
       locationLifecycle: this.options.locationLifecycle(),
-      boundSessionFactory: (actorId) =>
+      boundSessionFactory: (actorId, owner) =>
         new ZLinkNativeFallbackBoundSession({
           runtime: this.options.streamBindingRuntime,
           routedTransport: this.options.routeTransport,
           targetProvider: () => {
             const state = this.options.actorManager()?.getState(actorId);
-            if (state === undefined && this.options.hasDestroyedActorRef(actorId)) {
-              throw createInternalFrameworkException(
-                ZLinkFrameworkInternalErrorKind.RequestTargetNotFound,
-                `Actor '${actorId}' was destroyed.`
-              );
-            }
+            requireBoundSessionPushOwner(
+              actorId,
+              state,
+              owner,
+              state === undefined &&
+                owner === undefined &&
+                this.options.hasDestroyedActorRef(actorId)
+            );
             const actorRef = state?.nativeActorRef;
             const meshName =
               state?.meshName ??
