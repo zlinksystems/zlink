@@ -24,16 +24,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
-      - name: Download and verify Android NDK r27c
+      - name: Download and verify the pinned Android NDK
         shell: bash
-        run: |
-          archive="$RUNNER_TEMP/android-ndk-r27c-linux.zip"
-          curl --fail --silent --show-error --location --output "$archive" \
-            https://dl.google.com/android/repository/android-ndk-r27c-linux.zip
-          bash core/quic-client/build-android.sh --verify-ndk "$archive"
-          unzip -q "$archive" -d "$RUNNER_TEMP"
-          echo "ANDROID_NDK_ARCHIVE=$archive" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_ROOT=$RUNNER_TEMP/android-ndk-r27c" >> "$GITHUB_ENV"
+        run: bash core/quic-client/build-android.sh --download-ndk "$RUNNER_TEMP/android-ndk" >> "$GITHUB_ENV"
       - name: Build both ABIs and check 16 KiB alignment and symbols
         shell: bash
         run: bash core/quic-client/build-android.sh "$RUNNER_TEMP/quic-android-build" "$RUNNER_TEMP/quic-android-package"

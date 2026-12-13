@@ -2,24 +2,37 @@
 # SPDX-License-Identifier: MPL-2.0
 set -euo pipefail
 
+# The one owner of the pinned Android NDK inputs; CI downloads through
+# --download-ndk instead of keeping its own URL or folder name.
+ndk_release=r27c
+ndk_revision=27.2.12479018
+ndk_sha256=59c2f6dc96743b5daf5d1626684640b20a6bd2b1d85b13156b90333741bad5cc
+ndk_url=https://dl.google.com/android/repository/android-ndk-$ndk_release-linux.zip
+
 verify_ndk_archive() {
-  local ndk_sha256=59c2f6dc96743b5daf5d1626684640b20a6bd2b1d85b13156b90333741bad5cc
   printf '%s  %s\n' "$ndk_sha256" "$1" | sha256sum --check
 }
 
-if [[ $# == 2 && $1 == --verify-ndk ]]; then
-  verify_ndk_archive "$2"
+if [[ $# == 2 && $1 == --download-ndk ]]; then
+  mkdir -p -- "$2"
+  archive="$2/android-ndk-$ndk_release-linux.zip"
+  curl --fail --silent --show-error --location --output "$archive" "$ndk_url"
+  verify_ndk_archive "$archive" >&2
+  unzip -q "$archive" -d "$2"
+  # Print the two values the build below expects, for the caller's environment.
+  echo "ANDROID_NDK_ARCHIVE=$archive"
+  echo "ANDROID_NDK_ROOT=$2/android-ndk-$ndk_release"
   exit
 fi
 if [[ $# != 2 ]]; then
-  echo "usage: ANDROID_NDK_ARCHIVE=<NDK r27c Linux zip> ANDROID_NDK_ROOT=<extracted NDK> $0 <build-dir> <package-dir>" >&2
-  echo "       $0 --verify-ndk <NDK r27c Linux zip>" >&2
+  echo "usage: ANDROID_NDK_ARCHIVE=<NDK $ndk_release Linux zip> ANDROID_NDK_ROOT=<extracted NDK> $0 <build-dir> <package-dir>" >&2
+  echo "       $0 --download-ndk <dir>   (prints ANDROID_NDK_ARCHIVE and ANDROID_NDK_ROOT)" >&2
   exit 2
 fi
-verify_ndk_archive "${ANDROID_NDK_ARCHIVE:?Set ANDROID_NDK_ARCHIVE to the Linux NDK r27c zip}"
-ndk=$(realpath "${ANDROID_NDK_ROOT:?Set ANDROID_NDK_ROOT to the Linux NDK r27c}")
-if ! grep -Fxq 'Pkg.Revision = 27.2.12479018' "$ndk/source.properties"; then
-  echo "Android QUIC client requires NDK r27c (27.2.12479018)" >&2
+verify_ndk_archive "${ANDROID_NDK_ARCHIVE:?Set ANDROID_NDK_ARCHIVE to the Linux NDK $ndk_release zip}"
+ndk=$(realpath "${ANDROID_NDK_ROOT:?Set ANDROID_NDK_ROOT to the Linux NDK $ndk_release}")
+if ! grep -Fxq "Pkg.Revision = $ndk_revision" "$ndk/source.properties"; then
+  echo "Android QUIC client requires NDK $ndk_release ($ndk_revision)" >&2
   exit 2
 fi
 tools="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
