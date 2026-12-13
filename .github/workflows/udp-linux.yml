@@ -2,7 +2,7 @@ name: UDP Linux tests
 
 on:
   pull_request:
-    paths:
+    paths: &udp_paths
       - ".github/workflows/udp-linux.yml"
       - "core/src/runtime/transports/udp/**"
       - "core/src/runtime/sockets/**"
@@ -10,6 +10,7 @@ on:
       - "core/third_party/msquic/**"
       - "core/quic-client/**"
       - "framework/languages/cpp/connector/**"
+      - "framework/languages/cpp/cmake/**"
       - "framework/languages/cpp/tests/Systems.Zlink.Stream.Connector.Tests/test_cpp_stream_connector_quic*.cpp"
       - "core/tests/integration/stream_quic_listener_fixture.hpp"
       - "core/tests/certs/gen/**"
@@ -22,6 +23,8 @@ on:
       - "core/src/runtime/utils/**"
       - "core/src/runtime/core/address.hpp"
       - "core/tests/unittest/unittest_windows_fdpair.cpp.in"
+  push:
+    paths: *udp_paths
   workflow_dispatch:
 
 permissions:
