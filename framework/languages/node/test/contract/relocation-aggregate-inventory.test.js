@@ -503,6 +503,8 @@ for (const [scenario, expectedError, state = 'aborted'] of [
   ['rootless aborted inventory with children', undefined],
   ['rootless committed inventory with children', undefined, 'committed'],
   ['rootless interrupted seal', undefined],
+  ['missing aggregate with missing page', undefined],
+  ['missing aggregate with damaged participant', undefined],
   ['rootless prepared inventory', /value is missing.*root/, 'prepared'],
   ['preparing inventory with missing page', /value is missing.*page:0:0/, 'preparing']
 ]) {
@@ -524,12 +526,17 @@ for (const [scenario, expectedError, state = 'aborted'] of [
       records.set(key, bytes);
     };
 
-    if (scenario === 'missing page' || scenario === 'preparing inventory with missing page')
+    if (
+      scenario === 'missing page' ||
+      scenario === 'preparing inventory with missing page' ||
+      scenario === 'missing aggregate with missing page'
+    )
       records.delete(page);
     if (scenario === 'missing participant') records.delete(participant);
     if (scenario === 'root checksum') aggregateRecord.inventoryDigestSha256 = '00'.repeat(32);
     if (scenario === 'page checksum') corrupt(page);
     if (scenario === 'authority payload checksum') corrupt(participant);
+    if (scenario === 'missing aggregate with damaged participant') corrupt(participant);
     if (scenario === 'membership mutation checksum') corrupt(membership);
     if (scenario === 'participant count') aggregateRecord.participantCount += 1;
     if (scenario === 'unlisted record') {
@@ -537,7 +544,7 @@ for (const [scenario, expectedError, state = 'aborted'] of [
     }
     if (scenario === 'no aborted root' || scenario === 'no committed root') records.clear();
     if (scenario.startsWith('rootless ')) records.delete(root);
-    if (scenario !== 'rootless interrupted seal') {
+    if (scenario !== 'rootless interrupted seal' && !scenario.startsWith('missing aggregate ')) {
       records.set(aggregate, Buffer.from(JSON.stringify(aggregateRecord)));
     }
     await loadRecords(provider, records);
