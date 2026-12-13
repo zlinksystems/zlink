@@ -669,6 +669,9 @@ final class ZLinkJavaRawServicePortContractTest {
         var decoded = new java.util.concurrent.atomic.AtomicInteger();
         var payload = new java.util.concurrent.atomic.AtomicReference<Message>();
         var codecObserved = new java.util.concurrent.CompletableFuture<Void>();
+        var physical =
+                new java.util.concurrent.atomic.AtomicReference<
+                        java.util.concurrent.CompletionStage<?>>();
         var codecFailure = new IllegalStateException("controlled registry codec failure");
         try (var port = new ZLinkJavaRawServicePort()) {
             var targetId = RoutingId.from("registry-native-target");
@@ -679,24 +682,37 @@ final class ZLinkJavaRawServicePortContractTest {
             target.bind(endpoint);
             caller.connect(endpoint);
             var request = Message.from(new byte[] {1});
-            var result =
-                    port.requestMessages(
-                                    caller,
-                                    targetId,
-                                    List.of(request),
-                                    Duration.ofSeconds(5),
-                                    parts -> {
-                                        decoded.incrementAndGet();
-                                        payload.set(parts.getFirst());
-                                        int value = parts.getFirst().dataBuffer().get(0);
-                                        codecObserved.complete(null);
-                                        if (codecThrows) throw codecFailure;
-                                        return value;
-                                    },
-                                    ignored -> {},
-                                    null,
-                                    null)
-                            .toCompletableFuture();
+            var completion =
+                    systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry
+                            .<Integer>prepareOperation(java.util.UUID.randomUUID());
+            var result = completion.toCompletableFuture();
+            port.operations.<Integer>submitTerminal(
+                    completion.id(),
+                    Duration.ofSeconds(5),
+                    terminal -> {
+                        var submitted =
+                                port.requestMessagesTo(
+                                        caller,
+                                        targetId,
+                                        List.of(request),
+                                        Duration.ofSeconds(5),
+                                        parts -> {
+                                            decoded.incrementAndGet();
+                                            payload.set(parts.getFirst());
+                                            int value = parts.getFirst().dataBuffer().get(0);
+                                            codecObserved.complete(null);
+                                            if (codecThrows) throw codecFailure;
+                                            return value;
+                                        },
+                                        null,
+                                        terminal,
+                                        null,
+                                        null);
+                        physical.set(submitted);
+                        return submitted;
+                    },
+                    ignored -> {},
+                    completion);
             assertTrue(port.waitForReadable(target, Duration.ofSeconds(2)));
             Throwable cancellation = null;
             try (var incoming = port.receiveNow(target)) {
@@ -722,6 +738,7 @@ final class ZLinkJavaRawServicePortContractTest {
             }
             port.waitForReadable(caller, Duration.ofSeconds(2));
             codecObserved.get(2, TimeUnit.SECONDS);
+            physical.get().toCompletableFuture().get(2, TimeUnit.SECONDS);
             port.stateLane().awaitTurn(() -> null);
             if (cancel) {
                 assertSame(cancellation, result.handle((reply, failure) -> failure).join());
