@@ -250,12 +250,18 @@ final class ZLinkProviderAuthorityIsolationTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"root-missing", "page-missing"})
+    @ValueSource(strings = {"root-missing", "page-missing", "all-missing"})
     void preparedAggregateWithBrokenInventoryIsDataLostAndKeepsEverything(String damage) {
         var fixture = ZLinkProviderAuthorityRepositoryTest.preparedFixture(2, UUID.randomUUID(), 1);
         var fence = sealAndPrepare(fixture, fixture.repository());
         var provider = fixture.store();
-        remove(provider, inventoryPrefix(fence) + (damage.equals("root-missing") ? "root" : "page:0:0"));
+        if (damage.equals("all-missing")) {
+            for (var key : snapshot(provider, inventoryPrefix(fence)).keySet()) {
+                remove(provider, key);
+            }
+        } else {
+            remove(provider, inventoryPrefix(fence) + (damage.equals("root-missing") ? "root" : "page:0:0"));
+        }
         var before = snapshot(provider, AGGREGATE_ROWS);
 
         var failure =
