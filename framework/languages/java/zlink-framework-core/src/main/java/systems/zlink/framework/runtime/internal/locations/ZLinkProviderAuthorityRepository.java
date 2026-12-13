@@ -3347,42 +3347,50 @@ final class ZLinkProviderAuthorityRepository {
                             if (aggregate.state() == AGGREGATE_COMMITTED) {
                                 return completed(ZLinkAggregateAbortResult.STALE);
                             }
-                            List<ZLinkStoreCondition> conditions = new ArrayList<>();
-                            conditions.add(
-                                    new ZLinkStoreVersionCondition(key, found.value().version()));
-                            List<ZLinkStoreMutation> mutations = new ArrayList<>();
-                            mutations.add(new ZLinkStoreDelete(key));
-                            releasePreparedCapacity(aggregate, mutations);
-                            return write(
-                                            new ZLinkStoreWriteRequest(conditions, mutations),
-                                            opaqueCancellation)
+                            // Spec order (01-location-runtime.ko.md:1685-1689): the verified
+                            // inventory goes first (pages and participant change records, then
+                            // the root); a broken inventory ends this aggregate with DataLost
+                            // before anything is deleted. The aggregate record goes last.
+                            return aggregateInventory
+                                    .delete(fence, aggregate.inventoryDigest(), opaqueCancellation)
                                     .thenCompose(
-                                            result -> {
-                                                if (!(result instanceof ZLinkStoreWriteApplied)) {
-                                                    // Reconstruct the abort from the current
-                                                    // marker.
-                                                    return cancellation.isCancellationRequested()
-                                                            ? completed(
-                                                                    ZLinkAggregateAbortResult.STALE)
-                                                            : abortAggregate(fence, cancellation);
-                                                }
-                                                return clearAggregateMarkersByScan(
-                                                                fence, opaqueCancellation)
-                                                        .thenCompose(
-                                                                cleaned ->
-                                                                        cleaned
-                                                                                ? aggregateInventory
-                                                                                        .delete(
-                                                                                                fence,
-                                                                                                opaqueCancellation)
-                                                                                        .thenApply(
-                                                                                                ignored ->
-                                                                                                        ZLinkAggregateAbortResult
-                                                                                                                .ABORTED)
-                                                                                : completed(
-                                                                                        ZLinkAggregateAbortResult
-                                                                                                .STALE));
-                                            });
+                                            ignored ->
+                                                    deleteAbortedAggregate(
+                                                            fence,
+                                                            key,
+                                                            found,
+                                                            aggregate,
+                                                            cancellation));
+                        });
+    }
+
+    private CompletionStage<ZLinkAggregateAbortResult> deleteAbortedAggregate(
+            ZLinkAggregateFence fence,
+            ZLinkStoreKey key,
+            ZLinkStoreReadFound found,
+            PreparedAggregate aggregate,
+            ZLinkStoreCancellation cancellation) {
+        var opaqueCancellation = adapt(cancellation);
+        List<ZLinkStoreCondition> conditions = new ArrayList<>();
+        conditions.add(new ZLinkStoreVersionCondition(key, found.value().version()));
+        List<ZLinkStoreMutation> mutations = new ArrayList<>();
+        mutations.add(new ZLinkStoreDelete(key));
+        releasePreparedCapacity(aggregate, mutations);
+        return write(new ZLinkStoreWriteRequest(conditions, mutations), opaqueCancellation)
+                .thenCompose(
+                        result -> {
+                            if (!(result instanceof ZLinkStoreWriteApplied)) {
+                                // Reconstruct the abort from the current marker.
+                                return cancellation.isCancellationRequested()
+                                        ? completed(ZLinkAggregateAbortResult.STALE)
+                                        : abortAggregate(fence, cancellation);
+                            }
+                            return clearAggregateMarkersByScan(fence, opaqueCancellation)
+                                    .thenApply(
+                                            cleaned ->
+                                                    cleaned
+                                                            ? ZLinkAggregateAbortResult.ABORTED
+                                                            : ZLinkAggregateAbortResult.STALE);
                         });
     }
 
