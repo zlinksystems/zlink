@@ -1,7 +1,9 @@
 package systems.zlink.contract;
 
 import systems.zlink.TestSupport;
+import systems.zlink.contracts.errors.CloseResult;
 import systems.zlink.contracts.errors.ConfigResult;
+import systems.zlink.contracts.errors.ZlinkCloseException;
 import systems.zlink.contracts.errors.ZlinkConfigException;
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.RoutingId;
@@ -21,8 +23,6 @@ import systems.zlink.contracts.sockets.SendFlags;
 import systems.zlink.contracts.sockets.Socket;
 import systems.zlink.contracts.eventing.ZlinkTimer;
 import systems.zlink.contracts.sockets.StreamSocket;
-import systems.zlink.runtime.eventing.NativePoller;
-import java.lang.foreign.MemorySegment;
 import java.net.InetSocketAddress;
 import java.nio.ByteBuffer;
 import java.time.Duration;
@@ -221,10 +221,10 @@ public class SocketPollingContractTest {
                                         return true;
                                     }
                                 });
-                                systems.zlink.contracts.errors.ZlinkCloseException busy =
-                                    assertThrows(systems.zlink.contracts.errors.ZlinkCloseException.class,
+                                ZlinkCloseException busy =
+                                    assertThrows(ZlinkCloseException.class,
                                         clientPoller::close);
-                                assertEquals(systems.zlink.contracts.errors.CloseResult.BUSY,
+                                assertEquals(CloseResult.BUSY,
                                     busy.getResult());
                             } catch (Throwable failure) {
                                 callbackFailure.compareAndSet(null, failure);
