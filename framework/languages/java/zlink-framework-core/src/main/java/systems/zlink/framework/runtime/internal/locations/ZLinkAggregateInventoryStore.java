@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
 import systems.zlink.framework.locationprovider.ZLinkStoreCondition;
@@ -544,7 +545,8 @@ final class ZLinkAggregateInventoryStore {
             ZLinkStoreScanCursor cursor,
             ZLinkStoreCancellation cancellation,
             int restartCount) {
-        return provider.scan(new ZLinkStoreScanRequest(prefix, cursor, 1_000), cancellation)
+        return provider.scan(new ZLinkStoreScanRequest(
+                        prefix, cursor, ZLinkLocationStoreLimits.MAXIMUM_SCAN_ITEMS), cancellation)
                 .thenCompose(
                         result -> {
                             if (result instanceof ZLinkStoreScanExpired) {
