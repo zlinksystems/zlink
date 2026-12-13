@@ -184,6 +184,53 @@ test('remote Actor create reports ShuttingDown while Location admission is tempo
   }
 });
 
+test('remote Spot create reports ShuttingDown while Location admission is temporarily closed', async t => {
+  let ownerOpen = true;
+  const admission = new ZLinkRuntimeAdmissionGate(() => ownerOpen);
+  admission.register('durable-lifecycle');
+  let receive;
+  let reply;
+  const target = new ServiceStatefulRuntime({
+    setServiceIngress(handler) { receive = handler; },
+    replyService(_ingress, parts) { reply(parts); }
+  }, 'target-node', 7n);
+  target.registerUserSpotOperationHandler({
+    async create() {
+      admission.requireRequest('Spot create', 'durable-lifecycle');
+      assert.fail('Spot creation passed closed admission');
+    }
+  });
+
+  const source = fixture(async ({ parts, record }) => {
+    ownerOpen = false;
+    const response = new Promise(resolve => { reply = resolve; });
+    const { command, flags } = meshWire.decodeHeader(parts[0]);
+    assert.equal(await receive({
+      command, flags, parts, requestSequence: 1n,
+      sourceRoutingId: record.sourceNodeRid,
+      sourceNodeGeneration: record.sourceNodeGeneration
+    }), 'infrastructure');
+    return response;
+  });
+  try {
+    await source.admit();
+    const result = await source.start('userSpotCreate', 1000);
+    assert.equal(admission.isSealed('durable-lifecycle'), false);
+    assert.equal(admission.accepts('durable-lifecycle'), false);
+    const error = framework.wireReplyFailureException(
+      result.terminalResult, result.failureCode, 'Remote Spot creation failed'
+    );
+    assert.deepEqual({ kind: error.kind, ...result }, {
+      kind: framework.ZLinkFrameworkErrorKind.ShuttingDown,
+      terminalResult: RequestResult.Terminated,
+      failureCode: 0
+    });
+  } finally {
+    source.close();
+    target.close();
+  }
+});
+
 for (const kind of operationKinds) {
   for (const mode of ['inFlight', 'beforeStart']) {
     test(`${kind}: intent removal uses ${mode} completion owner`, async t => {
