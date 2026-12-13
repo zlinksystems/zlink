@@ -429,6 +429,26 @@ uint64_t active_msquic_connections ()
     return counters[QUIC_PERF_COUNTER_CONN_ACTIVE];
 }
 
+// MsQuic closes datapath sockets on its own thread after a wave's
+// connections close. Windows run 49143708758 saw 253 handles at the moment
+// the connection counter reached 0 and 252 one 250 ms sample later.
+constexpr int handle_settle_ms = 250;
+
+size_t settled_handle_count ()
+{
+    size_t previous = test_process_handle_count ();
+    const auto deadline = clock_type::now () + std::chrono::milliseconds (wait_ms);
+    while (clock_type::now () < deadline) {
+        msleep (handle_settle_ms);
+        const size_t current = test_process_handle_count ();
+        if (current == previous)
+            return current;
+        previous = current;
+    }
+    TEST_FAIL_MESSAGE ("Timed out waiting for the process handle count to settle");
+    return previous;
+}
+
 void test_connection_limit_reclaims_resources ()
 {
     bind_server (0, connection_limit);
@@ -436,13 +456,19 @@ void test_connection_limit_reclaims_resources ()
     open_client_configuration (clients[0], alpn, true, 0);
     limit_clients.resize (connection_limit);
     std::vector<zlink_routing_id_t> routes (limit_clients.size ());
-    const size_t idle_handles = test_process_handle_count ();
+    const size_t cold_handles = test_process_handle_count ();
+    size_t idle_handles = cold_handles;
     const auto idle_kib = test_process_resident_kib ();
     TEST_ASSERT_EQUAL_UINT64 (0, active_msquic_connections ());
 
-    // Refilling the same listener verifies that every slot from the first
-    // wave was returned, including the last slot needed in the second wave.
-    for (int wave = 1; wave <= 2; ++wave) {
+    // Wave 0 is a warm-up through the same path. The first concurrent wave
+    // lets MsQuic create resources it keeps for the process (Windows run
+    // 49143708758: 243 handles before it, 252 after every later wave), so the
+    // baseline is taken after it. A resource leaked per connection still
+    // shows up as a measured wave that does not return to that baseline.
+    // Refilling the same listener verifies that every slot from the previous
+    // wave was returned, including the last slot needed in the next wave.
+    for (int wave = 0; wave <= 2; ++wave) {
         for (size_t i = 0; i < limit_clients.size (); ++i) {
             start_client_connection (limit_clients[i], configuration, port);
             routes[i] = expect_ready (i + 1);
@@ -476,9 +502,12 @@ void test_connection_limit_reclaims_resources ()
             reset_client (client);
         }
         wait_until ([] { return active_msquic_connections () == 0; });
-        printf ("QUIC limit wave=%d connections closed, %s idle=%zu now=%zu\n", wave,
-                test_process_handle_metric (), idle_handles, test_process_handle_count ());
-        fflush (stdout);
+        if (wave == 0) {
+            idle_handles = settled_handle_count ();
+            printf ("QUIC limit warm-up %s before=%zu baseline=%zu\n",
+                    test_process_handle_metric (), cold_handles, idle_handles);
+            continue;
+        }
         // MsQuic closes datapath sockets on its own thread after the
         // connection counters drop, so wait for the OS resources themselves.
         wait_until ([&] { return test_process_handle_count () == idle_handles; });
