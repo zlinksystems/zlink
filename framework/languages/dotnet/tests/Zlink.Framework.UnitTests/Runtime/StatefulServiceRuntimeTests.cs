@@ -1789,7 +1789,12 @@ public sealed partial class StatefulServiceRuntimeTests
     public async Task RemoteSpotAndActorDispatchPreserveExactOwnerMailbox()
     {
         await using var context = Systems.Zlink.Zlink.CreateContext();
-        await using var source = NewNode(context, "stateful-source");
+        // Keep the request admission budget independent of scheduler time in this routing test.
+        await using var source = NewNode(
+            context,
+            "stateful-source",
+            deadlineTimeProvider: new ControllableTimeProvider()
+        );
         await using var target = NewNode(context, "stateful-target");
         source.SetLocalOwnerLeaseGeneration(17);
         target.SetLocalOwnerLeaseGeneration(17);
@@ -1882,21 +1887,31 @@ public sealed partial class StatefulServiceRuntimeTests
         finalReady.Reset();
         DrainAndDispose(target);
 
+        var mailboxReady = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        target.SetReadyHandler(domains =>
+        {
+            mailboxReady.TrySetResult();
+            return domains;
+        });
         Assert.Equal(
             SubmitResult.Ok,
             source.RequestToActor(actor, [payload], out var operation, TimeSpan.FromSeconds(1))
         );
+        await mailboxReady.Task.WaitAsync(TestTimeouts.Hang);
         using (var requestReady = new MeshReadyBatch())
         {
-            await WaitUntilAsync(() =>
-            {
-                target.DrainReady(MeshReadyDomains.Application, requestReady, RecvFlags.DontWait);
-                return requestReady.Count == 1;
-            });
+            target.DrainReady(MeshReadyDomains.Application, requestReady, RecvFlags.DontWait);
+            Assert.Equal(1, requestReady.Count);
+            Assert.Equal(MeshOwnerKind.Actor, requestReady[0].OwnerKind);
+            Assert.Equal(actor, requestReady[0].Actor);
             using var requestClaim = requestReady.TakeClaim(0);
             using var requestBatch = new MeshReceiveBatch();
             Assert.True(requestClaim.Receive(requestBatch, RecvFlags.DontWait));
+            Assert.Equal(1, requestBatch.Count);
             Assert.Equal(MeshRecordKind.ActorRequest, requestBatch[0].Kind);
+            Assert.Equal(operation, requestBatch[0].OperationId);
             Assert.Equal(SubmitResult.Ok, requestBatch[0].Reply(Array.Empty<Message>()));
         }
         await WaitUntilAsync(() => source.Status().PendingInfrastructureMessages > 0);
