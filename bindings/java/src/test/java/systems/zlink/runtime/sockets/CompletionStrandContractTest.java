@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -19,6 +20,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import systems.zlink.TestSupport;
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.Zlink;
@@ -63,6 +65,7 @@ class CompletionStrandContractTest {
     }
 
     @Test
+    @Timeout(10)
     void lateDrainOnClosedSocketDoesNotDelayOtherSocket() throws Exception {
         try (Fixture fixture = new Fixture()) {
             var entered = new CompletableFuture<Void>();
@@ -299,7 +302,8 @@ class CompletionStrandContractTest {
                         fixture.a.close();
                         closeReturned.complete(System.nanoTime());
                         assertTrue(queued.stream().allMatch(CompletableFuture::isDone),
-                            "reentrant close must settle the queued replies before returning");
+                            "reentrant close must settle the queued replies before returning; closeFromContinuation="
+                                + closeFromContinuation);
                     }
                 });
                 fixture.echo("first");
@@ -340,7 +344,8 @@ class CompletionStrandContractTest {
                         Thread.ofPlatform().daemon().start(close);
                         close.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
                         assertFalse(queued.stream().anyMatch(CompletableFuture::isDone),
-                            "external close must leave the queue with its active runner");
+                            "external close must leave the queue with its active runner; closeFromContinuation="
+                                + closeFromContinuation);
                     }
                 } finally {
                     release.complete(null);
@@ -486,7 +491,7 @@ class CompletionStrandContractTest {
     @Test
     void heavyContinuationsOnDifferentSocketsRunConcurrently() throws Exception {
         int parallelism = ForkJoinPool.getCommonPoolParallelism();
-        assertTrue(parallelism > 1, "commonPool parallelism is " + parallelism);
+        assumeTrue(parallelism > 1, "commonPool parallelism is " + parallelism);
         try (Fixture fixture = new Fixture()) {
             warmUp(fixture);
             var first = request(fixture.a, "A").thenApply(CompletionStrandContractTest::burnReply);

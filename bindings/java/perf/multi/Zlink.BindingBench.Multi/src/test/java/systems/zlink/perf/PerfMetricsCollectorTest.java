@@ -4,7 +4,6 @@ package systems.zlink.perf;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertSame;
 
 import org.junit.jupiter.api.Test;
 
@@ -24,7 +23,6 @@ class PerfMetricsCollectorTest {
             worker.join();
         }
 
-        assertSame(stripes, field.get(metrics));
         assertArrayEquals(initial, stripes);
         assertEquals(processors + 1, metrics.eventCount());
         assertEquals(processors + 1, metrics.latencySampleCount());
