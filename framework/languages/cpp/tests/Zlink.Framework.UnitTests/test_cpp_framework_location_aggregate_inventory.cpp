@@ -36,6 +36,12 @@ class observed_inventory_store_t final : public location_store_t
   public:
     task_t<store_read_result_t> read (store_key_t key) override
     {
+        ++active_reads;
+        max_active_reads = std::max (max_active_reads, active_reads);
+        ++read_calls;
+        if (key.value.starts_with (inventory_prefix_base))
+            ++inventory_read_calls;
+        auto release = zlink::framework::test::scope_exit_t ([&] { --active_reads; });
         if (interrupted_read && key.value == *interrupted_read) {
             interrupted_read.reset ();
             co_return result_t<store_read_result_t>::failure (
@@ -52,6 +58,7 @@ class observed_inventory_store_t final : public location_store_t
 
     task_t<store_scan_result_t> scan (store_scan_request_t request) override
     {
+        max_scan_limit = std::max (max_scan_limit, request.limit);
         return inner.scan (std::move (request));
     }
 
@@ -88,6 +95,11 @@ class observed_inventory_store_t final : public location_store_t
     in_memory_location_store_t inner;
     std::vector<std::string> deletion_order;
     std::size_t write_attempts = 0;
+    std::size_t active_reads = 0;
+    std::size_t max_active_reads = 0;
+    std::size_t read_calls = 0;
+    std::size_t inventory_read_calls = 0;
+    std::uint32_t max_scan_limit = 0;
     bool interrupt_before_delete = false;
     std::optional<std::string> interrupt_after_put;
     std::optional<std::string> interrupted_read;
@@ -404,6 +416,21 @@ class LocationAggregateInventory : public zlink::framework::test::location_aggre
         }
     }
 };
+
+TEST_F (LocationAggregateInventory, CleanupBoundsVerificationReadsAndScanPages)
+{
+    observed_inventory_store_t provider;
+    provider_location_repository_t repository (provider);
+    aggregate_fence_t fence;
+    std::string prefix;
+    store_key_t aggregate;
+    ASSERT_TRUE (prepare_inventory (repository, fence, prefix, aggregate, true));
+
+    ASSERT_TRUE (repository.delete_relocation_inventory (fence).result ().value ());
+    EXPECT_GT (provider.inventory_read_calls, 0u);
+    EXPECT_LE (provider.max_active_reads, 1u);
+    EXPECT_LE (provider.max_scan_limit, 64u);
+}
 
 TEST_F (LocationAggregateInventory, ProviderRejectsUnprojectableRelocationPayload)
 {
