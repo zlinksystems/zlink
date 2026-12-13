@@ -415,6 +415,37 @@ final class ZLinkProviderAuthorityIsolationTest {
         assertEquals(free, pendingCapacity(fixture.store(), fixture.request()));
     }
 
+    @Test
+    void withoutAggregateRecordCleanupDeletesPrefixAndRootLastEvenWhenAPageIsMissing() {
+        var fixture = ZLinkProviderAuthorityRepositoryTest.preparedFixture(2, UUID.randomUUID(), 1);
+        var recording = new RecordingStore(fixture.store());
+        var repository = new ZLinkProviderAuthorityRepository(recording);
+        var fence = seal(fixture, repository);
+        String prefix = inventoryPrefix(fence);
+        remove(recording, prefix + "page:0:0");
+        recording.deleted.clear();
+
+        repository.deleteAggregateInventory(fence, REPO_OPEN).toCompletableFuture().join();
+
+        assertTrue(snapshot(recording, prefix).isEmpty());
+        assertEquals(prefix + "root", recording.deleted.getLast());
+        assertEquals(5, recording.deleted.size());
+    }
+
+    @Test
+    void withoutAggregateRecordACorruptedParticipantDoesNotBlockCleanup() {
+        var fixture = ZLinkProviderAuthorityRepositoryTest.preparedFixture(2, UUID.randomUUID(), 1);
+        var fence = seal(fixture);
+        String prefix = inventoryPrefix(fence);
+        put(fixture.store(), new ZLinkStoreKey(prefix + "participant:1:authorityPayload"),
+                new byte[] {9, 9, 9});
+
+        // nothing owns these records, so there is no sealed digest to compare against
+        fixture.repository().deleteAggregateInventory(fence, REPO_OPEN).toCompletableFuture().join();
+
+        assertTrue(snapshot(fixture.store(), prefix).isEmpty());
+    }
+
     private static final class CrashStore implements ZLinkLocationStore {
         private final ZLinkLocationStore delegate;
         private final Predicate<ZLinkStoreWriteRequest> crashOn;
