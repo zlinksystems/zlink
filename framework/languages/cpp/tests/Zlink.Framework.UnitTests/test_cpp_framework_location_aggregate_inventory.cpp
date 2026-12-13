@@ -41,6 +41,16 @@ class observed_inventory_store_t final : public location_store_t
         ++read_calls;
         if (key.value.starts_with (inventory_prefix_base))
             ++inventory_read_calls;
+        if (bump_inventory_version && bump_inventory_key == key.value) {
+            const auto before = inner.read (key).result ().value ();
+            if (const auto *found = std::get_if<store_found_t> (&before)) {
+                store_write_request_t bump;
+                bump.mutations.push_back (store_put_t{key, found->value.bytes, {}});
+                (void) inner.write (std::move (bump)).result ();
+            }
+            if (!bump_inventory_version_repeated)
+                bump_inventory_version = false;
+        }
         auto release = zlink::framework::test::scope_exit_t ([&] { --active_reads; });
         if (interrupted_read && key.value == *interrupted_read) {
             interrupted_read.reset ();
@@ -59,6 +69,7 @@ class observed_inventory_store_t final : public location_store_t
     task_t<store_scan_result_t> scan (store_scan_request_t request) override
     {
         max_scan_limit = std::max (max_scan_limit, request.limit);
+        ++scan_calls;
         return inner.scan (std::move (request));
     }
 
@@ -100,6 +111,10 @@ class observed_inventory_store_t final : public location_store_t
     std::size_t read_calls = 0;
     std::size_t inventory_read_calls = 0;
     std::uint32_t max_scan_limit = 0;
+    std::size_t scan_calls = 0;
+    std::string bump_inventory_key;
+    bool bump_inventory_version = false;
+    bool bump_inventory_version_repeated = false;
     bool interrupt_before_delete = false;
     std::optional<std::string> interrupt_after_put;
     std::optional<std::string> interrupted_read;
@@ -428,8 +443,43 @@ TEST_F (LocationAggregateInventory, CleanupBoundsVerificationReadsAndScanPages)
 
     ASSERT_TRUE (repository.delete_relocation_inventory (fence).result ().value ());
     EXPECT_GT (provider.inventory_read_calls, 0u);
-    EXPECT_LE (provider.max_active_reads, 1u);
-    EXPECT_LE (provider.max_scan_limit, 64u);
+    EXPECT_LE (provider.max_active_reads, inventory_verify_read_concurrency);
+    EXPECT_LE (provider.max_scan_limit, inventory_scan_page_items);
+}
+
+TEST_F (LocationAggregateInventory, CleanupRestartsWhenInventoryVersionChangesAfterScan)
+{
+    observed_inventory_store_t provider;
+    provider_location_repository_t repository (provider);
+    aggregate_fence_t fence;
+    std::string prefix;
+    store_key_t aggregate;
+    ASSERT_TRUE (prepare_inventory (repository, fence, prefix, aggregate, true));
+    provider.bump_inventory_key = prefix + "root";
+    provider.bump_inventory_version = true;
+
+    const auto cleaned = repository.delete_relocation_inventory (fence).result ();
+    ASSERT_TRUE (cleaned);
+    EXPECT_TRUE (cleaned.value ());
+    EXPECT_GE (provider.scan_calls, 2u);
+}
+
+TEST_F (LocationAggregateInventory, CleanupFailsAfterInventoryVersionRestartLimit)
+{
+    observed_inventory_store_t provider;
+    provider_location_repository_t repository (provider);
+    aggregate_fence_t fence;
+    std::string prefix;
+    store_key_t aggregate;
+    ASSERT_TRUE (prepare_inventory (repository, fence, prefix, aggregate, true));
+    provider.bump_inventory_key = prefix + "root";
+    provider.bump_inventory_version = true;
+    provider.bump_inventory_version_repeated = true;
+
+    const auto cleaned = repository.delete_relocation_inventory (fence).result ();
+    ASSERT_TRUE (cleaned);
+    EXPECT_FALSE (cleaned.value ());
+    EXPECT_EQ (provider.scan_calls, inventory_scan_restart_limit + 1);
 }
 
 TEST_F (LocationAggregateInventory, ProviderRejectsUnprojectableRelocationPayload)
