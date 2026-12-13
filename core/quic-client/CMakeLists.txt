@@ -70,3 +70,15 @@ target_compile_features(zlink_quic_platform_test PRIVATE c_std_11)
 target_link_libraries(zlink_quic_platform_test PRIVATE Threads::Threads)
 add_test(NAME zlink_quic_platform_wake COMMAND zlink_quic_platform_test)
 set_tests_properties(zlink_quic_platform_wake PROPERTIES TIMEOUT 15)
+
+add_executable(zlink_quic_client_dns_test test_zlink_quic_client_dns.c zlink_quic_client.c)
+target_compile_features(zlink_quic_client_dns_test PRIVATE c_std_11)
+target_link_libraries(zlink_quic_client_dns_test PRIVATE ${ZLINK_QUIC_CLIENT_LINK_DEPS})
+target_compile_definitions(zlink_quic_client_dns_test PRIVATE ZLINK_QUIC_CLIENT_DNS_TEST)
+target_link_options(zlink_quic_client_dns_test PRIVATE
+  LINKER:--wrap=getaddrinfo LINKER:--wrap=freeaddrinfo LINKER:--wrap=pthread_create
+  LINKER:--wrap=socket)
+foreach(case destroy close timeout failure numeric reconnect race)
+  add_test(NAME zlink_quic_client_dns_${case} COMMAND zlink_quic_client_dns_test ${case})
+  set_tests_properties(zlink_quic_client_dns_${case} PROPERTIES TIMEOUT 15)
+endforeach()
