@@ -562,6 +562,9 @@ jobs:
     name: Test macOS x86_64 (Intel runner)
     runs-on: macos-15-intel
     needs: read-versions
+    # MACOS_INTEL_TEST_JOB_TIMEOUT: about twice the normal job time on this runner (55 min in run
+    # 49116722160), so a stalled test ends the job instead of the 360 min GitHub default.
+    timeout-minutes: 120
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
