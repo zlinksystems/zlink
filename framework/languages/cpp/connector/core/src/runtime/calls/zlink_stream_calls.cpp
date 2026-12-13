@@ -1129,6 +1129,12 @@ std::chrono::milliseconds heartbeat_maintenance_delay (const heartbeat_options_t
 void schedule_heartbeat_maintenance (const std::shared_ptr<connector_state_t> &state,
                                      std::uint64_t generation);
 
+bool awaiting_first_quic_write (const connector_state_t &state)
+{
+    return state.effective_transport == transport_t::udp
+           && state.last_heartbeat_sent == steady_clock_t::time_point{};
+}
+
 void run_heartbeat_maintenance (std::shared_ptr<connector_state_t> state, std::uint64_t generation)
 {
     std::vector<std::uint8_t> heartbeat_frame;
@@ -1141,13 +1147,17 @@ void run_heartbeat_maintenance (std::shared_ptr<connector_state_t> state, std::u
             return;
         }
         const auto now = steady_clock_t::now ();
+        const bool waiting_for_app = awaiting_first_quic_write (*state);
         const auto heartbeat_timed_out =
-          now - state->last_inbound_received >= state->options.heartbeat.timeout;
+          !waiting_for_app && state->last_inbound_received != steady_clock_t::time_point{}
+          && now - state->last_inbound_received >= state->options.heartbeat.timeout;
         if (heartbeat_timed_out) {
             timed_out_connection = state->connection;
             timeout_error =
               error_t{error_code_t::disconnected, "stream connector heartbeat timed out"};
-        } else if (now - state->last_heartbeat_sent >= state->options.heartbeat.interval) {
+        } else if (!waiting_for_app
+                   && (state->last_heartbeat_sent == steady_clock_t::time_point{}
+                       || now - state->last_heartbeat_sent >= state->options.heartbeat.interval)) {
             packet_t heartbeat;
             heartbeat.name = heartbeat_ping_name;
             heartbeat.codec = codec_t::raw;
@@ -1194,7 +1204,8 @@ void queue_due_pong (const std::shared_ptr<connector_state_t> &state)
 {
     {
         std::lock_guard<std::mutex> lock (state->transport_mutex);
-        if (!state->heartbeat_pong_due || !is_transport_connected (*state)) {
+        if (!state->heartbeat_pong_due || !is_transport_connected (*state)
+            || awaiting_first_quic_write (*state)) {
             return;
         }
         /* Claimed here so a second pass does not encode the same pong twice;
@@ -1676,6 +1687,7 @@ void finish_async_write (std::shared_ptr<connector_state_t> state,
 {
     std::function<void (result_t<void>)> callback;
     std::optional<error_t> write_failure;
+    bool first_quic_write = false;
     {
         std::lock_guard<std::mutex> lock (state->transport_mutex);
         if (!state->active_write || state->active_write->write_id != write_id) {
@@ -1691,6 +1703,13 @@ void finish_async_write (std::shared_ptr<connector_state_t> state,
         if (!result && result.error ()->code == error_code_t::send_failed) {
             write_failure = *result.error ();
         }
+        // QUIC readiness precedes the application's authentication Request.
+        // Its first accepted reliable write starts connector heartbeat traffic.
+        if (result && expected_connection && awaiting_first_quic_write (*state)) {
+            first_quic_write = true;
+            state->last_heartbeat_sent = steady_clock_t::now ();
+            state->last_inbound_received = state->last_heartbeat_sent;
+        }
         callback = std::move (state->active_write->callback);
         state->active_write.reset ();
         state->state_changed.notify_all ();
@@ -1698,6 +1717,8 @@ void finish_async_write (std::shared_ptr<connector_state_t> state,
     if (callback) {
         callback (std::move (result));
     }
+    if (first_quic_write)
+        queue_due_pong (state);
     /* The failed write has its own SendFailed result. Ending the connection
    * next fails every other operation as Disconnected (spec 32 §9). */
     if (write_failure && expected_connection

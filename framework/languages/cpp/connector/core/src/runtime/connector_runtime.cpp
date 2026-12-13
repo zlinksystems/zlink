@@ -825,7 +825,9 @@ bool change_state (std::shared_ptr<connector_state_t> state,
         if (connection) {
             state->connection = std::move (connection);
             const auto connected_at = std::chrono::steady_clock::now ();
-            state->last_heartbeat_sent = connected_at;
+            state->last_heartbeat_sent = state->effective_transport == transport_t::udp
+                                           ? std::chrono::steady_clock::time_point{}
+                                           : connected_at;
             state->last_inbound_received = connected_at;
             state->heartbeat_pong_due = false;
             // §10: a new connection owns fresh read state, receive queue and counts.
