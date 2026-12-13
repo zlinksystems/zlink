@@ -299,8 +299,11 @@ if [ "$RUN_TESTS" = "ON" ]; then
         fails=0
         for i in $(seq 1 "${ZLINK_REPEAT_COUNT:-30}"); do
             start=$(date +%s)
+            # DIAGNOSTIC (#29 case 9): TCP window probe / window update counters around each run.
+            echo "NETSTAT before ${i}"; netstat -s -p tcp | grep -i -E 'probe|window update|zero|persist|duplicate ack' || true
             if ctest --test-dir "$PWD" --output-on-failure -R "^${ZLINK_REPEAT_TEST}\$" --timeout 120; then r=pass; else r=FAIL; fails=$((fails+1)); fi
             echo "REPEAT ${i} ${r} $(( $(date +%s) - start ))s"
+            echo "NETSTAT after ${i}"; netstat -s -p tcp | grep -i -E 'probe|window update|zero|persist|duplicate ack' || true
         done
         echo "REPEAT_SUMMARY test=${ZLINK_REPEAT_TEST} runs=${ZLINK_REPEAT_COUNT:-30} failures=${fails}"
         [ "$fails" -eq 0 ] || exit 1
