@@ -112,6 +112,11 @@ final class ZLinkRedisLocationConnection<V> {
                 value -> value.getBytes(StandardCharsets.UTF_8));
     }
 
+    /** The Lettuce client this connection owns; tests attach a command listener to count its calls. */
+    RedisClient client() {
+        return client;
+    }
+
     CompletionStage<RedisAsyncCommands<String, V>> commands() {
         return connection()
                 .thenCompose(this::verifySchema)
