@@ -30,7 +30,6 @@
 #include <exception>
 #include <functional>
 #include <initializer_list>
-#include <iostream>
 #include <iterator>
 #include <limits>
 #include <map>
@@ -42,7 +41,6 @@
 #include <stop_token>
 #include <string>
 #include <string_view>
-#include <syncstream>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -3071,11 +3069,11 @@ framework_exception_t
 provider_location_repository_t::authority_data_loss (const store_key_t &key, const char *reason)
 {
     const auto fields = authority_store_key_fields (key.value);
-    std::osyncstream (std::clog)
-      << "Unreadable authority record DataLost kind=" << (fields ? fields->first : "unknown")
-      << " id=" << (fields ? fields->second : "unknown") << " store_key_hex="
-      << zlink::framework::detail::encode_hex (std::as_bytes (std::span (key.value)))
-      << " reason=" << reason << '\n';
+    _monitoring->diagnostics_logger.error (
+      "Unreadable authority record DataLost kind=" + std::string (fields ? fields->first : "unknown")
+      + " id=" + std::string (fields ? fields->second : "unknown") + " store_key_hex="
+      + zlink::framework::detail::encode_hex (std::as_bytes (std::span (key.value))) + " reason="
+      + reason);
     return framework_exception_t (framework_error_kind_t::data_lost, reason);
 }
 

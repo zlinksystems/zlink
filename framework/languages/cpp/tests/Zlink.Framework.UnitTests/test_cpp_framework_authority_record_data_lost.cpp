@@ -9,9 +9,13 @@
 #include "../support/scope_exit.hpp"
 #include <chrono>
 #include <algorithm>
+#include <condition_variable>
 #include <iostream>
-#include <sstream>
+#include <mutex>
 #include <nlohmann/json.hpp>
+#include "runtime/diagnostics/diagnostic_event_sink.hpp"
+#include "runtime/diagnostics/monitoring_runtime.hpp"
+#include "runtime/diagnostics/process_telemetry_delivery.hpp"
 
 namespace zlink::framework::runtime
 {
@@ -259,7 +263,23 @@ int main ()
     }
     {
         in_memory_location_store_t store;
-        provider_location_repository_t repository (store);
+        std::mutex log_mutex;
+        std::condition_variable log_ready;
+        std::vector<log_record_t> logs;
+        logging_builder_t logging;
+        logging.use_callback_sink ([&] (const log_record_t &record) {
+            {
+                const std::lock_guard lock (log_mutex);
+                logs.push_back (record);
+            }
+            log_ready.notify_one ();
+        });
+        auto monitoring = std::make_shared<detail::monitoring_runtime_state_t> ();
+        monitoring->diagnostics_logger = logging.create_logger ("authority-data-lost-test");
+        const auto registration = detail::register_process_telemetry ();
+        detail::diagnostic_event_sink_t::bind_log_registration (monitoring->diagnostics_logger,
+                                                                registration->id);
+        provider_location_repository_t repository (store, monitoring);
         const std::string prefix = std::string ("authority") + '\0' + "spot" + '\0';
         const store_key_t malformed{prefix};
         const store_key_t normal{prefix + "spot"};
@@ -270,9 +290,6 @@ int main ()
             seed.mutations.push_back (store_put_t{key, {bytes.begin (), bytes.end ()}, std::nullopt});
         (void) store.write (std::move (seed)).result ().value ();
 
-        std::ostringstream log;
-        auto *previous = std::clog.rdbuf (log.rdbuf ());
-        zlink::framework::test::scope_exit_t restore_log ([&] { std::clog.rdbuf (previous); });
         const auto first = repository.list_authorities ("zla1:s:", std::nullopt, 1).result ();
         const auto *first_page = first ? std::get_if<authority_page_t> (&first.value ()) : nullptr;
         const auto contains_normal = [&] (const auto &result) {
@@ -287,10 +304,19 @@ int main ()
             repository.list_authorities ("zla1:s:", first_page->next_cursor, 1).result ());
         const bool same_page =
           contains_normal (repository.list_authorities ("zla1:s:", std::nullopt, 2).result ());
-        restore_log.run ();
-        const bool observed = log.str ().find (
-          "DataLost kind=spot id= store_key_hex=617574686f726974790073706f7400")
+        std::size_t malformed_logs = 0;
+        {
+            std::unique_lock lock (log_mutex);
+            log_ready.wait_for (lock, std::chrono::seconds (5), [&] { return logs.size () >= 2; });
+            malformed_logs = static_cast<std::size_t> (std::count_if (
+              logs.begin (), logs.end (), [] (const auto &record) {
+                  return record.level == log_level_t::error
+                         && record.message.find (
+                              "DataLost kind=spot id= store_key_hex=617574686f726974790073706f7400")
                               != std::string::npos;
+              }));
+        }
+        const bool observed = malformed_logs == 2;
         if (!continued || !same_page || !observed)
             std::cerr << "FAIL: expected DataLost for an empty Spot ID and a continued scan\n";
         rejected &= continued && same_page && observed;
