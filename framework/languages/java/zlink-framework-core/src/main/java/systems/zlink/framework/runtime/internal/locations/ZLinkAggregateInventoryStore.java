@@ -500,13 +500,14 @@ final class ZLinkAggregateInventoryStore {
         return provider.read(rootKey(fence), cancellation)
                 .thenCompose(
                         read -> {
-                            if (!(read instanceof ZLinkStoreReadFound root)) {
-                                // The root is written last and deleted last: without one there is
-                                // nothing to verify (01-location-runtime.ko.md:1688); leftovers
-                                // of a cancelled seal go with the prefix delete (:1691-1695).
+                            // Without the aggregate record's digest (no record, or no root) there
+                            // is nothing sealed to compare against: the prefix is deleted as it is,
+                            // pages and participants first and the root last
+                            // (01-location-runtime.ko.md:1688, :1691-1695).
+                            if (digest == null || !(read instanceof ZLinkStoreReadFound)) {
                                 return completed(null);
                             }
-                            byte[] expected = digest != null ? digest : rootDigest(root.value().bytes());
+                            byte[] expected = digest;
                             // Pages and participant records are deleted before the root, so a root
                             // whose children are already gone is an interrupted cleanup; every
                             // other mismatch is DataLost.
@@ -529,15 +530,6 @@ final class ZLinkAggregateInventoryStore {
                                             })
                                     .thenCompose(stage -> stage);
                         });
-    }
-
-    private static byte[] rootDigest(byte[] rootBytes) {
-        ObjectNode root = object(rootBytes, "digestSha256", "totalCount", "topLevel", "topPages");
-        try {
-            return HEX.parseHex(text(root, "digestSha256"));
-        } catch (IllegalArgumentException invalid) {
-            throw dataLost("aggregate inventory root digest is invalid");
-        }
     }
 
     private CompletionStage<Void> delete(

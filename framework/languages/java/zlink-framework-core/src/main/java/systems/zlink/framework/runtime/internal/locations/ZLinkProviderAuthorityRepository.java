@@ -3258,7 +3258,10 @@ final class ZLinkProviderAuthorityRepository {
                                                     return retryLegacyAggregate(
                                                             item.key(), cancellation);
                                                 return aggregateInventory
-                                                        .delete(fence, cancellation)
+                                                        .delete(
+                                                                fence,
+                                                                aggregate.inventoryDigest(),
+                                                                cancellation)
                                                         .thenCompose(
                                                                 ignored ->
                                                                         write(
