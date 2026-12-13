@@ -9,7 +9,7 @@ export const bingoProtobuf: ZlinkStreamPayloadCodec = {
   decode<T>(payload, messageType?: Function): T {
     // The connector's wait API delivers the encoded notification without a reply type.
     return messageType === undefined
-      ? payload as T
+      ? (payload as T)
       : fromProto(payload, messageType as Function & ProtobufType<T>);
   }
 };

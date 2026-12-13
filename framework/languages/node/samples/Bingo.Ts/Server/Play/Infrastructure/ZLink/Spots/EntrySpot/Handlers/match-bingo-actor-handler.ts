@@ -16,10 +16,7 @@ import type {
   ZLinkMessageContext
 } from '@zlink-systems/framework';
 import type { PlayerActor as PlayerActorType } from '../../../Actors/player-actor';
-import {
-  MatchBingoApiRes,
-  MatchBingoReq
-} from '../../../../../../../Shared/Contracts/messages';
+import { MatchBingoApiRes, MatchBingoReq } from '../../../../../../../Shared/Contracts/messages';
 
 @zlinkEntrySpotActorRequestHandler({
   actor: () => PlayerActor,

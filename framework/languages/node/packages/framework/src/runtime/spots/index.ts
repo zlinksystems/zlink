@@ -2011,7 +2011,7 @@ export class DefaultZLinkSpotManager {
             relocationDeadlineUnixMs: Date.parse(envelope.header.deadline)
           }
         : {}),
-      metadata: envelope.header.metadata,
+      metadata: envelope.header.metadata
     };
     flowIfEnabled(tracer, ZLinkMessageFlowOutcome.Received, undefined, inboundFlow?.flowId)?.trace({
       outcome: ZLinkMessageFlowOutcome.Received,
@@ -2174,7 +2174,7 @@ export class DefaultZLinkSpotManager {
                       false,
                       error
                     )
-                : undefined,
+                : undefined
           };
           // Spot messaging §7 step 3: an Instance intent request that reaches an
           // incarnation whose Close ended admission is refused before admission

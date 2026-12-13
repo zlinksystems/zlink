@@ -278,7 +278,13 @@ export class ZLinkChannelRuntimeManager {
     replyType?: Type<TReply>
   ): ZLinkRequestResult<TReply> {
     try {
-      const operation = this.requests.begin(timeoutMs, signal, requestOperation, undefined, replyType);
+      const operation = this.requests.begin(
+        timeoutMs,
+        signal,
+        requestOperation,
+        undefined,
+        replyType
+      );
       const pending = this.outbound.request<TReply>(
         channelName,
         packetName,
