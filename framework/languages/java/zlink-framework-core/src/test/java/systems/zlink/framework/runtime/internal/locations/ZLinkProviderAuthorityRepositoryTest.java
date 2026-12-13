@@ -107,6 +107,44 @@ final class ZLinkProviderAuthorityRepositoryTest {
         assertArrayEquals(original, after.value().bytes());
     }
 
+    @Test
+    void discardedUserSpotSkipsAnUndecodableActorScanKey() {
+        var provider = new ZLinkInMemoryProviderLocationStore();
+        var owners = new ZLinkProviderOwnerLeaseRepository(provider);
+        var owner = assertInstanceOf(ZLinkOwnerLeaseClaimed.class,
+                owners.claim("spot-owner", Duration.ofMinutes(1)).toCompletableFuture().join()).token();
+        var descriptors = new ZLinkProviderDescriptorRepository(provider);
+        var descriptor = capacityDescriptor(owner);
+        descriptors.updateMeshNode(descriptor, ZLinkLocationWriteIntent.NEW_CLAIM)
+                .toCompletableFuture().join();
+        var repository = new ZLinkProviderAuthorityRepository(provider, descriptors);
+        var key = ZLinkAuthorityKeyCodec.spot("membership-evidence");
+        var reservation = assertInstanceOf(ZLinkObjectReserved.class,
+                repository.reserve(capacityRequest(key, descriptor, owner), () -> false)
+                        .toCompletableFuture().join()).reservation();
+        assertEquals(ZLinkObjectCommitResult.COMMITTED,
+                repository.commit(reservation,
+                        roomPayload(reservation, ZLinkServiceAuthorityPayloadCodec.State.READY),
+                        null, () -> false).toCompletableFuture().join());
+        var snapshot = assertInstanceOf(ZLinkAuthoritySnapshot.class,
+                repository.read(key, () -> false).toCompletableFuture().join());
+        var malformed = new ZLinkStoreKey("authority\0actor\0");
+        byte[] invalid = {'{'};
+        provider.write(new ZLinkStoreWriteRequest(List.of(),
+                        List.of(new ZLinkStorePut(malformed, invalid, null))), () -> false)
+                .toCompletableFuture().join();
+        var before = assertInstanceOf(ZLinkStoreReadFound.class,
+                provider.read(malformed, () -> false).toCompletableFuture().join());
+
+        assertTrue(repository.cleanupDiscarded(key, snapshot, owner, () -> false)
+                .toCompletableFuture().join());
+
+        var after = assertInstanceOf(ZLinkStoreReadFound.class,
+                provider.read(malformed, () -> false).toCompletableFuture().join());
+        assertEquals(before.value().version(), after.value().version());
+        assertArrayEquals(invalid, after.value().bytes());
+    }
+
     @ParameterizedTest
     @ValueSource(booleans = {false, true})
     void discardedUserSpotRequiresCompleteActorMembershipEvidence(boolean corruptActor) {

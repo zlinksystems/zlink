@@ -9,6 +9,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
 import systems.zlink.framework.locationprovider.ZLinkStoreCondition;
@@ -44,6 +45,8 @@ final class ZLinkAggregateInventoryStore {
     static final int MAX_PAGE_ENTRIES = 1_024;
     static final int MAX_PAGE_BYTES = 1 << 20;
     private static final int MAX_TREE_LEVELS = 32;
+    // How many times one cleanup restarts after an expired scan or a conflicting delete.
+    private static final int MAX_CLEANUP_RESTARTS = 8;
     private static final String PREFIX = "zlink:v11:aggregate-inventory:";
     private static final HexFormat HEX = HexFormat.of();
     private static final ObjectMapper JSON =
@@ -196,7 +199,7 @@ final class ZLinkAggregateInventoryStore {
             int expectedCount,
             byte[] digest,
             ZLinkStoreCancellation cancellation) {
-        return loadEntries(fence, expectedCount, digest, cancellation)
+        return loadEntries(fence, expectedCount, digest, null, cancellation)
                 .thenCompose(entries -> readParticipants(fence, entries, cancellation));
     }
 
@@ -205,7 +208,7 @@ final class ZLinkAggregateInventoryStore {
             int expectedCount,
             byte[] digest,
             ZLinkStoreCancellation cancellation) {
-        return loadEntries(fence, expectedCount, digest, cancellation)
+        return loadEntries(fence, expectedCount, digest, null, cancellation)
                 .thenApply(
                         entries ->
                                 ZLinkAggregatePrepareRequest.representativeIndex(
@@ -216,6 +219,7 @@ final class ZLinkAggregateInventoryStore {
             ZLinkAggregateFence fence,
             int expectedCount,
             byte[] digest,
+            java.util.Set<String> pageKeys,
             ZLinkStoreCancellation cancellation) {
         return readValue(rootKey(fence), cancellation)
                 .thenCompose(
@@ -249,6 +253,7 @@ final class ZLinkAggregateInventoryStore {
                                                     count,
                                                     pageIndices,
                                                     entries,
+                                                    pageKeys,
                                                     cancellation);
                             return reads.thenApply(
                                     ignored -> {
@@ -269,6 +274,7 @@ final class ZLinkAggregateInventoryStore {
             int count,
             int[] pageIndices,
             List<ObjectNode> entries,
+            java.util.Set<String> pageKeys,
             ZLinkStoreCancellation cancellation) {
         if (reference.level() != level
                 || reference.index() != pageIndices[level]++
@@ -278,6 +284,7 @@ final class ZLinkAggregateInventoryStore {
             throw dataLost("aggregate inventory pages are out of order");
         }
         var key = pageKey(fence, level, reference.index());
+        if (pageKeys != null) pageKeys.add(key.value());
         return readValue(key, cancellation)
                 .thenCompose(
                         bytes -> {
@@ -345,6 +352,7 @@ final class ZLinkAggregateInventoryStore {
                                                                 child.entryCount(),
                                                                 pageIndices,
                                                                 entries,
+                                                                pageKeys,
                                                                 cancellation));
                             }
                             if (remaining != 0) {
@@ -463,16 +471,139 @@ final class ZLinkAggregateInventoryStore {
     }
 
     /**
-     * Deletes every immutable value belonging to one aggregate fence.
-     *
-     * <p>The aggregate marker remains as a terminal cleanup tombstone while this method runs. Every
-     * item is also protected by the version observed in the scan page so a concurrent cleanup
-     * cannot delete a replacement value.
+     * Deletes every immutable value belonging to one aggregate fence; the digest comes from the
+     * root itself. See {@link #delete(ZLinkAggregateFence, byte[], ZLinkStoreCancellation)}.
      */
     CompletionStage<Void> delete(ZLinkAggregateFence fence, ZLinkStoreCancellation cancellation) {
+        return delete(fence, null, cancellation);
+    }
+
+    /**
+     * Deletes every immutable value belonging to one aggregate fence, in the spec order: pages and
+     * participant change records first, the root next (01-location-runtime.ko.md:1685-1689). The
+     * aggregate record is deleted by the caller after this method completes.
+     *
+     * <p>Nothing is deleted before the root, every page and every participant change record pass
+     * the same checks as {@link #load}; a broken inventory fails with DataLost and keeps all bytes
+     * and versions. A missing root with no remaining record means cleanup already finished. Every
+     * item is also protected by the version observed in the scan page so a concurrent cleanup
+     * cannot delete a replacement value.
+     *
+     * @param digest the root digest the aggregate record holds, or {@code null} to take it from the
+     *     root when no aggregate record exists
+     */
+    CompletionStage<Void> delete(
+            ZLinkAggregateFence fence, byte[] digest, ZLinkStoreCancellation cancellation) {
         Objects.requireNonNull(fence, "fence");
         Objects.requireNonNull(cancellation, "cancellation");
-        return delete(inventoryPrefix(fence), null, cancellation, 0);
+        return verifyForDelete(fence, digest, cancellation)
+                .thenCompose(ignored -> delete(inventoryPrefix(fence), null, cancellation, 0));
+    }
+
+    private CompletionStage<Void> verifyForDelete(
+            ZLinkAggregateFence fence, byte[] digest, ZLinkStoreCancellation cancellation) {
+        return provider.read(rootKey(fence), cancellation)
+                .thenCompose(
+                        read -> {
+                            // Without the aggregate record's digest (no record, or no root) there
+                            // is nothing sealed to compare against: the prefix is deleted as it is,
+                            // pages and participants first and the root last
+                            // (01-location-runtime.ko.md:1688, :1691-1695).
+                            if (digest == null || !(read instanceof ZLinkStoreReadFound)) {
+                                return completed(null);
+                            }
+                            byte[] expected = digest;
+                            // Pages and participant records are deleted before the root, so a root
+                            // whose children are already gone is an interrupted cleanup; every
+                            // other mismatch is DataLost.
+                            var pageKeys = new java.util.HashSet<String>();
+                            return loadEntries(fence, -1, expected, pageKeys, cancellation)
+                                    .thenCompose(
+                                            entries ->
+                                                    readParticipants(fence, entries, cancellation)
+                                                            .thenCompose(
+                                                                    ignored ->
+                                                                            requireNoUnlistedRecord(
+                                                                                    fence,
+                                                                                    entries.size(),
+                                                                                    pageKeys,
+                                                                                    cancellation)))
+                                    .handle(
+                                            (ignored, failure) -> {
+                                                Throwable cause =
+                                                        failure
+                                                                        instanceof
+                                                                        java.util.concurrent
+                                                                                .CompletionException
+                                                                && failure.getCause() != null
+                                                                ? failure.getCause()
+                                                                : failure;
+                                                if (cause == null
+                                                        || cause.getCause() instanceof MissingInventoryValue) {
+                                                    return CompletableFuture.<Void>completedFuture(null);
+                                                }
+                                                return CompletableFuture.<Void>failedFuture(cause);
+                                            })
+                                    .thenCompose(stage -> stage);
+                        });
+    }
+
+    // A record under the prefix that the sealed list does not name is not the list we verified
+    // (01-location-runtime.ko.md:1662-1674): DataLost, nothing is deleted.
+    private CompletionStage<Void> requireNoUnlistedRecord(
+            ZLinkAggregateFence fence,
+            int count,
+            java.util.Set<String> pageKeys,
+            ZLinkStoreCancellation cancellation) {
+        var listed = new java.util.HashSet<>(pageKeys);
+        listed.add(rootKey(fence).value());
+        for (int index = 0; index < count; index++) {
+            listed.add(participantPayloadKey(fence, index).value());
+            listed.add(participantMembershipKey(fence, index).value());
+        }
+        return findUnlisted(inventoryPrefix(fence), null, listed, cancellation, 0);
+    }
+
+    private CompletionStage<Void> findUnlisted(
+            String prefix,
+            ZLinkStoreScanCursor cursor,
+            java.util.Set<String> listed,
+            ZLinkStoreCancellation cancellation,
+            int restartCount) {
+        return provider.scan(
+                        new ZLinkStoreScanRequest(
+                                prefix, cursor, ZLinkLocationStoreLimits.MAXIMUM_SCAN_ITEMS),
+                        cancellation)
+                .thenCompose(
+                        result -> {
+                            if (result instanceof ZLinkStoreScanExpired) {
+                                if (restartCount >= MAX_CLEANUP_RESTARTS) {
+                                    return failed(
+                                            new IllegalStateException(
+                                                    "aggregate inventory cleanup scan repeatedly"
+                                                            + " expired"));
+                                }
+                                return findUnlisted(
+                                        prefix, null, listed, cancellation, restartCount + 1);
+                            }
+                            ZLinkStoreScanPage page = ((ZLinkStoreScanPageResult) result).value();
+                            for (var item : page.items()) {
+                                if (!listed.contains(item.key().value())) {
+                                    throw dataLost(
+                                            "aggregate inventory holds a record outside the sealed"
+                                                    + " list: "
+                                                    + item.key().value());
+                                }
+                            }
+                            return page.nextCursor() == null
+                                    ? completed(null)
+                                    : findUnlisted(
+                                            prefix,
+                                            page.nextCursor(),
+                                            listed,
+                                            cancellation,
+                                            restartCount);
+                        });
     }
 
     private CompletionStage<Void> delete(
@@ -480,11 +611,12 @@ final class ZLinkAggregateInventoryStore {
             ZLinkStoreScanCursor cursor,
             ZLinkStoreCancellation cancellation,
             int restartCount) {
-        return provider.scan(new ZLinkStoreScanRequest(prefix, cursor, 1_000), cancellation)
+        return provider.scan(new ZLinkStoreScanRequest(
+                        prefix, cursor, ZLinkLocationStoreLimits.MAXIMUM_SCAN_ITEMS), cancellation)
                 .thenCompose(
                         result -> {
                             if (result instanceof ZLinkStoreScanExpired) {
-                                if (restartCount >= 8) {
+                                if (restartCount >= MAX_CLEANUP_RESTARTS) {
                                     return failed(
                                             new IllegalStateException(
                                                     "aggregate inventory cleanup scan repeatedly"
@@ -496,6 +628,7 @@ final class ZLinkAggregateInventoryStore {
                             List<ZLinkStoreCondition> conditions = new ArrayList<>();
                             List<ZLinkStoreMutation> mutations = new ArrayList<>();
                             for (var item : page.items()) {
+                                if (item.key().value().equals(prefix + "root")) continue;
                                 conditions.add(
                                         new ZLinkStoreVersionCondition(
                                                 item.key(), item.value().version()));
@@ -515,7 +648,7 @@ final class ZLinkAggregateInventoryStore {
                                                                         ZLinkStoreWriteApplied) {
                                                                     return completed(null);
                                                                 }
-                                                                if (restartCount >= 8) {
+                                                                if (restartCount >= MAX_CLEANUP_RESTARTS) {
                                                                     return failed(
                                                                             new IllegalStateException(
                                                                                     "aggregate"
@@ -533,12 +666,46 @@ final class ZLinkAggregateInventoryStore {
                             return deleted.thenCompose(
                                     ignored ->
                                             page.nextCursor() == null
-                                                    ? completed(null)
+                                                    ? deleteRoot(prefix, cancellation, restartCount)
                                                     : delete(
                                                             prefix,
                                                             page.nextCursor(),
                                                             cancellation,
                                                             restartCount));
+                        });
+    }
+
+    private CompletionStage<Void> deleteRoot(
+            String prefix, ZLinkStoreCancellation cancellation, int restartCount) {
+        var root = new ZLinkStoreKey(prefix + "root");
+        return provider.read(root, cancellation)
+                .thenCompose(
+                        read -> {
+                            if (!(read instanceof ZLinkStoreReadFound found)) {
+                                return completed(null);
+                            }
+                            return provider.write(
+                                            new ZLinkStoreWriteRequest(
+                                                    List.of(
+                                                            new ZLinkStoreVersionCondition(
+                                                                    root, found.value().version())),
+                                                    List.of(new ZLinkStoreDelete(root))),
+                                            cancellation)
+                                    .thenCompose(
+                                            write -> {
+                                                if (write instanceof ZLinkStoreWriteApplied) {
+                                                    return completed(null);
+                                                }
+                                                if (restartCount >= MAX_CLEANUP_RESTARTS) {
+                                                    return failed(
+                                                            new IllegalStateException(
+                                                                    "aggregate inventory cleanup"
+                                                                            + " repeatedly"
+                                                                            + " conflicted"));
+                                                }
+                                                return delete(
+                                                        prefix, null, cancellation, restartCount + 1);
+                                            });
                         });
     }
 
@@ -569,7 +736,8 @@ final class ZLinkAggregateInventoryStore {
                                                 new ZLinkAggregateRelocationCoordinator
                                                         .RelocationDataLostException(
                                                         "aggregate inventory value is missing: "
-                                                                + key.value())));
+                                                                + key.value(),
+                                                        new MissingInventoryValue())));
     }
 
     private CompletionStage<Void> putImmutable(
@@ -820,6 +988,13 @@ final class ZLinkAggregateInventoryStore {
     private static ZLinkStoreKey participantMembershipKey(ZLinkAggregateFence fence, int index) {
         return new ZLinkStoreKey(
                 inventoryPrefix(fence) + "participant:" + index + ":membershipMutation");
+    }
+
+    /** A page or participant record the root points to is not in the Store. */
+    private static final class MissingInventoryValue extends RuntimeException {
+        MissingInventoryValue() {
+            super(null, null, false, false);
+        }
     }
 
     private static ZLinkAggregateRelocationCoordinator.RelocationDataLostException dataLost(
