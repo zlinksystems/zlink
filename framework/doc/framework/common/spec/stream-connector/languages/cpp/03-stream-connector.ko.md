@@ -188,6 +188,7 @@ send_call_t& packet_name(std::string name); // 외부 protocol과 연동할 때 
 send_call_t& metadata(std::string key, std::string value);
 send_call_t& metadata(metadata_t metadata);
 send_call_t& compress();
+send_call_t& unreliable(std::uint8_t channel); // QUIC 비신뢰 채널을 고른다. 압축과 크기 제한은 공통 스펙 §4.7·§5.1을 따른다.
 void submit(); // connector core의 기존 no-coroutine 경계에서 one-way 전송을 시작한다.
 
 request_call_t& packet_name(std::string name);

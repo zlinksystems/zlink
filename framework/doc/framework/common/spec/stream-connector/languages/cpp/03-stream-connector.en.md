@@ -211,6 +211,7 @@ send_call_t& packet_name(std::string name); // overrides the packet name when in
 send_call_t& metadata(std::string key, std::string value);
 send_call_t& metadata(metadata_t metadata);
 send_call_t& compress();
+send_call_t& unreliable(std::uint8_t channel); // selects a QUIC unreliable channel. Compression and size limits follow common spec §4.7 and §5.1.
 void submit(); // starts a one-way send on the connector core's existing no-coroutine boundary.
 
 request_call_t& packet_name(std::string name);
