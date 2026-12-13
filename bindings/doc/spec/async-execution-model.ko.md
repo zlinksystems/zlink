@@ -114,6 +114,23 @@ Submit 반환값과 대기 토큰을 언어 결과로 연결하는 기준은
 `wait()`도 합류 후 settle 또는 cleanup이 끝나기 전에는 `PollCompletion` progress를 반환하지
 않는다. Blocking send와 reply에는 completion을 기다리는 합류가 없다.
 
+**언어 결과 객체의 완료가 등록된 후속 코드를 완료 thread에서 바로 실행하는 binding(Java
+`CompletableFuture`)은 settle을 socket별 completion strand에 넘겨 사용자 후속 코드가 poller의
+`wait()` thread에서 실행되지 않게 한다.** 사용자 후속 코드 하나가 같은 poller의 다른 socket
+진행을 막지 않게 하기 위해서다(#25). 이 binding에서는 다음이 위 문단의 settle 규칙을 대신한다.
+
+- `wait()`는 꺼낸 completion을 submit 결과와 합류시켜 그 socket의 strand에 넘긴 뒤
+  `PollCompletion` progress를 반환한다. 반환할 때 terminal이 아직 settle되지 않았을 수 있다.
+  합류 전 반환 금지와 cleanup 규칙은 그대로다.
+- 한 socket의 terminal은 strand에 넘긴 순서대로 하나씩, 각각 정확히 한 번 settle된다. 다른
+  socket의 strand는 동시에 실행될 수 있다. strand를 실행하는 자원은 binding이 정한다.
+- strand에 넘긴 terminal은 결과가 정해졌으므로 live waiter가 아니다. 뒤의 socket close·context
+  termination은 그 결과를 lifecycle error로 바꾸지 않는다(§7). Close는 그 strand의 실행자가 남은
+  항목을 settle하기를 기다리지 않고 반환할 수 있으며, close를 부른 thread가 그 strand의 실행자이면
+  반환 전에 settle한다.
+- Blocking terminal의 in-line drain(§4)이 다른 terminal의 completion을 꺼내면 그 socket strand의
+  순서를 지켜, 앞서 넘긴 항목이 settle된 뒤 호출 thread에서 settle한다.
+
 비동기 종결자가 돌려주는 결과 객체는 이 합류를 두 stage로 나눠 노출한다. `result`는 종결자 반환
 시점 스냅샷(`OK`|`BACKPRESSURED`)이며 바뀌지 않고, 그 뒤의 재제출 결과는 `admitted`로만 관측된다.
 `admitted`는 admission에서 완료되고(`OK`면 반환 시 이미 완료, `BACKPRESSURED`면 WRITABLE 재제출이
