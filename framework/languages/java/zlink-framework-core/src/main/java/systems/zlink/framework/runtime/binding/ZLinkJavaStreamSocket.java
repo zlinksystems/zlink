@@ -977,9 +977,6 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
 
     private <T> T updateBindingEgress(
             RoutingId routingId, Function<SessionBindingEgress, T> update) {
-        if (closed.get()) {
-            return update.apply(new SessionBindingEgress());
-        }
         var result = new AtomicReference<T>();
         bindingEgressLanes.compute(
                 routingId,
