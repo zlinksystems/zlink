@@ -4,12 +4,16 @@
 #define __ZLINK_IP_HPP_INCLUDED__
 
 #include <string>
+#include "core/address.hpp"
 #include "utils/fd.hpp"
 
 namespace zlink
 {
 //  Same as socket(2), but allows for transparent tweaking the options.
 fd_t open_socket (int domain_, int type_, int protocol_);
+
+// Bind a native socket, reporting errors through errno.
+int bind_socket (fd_t fd_, const sockaddr *addr_, zlink_socklen_t addrlen_);
 
 // Close a native socket, reporting errors through errno.
 int close_socket (fd_t s_);

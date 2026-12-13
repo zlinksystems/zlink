@@ -13,26 +13,23 @@ void *context;
 void *server;
 void *monitor;
 unsigned trial;
+bool reconnect;
 const char *ready_path;
-std::string pending_path;
 tls_test_files_t certificates;
 
-void test_cross_platform_v2 ()
+void publish_ready_port (const std::string &path_, const char *port_)
 {
-    open_stream_quic_test_listener (context, server, monitor, certificates, v2_wait_ms);
-    char endpoint[MAX_SOCKET_STRING];
-    test_bind (server, "udp://0.0.0.0:*", endpoint, sizeof endpoint);
-    const char *port = std::strrchr (endpoint, ':');
-    TEST_ASSERT_NOT_NULL (port);
-    TEST_ASSERT_GREATER_THAN_INT (0, std::atoi (port + 1));
+    const std::string pending_path = path_ + ".tmp";
     FILE *ready = std::fopen (pending_path.c_str (), "w");
     TEST_ASSERT_NOT_NULL (ready);
-    const int written = std::fprintf (ready, "%s\n", port + 1);
+    const int written = std::fprintf (ready, "%s\n", port_);
     TEST_ASSERT_SUCCESS_ERRNO (std::fclose (ready));
     TEST_ASSERT_GREATER_THAN_INT (0, written);
-    TEST_ASSERT_SUCCESS_ERRNO (std::rename (pending_path.c_str (), ready_path));
-    std::printf ("S1 listening on %s (trial %u)\n", endpoint, trial);
+    TEST_ASSERT_SUCCESS_ERRNO (std::rename (pending_path.c_str (), path_.c_str ()));
+}
 
+void exchange_with_client ()
+{
     wait_for_server_event (monitor, ZLINK_EVENT_ACCEPTED, v2_wait_ms);
     const auto rid =
       wait_for_server_event (monitor, ZLINK_EVENT_CONNECTION_READY, v2_wait_ms).routing_id;
@@ -103,6 +100,25 @@ void test_cross_platform_v2 ()
     TEST_ASSERT_EQUAL_INT (ZLINK_RECV_NO_DATA,
                            zlink_socket_monitor_recv (monitor, &event, ZLINK_RECV_FLAGS_DONTWAIT));
 }
+
+void test_cross_platform_v2 ()
+{
+    open_stream_quic_test_listener (context, server, monitor, certificates, v2_wait_ms);
+    char endpoint[MAX_SOCKET_STRING];
+    test_bind (server, "udp://0.0.0.0:*", endpoint, sizeof endpoint);
+    const char *port = std::strrchr (endpoint, ':');
+    TEST_ASSERT_NOT_NULL (port);
+    TEST_ASSERT_GREATER_THAN_INT (0, std::atoi (port + 1));
+    std::printf ("S1 listening on %s (trial %u)\n", endpoint, trial);
+
+    publish_ready_port (ready_path, port + 1);
+    exchange_with_client ();
+    if (reconnect) {
+        // Start the second client after the first disconnect and quiet check.
+        publish_ready_port (std::string (ready_path) + ".reconnect", port + 1);
+        exchange_with_client ();
+    }
+}
 }
 
 void setUp ()
@@ -121,13 +137,14 @@ void tearDown ()
 
 int main (int argc_, char **argv_)
 {
-    if (argc_ != 5)
+    if (argc_ == 6 && std::strcmp (argv_[5], "--reconnect") == 0)
+        reconnect = true;
+    else if (argc_ != 5)
         return 2;
     trial = std::strtoul (argv_[1], nullptr, 10);
     certificates.server_cert = argv_[2];
     certificates.server_key = argv_[3];
     ready_path = argv_[4];
-    pending_path = std::string (ready_path) + ".tmp";
     setup_test_environment ();
     UNITY_BEGIN ();
     RUN_TEST (test_cross_platform_v2);

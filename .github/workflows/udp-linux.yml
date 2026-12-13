@@ -12,8 +12,10 @@ on:
       - "core/tests/integration/stream_quic_listener_fixture.hpp"
       - "core/tests/certs/gen/**"
       - ".github/actions/msvc-env/**"
-      - "core/tests/integration/test_stream_quic_lifetime.cpp"
-      - "core/tests/integration/test_stream_quic_bind.cpp"
+      - "core/tests/integration/test_stream_quic_*.cpp"
+      - "core/tests/testutil.*"
+      - "core/tests/test_platform.hpp.in"
+      - "core/tests/CMakeLists.txt"
       - "core/CMakeLists.txt"
       - "core/src/runtime/utils/**"
       - "core/src/runtime/core/address.hpp"
@@ -227,13 +229,56 @@ jobs:
           $build = "$env:RUNNER_TEMP/quic-core"
           $prefix = "$env:RUNNER_TEMP/quic-core-prefix"
           cmake -S core -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release `
-            -DBUILD_SHARED=ON -DBUILD_STATIC=ON -DENABLE_LTO=OFF -DBUILD_TESTS=OFF -DZLINK_BUILD_TESTS=OFF `
+            -DBUILD_SHARED=ON -DBUILD_STATIC=ON -DENABLE_LTO=OFF -DBUILD_TESTS=ON -DZLINK_BUILD_TESTS=ON `
             -DWITH_DOCS=OFF -DWITH_UDP=OFF -DZLINK_WITH_QUIC_SERVER=ON `
             "-DZLINK_QUIC_OPENSSL_ROOT=$env:QUIC_OPENSSL_PREFIX" `
             "-DOPENSSL_ROOT_DIR=$env:QUIC_OPENSSL_PREFIX" -DOPENSSL_USE_STATIC_LIBS=TRUE
           cmake --build $build --parallel 4 --target libzlink libzlink-static
           if (!(Test-Path "$build/bin/zlinkquic.dll")) { throw 'Missing build-tree zlinkquic.dll' }
           cmake --install $build --prefix $prefix
+      - name: Build and run native S1 Core tests
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $build = "$env:RUNNER_TEMP/quic-core"
+          $tests = @('test_stream_quic_packet', 'test_stream_quic_datagram',
+            'test_stream_quic_bind', 'test_stream_quic_lifetime')
+          cmake --build $build --parallel 4 --target @tests test_zlink_quic_v2_server
+          $filter = '^(' + ($tests -join '|') + ')$'
+          $registered = (ctest --test-dir $build --show-only=json-v1 -R $filter |
+            ConvertFrom-Json).tests.name
+          if (@($registered).Count -ne $tests.Count -or (Compare-Object $tests $registered)) {
+            throw "Missing or duplicate native S1 registration: $registered"
+          }
+          ctest --test-dir $build --no-tests=error --output-on-failure -R $filter
+      - name: Build Windows native V2 client
+        run: ./core/quic-client/run-v2-windows.ps1 -Step BuildClient
+      - name: Run ten native Windows V2 trials with reconnect
+        run: |
+          ./core/quic-client/run-v2-windows.ps1 -Step NativeInterop `
+            -NativeServer "$env:RUNNER_TEMP/quic-core/bin/test_zlink_quic_v2_server.exe"
+      - name: Verify native V2 failure propagation
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $controls = @{
+            WrongToken = @('Connect token bytes differ', 'S1 fixture exit code 1\b')
+            WrongCA = @('Client event reason 1\b', 'native client exit code 1\b')
+            WrongSAN = @('Client event reason 1\b', 'native client exit code 1\b')
+            ReadyTimeout = @('ready file withheld', 'timed out waiting for UDP port', 'Stopped Trial 1 S1 fixture')
+          }
+          foreach ($case in $controls.Keys) {
+            $log = & pwsh -NoProfile -File ./core/quic-client/run-v2-windows.ps1 -Step NativeInterop `
+              -NativeServer "$env:RUNNER_TEMP/quic-core/bin/test_zlink_quic_v2_server.exe" -InteropCase $case 2>&1 |
+              Out-String
+            if ($LASTEXITCODE -eq 0) { throw "$case unexpectedly succeeded" }
+            foreach ($pattern in $controls[$case]) {
+              if ($log -notmatch $pattern) { throw "$case did not report $pattern. Output: $log" }
+            }
+            Write-Host $log
+            Write-Host "PASS $case"
+          }
+          # Each control leaves the failing child's exit code in $LASTEXITCODE,
+          # which the runner would report as this step's result.
+          exit 0
       - name: Verify installed PE dependencies and run bind smoke
         run: |
           $PSNativeCommandUseErrorActionPreference = $true

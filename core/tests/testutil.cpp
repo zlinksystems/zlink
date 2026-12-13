@@ -42,6 +42,19 @@
 #endif
 #endif
 
+#ifdef ZLINK_WITH_QUIC_SERVER
+#include <chrono>
+#ifdef _WIN32
+#include <psapi.h>
+#else
+#include <poll.h>
+#include <spawn.h>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
+#endif
+#endif
+
 #ifndef PATH_MAX
 #define PATH_MAX 1024
 #endif
@@ -213,6 +226,147 @@ void msleep (int milliseconds_)
     usleep (static_cast<useconds_t> (milliseconds_) * 1000);
 #endif
 }
+
+#ifdef ZLINK_WITH_QUIC_SERVER
+void wait_for_test_socket_readable (fd_t fd_, int timeout_ms_)
+{
+    pollfd ready = {fd_, POLLIN, 0};
+#ifdef _WIN32
+    TEST_ASSERT_EQUAL_INT (1, WSAPoll (&ready, 1, timeout_ms_));
+#else
+    TEST_ASSERT_EQUAL_INT (1, poll (&ready, 1, timeout_ms_));
+#endif
+    TEST_ASSERT_TRUE ((ready.revents & POLLIN) != 0);
+}
+
+size_t test_process_handle_count ()
+{
+#ifdef _WIN32
+    DWORD count = 0;
+    TEST_ASSERT_TRUE (GetProcessHandleCount (GetCurrentProcess (), &count));
+    return count;
+#else
+    DIR *directory = opendir ("/proc/self/fd");
+    TEST_ASSERT_NOT_NULL (directory);
+    size_t count = 0;
+    while (const auto *entry = readdir (directory)) {
+        if (entry->d_name[0] != '.')
+            ++count;
+    }
+    TEST_ASSERT_EQUAL_INT (0, closedir (directory));
+    return count - 1; // Exclude the directory descriptor.
+#endif
+}
+
+const char *test_process_handle_metric ()
+{
+#ifdef _WIN32
+    return "Handles";
+#else
+    return "FDs";
+#endif
+}
+
+size_t test_process_resident_kib ()
+{
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS memory = {};
+    memory.cb = sizeof memory;
+    TEST_ASSERT_TRUE (GetProcessMemoryInfo (GetCurrentProcess (), &memory, sizeof memory));
+    return memory.WorkingSetSize / 1024;
+#else
+    FILE *file = fopen ("/proc/self/smaps_rollup", "r");
+    if (!file)
+        return 0;
+    char line[128];
+    size_t kib = 0;
+    while (fgets (line, sizeof line, file)) {
+        if (sscanf (line, "Rss: %zu kB", &kib) == 1)
+            break;
+    }
+    fclose (file);
+    return kib;
+#endif
+}
+
+const char *test_process_resident_metric ()
+{
+#ifdef _WIN32
+    return "WorkingSet_KiB";
+#else
+    return "RSS_KiB";
+#endif
+}
+
+bool trim_test_process_heap ()
+{
+#ifdef __GLIBC__
+    malloc_trim (0);
+    return true;
+#else
+    return false;
+#endif
+}
+
+int run_test_child (const char *switch_, int timeout_ms_)
+{
+#ifdef _WIN32
+    // The child switch is a single ASCII argument. Use the actual module
+    // path so a CTest working directory or a space in the path is harmless.
+    wchar_t executable[32768];
+    const DWORD length = GetModuleFileNameW (nullptr, executable, 32768);
+    TEST_ASSERT_TRUE (length > 0 && length < 32768);
+    std::wstring command = std::wstring (L"\"") + executable + L"\" "
+                           + std::wstring (switch_, switch_ + strlen (switch_));
+    STARTUPINFOW startup = {};
+    startup.cb = sizeof startup;
+    PROCESS_INFORMATION child = {};
+    TEST_ASSERT_TRUE (CreateProcessW (executable, &command[0], nullptr, nullptr, TRUE,
+                                      0, nullptr, nullptr, &startup, &child));
+    CloseHandle (child.hThread);
+
+    const DWORD waited = WaitForSingleObject (child.hProcess, timeout_ms_);
+    DWORD exit_code = 0;
+    BOOL got_exit_code = FALSE;
+    if (waited == WAIT_OBJECT_0) {
+        got_exit_code = GetExitCodeProcess (child.hProcess, &exit_code);
+    } else if (TerminateProcess (child.hProcess, 1)) {
+        WaitForSingleObject (child.hProcess, INFINITE);
+    }
+    CloseHandle (child.hProcess);
+    if (waited != WAIT_TIMEOUT) {
+        TEST_ASSERT_EQUAL_UINT (WAIT_OBJECT_0, waited);
+        TEST_ASSERT_TRUE (got_exit_code);
+        return static_cast<int> (exit_code);
+    }
+#else
+    char executable[] = "/proc/self/exe";
+    char *args[] = {executable, const_cast<char *> (switch_), nullptr};
+    pid_t child;
+    TEST_ASSERT_EQUAL_INT (0, posix_spawn (&child, executable, nullptr, nullptr,
+                                         args, environ));
+
+    const auto deadline = std::chrono::steady_clock::now () + std::chrono::milliseconds (timeout_ms_);
+    int status = 0;
+    do {
+        const pid_t waited = waitpid (child, &status, WNOHANG);
+        if (waited == child) {
+            TEST_ASSERT_TRUE_MESSAGE (WIFEXITED (status), "QUIC child terminated by a signal");
+            return WEXITSTATUS (status);
+        }
+        if (waited == -1 && errno != EINTR)
+            TEST_FAIL_MESSAGE ("waitpid failed for the QUIC child");
+        msleep (1);
+    } while (std::chrono::steady_clock::now () < deadline);
+
+    kill (child, SIGKILL);
+    while (waitpid (child, &status, 0) == -1 && errno == EINTR) {
+    }
+#endif
+    TEST_FAIL_MESSAGE ("QUIC child did not exit within HANDSHAKE_IVL");
+    return -1;
+}
+#endif
 
 int is_ipv6_available ()
 {

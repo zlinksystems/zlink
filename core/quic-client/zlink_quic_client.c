@@ -142,7 +142,9 @@ void zlink_quic_test_destroy_waiting(void);
 void zlink_quic_test_worker_started(quic_platform_wake wake);
 quic_platform_wake zlink_quic_test_before_wait(quic_platform_wake wake, bool has_udp);
 void zlink_quic_test_event_published(void);
-void zlink_quic_test_event_wait(bool woke);
+/* woke=false: about to sleep. woke=true: woken, mutex released; ready says
+ * whether the wait predicate held at the wake. */
+void zlink_quic_test_event_wait(bool woke, bool ready);
 #endif
 
 static unsigned handle_top_level(uintptr_t id)
@@ -1609,7 +1611,10 @@ int zlink_quic_client_wait(zlink_quic_client *client, uint32_t timeout_ms)
 
     quic_platform_mutex_lock(&state->mutex);
     int error = 0;
-    if (state->event_waiting) {
+    /* An overlapping call fails with EBUSY and leaves the wait state alone:
+     * the restored budget belongs to the waiter (§5.1 (5)). */
+    const bool overlapped = state->event_waiting;
+    if (overlapped) {
         error = EBUSY;
     } else if (!state->retired && !state->events_head && timeout_ms) {
         const uint64_t deadline =
@@ -1618,13 +1623,20 @@ int zlink_quic_client_wait(zlink_quic_client *client, uint32_t timeout_ms)
         while (!state->retired && !state->events_head && !state->send_budget_ready &&
                quic_platform_monotonic_ns() < deadline) {
 #ifdef ZLINK_QUIC_CLIENT_TEST
-            zlink_quic_test_event_wait(false);
+            zlink_quic_test_event_wait(false, false);
 #endif
             const int result =
                 quic_platform_cond_wait_until(&state->events_changed, &state->mutex, deadline);
 #ifdef ZLINK_QUIC_CLIENT_TEST
-            if (result == 0)
-                zlink_quic_test_event_wait(true);
+            if (result == 0) {
+                /* Open the gap between a wake and the predicate check so a
+                 * test can run an overlapping call in it. */
+                const bool ready =
+                    state->retired || state->events_head || state->send_budget_ready;
+                quic_platform_mutex_unlock(&state->mutex);
+                zlink_quic_test_event_wait(true, ready);
+                quic_platform_mutex_lock(&state->mutex);
+            }
 #endif
             if (result != 0 && result != ETIMEDOUT) {
                 error = result;
@@ -1636,7 +1648,8 @@ int zlink_quic_client_wait(zlink_quic_client *client, uint32_t timeout_ms)
     if (state->retired)
         error = EFAULT;
     /* Returning reports a restored budget once; the caller retries its send. */
-    state->send_budget_ready = false;
+    if (!overlapped)
+        state->send_budget_ready = false;
     const int ready = state->events_head != NULL;
     quic_platform_mutex_unlock(&state->mutex);
     release(state);
