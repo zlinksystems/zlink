@@ -42,6 +42,18 @@ static inline bool quic_platform_thread_create(quic_platform_thread *thread,
     return pthread_create(thread, NULL, entry, arg) == 0;
 }
 
+static inline bool quic_platform_thread_create_detached(void *(*entry)(void *), void *arg)
+{
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr) != 0)
+        return false;
+    pthread_t thread;
+    bool started = pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED) == 0 &&
+                   pthread_create(&thread, &attr, entry, arg) == 0;
+    pthread_attr_destroy(&attr);
+    return started;
+}
+
 static inline void quic_platform_thread_join(quic_platform_thread thread)
 {
     pthread_join(thread, NULL);

@@ -24,6 +24,7 @@ static inline void quic_platform_cond_wait(quic_platform_cond *cond, quic_platfo
 static inline void quic_platform_cond_broadcast(quic_platform_cond *cond);
 static inline bool quic_platform_thread_create(quic_platform_thread *thread,
                                                void *(*entry)(void *), void *arg);
+static inline bool quic_platform_thread_create_detached(void *(*entry)(void *), void *arg);
 static inline void quic_platform_thread_join(quic_platform_thread thread);
 
 /* The wake value is the handle passed to wait. A post leaves it readable even
