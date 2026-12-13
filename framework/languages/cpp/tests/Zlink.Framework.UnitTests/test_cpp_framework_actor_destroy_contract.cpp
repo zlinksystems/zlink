@@ -2,6 +2,7 @@
 
 #include "../support/actor_maintenance_join_host_fixture.hpp"
 #include "../support/actor_maintenance_join_packets.hpp"
+#include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
 #include "runtime/locations/location_record_fields.hpp"
@@ -208,26 +209,28 @@ TEST_F (ActorDestroyContract, ActorSpotCanBeReadOnSpotLane)
     EXPECT_EQ (entry, actual);
 }
 
-TEST_F (ActorDestroyContract, ActorDestroyedCanBeReadOnSpotLane)
+TEST_F (ActorDestroyContract, BoundSessionCanReadCleanupOnSpotLane)
 {
     const auto registration =
       fw::detail::mesh_node_runtime_t::registrations (owner.app.advanced ().zlink ()).front ();
     const auto &node = registration->spot_state;
-    const fw::detail::spot_node_runtime_t spots (node);
-    const auto read_destroyed = [&] {
+    auto session = services->get_required<fw::detail::actor_gateway_runtime_t> ()
+                     .actor_context (actor ())
+                     .bound_session ();
+    const auto read_error = [&] {
         return node->lane
           .run ([&] {
               EXPECT_TRUE (node->lane.is_on_lane ());
-              return spots.actor_destroyed (actor ());
+              return session.send (view_t{1}).async ().result ().error_kind ();
           })
           .get ();
     };
-    EXPECT_FALSE (read_destroyed ());
+    EXPECT_EQ (read_error (), fw::framework_error_kind_t::invalid_operation);
 
     store->pass_authority_deletes = true;
     const auto destroyed = manager.destroy (actor ()).result_for (wait_budget);
     ASSERT_TRUE (destroyed && *destroyed && destroyed->value ());
-    EXPECT_TRUE (read_destroyed ());
+    EXPECT_EQ (read_error (), fw::framework_error_kind_t::not_found);
 }
 
 TEST_F (ActorDestroyContract, GetOrCreateWaitsForNewIncarnation)
