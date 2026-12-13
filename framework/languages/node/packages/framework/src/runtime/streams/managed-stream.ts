@@ -401,7 +401,11 @@ export class ZLinkManagedStream implements ZLinkStream {
     try {
       throwIfAborted(signal);
       if (this.isShutdownForced()) return;
-      this.markTransportClosed(ZLinkSubmitStatus.Shutdown);
+      this.markTransportClosed(
+        reason === ZLinkStreamCloseReasonCode.ServerDrain
+          ? ZLinkSubmitStatus.Shutdown
+          : ZLinkSubmitStatus.RouteNotConnected
+      );
       const closing = NativeMessage.from(encodeSessionClosingFrame(diagnostic, reason));
       try {
         relocationDebug(

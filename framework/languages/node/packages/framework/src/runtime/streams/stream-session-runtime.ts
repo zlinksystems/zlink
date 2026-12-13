@@ -1148,12 +1148,14 @@ export class ZLinkStreamSessionRuntime {
    */
   private closeForProtocolError(error: unknown): void {
     if (this.disconnected || this.stream.shutdownTransportClosed) return;
+    this.stream.markTransportClosed();
     this.options.onError?.(error);
     void this.close().catch((closeError) => this.options.onError?.(closeError));
   }
 
   private closeForMessageSize(error: ZLinkStreamMessageTooLargeError): void {
     if (this.disconnected || this.stream.shutdownTransportClosed) return;
+    this.stream.markTransportClosed();
     this.options.onError?.(error);
     void this.close().catch((closeError) => this.options.onError?.(closeError));
   }
@@ -1166,7 +1168,7 @@ export class ZLinkStreamSessionRuntime {
     if (this.disconnected) {
       return;
     }
-    this.stream.markTransportClosed(ZLinkSubmitStatus.Shutdown);
+    this.stream.markTransportClosed();
     this.disconnected = true;
     this.closeReason = closeReason;
     this.stopLivenessChecks();
