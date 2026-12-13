@@ -555,7 +555,7 @@ final class ZLinkJavaStreamSocketUnreliableRouteTest {
             assertTrue(submission.isCompletedExceptionally());
             var failure = assertThrows(CompletionException.class, submission::join);
             assertEquals(
-                    SubmitResult.NOT_SUPPORTED,
+                    SubmitResult.NOT_CONNECTED,
                     assertInstanceOf(ZlinkSubmitException.class, failure.getCause()).getResult());
             assertEquals(0, admission.unreliable.size());
             assertEquals(0, admission.reliable.get());
