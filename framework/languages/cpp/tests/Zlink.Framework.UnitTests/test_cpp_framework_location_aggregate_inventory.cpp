@@ -560,7 +560,8 @@ TEST_F (LocationAggregateInventory, CleanupReportsDataLostWhenConflictedRecordCh
     EXPECT_EQ (provider.write_attempts, writes + 1);
     const auto after = std::get<store_found_t> (provider.read (key).result ().value ());
     EXPECT_EQ (after.value.bytes, bytes ("damaged"));
-    EXPECT_EQ (after.value.version.value, before.value.version.value + 1);
+    // Store versions are opaque strings: the injected re-put must have produced a new one.
+    EXPECT_NE (after.value.version.value, before.value.version.value);
 }
 
 TEST_F (LocationAggregateInventory, CleanupReturnsUnavailableAfterRepeatedDeleteConflicts)
@@ -583,7 +584,8 @@ TEST_F (LocationAggregateInventory, CleanupReturnsUnavailableAfterRepeatedDelete
     EXPECT_EQ (provider.scan_calls, 9u);
     const auto after = std::get<store_found_t> (provider.read (key).result ().value ());
     EXPECT_EQ (after.value.bytes, before.value.bytes);
-    EXPECT_EQ (after.value.version.value, before.value.version.value + 9);
+    // Store versions are opaque strings: the injected re-put must have produced a new one.
+    EXPECT_NE (after.value.version.value, before.value.version.value);
 }
 
 TEST_F (LocationAggregateInventory, CleanupFailsAfterInventoryVersionRestartLimit)
