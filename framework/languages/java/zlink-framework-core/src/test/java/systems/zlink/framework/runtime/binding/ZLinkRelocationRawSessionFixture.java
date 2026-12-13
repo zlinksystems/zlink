@@ -19,7 +19,6 @@ import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderCodec;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
 
@@ -73,12 +72,12 @@ public final class ZLinkRelocationRawSessionFixture implements AutoCloseable {
         try (var inbound = peerPort.receiveNow(peer)) {
             assertNotNull(inbound);
             assertEquals(2, inbound.frames().size());
+            // The prefix and flags are fixed. The relocation supplies the fence and binding.
+            int prefixLength = 5;
             assertArrayEquals(
-                    HexFormat.of()
-                            .parseHex(
-                                    "5a4d012400076163746f722d6100000000000000040b7461726765742d6e6f6465"
-                                            + "0000000000000011000000000000000800000000000000170000000000000021"),
-                    inbound.frames().getFirst());
+                    java.util.Arrays.copyOf(
+                            ZLinkBoundSessionPushGolden.canonical("reliable"), prefixLength),
+                    java.util.Arrays.copyOf(inbound.frames().getFirst(), prefixLength));
             var sent = ZLinkBoundSessionPushCodec.decode(inbound.frames()).header();
             assertEquals("actor-a", sent.actor().actor().actorId());
             assertEquals(RoutingId.from("target-node"), sent.actor().actor().nodeRid());
@@ -87,6 +86,7 @@ public final class ZLinkRelocationRawSessionFixture implements AutoCloseable {
             assertEquals(8, sent.actor().authorityOwnerGeneration());
             assertEquals(23, sent.actor().ownerLeaseGeneration());
             assertEquals(33, sent.expectedBindingGeneration());
+            assertEquals(-1, sent.channel());
             var parts =
                     ZLinkServiceM6AWireCodec.decodeFrameworkMultipartFrame(
                             ByteBuffer.wrap(inbound.frames().getLast()));

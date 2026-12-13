@@ -12,13 +12,9 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.sockets.SubmitResult;
-import systems.zlink.framework.configuration.ZLinkMessageFlowLogMode;
 import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
-import systems.zlink.framework.runtime.configuration.ZLinkDispatchOptionsRegistration;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
-import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
-import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
@@ -53,50 +49,71 @@ final class ZLinkStreamRuntimeBoundSessionSendDemuxTest {
     @Test
     void rawCommand36RequiresExactlyOneSessionOwner() {
         AtomicInteger accepted = new AtomicInteger();
-        var routes = new Routes();
-        assertFalse(routes.dispatch(null));
-        assertEquals(0, accepted.get());
+        try (var routes = new Routes()) {
+            assertFalse(routes.dispatch());
+            assertEquals(0, accepted.get());
 
-        routes.publish("first", 37, accepted, SubmitResult.OK);
-        assertTrue(routes.dispatch(null));
-        assertEquals(1, accepted.get());
+            routes.publish("first", 37, accepted, SubmitResult.OK);
+            assertTrue(routes.dispatch());
+            assertEquals(1, accepted.get());
 
-        routes.publish("second", 37, accepted, SubmitResult.OK);
-        assertFalse(routes.dispatch(null));
-        assertEquals(1, accepted.get(), "an ambiguous command 36 must not enter either owner FIFO");
+            routes.publish("second", 37, accepted, SubmitResult.OK);
+            assertFalse(routes.dispatch());
+            assertEquals(
+                    1, accepted.get(), "an ambiguous command 36 must not enter either owner FIFO");
+        }
     }
 
     @Test
     void staleCommand36IsTracedOnceAndCurrentCommand36IsAdmitted() {
         AtomicInteger accepted = new AtomicInteger();
-        ZLinkMessageFlowTracer flow = flow();
-        var routes = new Routes();
-        try {
+        try (var routes = new Routes()) {
+            var flow = routes.fixture.flow;
             routes.publish("stale", 36, accepted, SubmitResult.OK);
-            assertFalse(routes.dispatch(flow));
+            assertFalse(routes.dispatch());
             assertEquals(0, accepted.get());
             assertEquals(1, flow.tracedCount(), "a push refused as not current is traced");
 
             routes.publish("current", 37, accepted, SubmitResult.OK);
-            assertTrue(routes.dispatch(flow));
+            assertTrue(routes.dispatch());
             assertEquals(1, accepted.get());
             assertEquals(1, flow.tracedCount(), "an admitted push adds no rejection trace");
-        } finally {
-            flow.telemetryHost().close();
+        }
+    }
+
+    @Test
+    void staleObjectGenerationIsTracedOnceWithoutPhysicalSubmission() {
+        var accepted = new AtomicInteger();
+        try (var routes = new Routes()) {
+            routes.publish("session", 37, accepted, SubmitResult.OK);
+            var current = COMMAND.actor();
+            var stale =
+                    new ZLinkServiceM6BWireCodec.ActorRouteFence(
+                            new ZLinkBackendActorRef(
+                                    TARGET, "actor-a", current.actor().generation() + 1),
+                            current.targetNodeGeneration(),
+                            current.authorityOwnerGeneration(),
+                            current.ownerLeaseGeneration());
+            assertFalse(routes.dispatch(new ZLinkBoundSessionPushCodec.Header(stale, 37, CHANNEL)));
+            assertEquals(0, accepted.get());
+            assertEquals(1, routes.fixture.flow.tracedCount());
+            assertTrue(routes.dispatch());
+            assertEquals(1, accepted.get());
+            assertEquals(1, routes.fixture.flow.tracedCount());
         }
     }
 
     @Test
     void rejectedCommand36IsTracedOnceAtErrorsWithOnlyTheMatchedSessionId() throws Exception {
         AtomicInteger accepted = new AtomicInteger();
-        ZLinkMessageFlowTracer flow = flow();
+        var actorId = "actor-trace-identifiers";
         var lines = new LinkedBlockingQueue<String>();
         var logger = Logger.getLogger(ZLinkMessageFlowTracer.class.getName());
         Handler observer =
                 new Handler() {
                     @Override
                     public void publish(LogRecord record) {
-                        if (record.getMessage().contains("actor=actor-a")) {
+                        if (record.getMessage().contains("actor=" + actorId)) {
                             lines.add(record.getMessage());
                         }
                     }
@@ -108,20 +125,22 @@ final class ZLinkStreamRuntimeBoundSessionSendDemuxTest {
                     public void close() {}
                 };
         logger.addHandler(observer);
-        try {
-            var routes = new Routes();
+        try (var routes = new Routes(actorId)) {
+            var flow = routes.fixture.flow;
             routes.publish("stale", 36, accepted, SubmitResult.OK);
-            assertFalse(routes.dispatch(flow));
+            assertFalse(routes.dispatch());
             assertEquals(0, accepted.get(), "a stale binding must not reach the backend");
             assertEquals(1, flow.tracedCount(), "a push refused as not current is traced");
 
             routes.publish("session", 37, accepted, SubmitResult.NOT_CONNECTED);
-            assertFalse(routes.dispatch(flow));
+            assertFalse(routes.dispatch());
             assertEquals(2, flow.tracedCount(), "a physical rejection adds one trace");
 
             routes.publish("current", 38, accepted, SubmitResult.OK);
-            assertTrue(routes.dispatch(
-                    new ZLinkBoundSessionPushCodec.Header(COMMAND.actor(), 38, CHANNEL), flow));
+            assertTrue(
+                    routes.dispatch(
+                            new ZLinkBoundSessionPushCodec.Header(
+                                    routes.command.actor(), 38, CHANNEL)));
             assertEquals(2, accepted.get());
             assertEquals(2, flow.tracedCount(), "an admitted push adds no rejection trace");
 
@@ -135,7 +154,6 @@ final class ZLinkStreamRuntimeBoundSessionSendDemuxTest {
             assertFalse(matched.contains("packet="));
         } finally {
             logger.removeHandler(observer);
-            flow.telemetryHost().close();
         }
     }
 
@@ -143,12 +161,13 @@ final class ZLinkStreamRuntimeBoundSessionSendDemuxTest {
     void command36PreservesBackendShutdownAndUnreliableCapabilityResults() {
         for (SubmitResult result : List.of(SubmitResult.TERMINATED, SubmitResult.NOT_SUPPORTED)) {
             AtomicInteger submitted = new AtomicInteger();
-            var routes = new Routes();
-            routes.publish("session", 37, submitted, result);
+            try (var routes = new Routes()) {
+                routes.publish("session", 37, submitted, result);
 
-            var failure = assertThrows(CompletionException.class, () -> routes.dispatch(null));
-            assertEquals(result, ((ZlinkSubmitException) failure.getCause()).getResult());
-            assertEquals(1, submitted.get());
+                var failure = assertThrows(CompletionException.class, routes::dispatch);
+                assertEquals(result, ((ZlinkSubmitException) failure.getCause()).getResult());
+                assertEquals(1, submitted.get());
+            }
         }
     }
 
@@ -158,27 +177,43 @@ final class ZLinkStreamRuntimeBoundSessionSendDemuxTest {
         }
     }
 
-    private static ZLinkMessageFlowTracer flow() {
-        ZLinkDispatchOptionsRegistration options = new ZLinkDispatchOptionsRegistration();
-        options.messageFlow(ZLinkMessageFlowLogMode.ERRORS);
-        return new ZLinkMessageFlowTracer(
-                options, ZLinkHandlerActivator.reflection(), Runnable::run);
-    }
+    private static final class Routes implements AutoCloseable {
+        private final ZLinkStreamBoundPushTestFixture fixture =
+                new ZLinkStreamBoundPushTestFixture();
+        private final ZLinkBoundSessionPushCodec.Header command;
 
-    private static final class Routes {
-        private final ZLinkStateLane lane = new ZLinkStateLane();
-        private final ZLinkStreamBindingIndex index = new ZLinkStreamBindingIndex(lane);
-
-        boolean dispatch(ZLinkMessageFlowTracer flow) {
-            return dispatch(COMMAND, flow);
+        Routes() {
+            command = COMMAND;
         }
 
-        boolean dispatch(
-                ZLinkBoundSessionPushCodec.Header command, ZLinkMessageFlowTracer flow) {
-            return lane.runNowOrQueue(() -> index.submitOnLane(command, PAYLOAD, flow, TARGET))
-                    .thenCompose(terminal -> terminal)
+        Routes(String actorId) {
+            var fence = COMMAND.actor();
+            command =
+                    new ZLinkBoundSessionPushCodec.Header(
+                            new ZLinkServiceM6BWireCodec.ActorRouteFence(
+                                    new ZLinkBackendActorRef(
+                                            TARGET, actorId, fence.actor().generation()),
+                                    fence.targetNodeGeneration(),
+                                    fence.authorityOwnerGeneration(),
+                                    fence.ownerLeaseGeneration()),
+                            COMMAND.expectedBindingGeneration(),
+                            CHANNEL);
+        }
+
+        boolean dispatch() {
+            return dispatch(command);
+        }
+
+        boolean dispatch(ZLinkBoundSessionPushCodec.Header command) {
+            return fixture.runtime
+                    .handleBoundSessionSend(TARGET, TARGET_GENERATION, command, PAYLOAD, true)
                     .toCompletableFuture()
                     .join();
+        }
+
+        @Override
+        public void close() {
+            fixture.close();
         }
 
         void publish(String session, long generation, AtomicInteger accepted, SubmitResult result) {
@@ -204,8 +239,9 @@ final class ZLinkStreamRuntimeBoundSessionSendDemuxTest {
                         }
                     };
             var owner = new ZLinkSessionActorsRuntime(stream, sessionRid, null, null);
-            index.forSession(owner, () -> true, stream, sessionRid)
-                    .publish("actor-a", 3, generation, 1, UDP_GENERATION)
+            fixture.index
+                    .forSession(owner, () -> true, stream, sessionRid)
+                    .publish(command.actor().actor().actorId(), 3, generation, 1, UDP_GENERATION)
                     .toCompletableFuture()
                     .join();
         }
