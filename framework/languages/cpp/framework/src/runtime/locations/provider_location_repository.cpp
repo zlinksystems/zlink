@@ -3383,8 +3383,6 @@ provider_location_repository_t::publish_retarget (const authority_key_t &authori
     const auto row_key = key_aggregate (fence);
     auto prepared = encode_aggregate (reservation, aggregate_status::prepared, inventory);
     const auto prepared_bytes = to_bytes (prepared.dump ());
-    if (!co_await write_inventory (fence, reservation.participants, inventory))
-        co_return co_await authority_conflict (authority_key, co_await _store.read (authority_key));
     store_version_t version;
     for (;;) {
         if (cancellation.stop_requested ())
@@ -3397,6 +3395,11 @@ provider_location_repository_t::publish_retarget (const authority_key_t &authori
             version = found->value.version;
             break;
         }
+        // A terminal reservation keeps its inventory until cleanup removes it, so
+        // the inventory is written only while the reservation row is still missing.
+        if (!co_await write_inventory (fence, reservation.participants, inventory))
+            co_return co_await authority_conflict (authority_key,
+                                                   co_await _store.read (authority_key));
         store_write_request_t reserve{
           {missing_condition (row_key), version_condition (authority_key, authority_version),
            version_condition (descriptor.key, descriptor.provider_version),
