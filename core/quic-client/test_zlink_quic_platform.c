@@ -225,9 +225,33 @@ static void test_udp_and_wake(quic_platform_wake wake)
     quic_platform_udp_close(client);
 }
 
+/* A TIMEOUT result means the requested time has passed on the monotonic clock.
+ * Short timeouts expose waits that end early because of timer resolution. */
+static void test_timeout_not_early(quic_platform_wake wake)
+{
+    quic_platform_udp_wait udp = {.socket = QUIC_PLATFORM_INVALID_SOCKET};
+    unsigned early = 0;
+    for (unsigned trial = 0; trial < TEST_RACE_TRIALS; ++trial) {
+        const int timeout_ms = 1 + (int)(trial % 16);
+        bool ready;
+        const uint64_t started = quic_platform_monotonic_ns();
+        CHECK(quic_platform_wait(wake, &udp, timeout_ms, &ready) == QUIC_PLATFORM_TIMEOUT && !ready);
+        if (quic_platform_monotonic_ns() - started < (uint64_t)timeout_ms * UINT64_C(1000000))
+            ++early;
+    }
+    printf("timeout waits ending early: %u of %u\n", early, TEST_RACE_TRIALS);
+    CHECK(early == 0);
+}
+
 int main(int argc, char **argv)
 {
     quic_platform_wake wake = create_wake();
+    if (argc == 2 && strcmp(argv[1], "--timeout") == 0) {
+        test_timeout_not_early(wake);
+        quic_platform_wake_destroy(wake);
+        printf("PASS timeout waits last at least their timeout (%u trials)\n", TEST_RACE_TRIALS);
+        return 0;
+    }
     if (argc == 2 && strcmp(argv[1], "--race") == 0) {
         for (unsigned trial = 0; trial < TEST_RACE_TRIALS; ++trial)
             test_coalescing(wake, true);
