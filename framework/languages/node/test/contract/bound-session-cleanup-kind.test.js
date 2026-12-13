@@ -1,6 +1,10 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist');
+const {
+  ZLinkFrameworkErrorKind,
+  ZLinkMessage,
+  ZLinkEncodedPayload
+} = require('../../packages/framework/dist');
 const {
   DefaultZLinkActorManager,
   ZLinkRuntimeTaskErrorSink,
@@ -19,12 +23,14 @@ const {
 const {
   ZLinkActorSessionBindingRegistry
 } = require('../../packages/framework/dist/runtime/streams/actor-session-binding-registry');
-const { ZLinkMessage, ZLinkEncodedPayload } = require('../../packages/framework/dist');
+const {
+  ZLinkStreamFrameMessageFactory
+} = require('../../packages/framework/dist/runtime/streams/stream-frame-factory');
 
 const actorId = 'player';
 const actorType = 'Player';
 
-function fixture({ reject = false, routePresent = false } = {}) {
+async function fixture({ reject = false, routePresent = false } = {}) {
   const refs = new Map();
   const registry = new ServiceStatefulRegistry('source', 1n);
   const entry = registry.createEntrySpot().ref;
@@ -54,30 +60,32 @@ function fixture({ reject = false, routePresent = false } = {}) {
   let bound;
   let discard;
   let submissions = 0;
-  const failUnbound = async () => {
-    // Use the production unbound terminal for the actor-ID fallback.
-    return await service.sendBoundSession(actorId, {}, 'Push', new Map());
-  };
-  const service = new ZLinkBoundSessionService(new ZLinkActorSessionBindingRegistry());
+  const routes = new ZLinkActorSessionBindingRegistry();
+  const service = new ZLinkBoundSessionService(routes, new ZLinkStreamFrameMessageFactory({}), {});
+  if (routePresent) {
+    const submit = async () => {
+      submissions += 1;
+      return { status: 'submitted' };
+    };
+    const context = {
+      bindLocal() {},
+      stream: { submitRaw: submit, submitUnreliableFrame: submit }
+    };
+    await routes.bind(
+      context,
+      { actorId, ref: { actorId, nodeRid: 'target', objectGeneration: 1n } },
+      'binding',
+      undefined,
+      'session'
+    );
+  }
   const options = {
     registration: { messageSerializers: new Map(), requestTimeoutMs: 1000 },
     streamBindingRuntime: {
-      async submitLocalBoundSession() {
-        if (routePresent) {
-          submissions += 1;
-          return { status: 'submitted' };
-        }
-        return { status: 'targetNotFound' };
-      },
-      sendBoundSession: failUnbound,
-      async disconnectBoundSession() {
-        if (routePresent) {
-          submissions += 1;
-          return;
-        }
-        await failUnbound();
-      },
-      async unbindActor() {}
+      submitLocalBoundSession: service.submitLocalBoundSession.bind(service),
+      sendBoundSession: service.sendBoundSession.bind(service),
+      disconnectBoundSession: service.disconnectBoundSession.bind(service),
+      unbindActor: (id) => routes.unbindActor(id)
     },
     admission: undefined,
     metrics: undefined,
@@ -212,7 +220,7 @@ const operations = {
 for (const [path, scenario] of Object.entries(cases)) {
   for (const [operation, invoke] of Object.entries(operations)) {
     test(`${path} / ${operation}`, async (t) => {
-      const runtime = fixture(scenario.options);
+      const runtime = await fixture(scenario.options);
       await scenario.finish(runtime);
       assert.equal(
         runtime.manager.getState(actorId) !== undefined,
