@@ -137,6 +137,29 @@ internal sealed class ZLinkActorOperationTarget(
                         cancellationToken
                     )
                     .ConfigureAwait(false);
+                if (prepared.Response is { Accepted: false } rejected)
+                {
+                    await runtime
+                        .DiscardReservedActorAsync(operation.ActorId, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    return await CompleteAsync(
+                            operation,
+                            operationId,
+                            reservation,
+                            new ActorCreateOperationTerminal(
+                                RequestResult.Ok,
+                                Pb.FrameworkErrorCode.Unspecified,
+                                new ActorCreateCompletion(ActorCreateResult.Rejected, default),
+                                EncodeReply(rejected.Reply)
+                            ),
+                            readyPayload: null,
+                            cancellationToken
+                        )
+                        .ConfigureAwait(false);
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+                runtime.LocationLifecycle?.EnsureOwnerAdmissionOpen();
             }
             catch (Exception exception)
             {
@@ -144,6 +167,7 @@ internal sealed class ZLinkActorOperationTarget(
                     $"actor_create_prepare_failed actor={operation.ActorId} target={node.RoutingId} exception={exception.GetType().Name} message={exception.Message}"
                 );
                 if (admission is not null)
+                {
                     try
                     {
                         if (
@@ -163,6 +187,7 @@ internal sealed class ZLinkActorOperationTarget(
                             $"actor_create_discard_failed actor={operation.ActorId} exception={cleanupFailure.GetType().Name} message={cleanupFailure.Message}"
                         );
                     }
+                }
                 if (
                     ZLinkCreationApplicationException.IsPrimary(exception)
                     && !cancellationToken.IsCancellationRequested
@@ -180,30 +205,6 @@ internal sealed class ZLinkActorOperationTarget(
                 cancellationToken.ThrowIfCancellationRequested();
                 throw;
             }
-
-            if (prepared.Response is { Accepted: false } rejected)
-            {
-                await runtime
-                    .DiscardReservedActorAsync(operation.ActorId, CancellationToken.None)
-                    .ConfigureAwait(false);
-                return await CompleteAsync(
-                        operation,
-                        operationId,
-                        reservation,
-                        new ActorCreateOperationTerminal(
-                            RequestResult.Ok,
-                            Pb.FrameworkErrorCode.Unspecified,
-                            new ActorCreateCompletion(ActorCreateResult.Rejected, default),
-                            EncodeReply(rejected.Reply)
-                        ),
-                        readyPayload: null,
-                        cancellationToken
-                    )
-                    .ConfigureAwait(false);
-            }
-
-            cancellationToken.ThrowIfCancellationRequested();
-            runtime.LocationLifecycle?.EnsureOwnerAdmissionOpen();
             var published = new ActorRef(
                 operation.ActorId,
                 snapshot.ObjectGeneration,

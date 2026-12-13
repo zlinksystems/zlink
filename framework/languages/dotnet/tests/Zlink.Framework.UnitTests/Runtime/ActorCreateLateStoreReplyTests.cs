@@ -18,10 +18,12 @@ namespace Zlink.Framework.UnitTests.Runtime;
 public sealed partial class EntrySpotActorDispatchTests
 {
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
     public async Task Remote_actor_create_distinguishes_closed_admission_from_callback_rejection(
-        bool rejectInCallback
+        bool rejectInCallback,
+        bool closeAdmissionAfterAccept
     )
     {
         const string actorId = "location-admission-closed";
@@ -51,8 +53,8 @@ public sealed partial class EntrySpotActorDispatchTests
             node,
             observer,
             messageFlowMode: ZLinkDiagnosticsLevel.Normal,
-            entrySpotType: rejectInCallback
-                ? typeof(AdmissionClosingRejectingEntrySpot)
+            entrySpotType: rejectInCallback ? typeof(AdmissionClosingRejectingEntrySpot)
+                : closeAdmissionAfterAccept ? typeof(AdmissionClosingAcceptingEntrySpot)
                 : typeof(AcceptingProbeEntrySpot),
             preseedActorOwnership: false,
             locationTimeProvider: time
@@ -175,8 +177,13 @@ public sealed partial class EntrySpotActorDispatchTests
             }
 
             // Expire the target's local admission while the Store reservation is still valid.
-            time.AdvanceMonotonicOnly(TimeSpan.FromMinutes(1));
-            Assert.False(runtime.IsOwnerAdmissionOpen);
+            if (closeAdmissionAfterAccept)
+                node.ActorLookupResult = null;
+            if (!closeAdmissionAfterAccept)
+            {
+                time.AdvanceMonotonicOnly(TimeSpan.FromMinutes(1));
+                Assert.False(runtime.IsOwnerAdmissionOpen);
+            }
 
             var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
                 caller
@@ -199,7 +206,16 @@ public sealed partial class EntrySpotActorDispatchTests
             Assert.Equal(ZLinkRetryAdvice.RetryAfterStateChange, failure.RetryAdvice);
             Assert.Contains($"result={(int)RequestResult.Terminated};", failure.Message);
             Assert.Equal(0, failure.FrameworkFailureCode);
-            Assert.Empty(node.CreatedActors);
+            if (closeAdmissionAfterAccept)
+            {
+                Assert.False(runtime.IsOwnerAdmissionOpen);
+                Assert.Single(node.CreatedActors);
+                Assert.Single(node.DestroyedActors);
+            }
+            else
+            {
+                Assert.Empty(node.CreatedActors);
+            }
             Assert.IsType<ZLinkAuthorityReadResult.Missing>(await store.ReadAuthorityAsync(key));
             Assert.IsType<ZLinkCreationTerminalReadResult.Missing>(
                 await store.ReadCreationTerminalAsync(operation)
@@ -227,6 +243,32 @@ public sealed partial class EntrySpotActorDispatchTests
             var response = ZLinkActorCreateResponse.Reject();
             time.AdvanceMonotonicOnly(TimeSpan.FromMinutes(1));
             return ValueTask.FromResult(response);
+        }
+
+        public ValueTask OnJoinedActorAsync(
+            ProbeActor actor,
+            CancellationToken cancellationToken
+        ) => ValueTask.CompletedTask;
+
+        public ValueTask OnLeaveActorAsync(ProbeActor actor, CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+    }
+
+    private sealed class AdmissionClosingAcceptingEntrySpot(
+        IZLinkEntrySpotContext context,
+        ManualTimeProvider time
+    ) : IZLinkEntrySpot<ProbeActor>
+    {
+        public IZLinkEntrySpotContext Context { get; } = context;
+
+        public ValueTask<ZLinkActorCreateResponse> OnCreateActorAsync(
+            ProbeActor actor,
+            ZLinkMessage request,
+            CancellationToken cancellationToken
+        )
+        {
+            time.AdvanceMonotonicOnly(TimeSpan.FromMinutes(1));
+            return ValueTask.FromResult(ZLinkActorCreateResponse.Accept());
         }
 
         public ValueTask OnJoinedActorAsync(
