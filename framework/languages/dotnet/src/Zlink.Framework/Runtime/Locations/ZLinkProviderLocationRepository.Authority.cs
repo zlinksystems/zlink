@@ -22,6 +22,8 @@ internal sealed partial class ZLinkProviderLocationRepository
     private static readonly TimeSpan WriteConflictRetryWindow = TimeSpan.FromSeconds(5);
     private const int WriteConflictRetryLimit = 64;
     private const int MaximumStoreConcurrency = 64;
+    // 64 item × 1 MiB = scan page 하나의 최대 보관 bytes 64 MiB, 네 언어 같은 값(#66).
+    private const int InventoryScanPageItems = 64;
     private readonly SemaphoreSlim aggregateRecoveryGate = new(1, 1);
     private int aggregateStagingRecoveryCompleted;
 
@@ -2203,7 +2205,9 @@ internal sealed partial class ZLinkProviderLocationRepository
             // A lone, verified root can remain after all children were deleted.
             var root = ZLinkAggregateInventory.RootKey(Prefix, fence);
             var prefix = ZLinkAggregateInventory.KeyPrefix(Prefix, fence);
-            var scan = await _provider.ScanAsync(new(prefix, null, 2), cancellationToken)
+            var scan = await _provider.ScanAsync(
+                    new(prefix, null, InventoryScanPageItems), cancellationToken
+                )
                 .ConfigureAwait(false);
             if (
                 scan is not ZLinkStoreScanResult.Page { Value.NextCursor: null } page
@@ -2254,7 +2258,10 @@ internal sealed partial class ZLinkProviderLocationRepository
         for (var expired = 0; ; )
         {
             var scan = await _provider
-                .ScanAsync(new(AuthorityCanonicalPreimagePrefix, cursor, 256), cancellationToken)
+                .ScanAsync(
+                    new(AuthorityCanonicalPreimagePrefix, cursor, InventoryScanPageItems),
+                    cancellationToken
+                )
                 .ConfigureAwait(false);
             if (scan is ZLinkStoreScanResult.Expired)
             {
@@ -2321,7 +2328,7 @@ internal sealed partial class ZLinkProviderLocationRepository
         for (var restart = 0; ; )
         {
             var scan = await _provider
-                .ScanAsync(new(prefix, cursor, 1000), cancellationToken)
+                .ScanAsync(new(prefix, cursor, InventoryScanPageItems), cancellationToken)
                 .ConfigureAwait(false);
             if (scan is ZLinkStoreScanResult.Page result)
             {
