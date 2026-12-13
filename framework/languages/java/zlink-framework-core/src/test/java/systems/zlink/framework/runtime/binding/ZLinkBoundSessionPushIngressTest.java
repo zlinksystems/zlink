@@ -136,6 +136,47 @@ final class ZLinkBoundSessionPushIngressTest {
         }
     }
 
+    @Test
+    void reliablePushWithTwoFramesReportsProtocolError() throws Exception {
+        var reports = new CountDownLatch(1);
+        var deliveries = new AtomicInteger();
+        var logger = Logger.getLogger(ZLinkJavaRawMeshNode.class.getName());
+        Handler observer =
+                new Handler() {
+                    @Override
+                    public void publish(LogRecord record) {
+                        if (record.getMessage().startsWith("ProtocolError:")
+                                && record.getParameters() != null
+                                && SOURCE.equals(record.getParameters()[0])) {
+                            reports.countDown();
+                        }
+                    }
+
+                    @Override
+                    public void flush() {}
+
+                    @Override
+                    public void close() {}
+                };
+        logger.addHandler(observer);
+        try (var frame = streamFrame(false)) {
+            withNode(
+                    node -> {
+                        node.setBoundSessionSendHandler(
+                                (source, generation, command, payload) -> {
+                                    deliveries.incrementAndGet();
+                                    return CompletableFuture.completedFuture(true);
+                                });
+                        dispatch(node, goldenHead(-1), List.of(frame, frame));
+                    });
+            assertEquals(
+                    0, deliveries.get(), "a two-frame reliable push reached the Session owner");
+            assertTrue(reports.await(5, TimeUnit.SECONDS), "missing protocol error");
+        } finally {
+            logger.removeHandler(observer);
+        }
+    }
+
     private static byte[] goldenHead(int channel) {
         String suffix = channel < 0 ? "" : HexFormat.of().toHexDigits((byte) channel);
         return HexFormat.of()

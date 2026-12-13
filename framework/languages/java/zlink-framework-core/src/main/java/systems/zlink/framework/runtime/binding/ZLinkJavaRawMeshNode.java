@@ -5633,7 +5633,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                     .thenAccept(
                             accepted -> {
                                 if (!accepted) {
-                                    // Session-Actor binding §12: a stale binding fence ends Unavailable.
+                                    // Session-Actor binding §12: a stale binding fence ends
+                                    // Unavailable.
                                     throw new ZlinkSubmitException(SubmitResult.NOT_CONNECTED);
                                 }
                             });
@@ -9105,12 +9106,15 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             }
             push = ZLinkBoundSessionPushCodec.decode(inbound.frames());
             try (var parts = ZLinkServiceM6AWireCodec.viewFrameworkMultipart(push.payload())) {
-                if (push.header().channel() >= 0
-                        && (parts.size() != 1
-                                || ZLinkStreamFrameCodec.payloadCompressed(
-                                        ZLinkFrameworkMultipartView.buffer(parts, 0)))) {
+                if (parts.size() != 1) {
                     throw new IllegalArgumentException(
-                            "unreliable bound Session push requires one uncompressed STREAM frame");
+                            "bound Session push requires one STREAM frame");
+                }
+                if (push.header().channel() >= 0
+                        && ZLinkStreamFrameCodec.payloadCompressed(
+                                ZLinkFrameworkMultipartView.buffer(parts, 0))) {
+                    throw new IllegalArgumentException(
+                            "unreliable bound Session push requires an uncompressed STREAM frame");
                 }
             }
         } catch (IllegalArgumentException invalid) {
