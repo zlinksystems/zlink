@@ -3136,6 +3136,7 @@ export class ZLinkFrameworkRuntimeHost
         ),
       createLocationSpotRouteResolver: () => this.createLocationSpotRouteResolver(),
       createActorLocationResolver: () => this.createActorLocationResolver(),
+      hasDestroyedActorRef: (actorId) => this.destroyedActorRefs.has(actorId),
       forgetDestroyedActorRef: (actorId) => this.destroyedActorRefs.delete(actorId),
       rememberDestroyedActorRef: (actorId, actorRef) =>
         this.destroyedActorRefs.set(actorId, actorRef),

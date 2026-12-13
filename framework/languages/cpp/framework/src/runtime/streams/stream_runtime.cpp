@@ -11,6 +11,7 @@
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/diagnostics/flow_context.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
+#include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/diagnostics/message_flow_tracer.hpp"
@@ -29,7 +30,6 @@
 #include <cstddef>
 #include <limits>
 #include <cstdlib>
-#include <iostream>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -627,7 +627,7 @@ void configure_stream_dispatch_executor ()
     const char *trace_value = std::getenv ("ZLINK_CPP_HOST_STOP_TRACE");
     if (trace_value != nullptr && std::string_view (trace_value) != "0"
         && std::string_view (trace_value) != "") {
-        std::cerr << "zlink-cpp-host-stop stage=configure-stream-executor" << std::endl;
+        detail::submit_diagnostic_stderr ("zlink-cpp-host-stop stage=configure-stream-executor");
     }
 }
 
@@ -646,7 +646,7 @@ void shutdown_stream_dispatch_executor () noexcept
     const char *trace_value = std::getenv ("ZLINK_CPP_HOST_STOP_TRACE");
     if (trace_value != nullptr && std::string_view (trace_value) != "0"
         && std::string_view (trace_value) != "") {
-        std::cerr << "zlink-cpp-host-stop stage=shutdown-stream-executor" << std::endl;
+        detail::submit_diagnostic_stderr ("zlink-cpp-host-stop stage=shutdown-stream-executor");
     }
     if (executor) {
         executor->drain ();

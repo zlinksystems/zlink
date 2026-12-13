@@ -10434,3 +10434,32 @@ class FakeSpotNode {
     return { routingId: zlink.RoutingId.from(this.routingId) };
   }
 }
+
+test('bound push distinguishes an absent binding from an unresolved router target', async () => {
+  const { host, meshRuntime } = createMeshHost({
+    registration: framework.createFrameworkRegistration()
+  });
+  const actor = { actorId: 'actor-unresolved-session', nodeRid: 'actor-node', generation: 1n };
+  let binding;
+  meshRuntime.primaryMeshNode = { actorSessionBinding: () => binding };
+  const options = host.createActorManagerOptions();
+  const state = new framework.ZLinkActorRuntimeState(
+    actor.actorId, undefined, undefined, options.projectBoundSession
+  );
+  state.setNativeActorRef(actor);
+  host.setActorManager({ getState: () => state });
+
+  const bound = options.boundSessionFactory(actor.actorId);
+  const push = () => bound.send({}).packetName('Push').submit();
+  await assert.rejects(push(), { kind: framework.ZLinkFrameworkErrorKind.InvalidOperation });
+  binding = {
+    actor,
+    sessionOwnerNodeRid: 'session-owner',
+    sessionRid: 'session',
+    sessionOwnerNodeGeneration: 1n,
+    sessionOwnerId: 'owner',
+    sessionOwnerLeaseGeneration: 1n,
+    bindingGeneration: 1n
+  };
+  await assert.rejects(push(), { kind: framework.ZLinkFrameworkErrorKind.Unavailable });
+});

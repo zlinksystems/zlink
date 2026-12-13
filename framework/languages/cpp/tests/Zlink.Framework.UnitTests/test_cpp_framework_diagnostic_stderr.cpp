@@ -3,6 +3,9 @@
 #include "runtime/diagnostics/dispatch_options_access.hpp"
 #include "runtime/diagnostics/process_telemetry_delivery.hpp"
 #include "runtime/streams/stream_host_service_internal.hpp"
+#include "runtime/mesh/raw_mesh_node_internal.hpp"
+#include "runtime/stateful/public_host_runtime_internal.hpp"
+#include "runtime/streams/stream_runtime.hpp"
 #include "metric_test_reader.hpp"
 
 #include <gtest/gtest.h>
@@ -130,6 +133,49 @@ TEST (DiagnosticStderr, StreamReceiveTraceDoesNotWaitForStderr)
         const auto last = line (waiting);
         EXPECT_EQ (pipe.read_bytes (last.size ()), last);
     }
+}
+
+TEST (DiagnosticStderr, DeferredMeshAndHostStopTracesDoNotWaitForStderr)
+{
+    ASSERT_EQ (::setenv ("ZLINK_CPP_HOST_STOP_TRACE", "1", 1), 0);
+    stderr_pipe_t pipe;
+    ASSERT_EQ (::pipe2 (pipe.ends, O_CLOEXEC), 0);
+    const auto pipe_capacity = ::fcntl (pipe.ends[1], F_GETPIPE_SZ);
+    ASSERT_GT (pipe_capacity, 0);
+    const std::string filler (static_cast<std::size_t> (pipe_capacity), 'x');
+    ASSERT_EQ (::write (pipe.ends[1], filler.data (), filler.size ()), pipe_capacity);
+    ASSERT_EQ (std::fflush (stderr), 0);
+    pipe.saved_stderr = ::dup (STDERR_FILENO);
+    ASSERT_GE (pipe.saved_stderr, 0);
+    ASSERT_EQ (::dup2 (pipe.ends[1], STDERR_FILENO), STDERR_FILENO);
+
+    auto caller = std::async (std::launch::async, [] {
+        fw::runtime::mesh::receive_detail::trace_mesh_enabled ("deferred");
+        fw::runtime::host::public_host_runtime_detail::trace_mesh_host_enabled ("deferred",
+                                                                                "trace");
+        fw::detail::configure_stream_dispatch_executor ();
+        fw::detail::shutdown_stream_dispatch_executor ();
+    });
+    const bool caller_finished = caller.wait_for (2s) == std::future_status::ready;
+    EXPECT_TRUE (caller_finished) << "caller waited with stderr pipe full";
+    EXPECT_EQ (pipe.read_bytes (filler.size ()), filler);
+    caller.get ();
+
+    const auto wait_for_delivery = [&] {
+        auto delivered = std::make_shared<std::promise<void>> ();
+        auto done = delivered->get_future ();
+        const auto registration = fw::detail::register_process_telemetry ();
+        fw::detail::telemetry_record_t record{};
+        record.observer = [delivered] (const void *) { delivered->set_value (); };
+        fw::detail::submit_process_telemetry (registration->id, std::move (record));
+        return done.wait_for (2s);
+    };
+    ASSERT_EQ (wait_for_delivery (), std::future_status::ready);
+    const std::string expected = "zlink mesh deferred\n"
+                                 "zlink mesh-host stage=deferred trace\n"
+                                 "zlink-cpp-host-stop stage=configure-stream-executor\n"
+                                 "zlink-cpp-host-stop stage=shutdown-stream-executor\n";
+    EXPECT_EQ (pipe.read_bytes (expected.size ()), expected);
 }
 
 TEST (DiagnosticStderr, HostLeaseAdmitsOnlyRecordsSubmittedBeforeRetirement)
