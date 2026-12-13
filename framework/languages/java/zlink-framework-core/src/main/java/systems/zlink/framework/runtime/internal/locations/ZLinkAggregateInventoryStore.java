@@ -48,8 +48,6 @@ final class ZLinkAggregateInventoryStore {
     static final int MAX_PAGE_BYTES = 1 << 20;
     // 64 item × 1 MiB = scan page 하나의 최대 보관 bytes 64 MiB, 네 언어 같은 값(#66).
     static final int INVENTORY_SCAN_PAGE_ITEMS = 64;
-    // 동시 한도 × 1 MiB = 검증 중 보관 bytes 상한.
-    static final int INVENTORY_VERIFY_READ_CONCURRENCY = 1;
     private static final int MAX_TREE_LEVELS = 32;
     // How many times one cleanup restarts after an expired scan or a conflicting delete.
     private static final int MAX_CLEANUP_RESTARTS = 8;
@@ -520,30 +518,38 @@ final class ZLinkAggregateInventoryStore {
             ZLinkAggregateFence fence, byte[] digest, ZLinkStoreCancellation cancellation) {
         Objects.requireNonNull(fence, "fence");
         Objects.requireNonNull(cancellation, "cancellation");
-        return deleteVerified(fence, digest, cancellation, 0);
+        return deleteVerified(fence, digest, cancellation, new CleanupRestartBudget());
     }
 
     private CompletionStage<Void> deleteVerified(
             ZLinkAggregateFence fence,
             byte[] digest,
             ZLinkStoreCancellation cancellation,
-            int restartCount) {
-        return verifyForDelete(fence, digest, cancellation)
+            CleanupRestartBudget restartBudget) {
+        return verifyForDelete(fence, digest, cancellation, restartBudget)
                 .thenCompose(
-                        versions -> delete(inventoryPrefix(fence), null, cancellation, 0, versions))
+                        versions ->
+                                delete(
+                                        inventoryPrefix(fence),
+                                        null,
+                                        cancellation,
+                                        restartBudget,
+                                        versions))
                 .exceptionallyCompose(
                         failure -> {
                             Throwable cause = failure;
                             while (cause instanceof java.util.concurrent.CompletionException
                                     && cause.getCause() != null) cause = cause.getCause();
                             if (!(cause instanceof VerifiedVersionChanged)) return failed(failure);
-                            if (restartCount >= MAX_CLEANUP_RESTARTS) return failed(restartLimit());
-                            return deleteVerified(fence, digest, cancellation, restartCount + 1);
+                            return deleteVerified(fence, digest, cancellation, restartBudget);
                         });
     }
 
     private CompletionStage<java.util.Map<String, ZLinkStoreVersion>> verifyForDelete(
-            ZLinkAggregateFence fence, byte[] digest, ZLinkStoreCancellation cancellation) {
+            ZLinkAggregateFence fence,
+            byte[] digest,
+            ZLinkStoreCancellation cancellation,
+            CleanupRestartBudget restartBudget) {
         return provider.read(rootKey(fence), cancellation)
                 .thenCompose(
                         read -> {
@@ -580,7 +586,8 @@ final class ZLinkAggregateInventoryStore {
                                                                                             entries
                                                                                                     .size(),
                                                                                             pageKeys,
-                                                                                            cancellation)
+                                                                                            cancellation,
+                                                                                            restartBudget)
                                                                                     .thenApply(
                                                                                             ignored -> {
                                                                                                 var
@@ -632,6 +639,8 @@ final class ZLinkAggregateInventoryStore {
                         });
     }
 
+    // Participant verification reads are sequential; retained payload bytes are at most one record
+    // (≤ 1 MiB).
     private CompletionStage<java.util.Map<String, ZLinkStoreVersion>> verifyParticipantVersions(
             ZLinkAggregateFence fence,
             List<ObjectNode> entries,
@@ -716,6 +725,15 @@ final class ZLinkAggregateInventoryStore {
 
     private static final class VerifiedVersionChanged extends RuntimeException {}
 
+    private static final class CleanupRestartBudget {
+        private int count;
+
+        private void consume() {
+            if (count >= MAX_CLEANUP_RESTARTS) throw restartLimit();
+            count++;
+        }
+    }
+
     private static ZLinkFrameworkException restartLimit() {
         return new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.UNAVAILABLE,
@@ -728,14 +746,15 @@ final class ZLinkAggregateInventoryStore {
             ZLinkAggregateFence fence,
             int count,
             java.util.Set<String> pageKeys,
-            ZLinkStoreCancellation cancellation) {
+            ZLinkStoreCancellation cancellation,
+            CleanupRestartBudget restartBudget) {
         var listed = new java.util.HashSet<>(pageKeys);
         listed.add(rootKey(fence).value());
         for (int index = 0; index < count; index++) {
             listed.add(participantPayloadKey(fence, index).value());
             listed.add(participantMembershipKey(fence, index).value());
         }
-        return findUnlisted(inventoryPrefix(fence), null, listed, cancellation, 0);
+        return findUnlisted(inventoryPrefix(fence), null, listed, cancellation, restartBudget);
     }
 
     private CompletionStage<Void> findUnlisted(
@@ -743,18 +762,16 @@ final class ZLinkAggregateInventoryStore {
             ZLinkStoreScanCursor cursor,
             java.util.Set<String> listed,
             ZLinkStoreCancellation cancellation,
-            int restartCount) {
+            CleanupRestartBudget restartBudget) {
         return provider.scan(
                         new ZLinkStoreScanRequest(prefix, cursor, INVENTORY_SCAN_PAGE_ITEMS),
                         cancellation)
                 .thenCompose(
                         result -> {
                             if (result instanceof ZLinkStoreScanExpired) {
-                                if (restartCount >= MAX_CLEANUP_RESTARTS) {
-                                    return failed(restartLimit());
-                                }
+                                restartBudget.consume();
                                 return findUnlisted(
-                                        prefix, null, listed, cancellation, restartCount + 1);
+                                        prefix, null, listed, cancellation, restartBudget);
                             }
                             ZLinkStoreScanPage page = ((ZLinkStoreScanPageResult) result).value();
                             for (var item : page.items()) {
@@ -772,7 +789,7 @@ final class ZLinkAggregateInventoryStore {
                                             page.nextCursor(),
                                             listed,
                                             cancellation,
-                                            restartCount);
+                                            restartBudget);
                         });
     }
 
@@ -780,7 +797,7 @@ final class ZLinkAggregateInventoryStore {
             String prefix,
             ZLinkStoreScanCursor cursor,
             ZLinkStoreCancellation cancellation,
-            int restartCount,
+            CleanupRestartBudget restartBudget,
             java.util.Map<String, ZLinkStoreVersion> verifiedVersions) {
         return provider.scan(
                         new ZLinkStoreScanRequest(prefix, cursor, INVENTORY_SCAN_PAGE_ITEMS),
@@ -788,14 +805,12 @@ final class ZLinkAggregateInventoryStore {
                 .thenCompose(
                         result -> {
                             if (result instanceof ZLinkStoreScanExpired) {
-                                if (restartCount >= MAX_CLEANUP_RESTARTS) {
-                                    return failed(restartLimit());
-                                }
+                                restartBudget.consume();
                                 return delete(
                                         prefix,
                                         null,
                                         cancellation,
-                                        restartCount + 1,
+                                        restartBudget,
                                         verifiedVersions);
                             }
                             ZLinkStoreScanPage page = ((ZLinkStoreScanPageResult) result).value();
@@ -807,6 +822,10 @@ final class ZLinkAggregateInventoryStore {
                                         verifiedVersions == null
                                                 ? null
                                                 : verifiedVersions.get(item.key().value());
+                                if (verifiedVersions != null
+                                        && (verified == null
+                                                || !verified.equals(item.value().version())))
+                                    restartBudget.consume();
                                 if (verifiedVersions != null
                                         && (verified == null
                                                 || !verified.equals(item.value().version())))
@@ -833,10 +852,7 @@ final class ZLinkAggregateInventoryStore {
                                                                         ZLinkStoreWriteApplied) {
                                                                     return completed(null);
                                                                 }
-                                                                if (restartCount
-                                                                        >= MAX_CLEANUP_RESTARTS) {
-                                                                    return failed(restartLimit());
-                                                                }
+                                                                restartBudget.consume();
                                                                 return failed(
                                                                         new VerifiedVersionChanged());
                                                             });
@@ -846,13 +862,13 @@ final class ZLinkAggregateInventoryStore {
                                                     ? deleteRoot(
                                                             prefix,
                                                             cancellation,
-                                                            restartCount,
+                                                            restartBudget,
                                                             verifiedVersions)
                                                     : delete(
                                                             prefix,
                                                             page.nextCursor(),
                                                             cancellation,
-                                                            restartCount,
+                                                            restartBudget,
                                                             verifiedVersions));
                         });
     }
@@ -860,7 +876,7 @@ final class ZLinkAggregateInventoryStore {
     private CompletionStage<Void> deleteRoot(
             String prefix,
             ZLinkStoreCancellation cancellation,
-            int restartCount,
+            CleanupRestartBudget restartBudget,
             java.util.Map<String, ZLinkStoreVersion> verifiedVersions) {
         var root = new ZLinkStoreKey(prefix + "root");
         return provider.read(root, cancellation)
@@ -873,6 +889,10 @@ final class ZLinkAggregateInventoryStore {
                                     verifiedVersions == null
                                             ? null
                                             : verifiedVersions.get(root.value());
+                            if (verifiedVersions != null
+                                    && (verified == null
+                                            || !verified.equals(found.value().version())))
+                                restartBudget.consume();
                             if (verifiedVersions != null
                                     && (verified == null
                                             || !verified.equals(found.value().version())))
@@ -893,9 +913,7 @@ final class ZLinkAggregateInventoryStore {
                                                 if (write instanceof ZLinkStoreWriteApplied) {
                                                     return completed(null);
                                                 }
-                                                if (restartCount >= MAX_CLEANUP_RESTARTS) {
-                                                    return failed(restartLimit());
-                                                }
+                                                restartBudget.consume();
                                                 return failed(new VerifiedVersionChanged());
                                             });
                         });
