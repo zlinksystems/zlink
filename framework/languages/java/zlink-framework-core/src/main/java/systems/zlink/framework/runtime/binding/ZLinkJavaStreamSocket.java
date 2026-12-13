@@ -691,7 +691,7 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
                     ZLinkJavaStreamFraming.withActorSlot(
                             parts,
                             actorSlot,
-                            onByteStream(rid, true)
+                            boundPushRoute(rid) == ZLinkStreamRoute.BYTE_STREAM
                                     ? new ZLinkStreamHeader.Unreliable(channel, udpGeneration)
                                     : null);
         } catch (RuntimeException failure) {
@@ -732,9 +732,18 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
         Message frame;
         try {
             // The header is built once for this connection's route and encoded once.
+            var route =
+                    header.actorSlot().isPresent()
+                            ? boundPushRoute(routingId)
+                            : route(routingId)
+                                    .orElseThrow(
+                                            () ->
+                                                    new IllegalStateException(
+                                                            "STREAM unreliable send before Core reported the"
+                                                                    + " connection; its route is not known."));
             frame =
                     ZLinkJavaStreamFraming.frame(
-                            onByteStream(routingId, header.actorSlot().isPresent())
+                            route == ZLinkStreamRoute.BYTE_STREAM
                                     ? header.asUnreliable(channel, bindingGeneration)
                                     : header,
                             parts);
@@ -744,22 +753,8 @@ final class ZLinkJavaStreamSocket implements ZLinkBackendStreamSocket, ZLinkJava
         return submitUnreliable(routingId, channel, bindingGeneration, frame);
     }
 
-    /**
-     * True when this connection carries unreliable sends as a kind 6 header (TCP, TLS, WS, WSS,
-     * IPC, inproc); false on a datagram route (UDP, QUIC), where the Core prefix carries channel
-     * and generation.
-     */
-    private boolean onByteStream(RoutingId rid, boolean boundSession) {
-        return route(rid)
-                        .orElseThrow(
-                                () ->
-                                        boundSession
-                                                ? new ZlinkSubmitException(
-                                                        SubmitResult.NOT_SUPPORTED)
-                                                : new IllegalStateException(
-                                                        "STREAM unreliable send before Core reported the"
-                                                                + " connection; its route is not known."))
-                == ZLinkStreamRoute.BYTE_STREAM;
+    private ZLinkStreamRoute boundPushRoute(RoutingId rid) {
+        return route(rid).orElseThrow(() -> new ZlinkSubmitException(SubmitResult.NOT_CONNECTED));
     }
 
     private CompletionStage<Void> submitUnreliable(
