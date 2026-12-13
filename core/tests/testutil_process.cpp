@@ -4,6 +4,7 @@
 #ifdef ZLINK_WITH_QUIC_SERVER
 #ifndef _WIN32
 #include <dirent.h>
+#include <poll.h>
 #endif
 #ifdef _WIN32
 #include <psapi.h>
@@ -139,5 +140,17 @@ const char *test_process_peak_resident_metric ()
 #else
     return "VmHWM_KiB";
 #endif
+}
+
+// Unity-free: the QUIC bench links testutil-process without Unity.
+bool test_socket_readable (fd_t fd_, int timeout_ms_)
+{
+    pollfd ready = {fd_, POLLIN, 0};
+#ifdef _WIN32
+    const int result = WSAPoll (&ready, 1, timeout_ms_);
+#else
+    const int result = poll (&ready, 1, timeout_ms_);
+#endif
+    return result > 0 && (ready.revents & POLLIN) != 0;
 }
 #endif

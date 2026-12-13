@@ -238,17 +238,6 @@ void wait_for_test_socket_readable (fd_t fd_, int timeout_ms_)
     TEST_ASSERT_TRUE ((ready.revents & POLLIN) != 0);
 }
 
-bool test_socket_readable (fd_t fd_, int timeout_ms_)
-{
-    pollfd ready = {fd_, POLLIN, 0};
-#ifdef _WIN32
-    const int result = WSAPoll (&ready, 1, timeout_ms_);
-#else
-    const int result = poll (&ready, 1, timeout_ms_);
-#endif
-    return result > 0 && (ready.revents & POLLIN) != 0;
-}
-
 bool trim_test_process_heap ()
 {
 #ifdef __GLIBC__
