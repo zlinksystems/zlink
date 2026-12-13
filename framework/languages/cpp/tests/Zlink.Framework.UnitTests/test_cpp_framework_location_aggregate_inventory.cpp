@@ -436,15 +436,29 @@ TEST_F (LocationAggregateInventory, CleanupBoundsVerificationReadsAndScanPages)
 {
     observed_inventory_store_t provider;
     provider_location_repository_t repository (provider);
-    aggregate_fence_t fence;
-    std::string prefix;
-    store_key_t aggregate;
-    ASSERT_TRUE (prepare_inventory (repository, fence, prefix, aggregate, true));
+    auto request = make_request (repository);
+    const auto original = request.participants.back ();
+    for (std::size_t index = 0; index < 36; ++index) {
+        auto participant = original;
+        participant.key.value = "zz-extra-" + std::to_string (index);
+        request.participants.push_back (std::move (participant));
+    }
+    std::ranges::sort (request.participants, {}, [] (const auto &participant) -> const auto & {
+        return participant.key.value;
+    });
+    const auto prepared = repository.prepare_aggregate (std::move (request)).result ().value ();
+    ASSERT_TRUE (std::holds_alternative<aggregate_prepared_t> (prepared));
+    const auto fence = std::get<aggregate_prepared_t> (prepared).fence;
+    ASSERT_EQ (repository.abort_aggregate (fence).result ().value (),
+               aggregate_abort_result_t::aborted);
 
     ASSERT_TRUE (repository.delete_relocation_inventory (fence).result ().value ());
     EXPECT_GT (provider.inventory_read_calls, 0u);
     EXPECT_LE (provider.max_active_reads, 1u);
     EXPECT_LE (provider.max_scan_limit, 64u);
+    const auto prefix = inventory_prefix_for (aggregate_inventory::key_suffix (fence)) + ":";
+    const auto remaining = provider.scan ({prefix, {}, 64}).result ().value ();
+    EXPECT_TRUE (std::get<store_scan_page_t> (remaining).items.empty ());
 }
 
 TEST_F (LocationAggregateInventory, CleanupRestartsWhenInventoryVersionChangesAfterScan)
