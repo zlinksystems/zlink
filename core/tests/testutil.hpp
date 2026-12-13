@@ -82,6 +82,16 @@ static const fd_t retired_fd = INVALID_SOCKET;
 static const fd_t retired_fd = -1;
 #endif
 
+#ifdef ZLINK_WITH_QUIC_SERVER
+void wait_for_test_socket_readable (fd_t fd_, int timeout_ms_);
+size_t test_process_handle_count ();
+const char *test_process_handle_metric ();
+size_t test_process_resident_kib ();
+const char *test_process_resident_metric ();
+bool trim_test_process_heap ();
+int run_test_child (const char *switch_, int timeout_ms_);
+#endif
+
 //  In MSVC prior to v14, snprintf is not available
 //  The closest implementation is the _snprintf_s function
 #if defined _MSC_VER && _MSC_VER < 1900
