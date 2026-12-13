@@ -190,6 +190,46 @@ class ActorDestroyContract : public testing::Test
 };
 } // namespace
 
+TEST_F (ActorDestroyContract, ActorSpotCanBeReadOnSpotLane)
+{
+    const auto registration =
+      fw::detail::mesh_node_runtime_t::registrations (owner.app.advanced ().zlink ()).front ();
+    const auto &node = registration->spot_state;
+    const fw::detail::spot_node_runtime_t spots (node);
+    const auto entry = spots.resolve_entry_spot_id ();
+    ASSERT_TRUE (entry.has_value ());
+
+    const auto actual = node->lane
+                          .run ([&] {
+                              EXPECT_TRUE (node->lane.is_on_lane ());
+                              return spots.actor_spot (actor ());
+                          })
+                          .get ();
+    EXPECT_EQ (entry, actual);
+}
+
+TEST_F (ActorDestroyContract, ActorDestroyedCanBeReadOnSpotLane)
+{
+    const auto registration =
+      fw::detail::mesh_node_runtime_t::registrations (owner.app.advanced ().zlink ()).front ();
+    const auto &node = registration->spot_state;
+    const fw::detail::spot_node_runtime_t spots (node);
+    const auto read_destroyed = [&] {
+        return node->lane
+          .run ([&] {
+              EXPECT_TRUE (node->lane.is_on_lane ());
+              return spots.actor_destroyed (actor ());
+          })
+          .get ();
+    };
+    EXPECT_FALSE (read_destroyed ());
+
+    store->pass_authority_deletes = true;
+    const auto destroyed = manager.destroy (actor ()).result_for (wait_budget);
+    ASSERT_TRUE (destroyed && *destroyed && destroyed->value ());
+    EXPECT_TRUE (read_destroyed ());
+}
+
 TEST_F (ActorDestroyContract, GetOrCreateWaitsForNewIncarnation)
 {
     release_gate_t release{store->authority_delete_gate.released};

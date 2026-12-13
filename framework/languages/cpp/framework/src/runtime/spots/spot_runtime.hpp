@@ -1880,6 +1880,8 @@ class spot_node_runtime_t
       std::shared_ptr<spot_node_builder_state_t> state,
       std::optional<std::chrono::steady_clock::time_point> next);
     friend struct spot_node_runtime_test_access_t;
+
+    template <typename Work> auto read_on_lane (Work work) const;
     std::shared_ptr<runtime::serial_execution_queue_t>
     execution_queue_on_lane (const runtime::stateful::object_ref_t &object);
     result_t<bool> validate_local_actor_release_on_lane (const actor_ref_t &actor_ref) const;

@@ -103,9 +103,15 @@ void spot_node_runtime_t::on_actor_ref_updated (
     _state->lane.run ([&] { _state->update_actor_registry_ref = std::move (update_actor); }).get ();
 }
 
+template <typename Work> auto spot_node_runtime_t::read_on_lane (Work work) const
+{
+    // run_sync rejects re-entry to the current state lane (state_lane.cpp:57-64).
+    return _state->lane.is_on_lane () ? work () : _state->lane.run_sync (work);
+}
+
 std::optional<spot_id_t> spot_node_runtime_t::actor_spot (const actor_ref_t &actor_ref) const
 {
-    return _state->lane.run_sync ([&] () -> std::optional<spot_id_t> {
+    return read_on_lane ([&] () -> std::optional<spot_id_t> {
         const auto found = _state->actor_spot_ids.find (actor_key (actor_ref));
         if (found == _state->actor_spot_ids.end ()) {
             return std::nullopt;
@@ -116,16 +122,13 @@ std::optional<spot_id_t> spot_node_runtime_t::actor_spot (const actor_ref_t &act
 
 bool spot_node_runtime_t::actor_destroyed (const actor_ref_t &actor_ref) const
 {
-    const auto destroyed = [&] {
+    return read_on_lane ([&] {
         if (actor_ref.node_rid ().value () != detail::effective_spot_node_rid (_state->snapshot))
             return false;
         const auto key = actor_key (actor_ref);
         return _state->destroyed_actor_keys.contains (key)
                && !_state->destroying_actors.contains (key);
-    };
-    // A bound push can run from work already on this lane; run_sync rejects
-    // re-entry (state_lane.cpp:57-64), so read the lane state in place there.
-    return _state->lane.is_on_lane () ? destroyed () : _state->lane.run_sync (destroyed);
+    });
 }
 
 result_t<bool>
