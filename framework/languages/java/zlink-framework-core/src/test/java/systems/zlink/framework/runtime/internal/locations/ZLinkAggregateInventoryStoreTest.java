@@ -15,11 +15,13 @@ import org.junit.jupiter.params.provider.MethodSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locationprovider.ZLinkStoreDelete;
+import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.locationprovider.ZLinkStoreMissingCondition;
 import systems.zlink.framework.locationprovider.ZLinkStorePut;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
+import systems.zlink.framework.locationprovider.ZLinkStoreReadMissing;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanPageResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
@@ -424,6 +426,35 @@ final class ZLinkAggregateInventoryStoreTest {
     }
 
     @Test
+    void sealedInventoryRetryLeavesPartiallyCleanedRecordsMissing() {
+        var provider = new RecordingLocationStore(false);
+        var inventory = new ZLinkAggregateInventoryStore(provider);
+        var participants = participants(2, 1);
+        var fence = new ZLinkAggregateFence(UUID.randomUUID(), 1);
+        ZLinkStoreCancellation cancellation = () -> false;
+        inventory.store(fence, participants, cancellation).toCompletableFuture().join();
+
+        var payload = provider.writes.getFirst().mutations().getFirst().key();
+        var page = provider.writes.get(1).mutations().getFirst().key();
+        var root = provider.writes.getLast().mutations().getFirst().key();
+        provider.delegate.write(
+                        new ZLinkStoreWriteRequest(
+                                List.of(), List.of(new ZLinkStoreDelete(payload), new ZLinkStoreDelete(page))),
+                        cancellation)
+                .toCompletableFuture().join();
+        assertInstanceOf(ZLinkStoreReadFound.class,
+                provider.read(root, cancellation).toCompletableFuture().join());
+
+        provider.writes.clear();
+        inventory.store(fence, participants, cancellation).toCompletableFuture().join();
+        for (var key : List.of(payload, page)) {
+            assertInstanceOf(ZLinkStoreReadMissing.class,
+                    provider.read(key, cancellation).toCompletableFuture().join());
+        }
+        assertTrue(provider.writes.isEmpty());
+    }
+
+    @Test
     void inventoryWriteBatchesSplitAfter2048UniqueKeys() {
         var provider = new RecordingLocationStore(false);
         var participants = participants(1_025, 1);
@@ -434,8 +465,9 @@ final class ZLinkAggregateInventoryStoreTest {
                 .toCompletableFuture()
                 .join();
 
-        assertEquals(2_048, uniqueKeys(provider.writes.get(0)));
-        assertEquals(2, uniqueKeys(provider.writes.get(1)));
+        assertEquals(2_047, uniqueKeys(provider.writes.get(0)));
+        assertEquals(2_046, provider.writes.get(0).mutations().size());
+        assertEquals(5, uniqueKeys(provider.writes.get(1)));
         assertWithinBatchLimits(provider.writes);
     }
 
