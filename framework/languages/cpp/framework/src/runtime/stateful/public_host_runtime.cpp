@@ -802,6 +802,13 @@ public_host_runtime_t::dispatch_bound_session_send (mesh::service_mailbox_record
     if (!mailbox_record.service_control)
         co_return false;
     const auto &wire = mailbox_record.service_control->record.bound_session_send ();
+    const auto &descriptor = wire.payload_descriptor ();
+    auto application = protocol::application_payload_t::from_service_frame (
+      descriptor.packet_name (), descriptor.content_type (),
+      std::move (mailbox_record.body_parts ().front ()));
+    std::array<std::span<const std::byte>, 2> views{};
+    if (protocol::decode_application_part_views (application, views) != 1)
+        co_return false;
     const auto record = protocol::read_bound_session_send (wire);
     if (mailbox_record.source_routing_id != record.actor.target_node_routing_id
         || mailbox_record.source_node_generation == 0
@@ -810,13 +817,6 @@ public_host_runtime_t::dispatch_bound_session_send (mesh::service_mailbox_record
     auto operations =
       _lifecycle_configuration_lane.run_sync ([&] { return _bound_session_operations; });
     if (!operations.send)
-        co_return false;
-    const auto &descriptor = wire.payload_descriptor ();
-    auto application = protocol::application_payload_t::from_service_frame (
-      descriptor.packet_name (), descriptor.content_type (),
-      std::move (mailbox_record.body_parts ().front ()));
-    std::array<std::span<const std::byte>, 2> views{};
-    if (protocol::decode_application_part_views (application, views) != 1)
         co_return false;
     const auto frame_bytes = std::span (
       reinterpret_cast<const std::uint8_t *> (views.front ().data ()), views.front ().size ());

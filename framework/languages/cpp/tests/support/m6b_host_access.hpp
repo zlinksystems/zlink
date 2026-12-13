@@ -48,6 +48,12 @@ struct public_host_runtime_test_access_t
                                 stateful::stateful_delivery_t delivery,
                                 const mesh::service_mailbox_t::application_dispatch_t &dispatch);
 
+    static task_t<bool> dispatch_bound_session_send (public_host_runtime_t &host,
+                                                     mesh::service_mailbox_record_t &record)
+    {
+        return host.dispatch_bound_session_send (record);
+    }
+
     static void insert_unscheduled_target_attempt (public_host_runtime_t &host, const key_t &key);
 
     static void publish_relocation_bound (public_host_runtime_t &host);

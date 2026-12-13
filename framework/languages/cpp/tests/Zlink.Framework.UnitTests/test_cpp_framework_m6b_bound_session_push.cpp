@@ -305,6 +305,7 @@ void verify_bound_session_push_wire (std::string_view fixture_name)
             assert (record.parts ().size () == 2);
             assert (record.service_header ().kind
                     == protocol::service_command_t::kBoundSessionSend);
+            assert (record.parts ().front ().to_bytes () == golden_head (canonical.at (index)));
             auto wire_parts = protocol::decode_service_multipart_views (
               protocol::message_bytes (record.parts ().back ()), std::pmr::get_default_resource ());
             assert (wire_parts.size () == 1);
