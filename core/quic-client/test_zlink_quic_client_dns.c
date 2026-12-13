@@ -382,10 +382,7 @@ static void close_completion_race(void)
 
 int main(int argc, char **argv)
 {
-    /* Separates a late process start from a stall inside the case (#250). */
-    fprintf(stderr, "case start monotonic_ms=%llu\n",
-            (unsigned long long)(quic_platform_monotonic_ns() / 1000000u));
-    fflush(stderr);
+    test_log_case_start();
     CHECK(argc == 2);
     if (strcmp(argv[1], "destroy") == 0)
         destroy_during_lookup();

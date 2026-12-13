@@ -215,9 +215,19 @@ static void test_udp_and_wake(quic_platform_wake wake)
     const uint8_t packet = 0x45;
     CHECK(sendto(peer, (const char *)&packet, 1, 0, (struct sockaddr *)&local, local_len) == 1);
     quic_platform_wake_post(wake);
-    CHECK(quic_platform_wait(wake, &udp, WAKE_WAIT_MS, &ready) == QUIC_PLATFORM_OK);
-    CHECK(ready && udp.read_ready);
-    quic_platform_wake_clear(wake);
+    /* A posted wake makes wait return at once; loopback delivery of the packet
+     * sent just before can still be in flight (iOS simulator run 49125913395).
+     * Both must become ready within the same deadline. */
+    const uint64_t both_deadline = test_deadline_ms(WAKE_WAIT_MS);
+    bool saw_wake = false;
+    do {
+        CHECK(quic_platform_wait(wake, &udp, WAKE_WAIT_MS, &ready) == QUIC_PLATFORM_OK);
+        if (ready) {
+            saw_wake = true;
+            quic_platform_wake_clear(wake);
+        }
+    } while (!udp.read_ready && quic_platform_monotonic_ns() < both_deadline);
+    CHECK(saw_wake && udp.read_ready);
     CHECK(quic_platform_udp_receive(client, &data, 1, &size) == QUIC_PLATFORM_OK);
     CHECK(size == 1 && data == packet);
 
@@ -259,6 +269,7 @@ static void test_timeout_not_early(quic_platform_wake wake)
 
 int main(int argc, char **argv)
 {
+    test_log_case_start();
     quic_platform_wake wake = create_wake();
     if (argc == 2 && strcmp(argv[1], "--timeout") == 0) {
         test_timeout_not_early(wake);

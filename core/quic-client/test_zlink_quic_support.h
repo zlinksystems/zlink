@@ -6,6 +6,7 @@
 
 #include <errno.h>
 #include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
 
@@ -44,6 +45,14 @@ static inline quic_platform_wake test_invalid_wake(void)
     return &invalid;
 }
 #endif
+
+/* Separates a late process start from a stall inside the case (#250). */
+static inline void test_log_case_start(void)
+{
+    fprintf(stderr, "case start monotonic_ms=%llu\n",
+            (unsigned long long)(quic_platform_monotonic_ns() / 1000000u));
+    fflush(stderr);
+}
 
 static inline uint64_t test_deadline_ms(unsigned ms)
 {
