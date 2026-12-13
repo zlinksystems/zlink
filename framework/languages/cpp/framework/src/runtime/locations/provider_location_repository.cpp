@@ -1818,14 +1818,15 @@ provider_location_repository_t::read_inventory (const aggregate_fence_t &fence,
         return std::nullopt;
     };
     const auto read_record =
-      [this, records,
-       version_changed] (const store_key_t &key) -> task_t<std::optional<std::vector<std::byte>>> {
+      [] (provider_location_repository_t *repository, std::vector<store_scan_item_t> *records,
+          bool *version_changed,
+          const store_key_t &key) -> task_t<std::optional<std::vector<std::byte>>> {
         if (records) {
             const auto found = std::ranges::lower_bound (
               *records, key.value, {},
               [] (const auto &row) -> const auto & { return row.key.value; });
             if (found != records->end () && found->key.value == key.value) {
-                auto read = co_await _store.read (key);
+                auto read = co_await repository->_store.read (key);
                 auto *current = std::get_if<store_found_t> (&read);
                 if (!current)
                     co_return std::nullopt;
@@ -1837,7 +1838,7 @@ provider_location_repository_t::read_inventory (const aggregate_fence_t &fence,
                 co_return std::move (current->value.bytes);
             }
         } else {
-            auto read = co_await _store.read (key);
+            auto read = co_await repository->_store.read (key);
             if (auto *found = std::get_if<store_found_t> (&read))
                 co_return std::move (found->value.bytes);
         }
@@ -1846,7 +1847,7 @@ provider_location_repository_t::read_inventory (const aggregate_fence_t &fence,
     const auto root_key = key_inventory_root (fence);
     auto record_key = root_key;
     try {
-        const auto root_bytes = co_await read_record (root_key);
+        const auto root_bytes = co_await read_record (this, records, version_changed, root_key);
         if (!root_bytes)
             co_return reject (reason_t::missing_record, root_key);
         const auto root = parse_json (*root_bytes);
@@ -1872,7 +1873,7 @@ provider_location_repository_t::read_inventory (const aggregate_fence_t &fence,
             auto reference = std::move (pending.back ());
             pending.pop_back ();
             record_key = key_inventory_page (fence, reference);
-            auto bytes = co_await read_record (record_key);
+            auto bytes = co_await read_record (this, records, version_changed, record_key);
             if (!bytes)
                 co_return reject (reason_t::missing_record, record_key);
             if (aggregate_inventory::digest_hex (*bytes)
@@ -1904,7 +1905,7 @@ provider_location_repository_t::read_inventory (const aggregate_fence_t &fence,
             for (const auto &entry : page.at (location_record_fields::entries)) {
                 const auto payload_key = key_inventory_payload (fence, index);
                 const auto membership_key = key_inventory_membership (fence, index);
-                auto payload = co_await read_record (payload_key);
+                auto payload = co_await read_record (this, records, version_changed, payload_key);
                 if (!payload)
                     co_return reject (reason_t::missing_record, payload_key);
                 std::optional<std::string> payload_digest;
@@ -1912,7 +1913,8 @@ provider_location_repository_t::read_inventory (const aggregate_fence_t &fence,
                     payload_digest = aggregate_inventory::digest_hex (*payload);
                     payload.reset ();
                 }
-                auto membership = co_await read_record (membership_key);
+                auto membership =
+                  co_await read_record (this, records, version_changed, membership_key);
                 if (!membership)
                     co_return reject (reason_t::missing_record, membership_key);
                 if (membership->empty ())
