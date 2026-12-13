@@ -154,8 +154,19 @@ struct client_t
     {
         // Separate WS messages give public transport boundaries; no private
         // pipe injection or assumptions about TCP write/read coalescing.
-        for (size_t i = 0; i < bytes_.size (); ++i)
+        const auto t0 = std::chrono::steady_clock::now ();
+        for (size_t i = 0; i < bytes_.size (); ++i) {
             socket.write (net::buffer (bytes_.data () + i, 1));
+            // DIAGNOSTIC (#29 case 9): progress every 16384 fragments.
+            if ((i + 1) % 16384 == 0) {
+                std::fprintf (stderr, "CASE9 fragments %zu/%zu +%lld ms\n", i + 1,
+                              bytes_.size (),
+                              static_cast<long long> (
+                                std::chrono::duration_cast<std::chrono::milliseconds> (
+                                  std::chrono::steady_clock::now () - t0).count ()));
+                std::fflush (stderr);
+            }
+        }
     }
     void await_peer_input_fence ()
     {
