@@ -49,7 +49,7 @@ final class ZLinkAggregateInventoryStore {
     // 64 item × 1 MiB = scan page 하나의 최대 보관 bytes 64 MiB, 네 언어 같은 값(#66).
     static final int INVENTORY_SCAN_PAGE_ITEMS = 64;
     // 동시 한도 × 1 MiB = 검증 중 보관 bytes 상한.
-    static final int INVENTORY_VERIFY_READ_CONCURRENCY = 16;
+    static final int INVENTORY_VERIFY_READ_CONCURRENCY = 1;
     private static final int MAX_TREE_LEVELS = 32;
     // How many times one cleanup restarts after an expired scan or a conflicting delete.
     private static final int MAX_CLEANUP_RESTARTS = 8;
