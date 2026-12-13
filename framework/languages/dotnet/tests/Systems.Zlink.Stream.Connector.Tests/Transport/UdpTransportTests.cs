@@ -16,6 +16,99 @@ public sealed partial class StreamConnectorTests
 {
     private static readonly TimeSpan UdpTestTimeout = TimeSpan.FromSeconds(5);
 
+    [QuicAbiFact]
+    public async Task QuicDisposeDefersDestroyUntilInFlightPollAndSendReturn()
+    {
+        foreach (var blockedCall in new[] { 1, 2 })
+        {
+            ResetQuicAbi(blockedCall);
+            using var client = CreateNativeQuicClient();
+            var operation = Task.Run(() =>
+            {
+                if (blockedCall == 1)
+                    client.TrySendReliable(new byte[] { 0 });
+                else
+                    client.Poll();
+            });
+            try
+            {
+                Assert.True(SpinWait.SpinUntil(() => QuicAbiStatus(0) == 1, UdpTestTimeout));
+                client.Dispose();
+                Assert.Equal(0, QuicAbiStatus(1));
+            }
+            finally
+            {
+                ResumeQuicAbi();
+                await operation.WaitAsync(UdpTestTimeout);
+            }
+            Assert.Equal(1, QuicAbiStatus(1));
+            Assert.Equal(0, QuicAbiStatus(2));
+            Assert.Throws<ObjectDisposedException>(() => client.Poll());
+            Assert.Throws<ObjectDisposedException>(() => client.TrySendReliable(new byte[] { 0 }));
+            Assert.Equal(0, QuicAbiStatus(2));
+        }
+    }
+
+    [QuicAbiFact]
+    public void QuicFinalizerDestroysAnAbandonedClient()
+    {
+        ResetQuicAbi(0);
+        AbandonQuicClient();
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        Assert.Equal(1, QuicAbiStatus(1));
+    }
+
+    [QuicAbiFact]
+    public void QuicPollFailureReleasesOnlyReturnedEventsAndStatsAreSizeTagged()
+    {
+        ResetQuicAbi(3);
+        using var client = CreateNativeQuicClient();
+        Assert.Throws<IOException>(() => client.Poll());
+        Assert.Equal(0, QuicAbiStatus(3));
+
+        ResetQuicAbi(4);
+        var failure = Assert.Throws<ZlinkStreamException>(() => client.Poll());
+        Assert.Equal(ZlinkStreamErrorCode.FrameDecodeFailed, failure.Error.Code);
+        Assert.Equal(1, QuicAbiStatus(3));
+        var drops = client.GetReceiveDrops();
+        Assert.Equal(7UL, drops.ReceiveQueueFull);
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static void AbandonQuicClient() => _ = CreateNativeQuicClient();
+
+    [DllImport("zlink_quic_client", EntryPoint = "test_reset", CallingConvention = CallingConvention.Cdecl)]
+    private static extern void ResetQuicAbi(int mode);
+
+    [DllImport("zlink_quic_client", EntryPoint = "test_status", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int QuicAbiStatus(int field);
+
+    [DllImport("zlink_quic_client", EntryPoint = "test_resume", CallingConvention = CallingConvention.Cdecl)]
+    private static extern void ResumeQuicAbi();
+
+    public sealed class QuicAbiFactAttribute : FactAttribute
+    {
+        public QuicAbiFactAttribute()
+        {
+            if (Environment.GetEnvironmentVariable("ZLINK_QUIC_TEST_SHIM") is not { } path)
+                Skip = "Requires the instrumented QUIC ABI fixture.";
+            else
+                _ = QuicAbiFixture.Value;
+        }
+    }
+
+    private static readonly Lazy<IntPtr> QuicAbiFixture = new(() =>
+    {
+        var fixture = NativeLibrary.Load(Environment.GetEnvironmentVariable("ZLINK_QUIC_TEST_SHIM")!);
+        NativeLibrary.SetDllImportResolver(typeof(StreamConnectorTests).Assembly, Resolve);
+        NativeLibrary.SetDllImportResolver(typeof(ZlinkUdpNativeClient).Assembly, Resolve);
+        return fixture;
+
+        IntPtr Resolve(string name, System.Reflection.Assembly _, DllImportSearchPath? __) =>
+            name == "zlink_quic_client" ? fixture : IntPtr.Zero;
+    });
+
     [Fact]
     public async Task UdpActorSendUsesAnnouncedGenerationAndDispatchesOnlyMatchingPackets()
     {
@@ -242,7 +335,7 @@ public sealed partial class StreamConnectorTests
         );
 
         await connector.Connect.Async();
-        Assert.Equal(token, native.Token);
+        Assert.Equal(1, native.ConnectCalls);
         await SendUdpEchoAsync(connector);
         Assert.Equal("payload"u8.ToArray(), await received.WaitAsync(UdpTestTimeout));
 
@@ -266,7 +359,6 @@ public sealed partial class StreamConnectorTests
         var native = new FakeUdpClient { ConnectImmediately = true, BusySends = int.MaxValue };
         var connection = await UdpStreamConnection.ConnectAsync(
             native,
-            new byte[2048],
             CancellationToken.None
         );
         try
@@ -535,7 +627,8 @@ public sealed partial class StreamConnectorTests
         await app.StartAsync();
 
         var fallback = new UriBuilder(app.Urls.Single()) { Scheme = "wss", Path = "/echo" };
-        var native = new FakeUdpClient { FailUpdate = true };
+        var native = new FakeUdpClient();
+        native.Events.Enqueue(QuicDisconnected(6));
         await using var connector = CreateUdpConnector(
             UdpOptions(fallback.Uri, new byte[2048]),
             native
@@ -548,13 +641,129 @@ public sealed partial class StreamConnectorTests
         Assert.Equal("payload"u8.ToArray(), await received.WaitAsync(UdpTestTimeout));
     }
 
+    [Theory]
+    [InlineData(1, ZlinkStreamErrorCode.TlsValidationFailed)]
+    [InlineData(2, ZlinkStreamErrorCode.Disconnected)]
+    [InlineData(3, ZlinkStreamErrorCode.Disconnected)]
+    [InlineData(4, ZlinkStreamErrorCode.Disconnected)]
+    [InlineData(5, null)]
+    [InlineData(6, null)]
+    [InlineData(7, null)]
+    [InlineData(8, null)]
+    [InlineData(9, null)]
+    [InlineData(10, null)]
+    [InlineData(42, null)]
+    public async Task QuicPreConnectedReasonControlsFallback(int reason, ZlinkStreamErrorCode? error)
+    {
+        var native = new FakeUdpClient();
+        native.Events.Enqueue(QuicDisconnected(reason));
+        var secure = new RecordingCloseConnection();
+        var secureStarts = 0;
+        var connecting = StartUdpFallback(native, _ =>
+        {
+            ++secureStarts;
+            return ValueTask.FromResult<IZlinkStreamConnection>(secure);
+        }, UdpTestTimeout);
+        if (error is { } expected)
+        {
+            var failure = await Assert.ThrowsAsync<ZlinkStreamException>(() => connecting);
+            Assert.Equal(expected, failure.Error.Code);
+            Assert.Equal(0, secureStarts);
+        }
+        else
+        {
+            Assert.Same(secure, await connecting.WaitAsync(UdpTestTimeout));
+            Assert.Equal(1, secureStarts);
+            await secure.CloseAsync(CancellationToken.None);
+        }
+        Assert.Equal(1, native.Disposals);
+    }
+
+    [Theory]
+    [InlineData(6, ZlinkStreamCloseReason.TransportError)]
+    [InlineData(7, ZlinkStreamCloseReason.TransportError)]
+    [InlineData(8, ZlinkStreamCloseReason.ClientClose)]
+    [InlineData(9, ZlinkStreamCloseReason.HeartbeatTimeout)]
+    [InlineData(10, ZlinkStreamCloseReason.ProtocolError)]
+    [InlineData(42, ZlinkStreamCloseReason.TransportError)]
+    public async Task QuicPostConnectedReasonIsReported(int reason, ZlinkStreamCloseReason expected)
+    {
+        var native = new FakeUdpClient { ConnectImmediately = true };
+        await using var connector = CreateUdpConnector(
+            UdpOptions(new Uri("tls://127.0.0.1:1"), new byte[2048]), native
+        );
+        var closed = new TaskCompletionSource<ZlinkStreamCloseReason>(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        using var subscription = connector.OnDisconnected((message, _) =>
+        {
+            closed.TrySetResult(message.CloseReason);
+            return ValueTask.CompletedTask;
+        });
+        await connector.Connect.Async();
+        native.Events.Enqueue(QuicDisconnected(reason));
+        Assert.Equal(expected, await closed.Task.WaitAsync(UdpTestTimeout));
+    }
+
+    private static ZlinkUdpEvent QuicDisconnected(int reason) =>
+        new(ZlinkUdpEventType.Disconnected, DisconnectReason: (ZlinkQuicDisconnectReason)reason);
+
+    [Theory]
+    [InlineData(1, ZlinkStreamErrorCode.TlsValidationFailed, ZlinkStreamCloseReason.TransportError, null)]
+    [InlineData(2, ZlinkStreamErrorCode.Disconnected, ZlinkStreamCloseReason.TransportError, null)]
+    [InlineData(3, ZlinkStreamErrorCode.Disconnected, ZlinkStreamCloseReason.TransportError, null)]
+    [InlineData(4, ZlinkStreamErrorCode.Disconnected, ZlinkStreamCloseReason.TransportError, null)]
+    [InlineData(5, ZlinkStreamErrorCode.ConnectTimeout, ZlinkStreamCloseReason.TransportError, null)]
+    [InlineData(6, ZlinkStreamErrorCode.Disconnected, ZlinkStreamCloseReason.TransportError, ZlinkStreamCloseReason.TransportError)]
+    [InlineData(7, ZlinkStreamErrorCode.Disconnected, ZlinkStreamCloseReason.TransportError, ZlinkStreamCloseReason.TransportError)]
+    [InlineData(8, null, null, ZlinkStreamCloseReason.ClientClose)]
+    [InlineData(9, ZlinkStreamErrorCode.ConnectTimeout, ZlinkStreamCloseReason.TransportError, ZlinkStreamCloseReason.HeartbeatTimeout)]
+    [InlineData(10, ZlinkStreamErrorCode.FrameDecodeFailed, ZlinkStreamCloseReason.ProtocolError, ZlinkStreamCloseReason.ProtocolError)]
+    [InlineData(42, ZlinkStreamErrorCode.Disconnected, ZlinkStreamCloseReason.TransportError, ZlinkStreamCloseReason.TransportError)]
+    public void QuicReasonMapsToConnectorOutcome(
+        int reason,
+        ZlinkStreamErrorCode? connectError,
+        ZlinkStreamCloseReason? beforeReady,
+        ZlinkStreamCloseReason? afterReady
+    )
+    {
+        var nativeReason = (ZlinkQuicDisconnectReason)reason;
+        var preConnected = new ZlinkQuicDisconnect(nativeReason, connected: false);
+        Assert.Equal((connectError, beforeReady), preConnected.Outcome);
+        if (connectError is not null)
+            Assert.Same(preConnected, preConnected.ToStreamException().InnerException);
+        if (afterReady is not null)
+            Assert.Equal(afterReady, new ZlinkQuicDisconnect(nativeReason, connected: true).Outcome.CloseReason);
+    }
+
+    [Fact]
+    public async Task QuicOpeningTransportDoesNotSendBeforeConnected()
+    {
+        var native = new FakeUdpClient();
+        using var cancellation = new CancellationTokenSource(UdpTestTimeout);
+        var opening = UdpStreamConnection.ConnectAsync(native, cancellation.Token).AsTask();
+        Assert.Equal(1, native.ConnectCalls);
+        Assert.False(opening.IsCompleted);
+        Assert.Equal(0, native.SendAttempts);
+        native.Events.Enqueue(new(ZlinkUdpEventType.Connected));
+        var transport = await opening;
+        try
+        {
+            Assert.Equal(0, native.SendAttempts);
+        }
+        finally
+        {
+            await transport.CloseAsync(CancellationToken.None);
+        }
+    }
+
     [Fact]
     public async Task ExplicitUdpDenialDoesNotStartSecureFallback()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var native = new FakeUdpClient();
-        native.Events.Enqueue(new(ZlinkUdpEventType.Disconnected, ConnectionDenied: true));
+        native.Events.Enqueue(QuicDisconnected((int)ZlinkQuicDisconnectReason.Refused));
         var port = ((IPEndPoint)listener.LocalEndpoint).Port;
         await using var connector = CreateUdpConnector(
             UdpOptions(new Uri($"tls://127.0.0.1:{port}"), new byte[2048]),
@@ -580,7 +789,7 @@ public sealed partial class StreamConnectorTests
             token => CompleteTlsOnCancellationAsync(tls, token)
         );
 
-        native.Events.Enqueue(new(ZlinkUdpEventType.Disconnected, ConnectionDenied: true));
+        native.Events.Enqueue(QuicDisconnected((int)ZlinkQuicDisconnectReason.Refused));
 
         var failure = await Assert.ThrowsAsync<ZlinkStreamException>(() =>
             connecting.WaitAsync(UdpTestTimeout)
@@ -601,13 +810,13 @@ public sealed partial class StreamConnectorTests
         {
             OnEventPolled = entry =>
             {
-                if (entry.ConnectionDenied)
+                if (entry.DisconnectReason == ZlinkQuicDisconnectReason.Refused)
                     tlsConnected.SetResult(tls);
             },
         };
         var connecting = StartUdpFallback(native, _ => new(tlsConnected.Task));
 
-        native.Events.Enqueue(new(ZlinkUdpEventType.Disconnected, ConnectionDenied: true));
+        native.Events.Enqueue(QuicDisconnected((int)ZlinkQuicDisconnectReason.Refused));
 
         Assert.Same(tls, await connecting.WaitAsync(UdpTestTimeout));
         Assert.Equal(1, native.Disposals);
@@ -724,7 +933,7 @@ public sealed partial class StreamConnectorTests
         await using var connector = new ZlinkStreamConnector(
             options,
             cancellation =>
-                ZlinkStreamTransportFactory.ConnectAsync(options, cancellation, (_, _) => native)
+                ZlinkStreamTransportFactory.ConnectAsync(options, cancellation, _ => native)
         );
 
         var failure = await Assert.ThrowsAsync<ZlinkStreamException>(async () =>
@@ -738,7 +947,7 @@ public sealed partial class StreamConnectorTests
     [NativeUdpClientFact]
     public void NativeUdpOversizeReportsValidationWithNativeCause()
     {
-        using var native = ZlinkUdpNativeClient.Create(0, 0);
+        using var native = CreateNativeQuicClient();
         var failure = Assert.Throws<ZlinkStreamException>(() =>
             native.SendUnreliable(0, 0, 1, new byte[891])
         );
@@ -751,36 +960,29 @@ public sealed partial class StreamConnectorTests
     }
 
     [NativeUdpFact]
-    public async Task NativeUdpUpdateUsesTheClockThatCreatedTheClient()
+    public async Task NativeQuicHandshakeCompletesWithPollingAlone()
     {
-        // Run in a fresh test process with its own token so this call starts the native clock.
-        _ = NativeUdpNow();
-        await Task.Delay(TimeSpan.FromSeconds(3));
-        var token = await File.ReadAllBytesAsync(
-            Environment.GetEnvironmentVariable("ZLINK_UDP_TEST_TOKEN_FILE")!
+        var endpoint = new Uri(Environment.GetEnvironmentVariable("ZLINK_UDP_TEST_ENDPOINT")!);
+        using var client = ZlinkUdpNativeClient.Create(
+            endpoint, Environment.GetEnvironmentVariable("ZLINK_QUIC_TEST_CA_FILE")
         );
-        using var client = ZlinkUdpNativeClient.Create(1234567, 2345678);
-        client.Connect(token);
-
-        var deadline = NativeUdpNow() + 1;
-        while (NativeUdpNow() < deadline)
+        using var timeout = new CancellationTokenSource(UdpTestTimeout);
+        client.Connect();
+        while (true)
         {
-            client.Update();
             var entry = client.Poll();
             if (entry.Type == ZlinkUdpEventType.Connected)
                 return;
             Assert.Equal(ZlinkUdpEventType.None, entry.Type);
-            await Task.Delay(2);
+            await Task.Delay(2, timeout.Token);
         }
-        Assert.Fail("The UDP handshake did not complete on the native clock.");
     }
 
-    [DllImport(
-        "zlink_udp_client",
-        EntryPoint = "zlink_udp_client_now",
-        CallingConvention = CallingConvention.Cdecl
-    )]
-    private static extern double NativeUdpNow();
+    private static IZlinkUdpClient CreateNativeQuicClient() =>
+        ZlinkUdpNativeClient.Create(
+            new Uri("udp://127.0.0.1:12345"),
+            Environment.GetEnvironmentVariable("ZLINK_QUIC_TEST_CA_FILE")
+        );
 
     [NativeUdpFact]
     public async Task NativeUdpServerEchoesReliableStreamFrame()
@@ -912,10 +1114,9 @@ public sealed partial class StreamConnectorTests
                 ZlinkStreamTransportFactory.ConnectAsync(
                     options,
                     cancellation,
-                    (protocol, client) =>
+                    endpoint =>
                     {
-                        Assert.Equal(options.Udp!.ProtocolId, protocol);
-                        Assert.Equal(options.Udp.ClientId, client);
+                        Assert.Equal(options.Endpoint, endpoint);
                         return native;
                     },
                     TimeSpan.FromMilliseconds(25)
@@ -929,11 +1130,9 @@ public sealed partial class StreamConnectorTests
         CancellationToken cancellationToken = default
     )
     {
-        var options = UdpOptions(new Uri("tls://127.0.0.1:1"), new byte[2048]);
         return ZlinkStreamUdpFallback
             .ConnectAsync(
-                options.Udp!,
-                (_, _) => native,
+                () => native,
                 connectTls,
                 udpFallbackDelay,
                 cancellationToken
@@ -993,23 +1192,16 @@ public sealed partial class StreamConnectorTests
         internal Action<ZlinkUdpEvent>? OnEventPolled { get; init; }
         internal List<byte> UnreliableChannels { get; } = [];
         internal bool ConnectImmediately { get; init; }
-        internal bool FailUpdate { get; init; }
         internal int BusySends { get; init; }
         internal int SendAttempts { get; private set; }
-        internal byte[]? Token { get; private set; }
+        internal int ConnectCalls { get; private set; }
         internal int Disposals { get; private set; }
 
-        public void Connect(byte[] token)
+        public void Connect()
         {
-            Token = token;
+            ConnectCalls++;
             if (ConnectImmediately)
                 Events.Enqueue(new(ZlinkUdpEventType.Connected));
-        }
-
-        public void Update()
-        {
-            if (FailUpdate)
-                throw new IOException("Fake UDP update failed.");
         }
 
         public ZlinkUdpEvent Poll()

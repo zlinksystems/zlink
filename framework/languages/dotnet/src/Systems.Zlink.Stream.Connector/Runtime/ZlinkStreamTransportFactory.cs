@@ -19,7 +19,7 @@ internal static class ZlinkStreamTransportFactory
         if (transport != ZlinkStreamTransport.Udp)
             return transport;
 
-        if (options.Endpoint.Host.Length == 0 || options.Endpoint.Port <= 0)
+        if (options.Endpoint.Host.Length == 0 || options.Endpoint.Port is <= 0 or > ushort.MaxValue)
             throw ConfigurationError("The UDP endpoint requires a host and port.");
         if (options.Udp is not { ConnectTokenProvider: not null } udp)
             throw ConfigurationError("UDP connect options require a connect token provider.");
@@ -36,7 +36,7 @@ internal static class ZlinkStreamTransportFactory
     public static ValueTask<IZlinkStreamConnection> ConnectAsync(
         ZlinkStreamConnectorOptions options,
         CancellationToken cancellationToken,
-        Func<ulong, ulong, IZlinkUdpClient>? createUdpClient = null,
+        Func<Uri, IZlinkUdpClient>? createUdpClient = null,
         TimeSpan? udpFallbackDelay = null
     )
     {
@@ -56,13 +56,40 @@ internal static class ZlinkStreamTransportFactory
                 ? ZlinkStreamTransport.Tls
                 : ZlinkStreamTransport.WebSocketSecure;
 
-        return ZlinkStreamUdpFallback.ConnectAsync(
+        return ConnectUdpAsync(
             udp,
-            createUdpClient ?? ZlinkUdpNativeClient.Create,
+            () => createUdpClient is null
+                ? ZlinkUdpNativeClient.Create(options.Endpoint)
+                : createUdpClient(options.Endpoint),
             token => ConnectStreamOrWebSocketAsync(options, fallback, fallbackTransport, token),
             udpFallbackDelay ?? UdpFallbackDelay,
             cancellationToken
         );
+    }
+
+    private static async ValueTask<IZlinkStreamConnection> ConnectUdpAsync(
+        ZlinkStreamUdpOptions options,
+        Func<IZlinkUdpClient> createClient,
+        Func<CancellationToken, ValueTask<IZlinkStreamConnection>> connectSecure,
+        TimeSpan fallbackDelay,
+        CancellationToken cancellationToken
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var token = await options
+            .ConnectTokenProvider(cancellationToken)
+            .AsTask()
+            .WaitAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (token.Length != 2048)
+            throw ZlinkStreamConnector.Error(
+                ZlinkStreamErrorCode.ValidationFailed,
+                "The UDP connect token must contain 2048 bytes."
+            );
+
+        return await ZlinkStreamUdpFallback
+            .ConnectAsync(createClient, connectSecure, fallbackDelay, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private static ValueTask<IZlinkStreamConnection> ConnectStreamOrWebSocketAsync(

@@ -9,8 +9,7 @@ public sealed class ZlinkStreamUdpOptions
     public required Uri FallbackEndpoint { get; init; }
 
     /// <summary>
-    ///     Supplies a fresh connect token for each connection attempt. The token contains the
-    ///     UDP addresses used by the native client.
+    ///     Supplies a fresh connect token for each connection attempt.
     /// </summary>
     public required Func<
         CancellationToken,

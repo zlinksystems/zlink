@@ -1,27 +1,17 @@
 using System.Buffers;
-using System.Runtime.ExceptionServices;
 
 namespace Systems.Zlink.Stream.Connector.Runtime.Transport;
 
 internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStreamConnection
 {
-    // Client update period. The #6533 scope 3 loss measurements drove the client at a 2 ms tick
-    // (issue #6533 body, scope 3 decision); other periods were not measured.
-    private static readonly TimeSpan UpdateInterval = TimeSpan.FromMilliseconds(2);
+    private static readonly TimeSpan PollInterval = TimeSpan.FromMilliseconds(2);
 
-    // The client ABI permits one call at a time, including disposal.
     private readonly object _clientGate = new();
     private IZlinkUdpClient? _client = client;
-    private ExceptionDispatchInfo? _updateError;
-    private TaskCompletionSource<bool>? _nextUpdate;
-
-    // Set under _clientGate when the reader takes the native Disconnected event. The native
-    // client can keep reporting a busy send after it disconnects, so writers stop on this flag.
     private bool _disconnected;
 
     public static async ValueTask<IZlinkStreamConnection> ConnectAsync(
         IZlinkUdpClient client,
-        byte[] token,
         CancellationToken cancellationToken
     )
     {
@@ -29,8 +19,7 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
-            client.Connect(token);
-            _ = Task.Run(connection.UpdateLoopAsync);
+            client.Connect();
             while (true)
             {
                 var entry = await connection
@@ -40,15 +29,7 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
                     return connection;
 
                 if (entry.Type == ZlinkUdpEventType.Disconnected)
-                {
-                    if (entry.ConnectionDenied)
-                        throw ZlinkStreamConnector.Error(
-                            ZlinkStreamErrorCode.Disconnected,
-                            $"UDP connection denied ({entry.DisconnectReason})."
-                        );
-
-                    throw new IOException($"UDP connection failed ({entry.DisconnectReason}).");
-                }
+                    throw new ZlinkQuicDisconnect(entry.DisconnectReason, connected: false);
             }
         }
         catch
@@ -58,38 +39,10 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
         }
     }
 
-    private async Task UpdateLoopAsync()
-    {
-        while (true)
-        {
-            lock (_clientGate)
-            {
-                if (_client is null)
-                    return;
-
-                try
-                {
-                    _client.Update();
-                }
-                catch (Exception e)
-                {
-                    _updateError = ExceptionDispatchInfo.Capture(e);
-                }
-
-                SignalUpdate();
-                if (_updateError is not null)
-                    return;
-            }
-
-            await Task.Delay(UpdateInterval).ConfigureAwait(false);
-        }
-    }
-
     private async ValueTask<ZlinkUdpEvent> ReadEventAsync(CancellationToken cancellationToken)
     {
         while (true)
         {
-            Task updated;
             lock (_clientGate)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -98,10 +51,9 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
                     _disconnected = true;
                 if (entry.Type != ZlinkUdpEventType.None)
                     return entry;
-                updated = NextUpdate();
             }
 
-            await updated.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await Task.Delay(PollInterval, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -111,10 +63,8 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
         {
             var entry = await ReadEventAsync(cancellationToken).ConfigureAwait(false);
             if (entry.Type == ZlinkUdpEventType.Disconnected)
-                throw ZlinkStreamConnector.Error(
-                    ZlinkStreamErrorCode.Disconnected,
-                    "Remote stream closed."
-                );
+                throw new ZlinkQuicDisconnect(entry.DisconnectReason, connected: true)
+                    .ToStreamException();
 
             if (entry.Type != ZlinkUdpEventType.Message)
                 continue;
@@ -202,17 +152,15 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
     {
         while (true)
         {
-            Task updated;
             lock (_clientGate)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (GetSendClient().TrySendReliable(buffer))
                     return;
                 // The native client releases its send budget while processing ACKs.
-                updated = NextUpdate();
             }
 
-            await updated.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await Task.Delay(PollInterval, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -220,9 +168,9 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
     {
         lock (_clientGate)
         {
-            _client?.Dispose();
+            var closing = _client;
             _client = null;
-            SignalUpdate();
+            closing?.Dispose();
         }
 
         return default;
@@ -231,18 +179,6 @@ internal sealed class UdpStreamConnection(IZlinkUdpClient client) : IZlinkStream
     private IZlinkUdpClient GetSendClient() =>
         _disconnected ? throw new IOException("The UDP connection was disconnected.") : GetClient();
 
-    private IZlinkUdpClient GetClient()
-    {
-        _updateError?.Throw();
-        return _client ?? throw new IOException("The UDP connection is closed.");
-    }
-
-    private Task NextUpdate() =>
-        (_nextUpdate ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
-
-    private void SignalUpdate()
-    {
-        _nextUpdate?.TrySetResult(true);
-        _nextUpdate = null;
-    }
+    private IZlinkUdpClient GetClient() =>
+        _client ?? throw new IOException("The UDP connection is closed.");
 }
