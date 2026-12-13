@@ -67,11 +67,9 @@ public final class ZLinkMeshMessageMetrics {
 
     public void dropped(String surface, String reason) {
         if (ZLinkRuntimeMetrics.enabled()) {
-            Map<String, String> tags = drops.getOrDefault(surface, Map.of()).get(reason);
-            if (tags != null) {
-                ZLinkRuntimeMetrics.increment(
-                        ZLinkRuntimeMetrics.Metric.MESSAGES_DROPPED.metricName(), tags);
-            }
+            ZLinkRuntimeMetrics.increment(
+                    ZLinkRuntimeMetrics.Metric.MESSAGES_DROPPED.metricName(),
+                    drops.get(surface).get(reason));
         }
     }
 
