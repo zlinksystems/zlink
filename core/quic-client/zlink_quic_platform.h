@@ -65,6 +65,11 @@ static inline void quic_platform_mutex_unlock(quic_platform_mutex *mutex);
 static inline bool quic_platform_cond_init(quic_platform_cond *cond);
 static inline void quic_platform_cond_destroy(quic_platform_cond *cond);
 static inline void quic_platform_cond_wait(quic_platform_cond *cond, quic_platform_mutex *mutex);
+/* For a dynamically initialized condition. Returns 0 or an errno value.
+ * Recheck the predicate and monotonic deadline after each return. */
+static inline int quic_platform_cond_wait_until(quic_platform_cond *cond,
+                                                quic_platform_mutex *mutex,
+                                                uint64_t deadline_ns);
 static inline void quic_platform_cond_broadcast(quic_platform_cond *cond);
 static inline bool quic_platform_thread_create(quic_platform_thread *thread,
                                                void *(*entry)(void *), void *arg);
