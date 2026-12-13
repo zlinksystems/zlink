@@ -64,3 +64,9 @@ target_link_libraries(zlink_quic_client_test PRIVATE ${ZLINK_QUIC_CLIENT_LINK_DE
 enable_testing()
 add_test(NAME zlink_quic_client_lifecycle COMMAND zlink_quic_client_test)
 set_tests_properties(zlink_quic_client_lifecycle PROPERTIES TIMEOUT 15)
+
+add_executable(zlink_quic_platform_test test_zlink_quic_platform.c)
+target_compile_features(zlink_quic_platform_test PRIVATE c_std_11)
+target_link_libraries(zlink_quic_platform_test PRIVATE Threads::Threads)
+add_test(NAME zlink_quic_platform_wake COMMAND zlink_quic_platform_test)
+set_tests_properties(zlink_quic_platform_wake PROPERTIES TIMEOUT 15)
