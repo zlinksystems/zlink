@@ -35,6 +35,13 @@
 #include "utils/config.hpp"
 #include "core/i_poll_events.hpp"
 
+#ifdef ZLINK_CASE9_DIAG
+#ifndef BOOST_ASIO_HAS_KQUEUE
+#error "Case 9 experiment A requires the kqueue backend"
+#endif
+#include "case9_diag.ipp"
+#endif
+
 zlink::asio_poller_t::poll_entry_t::poll_entry_t (socket_type_t type_, void *socket_) :
     type (type_),
     socket (socket_),
@@ -464,6 +471,10 @@ void zlink::asio_poller_t::loop ()
             ASIO_DBG ("loop: run_for %d ms (no ready events)", poll_timeout_ms);
             _io_context.run_for (std::chrono::milliseconds (poll_timeout_ms));
         }
+#ifdef ZLINK_CASE9_DIAG
+        case9_diag::poller_turn (
+          static_cast<boost::asio::execution_context *> (&_io_context));
+#endif
         //  else: Events were processed, continue loop immediately to check
         //  for more ready events (batching effect)
         //  Clean up retired entries that have no pending operations

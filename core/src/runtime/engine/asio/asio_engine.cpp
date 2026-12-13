@@ -22,6 +22,10 @@
 #include "transports/tcp/tcp.hpp"
 #include "utils/likely.hpp"
 
+#ifdef ZLINK_CASE9_DIAG
+#include "case9_diag.hpp"
+#endif
+
 #ifndef ZLINK_HAVE_WINDOWS
 #include <unistd.h>
 #endif
@@ -492,6 +496,10 @@ void zlink::asio_engine_t::start_async_read ()
 
     ENGINE_DBG ("start_async_read: reading up to %zu bytes", read_size);
     if (_transport_adapter.transport) {
+#ifdef ZLINK_CASE9_DIAG
+        case9_diag::record (_transport_adapter.fd, case9_diag::event_t::ws_arm,
+                            read_size);
+#endif
         const std::weak_ptr<connection_facade_t::callback_guard_t> callback_guard =
           _connection_facade.callback_guard;
         const bool use_stream_handler_alloc =
@@ -881,6 +889,10 @@ void zlink::asio_engine_t::maybe_schedule_stream_encoder_growth (size_t filled_o
 void zlink::asio_engine_t::on_read_complete (const boost::system::error_code &ec,
                                              std::size_t bytes_transferred)
 {
+#ifdef ZLINK_CASE9_DIAG
+    case9_diag::record (_transport_adapter.fd, case9_diag::event_t::ws_done,
+                        bytes_transferred, ec.value ());
+#endif
     _pipeline.read_pending = false;
     ENGINE_DBG ("on_read_complete: ec=%s, bytes=%zu, terminating=%d, input_stopped=%d",
                 ec.message ().c_str (), bytes_transferred, _connection_facade.terminating,
@@ -1568,6 +1580,10 @@ bool zlink::asio_engine_t::restart_input ()
         return true;
     }
 
+#ifdef ZLINK_CASE9_DIAG
+    case9_diag::record (_transport_adapter.fd, case9_diag::event_t::input_restart,
+                        _options.rcvhwm, _input_stop_reason);
+#endif
     return restart_input_internal ();
 }
 
@@ -1663,6 +1679,10 @@ bool zlink::asio_engine_t::restart_input_internal ()
 
     //  All pending data processed successfully - NOW safe to clear flag
     _input_stop_reason = input_running;
+#ifdef ZLINK_CASE9_DIAG
+    case9_diag::record (_transport_adapter.fd, case9_diag::event_t::input_resumed,
+                        _options.rcvhwm);
+#endif
     _connection_facade.session->flush ();
 
     ENGINE_DBG ("restart_input: completed, input resumed");
@@ -1701,6 +1721,10 @@ void zlink::asio_engine_t::stop_input_for_current_backpressure ()
       decoder && decoder->allocation_backpressured ()
         ? input_decoder_allocation_backpressure
         : input_decoded_message_backpressure;
+#ifdef ZLINK_CASE9_DIAG
+    case9_diag::record (_transport_adapter.fd, case9_diag::event_t::input_stop,
+                        _options.rcvhwm, _input_stop_reason);
+#endif
 }
 
 const zlink::endpoint_uri_pair_t &zlink::asio_engine_t::get_endpoint () const

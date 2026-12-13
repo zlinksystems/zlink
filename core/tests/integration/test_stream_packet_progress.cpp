@@ -15,6 +15,13 @@
 #include <string>
 #include <thread>
 
+#ifdef ZLINK_CASE9_DIAG
+#include "case9_diag.hpp"
+#include <algorithm>
+#include <condition_variable>
+#include <mutex>
+#endif
+
 void setUp () {}
 void tearDown () {}
 
@@ -24,6 +31,60 @@ namespace net = boost::asio;
 namespace ws = boost::beast::websocket;
 typedef net::ip::tcp tcp;
 const int timeout_ms = 3000;
+
+#ifdef ZLINK_CASE9_DIAG
+namespace diag = zlink::case9_diag;
+constexpr int64_t long_write_us = 500000;
+bool case9_client_active = false;
+std::atomic<std::size_t> fragment_number (0);
+std::atomic<int64_t> fragment_write_begin_us (0);
+
+class case9_sampler_t
+{
+  public:
+    explicit case9_sampler_t (diag::clock_t::time_point deadline_) :
+        worker ([this, deadline_] {
+            std::unique_lock<std::mutex> lock (mutex);
+            for (;;) {
+                const auto next_sample = diag::clock_t::now () + std::chrono::milliseconds (250);
+                const auto next = std::min (deadline_, next_sample);
+                if (wake.wait_until (lock, next, [this] { return done; }))
+                    return;
+                diag::sample ();
+                if (diag::clock_t::now () >= deadline_) {
+                    const int64_t now = diag::us (diag::clock_t::now ());
+                    const int64_t start = fragment_write_begin_us.load ();
+                    const std::size_t fragment = fragment_number.load ();
+                    if (start && now - start > long_write_us
+                        && fragment_write_begin_us.load () == start)
+                        diag::client_event (diag::event_t::blocked_write, fragment,
+                                            start, now);
+                    diag::dump ("before_ctest_timeout");
+                    return;
+                }
+            }
+        })
+    {
+    }
+
+    ~case9_sampler_t ()
+    {
+        {
+            const std::lock_guard<std::mutex> lock (mutex);
+            done = true;
+        }
+        wake.notify_one ();
+        worker.join ();
+        diag::dump ("case_returned");
+    }
+
+  private:
+    std::mutex mutex;
+    std::condition_variable wake;
+    bool done = false;
+    std::thread worker;
+};
+#endif
 
 struct fixture_t
 {
@@ -156,7 +217,24 @@ struct client_t
         // pipe injection or assumptions about TCP write/read coalescing.
         const auto t0 = std::chrono::steady_clock::now ();
         for (size_t i = 0; i < bytes_.size (); ++i) {
+#ifdef ZLINK_CASE9_DIAG
+            int64_t write_begin_us = 0;
+            if (case9_client_active) {
+                fragment_number.store (i + 1);
+                write_begin_us = diag::us (diag::clock_t::now ());
+                fragment_write_begin_us.store (write_begin_us);
+            }
+#endif
             socket.write (net::buffer (bytes_.data () + i, 1));
+#ifdef ZLINK_CASE9_DIAG
+            if (case9_client_active) {
+                const int64_t write_end_us = diag::us (diag::clock_t::now ());
+                fragment_write_begin_us.store (0);
+                if (write_end_us - write_begin_us > long_write_us)
+                    diag::client_event (diag::event_t::long_write, i + 1,
+                                        write_begin_us, write_end_us);
+            }
+#endif
             // DIAGNOSTIC (#29 case 9): progress every 16384 fragments.
             if ((i + 1) % 16384 == 0) {
                 std::fprintf (stderr, "CASE9 fragments %zu/%zu +%lld ms\n", i + 1,
@@ -183,6 +261,9 @@ struct client_t
                        != 0)
                   return;
               pong_seen = true;
+#ifdef ZLINK_CASE9_DIAG
+              diag::client_event (diag::event_t::pong);
+#endif
               // The pong is the event being awaited. Cancel only the dummy
               // application read that drives Beast's control-frame handling.
               net::post (io, [this] {
@@ -192,11 +273,24 @@ struct client_t
           });
         socket.async_read_some (
           net::buffer (unused),
-          [&] (const boost::system::error_code &, std::size_t) {
+          [&] (const boost::system::error_code &
+#ifdef ZLINK_CASE9_DIAG
+               ec_
+#endif
+               , std::size_t) {
+#ifdef ZLINK_CASE9_DIAG
+              diag::client_event (diag::event_t::fence_read_done, 0, ec_.value ());
+#endif
               read_finished = true;
           });
         boost::system::error_code ping_error;
+#ifdef ZLINK_CASE9_DIAG
+        diag::client_event (diag::event_t::ping_begin);
+#endif
         socket.ping (ws::ping_data (marker), ping_error);
+#ifdef ZLINK_CASE9_DIAG
+        diag::client_event (diag::event_t::ping_end, 0, ping_error.value ());
+#endif
         TEST_ASSERT_FALSE_MESSAGE (static_cast<bool> (ping_error),
                                    "failed to send input fence");
         io.run ();
@@ -320,6 +414,10 @@ void test_shutdown_during_drain ()
         std::fflush (stderr);
     };
     fixture_t f;
+#ifdef ZLINK_CASE9_DIAG
+    diag::begin (f.port, diag::us (t0));
+    case9_client_active = true;
+#endif
     client_t client (f.port);
     stage ("connected");
     const std::string bytes = packet ("stop", std::string (262144, 'p'));
@@ -414,6 +512,10 @@ void test_invalid_packet_reports_transport_disconnect_reason ()
 
 int main ()
 {
+#ifdef ZLINK_CASE9_DIAG
+    // Leave time for the trace to reach CTest before its existing 30 s timeout.
+    const auto dump_deadline = diag::clock_t::now () + std::chrono::seconds (28);
+#endif
     if (!zlink_has ("ws"))
         return 77;
     UNITY_BEGIN ();
@@ -434,6 +536,13 @@ int main ()
     RUN_SELECTED (test_two_sessions);
     RUN_SELECTED (test_idle_final_fragment);
     RUN_SELECTED (test_control_progress);
+#ifdef ZLINK_CASE9_DIAG
+    if (!selected || std::strcmp (selected, "test_shutdown_during_drain") == 0) {
+        case9_sampler_t sampler (dump_deadline);
+        RUN_SELECTED (test_shutdown_during_drain);
+    }
+#else
     RUN_SELECTED (test_shutdown_during_drain);
+#endif
     return UNITY_END ();
 }
