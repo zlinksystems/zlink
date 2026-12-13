@@ -153,7 +153,8 @@ internal sealed class ZLinkSpotLocationLifecycle(ZLinkLocationRuntime runtime)
     internal async ValueTask ReleaseAsync(
         ZLinkMeshName meshName,
         ZLinkSpotId spotId,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        bool hostShutdown = false
     )
     {
         var tracked = await _lane
@@ -178,11 +179,14 @@ internal sealed class ZLinkSpotLocationLifecycle(ZLinkLocationRuntime runtime)
                     is ZLinkAuthorityCompareExchangeResult.Conflict(
                         ZLinkAuthorityReadResult.Found current
                     )
-                && current.Snapshot.OwnerId == runtime.OwnerToken.OwnerId
-                && current.Snapshot.OwnerLeaseGeneration == runtime.OwnerToken.LeaseGeneration
                 && current.Snapshot.ObjectGeneration == tracked.SpotGeneration
                 && current.Snapshot.AuthorityOwnerGeneration == tracked.AuthorityOwnerGeneration
                 && MatchesTrackedSpot(current.Snapshot, spotId, tracked)
+                && await runtime.GetOwnerTokenForCleanupAsync().ConfigureAwait(false)
+                    == new ZLinkLocationOwnerToken(
+                        current.Snapshot.OwnerId,
+                        current.Snapshot.OwnerLeaseGeneration
+                    )
             )
             {
                 result = await runtime
@@ -195,10 +199,11 @@ internal sealed class ZLinkSpotLocationLifecycle(ZLinkLocationRuntime runtime)
                     .ConfigureAwait(false);
             }
 
+            // A refused Delete leaves the row for its current owner or for conditional cleanup.
             if (
-                result is ZLinkAuthorityCompareExchangeResult.Conflict(
-                    ZLinkAuthorityReadResult.Found
-                )
+                !hostShutdown
+                && result
+                    is ZLinkAuthorityCompareExchangeResult.Conflict(ZLinkAuthorityReadResult.Found)
             )
                 throw new ZLinkFrameworkException(
                     ZLinkFrameworkErrorKind.InvalidOperation,

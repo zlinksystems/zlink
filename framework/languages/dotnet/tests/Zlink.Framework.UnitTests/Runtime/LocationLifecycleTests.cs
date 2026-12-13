@@ -801,6 +801,7 @@ public sealed class LocationLifecycleTests
             await original.SpotLocations.ReleaseAsync(Mesh("mesh"), Spot(spotId))
         );
         Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, staleRelease.Kind);
+        await original.SpotLocations.ReleaseAsync(Mesh("mesh"), Spot(spotId), hostShutdown: true);
         var afterStaleRelease = await restarted.Resolvers.ResolveSpotRowAsync(key);
         Assert.Equal(restarted.Runtime.OwnerId, afterStaleRelease!.OwnerId);
     }
