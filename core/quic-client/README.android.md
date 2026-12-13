@@ -14,7 +14,8 @@ ANDROID_NDK_ROOT=/path/to/android-ndk-r27c \
 ```
 
 The script builds API 26 Release libraries for `arm64-v8a` and `x86_64`.
-It verifies and builds static OpenSSL 3.5.10 for each ABI. Set
+It verifies and builds the pinned static OpenSSL for each ABI. The OpenSSL builder reports the inputs with
+`bash core/quic-client/build-openssl-linux.sh --print-inputs`. Set
 `QUIC_OPENSSL_ARCHIVE` to the absolute path of a local archive to use it
 as the source. The same SHA-256 check applies. The package contains
 `include/zlink_quic_client.h` and `lib/<ABI>/libzlink_quic_client.so`, with

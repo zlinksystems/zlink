@@ -43,7 +43,8 @@ for abi in arm64-v8a x86_64; do
   cmake -S "$source_dir" -B "$abi_build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     "-DCMAKE_TOOLCHAIN_FILE=$ndk/build/cmake/android.toolchain.cmake" \
     "-DANDROID_ABI=$abi" "-DANDROID_PLATFORM=android-$api" \
-    "-DZLINK_CLIENT_OPENSSL_ROOT=$QUIC_OPENSSL_PREFIX"
+    "-DZLINK_CLIENT_OPENSSL_ROOT=$QUIC_OPENSSL_PREFIX" \
+    "-DZLINK_CLIENT_OPENSSL_VERSION=$QUIC_OPENSSL_VERSION"
   cmake --build "$abi_build" --parallel 4
   cmake --install "$abi_build" --prefix "$package"
   tests="$package/tests/$abi"

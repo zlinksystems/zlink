@@ -41,39 +41,10 @@ stage() (
   "$@"
 )
 
-read_openssl_inputs() {
-  local inputs key value
-  inputs=$(env -u QUIC_OPENSSL_VERSION -u QUIC_OPENSSL_SHA256 \
-    bash "$here/build-openssl-linux.sh" --print-inputs)
-  while IFS='=' read -r key value; do
-    case $key in
-      QUIC_OPENSSL_VERSION) version=$value ;;
-      QUIC_OPENSSL_SHA256) sha=$value ;;
-      QUIC_OPENSSL_URL) url=$value ;;
-    esac
-  done <<< "$inputs"
-  if [[ -z ${version:-} || -z ${sha:-} || -z ${url:-} ]]; then
-    echo "OpenSSL builder did not provide version, SHA-256 and URL" >&2
-    return 1
-  fi
-}
-
-download_openssl() {
-  local archive="openssl-$version.tar.gz"
-  if [[ -n ${QUIC_OPENSSL_ARCHIVE:-} ]]; then
-    cp "$QUIC_OPENSSL_ARCHIVE" "$scratch/$archive"
-  else
-    curl --fail --silent --show-error --location \
-      "${url}openssl-$version/$archive" -o "$scratch/$archive"
-  fi
-  # macOS provides shasum; build-openssl-linux.sh uses Linux-only sha256sum.
-  (cd "$scratch" && printf '%s  %s\n' "$sha" "$archive" | shasum -a 256 --check)
-}
-
 build_openssl() (
   local source_dir=$1 prefix=$2 target=$3 deployment=$4 openssldir=$5
   mkdir -p "$source_dir"
-  tar -xzf "$scratch/openssl-$version.tar.gz" -C "$source_dir" --strip-components=1
+  tar -xzf "$scratch/openssl.tar.gz" -C "$source_dir" --strip-components=1
   cd "$source_dir"
   local asm=()
   # OpenSSL's x86_64 assembly declares OPENSSL_ia32cap_P as a common symbol.
@@ -96,7 +67,7 @@ build_client() {
   cmake -S "$here" -B "$slice/cmake" -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT="$sdk" -DCMAKE_OSX_ARCHITECTURES="$arch" \
     -DCMAKE_OSX_DEPLOYMENT_TARGET="$minimum" \
-    -DZLINK_IOS_OPENSSL_VERSION="$version" -DZLINK_CLIENT_OPENSSL_ROOT="$slice/openssl" \
+    -DZLINK_CLIENT_OPENSSL_VERSION="$QUIC_OPENSSL_VERSION" -DZLINK_CLIENT_OPENSSL_ROOT="$slice/openssl" \
     ${emulator[@]+"${emulator[@]}"}
   cmake --build "$slice/cmake" --parallel "$jobs" --target "${targets[@]}"
 }
@@ -206,8 +177,11 @@ for sdk in iphoneos iphonesimulator; do
   echo "$sdk SDK $(xcrun --sdk "$sdk" --show-sdk-version)"
 done
 mkdir -p "$out/logs"
-read_openssl_inputs
-stage "OpenSSL $version download and SHA-256" download_openssl
+openssl_builder="$here/build-openssl-linux.sh"
+openssl_inputs=$(env -u QUIC_OPENSSL_VERSION -u QUIC_OPENSSL_SHA256 bash "$openssl_builder" --print-inputs)
+while IFS= read -r input; do export "$input"; done <<< "$openssl_inputs"
+stage "OpenSSL $QUIC_OPENSSL_VERSION download and SHA-256" bash "$openssl_builder" \
+  --download "$scratch/openssl.tar.gz"
 build_slice iphoneos arm64 ios64-xcrun ios -miphoneos-version-min "$ios_minimum"
 build_slice iphonesimulator x86_64 iossimulator-x86_64-xcrun ios-simulator -mios-simulator-version-min "$ios_minimum"
 build_slice iphonesimulator arm64 iossimulator-arm64-xcrun ios-simulator -mios-simulator-version-min "$arm_simulator_minimum"
