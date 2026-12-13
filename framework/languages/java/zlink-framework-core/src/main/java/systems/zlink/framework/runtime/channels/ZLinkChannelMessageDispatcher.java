@@ -53,7 +53,9 @@ final class ZLinkChannelMessageDispatcher {
     }
 
     void dispatchRequest(
-            String channelName, ZLinkBackendRouterSocket router, ZLinkBackendReceived received,
+            String channelName,
+            ZLinkBackendRouterSocket router,
+            ZLinkBackendReceived received,
             ZLinkChannelEnvelope.Header envelope) {
         if (isProbeFrame(received.parts())) {
             received.close();

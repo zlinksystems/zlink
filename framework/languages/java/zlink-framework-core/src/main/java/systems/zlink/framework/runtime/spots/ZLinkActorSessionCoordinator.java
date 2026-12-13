@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.spots;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.actors.ZLinkActor;
@@ -15,6 +14,7 @@ import systems.zlink.framework.runtime.handlers.ZLinkHandlerStages;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorReceived;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalSpotNode;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.spots.ZLinkSpot;
 
@@ -454,7 +454,8 @@ final class ZLinkActorSessionCoordinator {
                             "canonical local Session Actor journal context is unavailable"));
         }
         String actorId = actor.context().actorId();
-        WireRecord record = ZLinkActorAcceptedJournal.encode(actorId, header, payload, journalRecord);
+        WireRecord record =
+                ZLinkActorAcceptedJournal.encode(actorId, header, payload, journalRecord);
         LocalDispatch dispatch = new LocalDispatch(actor, joinedSpotId);
         if (admission != null) {
             return runtime.submitActorDispatch(

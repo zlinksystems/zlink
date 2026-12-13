@@ -1,8 +1,8 @@
 package systems.zlink.framework.runtime.spots;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED_VALUE;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED_VALUE;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -27,7 +27,6 @@ import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCod
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
 
-import java.io.IOException;
 import java.time.*;
 import java.util.ArrayList;
 import java.util.Optional;
@@ -54,21 +53,32 @@ final class ZLinkUserSpotCreateCollisionTest {
         try (var runtime = ZLinkFrameworkRuntimeTestAccess.start(options)) {
             var creation = runtime.spotManager().create("room").submit().toCompletableFuture();
             var before = store.reservation.get(5, TimeUnit.SECONDS);
-            var failure = assertThrows(ExecutionException.class,
-                    () -> creation.get(5, TimeUnit.SECONDS));
-            assertEquals(ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
+            var failure =
+                    assertThrows(ExecutionException.class, () -> creation.get(5, TimeUnit.SECONDS));
+            assertEquals(
+                    ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
                     assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
-            var terminals = assertInstanceOf(ZLinkStoreScanPageResult.class,
-                    store.scan(new ZLinkStoreScanRequest("creation-terminal\0", null, 10),
-                            () -> false).toCompletableFuture().get());
+            var terminals =
+                    assertInstanceOf(
+                            ZLinkStoreScanPageResult.class,
+                            store.scan(
+                                            new ZLinkStoreScanRequest(
+                                                    "creation-terminal\0", null, 10),
+                                            () -> false)
+                                    .toCompletableFuture()
+                                    .get());
             assertEquals(1, terminals.value().items().size());
-            var terminal = new ZLinkServiceM6BWireCodec().decodeCreationOperationTerminal(
-                    terminals.value().items().getFirst().value().bytes(),
-                    "corrupt-create", RoutingId.from("local-node"));
+            var terminal =
+                    new ZLinkServiceM6BWireCodec()
+                            .decodeCreationOperationTerminal(
+                                    terminals.value().items().getFirst().value().bytes(),
+                                    "corrupt-create",
+                                    RoutingId.from("local-node"));
             assertEquals(RequestResult.INTERNAL_ERROR.value(), terminal.terminalResult());
             assertEquals(FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED_VALUE, terminal.failureCode());
             assertEquals(0, FACTORIES.get());
-            assertInstanceOf(ZLinkStoreReadMissing.class,
+            assertInstanceOf(
+                    ZLinkStoreReadMissing.class,
                     store.read(before.key(), () -> false).toCompletableFuture().get());
         }
     }
@@ -255,23 +265,32 @@ final class ZLinkUserSpotCreateCollisionTest {
             for (int index = 0; index < mutations.size(); index++) {
                 if (!(mutations.get(index) instanceof ZLinkStorePut put)) continue;
                 if (put.key().value().startsWith("creation-request\0")) {
-                    mutations.set(index, new ZLinkStorePut(
-                            put.key(), new byte[] {0}, put.retention()));
+                    mutations.set(
+                            index, new ZLinkStorePut(put.key(), new byte[] {0}, put.retention()));
                 } else if (put.key().value().startsWith("authority\0spot\0")
                         && !reservation.isDone()) {
                     authorityKey = put.key();
                 }
             }
-            var applied = store.write(
-                    new ZLinkStoreWriteRequest(request.conditions(), mutations), cancellation);
+            var applied =
+                    store.write(
+                            new ZLinkStoreWriteRequest(request.conditions(), mutations),
+                            cancellation);
             if (authorityKey == null) return applied;
             var captured = authorityKey;
-            return applied.thenCompose(result -> store.read(captured, cancellation)
-                    .thenApply(read -> {
-                        var found = assertInstanceOf(ZLinkStoreReadFound.class, read);
-                        reservation.complete(new ZLinkStoreScanItem(captured, found.value()));
-                        return result;
-                    }));
+            return applied.thenCompose(
+                    result ->
+                            store.read(captured, cancellation)
+                                    .thenApply(
+                                            read -> {
+                                                var found =
+                                                        assertInstanceOf(
+                                                                ZLinkStoreReadFound.class, read);
+                                                reservation.complete(
+                                                        new ZLinkStoreScanItem(
+                                                                captured, found.value()));
+                                                return result;
+                                            }));
         }
 
         @Override

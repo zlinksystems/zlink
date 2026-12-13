@@ -592,8 +592,7 @@ public final class ZLinkServiceOperationRegistry implements AutoCloseable {
     }
 
     /** Validates a one-way terminal against the pending operation before claiming it. */
-    public <T> boolean completeMatching(
-            UUID id, T value, Predicate<CompletableFuture<?>> matches) {
+    public <T> boolean completeMatching(UUID id, T value, Predicate<CompletableFuture<?>> matches) {
         @SuppressWarnings("unchecked")
         Entry<T> entry = (Entry<T>) pending.get(Objects.requireNonNull(id, "id"));
         return entry != null && matches.test(entry.completion) && complete(entry, value);

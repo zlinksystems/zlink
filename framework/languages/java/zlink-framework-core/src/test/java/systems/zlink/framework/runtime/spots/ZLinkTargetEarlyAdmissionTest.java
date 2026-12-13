@@ -1,12 +1,10 @@
 package systems.zlink.framework.runtime.spots;
 
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE;
-
-import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
-
 import static org.junit.jupiter.api.Assertions.*;
 
 import static systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetFixture.*;
+
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -21,6 +19,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode.PeerAuthorityFence;
 import systems.zlink.framework.runtime.internal.backend.ZLinkRequestFailureMapping;
 import systems.zlink.framework.runtime.internal.locations.*;
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.*;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotAggregateStagingOwner.PreparedSpot;
@@ -81,8 +80,7 @@ final class ZLinkTargetEarlyAdmissionTest {
         var rejection = assertThrows(java.util.concurrent.CompletionException.class, stale::join);
         assertArrayEquals(
                 new int[] {
-                    RequestResult.CONFLICT.value(),
-                    FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE
+                    RequestResult.CONFLICT.value(), FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE
                 },
                 ZLinkRequestFailureMapping.outgoing(rejection));
         fixture.open();

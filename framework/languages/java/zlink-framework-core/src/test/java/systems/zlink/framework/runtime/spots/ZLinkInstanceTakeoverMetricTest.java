@@ -1,11 +1,10 @@
 package systems.zlink.framework.runtime.spots;
 
+import static org.junit.jupiter.api.Assertions.*;
+
 import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
 
 import com.google.protobuf.ByteString;
-import zlink.framework.service.v1.ServiceWireV1;
-
-import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -19,6 +18,8 @@ import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe;
 import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
 import systems.zlink.framework.runtime.locations.*;
 import systems.zlink.framework.spots.*;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.util.*;
 import java.util.concurrent.*;
@@ -145,9 +146,9 @@ final class ZLinkInstanceTakeoverMetricTest {
                                             ZLinkPlacementObjectKind.INSTANCE_SPOT, "instance", 1)),
                             Optional.empty(),
                             java.time.Instant.now());
-            var application = new systems.zlink.framework.runtime.internal.service
-                    .ZLinkServiceM6AWireCodec.ApplicationPayload(
-                            "Initial", "application/json", new byte[] {1});
+            var application =
+                    new systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
+                            .ApplicationPayload("Initial", "application/json", new byte[] {1});
             var envelope =
                     new ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope(
                             "spot",

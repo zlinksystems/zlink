@@ -64,8 +64,7 @@ public class ZLinkServiceRequestProgress {
             List<Message> parts,
             InstanceReply reply,
             String contentType) {
-        return receiveInstance(
-                source, header, metadata, parts, reply, contentType, null, 0);
+        return receiveInstance(source, header, metadata, parts, reply, contentType, null, 0);
     }
 
     public ZLinkBackendReceived receiveInstance(

@@ -1,7 +1,5 @@
 package systems.zlink.framework.runtime.actors;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkControlWireTestDecoder;
-import zlink.framework.service.v1.ServiceWireV1;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -11,7 +9,10 @@ import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
+import systems.zlink.framework.runtime.internal.service.ZLinkControlWireTestDecoder;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
@@ -34,17 +35,12 @@ final class ZLinkSessionRelocationPeerClientTest {
                         (method, arguments) -> {
                             assertEquals("sendSessionRelocationRoute", method);
                             assertEquals(SESSION_OWNER, arguments[0]);
-                            assertEquals(
-                                    command,
-                                    arguments[1]);
+                            assertEquals(command, arguments[1]);
                             sends.incrementAndGet();
                             return CompletableFuture.completedFuture(null);
                         });
 
-        new ZLinkSessionRelocationPeerClient(node)
-                .sendRoute(command)
-                .toCompletableFuture()
-                .join();
+        new ZLinkSessionRelocationPeerClient(node).sendRoute(command).toCompletableFuture().join();
 
         assertEquals(1, sends.get());
     }
@@ -102,15 +98,15 @@ final class ZLinkSessionRelocationPeerClientTest {
                 proxy(
                         (method, arguments) -> {
                             assertEquals("sealSessionRelocation", method);
-                            assertEquals(
-                                    seal, arguments[1]);
+                            assertEquals(seal, arguments[1]);
                             var echoed =
                                     new ZLinkServiceM6BWireCodec.SessionRelocationSealed(
                                             seal.relocation(),
                                             seal.coordinator(),
                                             seal.actor(),
                                             seal.session(),
-                                            ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_SEALED);
+                                            ServiceWireV1.SessionSealResult
+                                                    .SESSION_SEAL_RESULT_SEALED);
                             return CompletableFuture.completedFuture(echoed);
                         });
 
@@ -130,7 +126,9 @@ final class ZLinkSessionRelocationPeerClientTest {
     void bindingAbsentCommand43CompletesTheSealWithoutRetransmission() throws Exception {
         var codec = new ZLinkServiceM6BWireCodec();
         var seal = seal();
-        var generated = ZLinkControlWireTestDecoder.decodeSessionRelocationSeal(codec, codec.encodeSessionRelocationSeal(seal));
+        var generated =
+                ZLinkControlWireTestDecoder.decodeSessionRelocationSeal(
+                        codec, codec.encodeSessionRelocationSeal(seal));
         byte[] absent =
                 codec.encodeSessionRelocationSealed(
                         new ZLinkServiceM6BWireCodec.SessionRelocationSealed(
@@ -138,14 +136,16 @@ final class ZLinkSessionRelocationPeerClientTest {
                                 generated.coordinator(),
                                 generated.actor(),
                                 generated.session(),
-                                ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_BINDING_ABSENT));
+                                ServiceWireV1.SessionSealResult
+                                        .SESSION_SEAL_RESULT_BINDING_ABSENT));
         AtomicInteger requests = new AtomicInteger();
         ZLinkInternalMeshNode node =
                 proxy(
                         (method, arguments) -> {
                             requests.incrementAndGet();
                             return CompletableFuture.completedFuture(
-                                    ZLinkControlWireTestDecoder.decodeSessionRelocationSealed(codec, absent));
+                                    ZLinkControlWireTestDecoder.decodeSessionRelocationSealed(
+                                            codec, absent));
                         });
 
         var reply =

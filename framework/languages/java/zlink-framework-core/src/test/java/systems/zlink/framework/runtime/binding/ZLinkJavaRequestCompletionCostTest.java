@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.binding;
 
-import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
 import jdk.jfr.Event;
@@ -26,6 +25,8 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistryTesting;
 import systems.zlink.framework.testsupport.ChildJvm;
+
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
 import java.lang.reflect.Proxy;
 import java.nio.file.Files;
@@ -142,7 +143,9 @@ public final class ZLinkJavaRequestCompletionCostTest {
                     // The binding submission captures the original wire correlation.
                     long correlation = submittedActorCorrelation(fixture.submittedMessages.get());
                     try (var body = Message.from(new byte[] {42})) {
-                        reply.complete(ZLinkServiceM6AWireCodec.encodeGenericReply(correlation, List.of(body)));
+                        reply.complete(
+                                ZLinkServiceM6AWireCodec.encodeGenericReply(
+                                        correlation, List.of(body)));
                     }
                     var received = result.toCompletableFuture().get(1, TimeUnit.SECONDS);
                     try {
@@ -169,8 +172,7 @@ public final class ZLinkJavaRequestCompletionCostTest {
                     var topology =
                             new systems.zlink.framework.runtime.internal.service
                                     .ZLinkServiceTopologyRegistry(actorDescriptor(local));
-                    topology.admit(
-                            actorDescriptor(remote), "1", ServiceRecord.ADMIT_FIELD_NUMBER);
+                    topology.admit(actorDescriptor(remote), "1", ServiceRecord.ADMIT_FIELD_NUMBER);
                     var mesh =
                             ZLinkJavaRawMeshNodeTesting.create(
                                     "actor-completion",
@@ -249,9 +251,12 @@ public final class ZLinkJavaRequestCompletionCostTest {
                             }
                             List<Message> frames = List.of();
                             if (decodeFailure) {
-                                long correlation = submittedActorCorrelation(fixture.submittedMessages.get());
+                                long correlation =
+                                        submittedActorCorrelation(fixture.submittedMessages.get());
                                 try (var body = Message.from(new byte[] {42})) {
-                                    frames = ZLinkServiceM6AWireCodec.encodeGenericReply(correlation, List.of(body));
+                                    frames =
+                                            ZLinkServiceM6AWireCodec.encodeGenericReply(
+                                                    correlation, List.of(body));
                                 }
                                 reply.complete(frames);
                             } else {

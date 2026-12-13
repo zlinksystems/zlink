@@ -42,7 +42,9 @@ final class ZLinkInstanceReadyWireContractTest {
                         6,
                         7,
                         8L);
-        byte[] head = ZLinkRouteMeshApplicationWire.instance(message, MetadataFrame.getDefaultInstance()).toByteArray();
+        byte[] head =
+                ZLinkRouteMeshApplicationWire.instance(message, MetadataFrame.getDefaultInstance())
+                        .toByteArray();
         var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(head));
         ZLinkServiceM6AWireCodec.validateRecord(record, 2, 0);
         var route = record.getInstanceSpot().getRoute();

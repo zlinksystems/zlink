@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.spots;
 
-import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
 import static systems.zlink.framework.runtime.spots.ZLinkRemoteSpotRequestFixture.intercept;
@@ -28,6 +27,7 @@ import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.monitoring.ZLinkListenerKind;
 import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.binding.ZLinkJavaBackendAdapterFactory;
+import systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTesting;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntime;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeTestAccess;
@@ -43,7 +43,6 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseMissing
 import systems.zlink.framework.runtime.internal.locations.ZLinkOwnerLeaseReleaseResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkProviderLocationRepository;
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
-import systems.zlink.framework.runtime.binding.ZLinkJavaRawMeshNodeTesting;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryLocationStore;
@@ -56,6 +55,8 @@ import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotActorJoinResult;
 import systems.zlink.framework.spots.ZLinkSpotActorRequestHandler;
 import systems.zlink.framework.spots.ZLinkSpotContext;
+
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
@@ -305,7 +306,8 @@ final class ZLinkActorDestroyContractTest {
                 } while (inbound.parts().getFirst().isEmpty());
                 assertEquals(
                         ServiceRecord.HELLO_FIELD_NUMBER,
-                        ZLinkJavaRawMeshNodeTesting.observedCommand(inbound.parts().getFirst().toByteArray()));
+                        ZLinkJavaRawMeshNodeTesting.observedCommand(
+                                inbound.parts().getFirst().toByteArray()));
                 assertEquals(0, caller.routeMeshRuntime().snapshot(MESH).readyPeerCount());
 
                 long started = System.nanoTime();

@@ -1738,7 +1738,11 @@ public final class ZLinkChannelRuntime
                 received -> {
                     var applicationHeader = messageDispatcher.tryRequestHeader(received);
                     if (sockets.tryHandleClientServerControl(
-                            channelName, router, received, serverPeers, applicationHeader != null)) {
+                            channelName,
+                            router,
+                            received,
+                            serverPeers,
+                            applicationHeader != null)) {
                         return;
                     }
                     if (routeDispatcher.dispatchBridgePacket(channelName, received)) {

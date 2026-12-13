@@ -58,8 +58,11 @@ public final class ZLinkStreamBindingIndex {
         }
 
         public CompletionStage<Void> publish(
-                String actorId, long objectGeneration, long bindingGeneration,
-                int actorSlot, int udpGeneration) {
+                String actorId,
+                long objectGeneration,
+                long bindingGeneration,
+                int actorSlot,
+                int udpGeneration) {
             return update(
                     () -> {
                         if (!admissionOpen.getAsBoolean()) return;
@@ -72,8 +75,11 @@ public final class ZLinkStreamBindingIndex {
                             byActor.put(
                                     actorId,
                                     new Binding(
-                                            this, objectGeneration, bindingGeneration,
-                                            actorSlot, udpGeneration));
+                                            this,
+                                            objectGeneration,
+                                            bindingGeneration,
+                                            actorSlot,
+                                            udpGeneration));
                         } else if (bindingGeneration == current.bindingGeneration()
                                 && current.session() != this) {
                             // Generations are node-wide unique. An ambiguous route has no slot.
@@ -83,7 +89,8 @@ public final class ZLinkStreamBindingIndex {
                                             current.session(),
                                             objectGeneration,
                                             bindingGeneration,
-                                            0, 0));
+                                            0,
+                                            0));
                         }
                     });
         }
@@ -136,8 +143,11 @@ public final class ZLinkStreamBindingIndex {
             return current.session()
                     .stream
                     .sendBoundSessionPushAsync(
-                            current.session().sessionRid, current.actorSlot(), parts,
-                            command.channel(), current.udpGeneration())
+                            current.session().sessionRid,
+                            current.actorSlot(),
+                            parts,
+                            command.channel(),
+                            current.udpGeneration())
                     .thenApply(ignored -> true);
         } catch (RuntimeException failure) {
             return CompletableFuture.failedFuture(failure);
@@ -156,6 +166,9 @@ public final class ZLinkStreamBindingIndex {
     }
 
     private record Binding(
-            SessionRoutes session, long objectGeneration, long bindingGeneration,
-            int actorSlot, int udpGeneration) {}
+            SessionRoutes session,
+            long objectGeneration,
+            long bindingGeneration,
+            int actorSlot,
+            int udpGeneration) {}
 }

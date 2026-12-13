@@ -42,22 +42,43 @@ final class ZLinkInMemoryDescriptorAdmissionTest {
         publish(store, descriptor, ZLinkLocationWriteIntent.NEW_CLAIM);
         String key = ZLinkAuthorityKeyCodec.actor("sized-player");
         var codec = new ZLinkActorAuthorityPayloadCodec();
-        byte[] creating = codec.encode(
-                ZLinkActorAuthorityPayloadCodec.State.CREATING,
-                "player", "sized-player", descriptor.entrySpotId().orElseThrow(),
-                1, systems.zlink.framework.spots.ZLinkSpotKind.ENTRY.value(),
-                owner.ownerId(), owner.leaseGeneration(), descriptor.meshName(),
-                descriptor.rid(), descriptor.lifecycleGeneration());
-        byte[] readyPayload = codec.encode(
-                ZLinkActorAuthorityPayloadCodec.State.READY,
-                "player", "sized-player", descriptor.entrySpotId().orElseThrow(),
-                1, systems.zlink.framework.spots.ZLinkSpotKind.ENTRY.value(),
-                owner.ownerId(), owner.leaseGeneration(), descriptor.meshName(),
-                descriptor.rid(), descriptor.lifecycleGeneration());
-        var valid = new ZLinkObjectReservationRequest(
-                ZLinkPlacementObjectKind.ACTOR, key, "player", new byte[32],
-                descriptorKey(descriptor), descriptor.lifecycleGeneration(), owner,
-                creating, ZLinkPlacementCapacityBundle.actor(1));
+        byte[] creating =
+                codec.encode(
+                        ZLinkActorAuthorityPayloadCodec.State.CREATING,
+                        "player",
+                        "sized-player",
+                        descriptor.entrySpotId().orElseThrow(),
+                        1,
+                        systems.zlink.framework.spots.ZLinkSpotKind.ENTRY.value(),
+                        owner.ownerId(),
+                        owner.leaseGeneration(),
+                        descriptor.meshName(),
+                        descriptor.rid(),
+                        descriptor.lifecycleGeneration());
+        byte[] readyPayload =
+                codec.encode(
+                        ZLinkActorAuthorityPayloadCodec.State.READY,
+                        "player",
+                        "sized-player",
+                        descriptor.entrySpotId().orElseThrow(),
+                        1,
+                        systems.zlink.framework.spots.ZLinkSpotKind.ENTRY.value(),
+                        owner.ownerId(),
+                        owner.leaseGeneration(),
+                        descriptor.meshName(),
+                        descriptor.rid(),
+                        descriptor.lifecycleGeneration());
+        var valid =
+                new ZLinkObjectReservationRequest(
+                        ZLinkPlacementObjectKind.ACTOR,
+                        key,
+                        "player",
+                        new byte[32],
+                        descriptorKey(descriptor),
+                        descriptor.lifecycleGeneration(),
+                        owner,
+                        creating,
+                        ZLinkPlacementCapacityBundle.actor(1));
         byte[] oversized = new byte[800_000];
         var invalid =
                 new ZLinkObjectReservationRequest(

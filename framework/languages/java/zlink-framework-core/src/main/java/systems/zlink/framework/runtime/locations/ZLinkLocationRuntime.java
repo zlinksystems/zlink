@@ -579,8 +579,13 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                     if (execution != null
                             && execution.cleanup.get() != null
                             && (outage == null || !outage.records.containsKey(execution)))
-                        execution.confirmed = snapshot(stored, ZLinkAuthoritySnapshot.DecodedAuthority.read(
-                                stored.payload(), stored.allocation().objectKind(), key));
+                        execution.confirmed =
+                                snapshot(
+                                        stored,
+                                        ZLinkAuthoritySnapshot.DecodedAuthority.read(
+                                                stored.payload(),
+                                                stored.allocation().objectKind(),
+                                                key));
                     return null;
                 });
     }
@@ -1757,7 +1762,10 @@ public final class ZLinkLocationRuntime implements AutoCloseable {
                                                                     instanceof
                                                                     ZLinkAuthorityStored stored
                                                             ? CompletableFuture.completedFuture(
-                                                                    snapshot(stored, preserved.decodedAuthority()))
+                                                                    snapshot(
+                                                                            stored,
+                                                                            preserved
+                                                                                    .decodedAuthority()))
                                                             : CompletableFuture
                                                                     .<ZLinkAuthoritySnapshot>
                                                                             failedFuture(

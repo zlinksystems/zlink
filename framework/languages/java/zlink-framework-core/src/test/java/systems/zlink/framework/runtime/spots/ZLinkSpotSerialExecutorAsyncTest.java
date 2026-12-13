@@ -1,11 +1,11 @@
 package systems.zlink.framework.runtime.spots;
 
-import static systems.zlink.framework.runtime.spots.ZLinkCanonicalRelocationProtocolTest.opaqueJournal;
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import static systems.zlink.framework.runtime.spots.ZLinkCanonicalRelocationProtocolTest.opaqueJournal;
 
 import org.junit.jupiter.api.Test;
 

@@ -89,9 +89,16 @@ final class ZLinkAuthorityReadAggregateStorageGoldenTest {
                             .join());
             var repository = new ZLinkProviderLocationRepository(provider);
             String authorityKey = vector.path("authorityKey").asText();
-            var unreadable = assertThrows(CompletionException.class,
-                    () -> repository.read(authorityKey, () -> false).toCompletableFuture().join());
-            assertEquals(ZLinkFrameworkErrorKind.DATA_LOST,
+            var unreadable =
+                    assertThrows(
+                            CompletionException.class,
+                            () ->
+                                    repository
+                                            .read(authorityKey, () -> false)
+                                            .toCompletableFuture()
+                                            .join());
+            assertEquals(
+                    ZLinkFrameworkErrorKind.DATA_LOST,
                     assertInstanceOf(ZLinkFrameworkException.class, unreadable.getCause()).kind());
 
             // The legacy storage vector uses a placeholder source payload. Use a readable source
@@ -99,18 +106,36 @@ final class ZLinkAuthorityReadAggregateStorageGoldenTest {
             var source = (ObjectNode) participantRow.required("record").deepCopy();
             var allocation = source.required("allocation");
             var descriptor = allocation.required("descriptor");
-            byte[] sourcePayload = new ZLinkActorAuthorityPayloadCodec().encode(
-                    ZLinkActorAuthorityPayloadCodec.State.READY, allocation.required("stableType").asText(),
-                    originalKeySegments[2], "source-entry", 1, 1,
-                    source.required("ownerId").asText(), source.required("ownerLeaseGeneration").asLong(),
-                    descriptor.required("meshName").asText(),
-                    RoutingId.fromHex(descriptor.required("routingIdHex").asText()),
-                    allocation.required("descriptorLifecycleGeneration").asLong());
+            byte[] sourcePayload =
+                    new ZLinkActorAuthorityPayloadCodec()
+                            .encode(
+                                    ZLinkActorAuthorityPayloadCodec.State.READY,
+                                    allocation.required("stableType").asText(),
+                                    originalKeySegments[2],
+                                    "source-entry",
+                                    1,
+                                    1,
+                                    source.required("ownerId").asText(),
+                                    source.required("ownerLeaseGeneration").asLong(),
+                                    descriptor.required("meshName").asText(),
+                                    RoutingId.fromHex(descriptor.required("routingIdHex").asText()),
+                                    allocation.required("descriptorLifecycleGeneration").asLong());
             source.put("payload", Base64.getEncoder().encodeToString(sourcePayload));
-            assertInstanceOf(ZLinkStoreWriteApplied.class,
-                    provider.write(new ZLinkStoreWriteRequest(List.of(), List.of(new ZLinkStorePut(
-                                    participantKey, source.toString().getBytes(StandardCharsets.UTF_8), null))),
-                            () -> false).toCompletableFuture().join());
+            assertInstanceOf(
+                    ZLinkStoreWriteApplied.class,
+                    provider.write(
+                                    new ZLinkStoreWriteRequest(
+                                            List.of(),
+                                            List.of(
+                                                    new ZLinkStorePut(
+                                                            participantKey,
+                                                            source.toString()
+                                                                    .getBytes(
+                                                                            StandardCharsets.UTF_8),
+                                                            null))),
+                                    () -> false)
+                            .toCompletableFuture()
+                            .join());
 
             String physicalStoreVersion =
                     assertInstanceOf(
@@ -125,7 +150,8 @@ final class ZLinkAuthorityReadAggregateStorageGoldenTest {
             var result =
                     assertInstanceOf(
                             ZLinkAuthoritySnapshot.class,
-                            repository.read(authorityKey, () -> false)
+                            repository
+                                    .read(authorityKey, () -> false)
                                     .toCompletableFuture()
                                     .join());
             JsonNode expected = vector.path("expected");

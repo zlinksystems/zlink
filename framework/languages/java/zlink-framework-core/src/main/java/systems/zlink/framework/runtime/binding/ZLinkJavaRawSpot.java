@@ -132,7 +132,8 @@ final class ZLinkJavaRawSpot implements ZLinkBackendSpot {
     @Override
     public CompletionStage<Void> publishAsync(
             String channelName, String topic, List<Message> parts, SendFlags flags) {
-        return owner.publishAsync(this, channelName, topic, MetadataFrame.getDefaultInstance(), parts);
+        return owner.publishAsync(
+                this, channelName, topic, MetadataFrame.getDefaultInstance(), parts);
     }
 
     @Override

@@ -1,10 +1,11 @@
 package systems.zlink.framework.runtime.internal.service;
 
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -31,15 +32,18 @@ class ZLinkSessionOwnerIdentityContractTest {
     private static final HexFormat HEX = HexFormat.of();
 
     // Protoc emits these bytes from the identities in the shared fixture.
-    private static final List<String> ACCEPTED = List.of(
-            "9a03610a240a076163746f722d6110011a0a6163746f722d6e6f64652102000000000000002803300412390a0c73657373696f6e2d6e6f64651105000000000000001a1173657373696f6e2d686f73742d3766336120062a0973657373696f6e2d613007",
-            "b20348080912076163746f722d61180122390a0c73657373696f6e2d6e6f64651105000000000000001a1173657373696f6e2d686f73742d3766336120062a0973657373696f6e2d613007");
-    private static final List<String> OWNER_ID_DIFFERS = List.of(
-            "9a03620a240a076163746f722d6110011a0a6163746f722d6e6f646521020000000000000028033004123a0a0c73657373696f6e2d6e6f64651105000000000000001a1273657373696f6e2d686f73742d6f7468657220062a0973657373696f6e2d613007",
-            "b20349080912076163746f722d611801223a0a0c73657373696f6e2d6e6f64651105000000000000001a1273657373696f6e2d686f73742d6f7468657220062a0973657373696f6e2d613007");
-    private static final List<String> LEASE_DIFFERS = List.of(
-            "9a03610a240a076163746f722d6110011a0a6163746f722d6e6f64652102000000000000002803300412390a0c73657373696f6e2d6e6f64651105000000000000001a1173657373696f6e2d686f73742d3766336120052a0973657373696f6e2d613007",
-            "b20348080912076163746f722d61180122390a0c73657373696f6e2d6e6f64651105000000000000001a1173657373696f6e2d686f73742d3766336120052a0973657373696f6e2d613007");
+    private static final List<String> ACCEPTED =
+            List.of(
+                    "9a03610a240a076163746f722d6110011a0a6163746f722d6e6f64652102000000000000002803300412390a0c73657373696f6e2d6e6f64651105000000000000001a1173657373696f6e2d686f73742d3766336120062a0973657373696f6e2d613007",
+                    "b20348080912076163746f722d61180122390a0c73657373696f6e2d6e6f64651105000000000000001a1173657373696f6e2d686f73742d3766336120062a0973657373696f6e2d613007");
+    private static final List<String> OWNER_ID_DIFFERS =
+            List.of(
+                    "9a03620a240a076163746f722d6110011a0a6163746f722d6e6f646521020000000000000028033004123a0a0c73657373696f6e2d6e6f64651105000000000000001a1273657373696f6e2d686f73742d6f7468657220062a0973657373696f6e2d613007",
+                    "b20349080912076163746f722d611801223a0a0c73657373696f6e2d6e6f64651105000000000000001a1273657373696f6e2d686f73742d6f7468657220062a0973657373696f6e2d613007");
+    private static final List<String> LEASE_DIFFERS =
+            List.of(
+                    "9a03610a240a076163746f722d6110011a0a6163746f722d6e6f64652102000000000000002803300412390a0c73657373696f6e2d6e6f64651105000000000000001a1173657373696f6e2d686f73742d3766336120052a0973657373696f6e2d613007",
+                    "b20348080912076163746f722d61180122390a0c73657373696f6e2d6e6f64651105000000000000001a1173657373696f6e2d686f73742d3766336120052a0973657373696f6e2d613007");
 
     @Test
     void commandsCarryTheDescriptorIdentityAndTheSessionOwnerComparesItExactly() throws Exception {
@@ -120,16 +124,19 @@ class ZLinkSessionOwnerIdentityContractTest {
     private static boolean identifies(
             ZLinkInternalMeshNode.PeerAuthorityFence local,
             ZLinkServiceM6BWireCodec codec,
-            String hex, boolean replaced) {
+            String hex,
+            boolean replaced) {
         byte[] frame = HEX.parseHex(hex);
-        var fence = replaced
-                ? ZLinkControlWireTestDecoder.decodeBoundSessionReplaced(codec, frame).retiredSession()
-                : ZLinkControlWireTestDecoder.decodeBoundSessionClose(codec, frame).session();
+        var fence =
+                replaced
+                        ? ZLinkControlWireTestDecoder.decodeBoundSessionReplaced(codec, frame)
+                                .retiredSession()
+                        : ZLinkControlWireTestDecoder.decodeBoundSessionClose(codec, frame)
+                                .session();
         return local.identifies(
                 fence.sessionOwnerNodeRid(),
                 fence.sessionOwnerNodeGeneration(),
                 fence.sessionOwnerId(),
                 fence.sessionOwnerLeaseGeneration());
     }
-
 }

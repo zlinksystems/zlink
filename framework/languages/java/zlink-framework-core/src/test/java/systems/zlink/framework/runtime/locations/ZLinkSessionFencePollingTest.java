@@ -1,8 +1,8 @@
 package systems.zlink.framework.runtime.locations;
 
-import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
-
 import static org.junit.jupiter.api.Assertions.*;
+
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
 
 import org.junit.jupiter.api.RepeatedTest;
 

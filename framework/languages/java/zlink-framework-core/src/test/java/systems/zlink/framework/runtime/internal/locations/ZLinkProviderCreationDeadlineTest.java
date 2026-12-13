@@ -44,7 +44,11 @@ final class ZLinkProviderCreationDeadlineTest {
         assertEquals(
                 ZLinkObjectCommitResult.COMMITTED,
                 fixture.repository
-                        .commit(fixture.reservation, fixture.readyPayload(), terminal, deadlineUnixMs)
+                        .commit(
+                                fixture.reservation,
+                                fixture.readyPayload(),
+                                terminal,
+                                deadlineUnixMs)
                         .toCompletableFuture()
                         .join());
         assertEquals(2, fixture.provider.writes.size());

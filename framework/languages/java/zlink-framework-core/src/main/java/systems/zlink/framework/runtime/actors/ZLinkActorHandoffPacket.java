@@ -1,8 +1,8 @@
 package systems.zlink.framework.runtime.actors;
 
 import systems.zlink.contracts.messaging.Message;
-import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
+import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 
 import java.util.Objects;
 import java.util.Optional;
@@ -26,7 +26,8 @@ final class ZLinkActorHandoffPacket implements AutoCloseable {
             WireRecord acceptedJournalRecord) {
         this.arrivalIndex = arrivalIndex;
         this.header = header;
-        this.acceptedJournalRecord = Objects.requireNonNull(acceptedJournalRecord, "acceptedJournalRecord");
+        this.acceptedJournalRecord =
+                Objects.requireNonNull(acceptedJournalRecord, "acceptedJournalRecord");
         this.payload = Message.from(payload);
         this.replyRoute = replyRoute;
     }
@@ -50,7 +51,8 @@ final class ZLinkActorHandoffPacket implements AutoCloseable {
     WireRecord acceptedJournalRecord() {
         byte[] raw = acceptedJournalRecord.payload();
         return new WireRecord(
-                acceptedJournalRecord.header(), raw == null ? null : raw.clone(),
+                acceptedJournalRecord.header(),
+                raw == null ? null : raw.clone(),
                 acceptedJournalRecord.receivedHeader());
     }
 

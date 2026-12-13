@@ -43,7 +43,9 @@ public final class ZLinkJavaReadyRouteTestAccess {
                 router,
                 route.targetNodeRid(),
                 ZLinkRouteMeshApplicationWire.bytes(
-                        ZLinkRouteMeshApplicationWire.instance(header, MetadataFrame.getDefaultInstance()), parts));
+                        ZLinkRouteMeshApplicationWire.instance(
+                                header, MetadataFrame.getDefaultInstance()),
+                        parts));
     }
 
     public static CompletableFuture<Throwable> rejectReadyRequest(
@@ -73,8 +75,12 @@ public final class ZLinkJavaReadyRouteTestAccess {
                         1,
                         2,
                         3L);
-        var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(
-                ZLinkRouteMeshApplicationWire.instance(header, MetadataFrame.getDefaultInstance()).toByteArray()));
+        var record =
+                ZLinkServiceM6AWireCodec.parseRecord(
+                        ByteBuffer.wrap(
+                                ZLinkRouteMeshApplicationWire.instance(
+                                                header, MetadataFrame.getDefaultInstance())
+                                        .toByteArray()));
         ZLinkServiceM6AWireCodec.validateRecord(record, 2, 0);
         header = ZLinkRouteMeshApplicationWire.instance(record.getInstanceSpot());
         boolean accepted =

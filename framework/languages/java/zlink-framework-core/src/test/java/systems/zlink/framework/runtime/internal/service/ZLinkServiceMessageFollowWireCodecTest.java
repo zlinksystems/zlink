@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
+
 import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
 import java.nio.ByteBuffer;
@@ -75,9 +76,12 @@ final class ZLinkServiceMessageFollowWireCodecTest {
                         new ZLinkServiceMessageFollowWireCodec.Notice(
                                 route, route, 1, 0, 0, 7, 8, 0));
 
-        var missingRoute = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(encoded)).toBuilder();
+        var missingRoute =
+                ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(encoded)).toBuilder();
         missingRoute.getMessageFollowBuilder().clearRoute();
-        assertThrows(ZLinkServiceWireException.class, () -> codec.decode(missingRoute.build().toByteArray()));
+        assertThrows(
+                ZLinkServiceWireException.class,
+                () -> codec.decode(missingRoute.build().toByteArray()));
 
         byte[] trailing = Arrays.copyOf(encoded, encoded.length + 1);
         assertThrows(ZLinkServiceWireException.class, () -> codec.decode(trailing));

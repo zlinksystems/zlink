@@ -1,11 +1,11 @@
 package systems.zlink.framework.runtime.spots;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
@@ -64,11 +64,7 @@ final class ZLinkAcceptedJournalTestRecords {
                         new ZLinkServiceM6BWireCodec.BoundSessionTail(
                                 RoutingId.from("journal-session"), 1, 1));
         return ZLinkServiceFrozenRecordCodec.encodeActor(
-                owner,
-                owner,
-                operation,
-                metadata,
-                applicationPayload);
+                owner, owner, operation, metadata, applicationPayload);
     }
 
     static WireRecord spot(
@@ -133,14 +129,11 @@ final class ZLinkAcceptedJournalTestRecords {
                         new ZLinkServiceM6BWireCodec.SpotRouteFence(
                                 targetSpotId, 1, nodeRid, 1, 1, 1));
         return ZLinkServiceFrozenRecordCodec.encodeSpot(
-                owner,
-                owner,
-                operation,
-                metadata(metadata),
-                applicationPayload);
+                owner, owner, operation, metadata(metadata), applicationPayload);
     }
 
     private static MetadataFrame metadata(Map<String, String> metadata) {
-        return systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata.copyOf(metadata).frame();
+        return systems.zlink.framework.runtime.messaging.ZLinkApplicationMetadata.copyOf(metadata)
+                .frame();
     }
 }

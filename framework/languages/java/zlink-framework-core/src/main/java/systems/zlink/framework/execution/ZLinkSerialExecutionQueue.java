@@ -1647,12 +1647,7 @@ public final class ZLinkSerialExecutionQueue {
             rejection = applicationAdmissionFailureLocked();
             result =
                     rejection == null
-                            ? enqueueAccepted(
-                                    record,
-                                    operation,
-                                    relocationRelease,
-                                    null,
-                                    admission)
+                            ? enqueueAccepted(record, operation, relocationRelease, null, admission)
                             : null;
         }
         if (rejection != null) {
@@ -1764,7 +1759,8 @@ public final class ZLinkSerialExecutionQueue {
         return true;
     }
 
-    public boolean tryEnqueueRelocatable(WireRecord record, Supplier<CompletionStage<Void>> operation) {
+    public boolean tryEnqueueRelocatable(
+            WireRecord record, Supplier<CompletionStage<Void>> operation) {
         EnqueueResult result;
         synchronized (this) {
             Objects.requireNonNull(record, "record");

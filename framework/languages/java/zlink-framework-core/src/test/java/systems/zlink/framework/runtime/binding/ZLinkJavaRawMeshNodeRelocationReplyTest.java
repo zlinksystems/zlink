@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.binding;
 
-import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -15,6 +14,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescript
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
 
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
 import java.util.List;
 import java.util.Map;
@@ -52,7 +52,12 @@ final class ZLinkJavaRawMeshNodeRelocationReplyTest {
                 var parts = List.of(part);
                 assertFalse(
                         source.forwardRelocationSpot(
-                                stale, target, MetadataFrame.getDefaultInstance(), parts, ignored -> {}, ignored -> {}),
+                                stale,
+                                target,
+                                MetadataFrame.getDefaultInstance(),
+                                parts,
+                                ignored -> {},
+                                ignored -> {}),
                         "a HELLO descriptor alone must not cross the relocation route barrier");
                 assertEquals(
                         ZLinkServiceTopologyRegistry.AdmissionResult.ADMITTED,
@@ -62,10 +67,20 @@ final class ZLinkJavaRawMeshNodeRelocationReplyTest {
                                 "target-spot", 1, peerRid, peer.lifecycleGeneration() + 1, 1, 1);
                 assertFalse(
                         source.forwardRelocationSpot(
-                                stale, wrongGeneration, MetadataFrame.getDefaultInstance(), parts, ignored -> {}, ignored -> {}));
+                                stale,
+                                wrongGeneration,
+                                MetadataFrame.getDefaultInstance(),
+                                parts,
+                                ignored -> {},
+                                ignored -> {}));
                 assertTrue(
                         source.forwardRelocationSpot(
-                                stale, target, MetadataFrame.getDefaultInstance(), parts, ignored -> {}, ignored -> {}),
+                                stale,
+                                target,
+                                MetadataFrame.getDefaultInstance(),
+                                parts,
+                                ignored -> {},
+                                ignored -> {}),
                         "the matching admitted peer may cross the relocation route barrier");
             }
         }

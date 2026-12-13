@@ -79,7 +79,10 @@ public final class ZLinkSendSelectionAllocationTest {
             try (var payload = Message.from(PAYLOAD)) {
                 fixture.source
                         .spotNode()
-                        .sendToChannel(CHANNEL, MetadataFrame.getDefaultInstance(), java.util.List.of(payload))
+                        .sendToChannel(
+                                CHANNEL,
+                                MetadataFrame.getDefaultInstance(),
+                                java.util.List.of(payload))
                         .toCompletableFuture()
                         .join();
             }

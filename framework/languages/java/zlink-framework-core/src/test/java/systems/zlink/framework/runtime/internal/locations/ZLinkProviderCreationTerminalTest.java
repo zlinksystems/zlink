@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.internal.locations;
 
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -8,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -47,12 +48,11 @@ import systems.zlink.framework.locations.ZLinkPlacementCapacity;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
-import systems.zlink.framework.testfixtures.ZLinkWireFiles;
-
-import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
+import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -79,9 +79,14 @@ final class ZLinkProviderCreationTerminalTest {
     void unreadableCreationTerminalIsDataLost() {
         var codec = new ZLinkServiceM6BWireCodec();
         for (byte[] invalid : new byte[][] {{1}, {8, 1}}) {
-            var error = assertThrows(ZLinkFrameworkException.class,
-                    () -> codec.decodeCreationOperationTerminal(
-                            invalid, "canonical-mesh", RoutingId.from("canonical-node")));
+            var error =
+                    assertThrows(
+                            ZLinkFrameworkException.class,
+                            () ->
+                                    codec.decodeCreationOperationTerminal(
+                                            invalid,
+                                            "canonical-mesh",
+                                            RoutingId.from("canonical-node")));
             assertEquals(ZLinkFrameworkErrorKind.DATA_LOST, error.kind());
         }
     }
@@ -149,8 +154,7 @@ final class ZLinkProviderCreationTerminalTest {
         var fixture = new Fixture();
         byte[] nodeTerminal =
                 java.util.HexFormat.of()
-                        .parseHex(
-                                "08011a1512130a0f6163746f722d63616e6f6e6963616c1001");
+                        .parseHex("08011a1512130a0f6163746f722d63616e6f6e6963616c1001");
         var key =
                 new ZLinkStoreKey(
                         "creation-terminal\0"
@@ -513,7 +517,10 @@ final class ZLinkProviderCreationTerminalTest {
                 () ->
                         await(
                                 fixture.repository.commit(
-                                        fixture.reservation, fixture.readyPayload(), failed, () -> false)));
+                                        fixture.reservation,
+                                        fixture.readyPayload(),
+                                        failed,
+                                        () -> false)));
         assertThrows(
                 IllegalArgumentException.class,
                 () -> await(fixture.repository.reject(fixture.reservation, created, () -> false)));
@@ -536,7 +543,10 @@ final class ZLinkProviderCreationTerminalTest {
                 () ->
                         await(
                                 fixture.repository.commit(
-                                        anotherReservation, fixture.readyPayload(), created, () -> false)));
+                                        anotherReservation,
+                                        fixture.readyPayload(),
+                                        created,
+                                        () -> false)));
         assertTrue(fixture.provider.writes.isEmpty());
     }
 
@@ -797,8 +807,11 @@ final class ZLinkProviderCreationTerminalTest {
         assertArrayEquals(content, record.bytes());
         assertEquals(
                 ZLinkObjectCommitResult.COMMITTED,
-                await(repository.commit(
-                        reserved.reservation(), fixture.payload("one-mib", true), () -> false)));
+                await(
+                        repository.commit(
+                                reserved.reservation(),
+                                fixture.payload("one-mib", true),
+                                () -> false)));
         var committed =
                 assertInstanceOf(
                         ZLinkAuthoritySnapshot.class,
@@ -989,17 +1002,34 @@ final class ZLinkProviderCreationTerminalTest {
 
         private byte[] payload(String id, boolean ready) {
             if (objectKind == ZLinkPlacementObjectKind.ACTOR) {
-                return new ZLinkActorAuthorityPayloadCodec().encode(
-                        ready ? ZLinkActorAuthorityPayloadCodec.State.READY
-                                : ZLinkActorAuthorityPayloadCodec.State.CREATING,
-                        "actor", id, "entry", 1, 1, owner.ownerId(), owner.leaseGeneration(),
-                        descriptor.meshName(), descriptor.rid(), descriptor.lifecycleGeneration());
+                return new ZLinkActorAuthorityPayloadCodec()
+                        .encode(
+                                ready
+                                        ? ZLinkActorAuthorityPayloadCodec.State.READY
+                                        : ZLinkActorAuthorityPayloadCodec.State.CREATING,
+                                "actor",
+                                id,
+                                "entry",
+                                1,
+                                1,
+                                owner.ownerId(),
+                                owner.leaseGeneration(),
+                                descriptor.meshName(),
+                                descriptor.rid(),
+                                descriptor.lifecycleGeneration());
             }
-            return new ZLinkServiceAuthorityPayloadCodec().encodeUser(
-                    ready ? ZLinkServiceAuthorityPayloadCodec.State.READY
-                            : ZLinkServiceAuthorityPayloadCodec.State.CREATING,
-                    "actor", id, owner.ownerId(), owner.leaseGeneration(), descriptor.meshName(),
-                    descriptor.rid(), descriptor.lifecycleGeneration());
+            return new ZLinkServiceAuthorityPayloadCodec()
+                    .encodeUser(
+                            ready
+                                    ? ZLinkServiceAuthorityPayloadCodec.State.READY
+                                    : ZLinkServiceAuthorityPayloadCodec.State.CREATING,
+                            "actor",
+                            id,
+                            owner.ownerId(),
+                            owner.leaseGeneration(),
+                            descriptor.meshName(),
+                            descriptor.rid(),
+                            descriptor.lifecycleGeneration());
         }
 
         ZLinkCreationOperationTerminal terminal(ZLinkCreationTerminalState state) {

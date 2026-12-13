@@ -261,8 +261,12 @@ final class ZLinkEndedInstanceIntentTest {
                                                                 MESH_NAME, rid),
                                                         1,
                                                         owner,
-                                                        spotPayload(kind, owner, rid,
-                                                                ZLinkServiceAuthorityPayloadCodec.State.CREATING),
+                                                        spotPayload(
+                                                                kind,
+                                                                owner,
+                                                                rid,
+                                                                ZLinkServiceAuthorityPayloadCodec
+                                                                        .State.CREATING),
                                                         ZLinkPlacementCapacityBundle.spot(
                                                                 kind, "room", 1)),
                                                 () -> false)
@@ -483,16 +487,31 @@ final class ZLinkEndedInstanceIntentTest {
     }
 
     private static byte[] spotPayload(
-            ZLinkPlacementObjectKind kind, ZLinkLocationOwnerToken owner, RoutingId rid,
+            ZLinkPlacementObjectKind kind,
+            ZLinkLocationOwnerToken owner,
+            RoutingId rid,
             ZLinkServiceAuthorityPayloadCodec.State state) {
         var codec = new ZLinkServiceAuthorityPayloadCodec();
         return kind == ZLinkPlacementObjectKind.USER_SPOT
-                ? codec.encodeUser(state, "room", "ended-instance-spot", owner.ownerId(),
-                        owner.leaseGeneration(), MESH_NAME, rid, 1)
-                : codec.encodeInstance(state, "room", "ended-instance-spot", owner.ownerId(),
-                        owner.leaseGeneration(), MESH_NAME, rid, 1);
+                ? codec.encodeUser(
+                        state,
+                        "room",
+                        "ended-instance-spot",
+                        owner.ownerId(),
+                        owner.leaseGeneration(),
+                        MESH_NAME,
+                        rid,
+                        1)
+                : codec.encodeInstance(
+                        state,
+                        "room",
+                        "ended-instance-spot",
+                        owner.ownerId(),
+                        owner.leaseGeneration(),
+                        MESH_NAME,
+                        rid,
+                        1);
     }
-
 
     private static void observeReleaseWait(
             AtomicLong monotonicNanos,

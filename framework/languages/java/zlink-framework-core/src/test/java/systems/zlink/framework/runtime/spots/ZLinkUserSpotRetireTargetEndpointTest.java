@@ -1,18 +1,14 @@
 package systems.zlink.framework.runtime.spots;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
-
-import static systems.zlink.framework.runtime.spots.ZLinkCanonicalRelocationProtocolTest.opaqueJournal;
-
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture.decode;
 
+import static systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture.decode;
+import static systems.zlink.framework.runtime.spots.ZLinkCanonicalRelocationProtocolTest.opaqueJournal;
 import static systems.zlink.framework.runtime.spots.ZLinkUserSpotRetireTargetFixture.*;
 
 import org.junit.jupiter.api.RepeatedTest;
@@ -40,6 +36,8 @@ import systems.zlink.framework.runtime.internal.dispatch.ZLinkApplicationJobQueu
 import systems.zlink.framework.runtime.internal.execution.ZLinkSpotCloseCallAccess;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.*;
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
@@ -462,14 +460,15 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
         WireRecord saved =
                 ZLinkAcceptedJournalTestRecords.actor("actor-a", 1, "saved", Map.of(), new byte[0]);
         var root =
-                decode(ZLinkCanonicalActorRelocationEnvelope.encode(
-                        relocationId,
-                        "actor-a",
-                        4,
-                        7,
-                        false,
-                        new byte[0],
-                        List.of(new ZLinkSerialExecutionQueue.QueuedRecord(1, saved))));
+                decode(
+                        ZLinkCanonicalActorRelocationEnvelope.encode(
+                                relocationId,
+                                "actor-a",
+                                4,
+                                7,
+                                false,
+                                new byte[0],
+                                List.of(new ZLinkSerialExecutionQueue.QueuedRecord(1, saved))));
         var request =
                 new ZLinkStandaloneActorRelocationStagingOwner.Request(
                         relocationId, "actor-a", "player", 4, 7, false, "room-a");
@@ -577,14 +576,15 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                 ZLinkAcceptedJournalTestRecords.actor(
                         "actor-a", 1, "deferred", Map.of(), new byte[0]);
         var root =
-                decode(ZLinkCanonicalActorRelocationEnvelope.encode(
-                        relocationId,
-                        "actor-a",
-                        4,
-                        7,
-                        false,
-                        new byte[0],
-                        List.of(new ZLinkSerialExecutionQueue.QueuedRecord(1, saved))));
+                decode(
+                        ZLinkCanonicalActorRelocationEnvelope.encode(
+                                relocationId,
+                                "actor-a",
+                                4,
+                                7,
+                                false,
+                                new byte[0],
+                                List.of(new ZLinkSerialExecutionQueue.QueuedRecord(1, saved))));
         var request =
                 new ZLinkStandaloneActorRelocationStagingOwner.Request(
                         relocationId, "actor-a", "player", 4, 7, false, "room-a");
@@ -732,8 +732,9 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                                         ZLinkAuthorityGenerationTransition.NEW_OWNER,
                                         sourceAuthority(spotId, sourceRid),
                                         new byte[] {'[', ']'})),
-                        ZLinkRelocationStreamFixture.receive(ZLinkCanonicalUserSpotRelocationEnvelope.encode(
-                                envelope, aggregateId, 5, 1, participants)),
+                        ZLinkRelocationStreamFixture.receive(
+                                ZLinkCanonicalUserSpotRelocationEnvelope.encode(
+                                        envelope, aggregateId, 5, 1, participants)),
                         new ZLinkMeshNodeDescriptorKey("mesh", targetRid),
                         targetNodeGeneration,
                         new ZLinkPlacementCapacityBundle(
@@ -788,7 +789,8 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                         "room",
                         false,
                         true,
-                        ZLinkRelocationStreamFixture.receive(prepared.request().rootPayload().bytes()),
+                        ZLinkRelocationStreamFixture.receive(
+                                prepared.request().rootPayload().bytes()),
                         participants,
                         List.of(
                                 new ZLinkSpotRetireControl.SessionRouteFence(
@@ -1102,8 +1104,9 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                         targetAttemptGeneration,
                         targetAttemptGeneration,
                         storeParticipants,
-                        ZLinkRelocationStreamFixture.receive(ZLinkCanonicalUserSpotRelocationEnvelope.encode(
-                                finalEnvelope, aggregateId, 5, 1, participants)),
+                        ZLinkRelocationStreamFixture.receive(
+                                ZLinkCanonicalUserSpotRelocationEnvelope.encode(
+                                        finalEnvelope, aggregateId, 5, 1, participants)),
                         new ZLinkMeshNodeDescriptorKey("mesh", targetRid),
                         targetNodeGeneration,
                         new ZLinkPlacementCapacityBundle(
@@ -1224,7 +1227,8 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
                         (proxy, method, arguments) -> {
                             if (method.getName().equals("sendSessionRelocationRoute")) {
                                 var command =
-                                        (ZLinkServiceM6BWireCodec.SessionRelocationRoute) arguments[1];
+                                        (ZLinkServiceM6BWireCodec.SessionRelocationRoute)
+                                                arguments[1];
                                 operations.add("command44");
                                 return CompletableFuture.completedFuture(null);
                             }

@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.streams;
 
-import zlink.framework.service.v1.ServiceWireV1;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -92,6 +91,8 @@ import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamError;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.lang.reflect.Proxy;
 import java.nio.ByteBuffer;
@@ -3445,7 +3446,8 @@ final class ZLinkStreamRuntimeIngressTest {
                 sessionSeal(
                         new ZLinkServiceM6BWireCodec.RelocationIdentity(6, 2), actor, PEER_B, 2);
         assertEquals(
-                ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_SEALED, sealResult(runtime, actor, seal));
+                ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_SEALED,
+                sealResult(runtime, actor, seal));
         var route =
                 new ZLinkServiceM6BWireCodec.SessionRelocationRoute(
                         seal.relocation(),
@@ -3460,9 +3462,7 @@ final class ZLinkStreamRuntimeIngressTest {
                         seal.targetNodeRid(),
                         seal.targetNodeGeneration(),
                         12);
-        runtime.handleSessionRelocationRoute(
-                        route.targetNodeRid(),
-                        route)
+        runtime.handleSessionRelocationRoute(route.targetNodeRid(), route)
                 .toCompletableFuture()
                 .get(5, TimeUnit.SECONDS);
         var movedRef =
@@ -3767,16 +3767,14 @@ final class ZLinkStreamRuntimeIngressTest {
                 CompletionException.class,
                 () ->
                         fixture.runtime()
-                                .handleSessionRelocationSeal(
-                                        PEER_B, seal)
+                                .handleSessionRelocationSeal(PEER_B, seal)
                                 .toCompletableFuture()
                                 .join());
         var sealed =
                 fixture.runtime()
-                                .handleSessionRelocationSeal(
-                                        actorRef.nodeRid(), seal)
-                                .toCompletableFuture()
-                                .join();
+                        .handleSessionRelocationSeal(actorRef.nodeRid(), seal)
+                        .toCompletableFuture()
+                        .join();
         assertEquals(seal.targetNodeRid(), fixture.requestedPeer().get());
         assertEquals(seal.targetNodeGeneration(), fixture.requestedGeneration().get());
         assertTrue(sealed.sealed(), "command 43 completes while target route is still unobserved");
@@ -3799,13 +3797,11 @@ final class ZLinkStreamRuntimeIngressTest {
                 CompletionException.class,
                 () ->
                         fixture.runtime()
-                                .handleSessionRelocationRoute(
-                                        PEER_B, abort)
+                                .handleSessionRelocationRoute(PEER_B, abort)
                                 .toCompletableFuture()
                                 .join());
         fixture.runtime()
-                .handleSessionRelocationRoute(
-                        actorRef.nodeRid(), abort)
+                .handleSessionRelocationRoute(actorRef.nodeRid(), abort)
                 .toCompletableFuture()
                 .join();
         assertEquals(relocation, sealed.relocation());
@@ -3873,9 +3869,7 @@ final class ZLinkStreamRuntimeIngressTest {
         logger.addHandler(handler);
         try {
             fixture.runtime()
-                    .handleSessionRelocationRoute(
-                            actorRef.nodeRid(),
-                            sessionAbort(seal))
+                    .handleSessionRelocationRoute(actorRef.nodeRid(), sessionAbort(seal))
                     .toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);
             assertEquals(1, disconnectCallbacks.get(), "relocation never repeats the callback");
@@ -3905,20 +3899,17 @@ final class ZLinkStreamRuntimeIngressTest {
         var codec = new ZLinkServiceM6BWireCodec();
         var accepted =
                 fixture.runtime()
-                        .handleSessionRelocationSeal(
-                                actor.nodeRid(), first)
+                        .handleSessionRelocationSeal(actor.nodeRid(), first)
                         .toCompletableFuture();
         var rejected =
                 fixture.runtime()
-                        .handleSessionRelocationSeal(
-                                actor.nodeRid(), changed)
+                        .handleSessionRelocationSeal(actor.nodeRid(), changed)
                         .toCompletableFuture();
         executor.runPendingAndInline();
 
         assertEquals(
                 ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_BINDING_ABSENT,
-                accepted.get(5, TimeUnit.SECONDS)
-                        .result());
+                accepted.get(5, TimeUnit.SECONDS).result());
         var failure =
                 assertThrows(
                         java.util.concurrent.ExecutionException.class,
@@ -4176,16 +4167,12 @@ final class ZLinkStreamRuntimeIngressTest {
                 ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_BINDING_ABSENT,
                 sealResult(fixture.runtime(), absent, absentSeal));
         fixture.runtime()
-                .handleSessionRelocationRoute(
-                        bound.nodeRid(),
-                        sessionAbort(boundSeal))
+                .handleSessionRelocationRoute(bound.nodeRid(), sessionAbort(boundSeal))
                 .toCompletableFuture()
                 .get(5, TimeUnit.SECONDS);
         assertNull(
                 fixture.runtime()
-                        .handleSessionRelocationSeal(
-                                bound.nodeRid(),
-                                boundSeal)
+                        .handleSessionRelocationSeal(bound.nodeRid(), boundSeal)
                         .toCompletableFuture()
                         .get(5, TimeUnit.SECONDS),
                 "the participant's closed sealed record is not answered");
@@ -4281,9 +4268,7 @@ final class ZLinkStreamRuntimeIngressTest {
             ZLinkServiceM6BWireCodec.SessionRelocationSeal seal)
             throws Exception {
         var reply =
-                runtime.handleSessionRelocationSeal(
-                                actorRef.nodeRid(),
-                                seal)
+                runtime.handleSessionRelocationSeal(actorRef.nodeRid(), seal)
                         .toCompletableFuture()
                         .join();
         return reply.result();
@@ -4514,9 +4499,7 @@ final class ZLinkStreamRuntimeIngressTest {
                     CompletionException.class,
                     () ->
                             fixture.runtime()
-                                    .handleSessionRelocationSeal(
-                                            actorRef.nodeRid(),
-                                            seal)
+                                    .handleSessionRelocationSeal(actorRef.nodeRid(), seal)
                                     .toCompletableFuture()
                                     .join());
             ZLinkTelemetryTestFence.awaitIdle();

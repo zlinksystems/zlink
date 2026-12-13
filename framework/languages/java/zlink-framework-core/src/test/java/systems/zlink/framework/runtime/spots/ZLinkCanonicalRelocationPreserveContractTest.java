@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.spots;
 
-import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -20,6 +19,8 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityRelocati
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityStored;
 import systems.zlink.framework.runtime.spots.ZLinkRelocationSettlementFixture.Fixture;
+
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
 import java.time.Instant;
 import java.util.concurrent.CompletableFuture;
@@ -105,8 +106,7 @@ final class ZLinkCanonicalRelocationPreserveContractTest {
         assertTrue(preserved.relocation().aborted());
         assertNotEquals(source.storeVersion(), preserved.storeVersion());
 
-        fixture.applyToTarget(
-                ServiceRecord.RELOCATION_CUTOVER_FIELD_NUMBER, fixture.cutover.get());
+        fixture.applyToTarget(ServiceRecord.RELOCATION_CUTOVER_FIELD_NUMBER, fixture.cutover.get());
         fixture.endpoint.abortedEvent.get(3, TimeUnit.SECONDS);
         assertEquals(preserved.storeVersion(), fixture.authority().storeVersion());
         assertEquals(fixture.sourceOwner.ownerId(), fixture.authority().ownerId());

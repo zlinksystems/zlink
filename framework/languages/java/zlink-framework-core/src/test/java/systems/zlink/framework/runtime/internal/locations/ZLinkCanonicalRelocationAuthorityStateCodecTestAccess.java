@@ -6,8 +6,9 @@ import com.google.protobuf.CodedOutputStream;
 import com.google.protobuf.ExtensionRegistryLite;
 
 import systems.zlink.contracts.core.RoutingId;
-import zlink.framework.service.v1.ServiceWireV1;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -20,17 +21,25 @@ public final class ZLinkCanonicalRelocationAuthorityStateCodecTestAccess {
 
     public static byte[] goldenRoot(UUID relocation) {
         try {
-            var fixture = new ObjectMapper().readTree(
-                    Files.readString(ZLinkWireFiles.golden("relocation-envelope-v2.json")));
-            var stream = HexFormat.of().parseHex(
-                    fixture.path("canonical").get(0).path("streamHex").asText());
+            var fixture =
+                    new ObjectMapper()
+                            .readTree(
+                                    Files.readString(
+                                            ZLinkWireFiles.golden("relocation-envelope-v2.json")));
+            var stream =
+                    HexFormat.of()
+                            .parseHex(fixture.path("canonical").get(0).path("streamHex").asText());
             var input = CodedInputStream.newInstance(stream);
-            var header = input.readMessage(ServiceWireV1.RelocationRecordHeader.parser(),
-                    ExtensionRegistryLite.getEmptyRegistry());
-            var root = header.getRoot().toBuilder().setRelocation(
-                    ServiceWireV1.RelocationId.newBuilder()
-                            .setHigh(relocation.getMostSignificantBits())
-                            .setLow(relocation.getLeastSignificantBits()));
+            var header =
+                    input.readMessage(
+                            ServiceWireV1.RelocationRecordHeader.parser(),
+                            ExtensionRegistryLite.getEmptyRegistry());
+            var root =
+                    header.getRoot().toBuilder()
+                            .setRelocation(
+                                    ServiceWireV1.RelocationId.newBuilder()
+                                            .setHigh(relocation.getMostSignificantBits())
+                                            .setLow(relocation.getLeastSignificantBits()));
             var changed = header.toBuilder().setRoot(root).build();
             var bytes = new ByteArrayOutputStream(stream.length);
             var output = CodedOutputStream.newInstance(bytes);

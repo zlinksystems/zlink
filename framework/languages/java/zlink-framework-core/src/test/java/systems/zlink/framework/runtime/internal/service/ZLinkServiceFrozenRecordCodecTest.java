@@ -3,8 +3,8 @@ package systems.zlink.framework.runtime.internal.service;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertSame;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
 
@@ -12,9 +12,8 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.backend.ZLinkInternalMeshNode;
 
-import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
-
 import zlink.framework.service.v1.ServiceWireV1.MetadataEntry;
+import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.util.Map;
 
@@ -33,9 +32,10 @@ final class ZLinkServiceFrozenRecordCodecTest {
                         "source-spot",
                         new ZLinkServiceM6BWireCodec.SpotRouteFence(
                                 "target-spot", 83, targetRid, 89, 97, 101));
-        var metadata = MetadataFrame.newBuilder()
-                .addItems(MetadataEntry.newBuilder().setKey("key").setValue("value"))
-                .build();
+        var metadata =
+                MetadataFrame.newBuilder()
+                        .addItems(MetadataEntry.newBuilder().setKey("key").setValue("value"))
+                        .build();
         var encoded =
                 ZLinkServiceFrozenRecordCodec.encodeSpot(
                         fence(sourceRid, 11, "source-owner", 13),
@@ -67,15 +67,16 @@ final class ZLinkServiceFrozenRecordCodecTest {
     private static ZLinkServiceFrozenRecordCodec.WireRecord spotRequest(long correlation) {
         RoutingId sourceRid = RoutingId.from("frozen-source");
         RoutingId targetRid = RoutingId.from("frozen-target");
-        var operation = new ZLinkServiceM6BWireCodec.SpotMessage(
-                true,
-                correlation,
-                73,
-                79,
-                0,
-                "source-spot",
-                new ZLinkServiceM6BWireCodec.SpotRouteFence(
-                        "target-spot", 83, targetRid, 89, 97, 101));
+        var operation =
+                new ZLinkServiceM6BWireCodec.SpotMessage(
+                        true,
+                        correlation,
+                        73,
+                        79,
+                        0,
+                        "source-spot",
+                        new ZLinkServiceM6BWireCodec.SpotRouteFence(
+                                "target-spot", 83, targetRid, 89, 97, 101));
         return ZLinkServiceFrozenRecordCodec.encodeSpot(
                 fence(sourceRid, 11, "source-owner", 13),
                 fence(targetRid, 89, "target-owner", 101),

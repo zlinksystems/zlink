@@ -1,17 +1,17 @@
 package systems.zlink.framework.runtime.internal.service;
 
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
-import static zlink.framework.service.v1.ServiceWireV1.RequestTerminalResult.*;
-import static systems.zlink.framework.runtime.internal.service.ZLinkServiceReplyValidationFixture.validTerminalFailure;
-import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import static systems.zlink.framework.runtime.internal.service.ZLinkServiceReplyValidationFixture.validTerminalFailure;
+
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
+import static zlink.framework.service.v1.ServiceWireV1.RequestTerminalResult.*;
+
 import com.fasterxml.jackson.databind.JsonNode;
-import zlink.framework.service.v1.ServiceWireV1;
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.jupiter.api.Test;
@@ -20,7 +20,9 @@ import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
+import zlink.framework.service.v1.ServiceWireV1;
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
 import java.nio.ByteBuffer;
 import java.nio.file.Files;
@@ -37,8 +39,11 @@ final class ZLinkServiceM6AWireCodecTest {
         codec.prepareChannelNames(List.of("orders", "한글"));
         var channelName = codec.channelNameBytes("한글");
         for (long correlation = 1; correlation <= 10; correlation++) {
-            var head = ZLinkRouteMeshApplicationWire.channel(codec.channelNameBytes("한글"), correlation);
-            org.junit.jupiter.api.Assertions.assertSame(channelName, head.getChannelRequest().getChannelNameBytes());
+            var head =
+                    ZLinkRouteMeshApplicationWire.channel(
+                            codec.channelNameBytes("한글"), correlation);
+            org.junit.jupiter.api.Assertions.assertSame(
+                    channelName, head.getChannelRequest().getChannelNameBytes());
             var decoded = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(head.toByteArray()));
             ZLinkServiceM6AWireCodec.validateRecord(decoded, 2, 1);
             assertEquals("한글", decoded.getChannelRequest().getChannelName());
@@ -50,9 +55,11 @@ final class ZLinkServiceM6AWireCodecTest {
         org.junit.jupiter.api.Assertions.assertSame(channelName, codec.channelNameBytes("한글"));
         assertFalse(codec.hasPreparedChannelName("orders"));
         assertTrue(codec.hasPreparedChannelName("updated"));
-        assertThrows(IllegalArgumentException.class,
+        assertThrows(
+                IllegalArgumentException.class,
                 () -> codec.prepareChannelNames(List.of("invalid\0name")));
-        assertTrue(codec.hasPreparedChannelName("updated"),
+        assertTrue(
+                codec.hasPreparedChannelName("updated"),
                 "failed preparation leaves the snapshot intact");
     }
 
@@ -67,8 +74,7 @@ final class ZLinkServiceM6AWireCodecTest {
         var received = storage.asReadOnlyBuffer().order(java.nio.ByteOrder.LITTLE_ENDIAN);
         int position = received.position();
         int limit = received.limit();
-        var reply = ZLinkServiceM6AWireCodec.readReply(
-                received, 1, -1, operationKind);
+        var reply = ZLinkServiceM6AWireCodec.readReply(received, 1, -1, operationKind);
         assertEquals(
                 new ZLinkServiceM6AWireCodec.Reply(
                         Long.MAX_VALUE, 104, FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR_VALUE),
@@ -77,8 +83,9 @@ final class ZLinkServiceM6AWireCodecTest {
         assertEquals(limit, received.limit());
         for (int length = 0; length < head.length; length++) {
             var truncated = received.slice().limit(length);
-            assertThrows(IllegalArgumentException.class, () -> ZLinkServiceM6AWireCodec.readReply(
-                    truncated, 1, -1, operationKind));
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> ZLinkServiceM6AWireCodec.readReply(truncated, 1, -1, operationKind));
         }
         assertThrows(
                 IllegalArgumentException.class,
@@ -88,8 +95,9 @@ final class ZLinkServiceM6AWireCodecTest {
                                 104,
                                 FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR_VALUE));
         storage.put(3, (byte) 0);
-        assertThrows(IllegalArgumentException.class, () -> ZLinkServiceM6AWireCodec.readReply(
-                received, 1, -1, operationKind));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> ZLinkServiceM6AWireCodec.readReply(received, 1, -1, operationKind));
         assertEquals(position, received.position());
     }
 
@@ -131,24 +139,37 @@ final class ZLinkServiceM6AWireCodecTest {
                         ServiceRecord.UPDATE_FIELD_NUMBER)) {
             assertEquals(
                     descriptor,
-                    ZLinkControlWireTestDecoder.decodeAdmission(codec,
-                            codec.encodeAdmission(command, descriptor), command, source));
+                    ZLinkControlWireTestDecoder.decodeAdmission(
+                            codec, codec.encodeAdmission(command, descriptor), command, source));
         }
-        var reject = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(codec.encodeReject(ServiceWireV1.RejectReason.REJECT_REASON_RESOURCE_LIMIT)));
+        var reject =
+                ZLinkServiceM6AWireCodec.parseRecord(
+                        ByteBuffer.wrap(
+                                codec.encodeReject(
+                                        ServiceWireV1.RejectReason.REJECT_REASON_RESOURCE_LIMIT)));
         assertEquals(13, reject.getReject().getReasonValue());
     }
 
     @Test
     void nodeAndChannelHeadsMatchTheV2FieldLayout() {
-        String multipartDescriptor = "380a175a4c696e6b4672616d65776f726b4d756c746970617274"
-                + "121d6170706c69636174696f6e2f782d7a6c696e6b2d6d756c746970617274";
-        var records = List.of(
-                ZLinkRouteMeshApplicationWire.node(null, MetadataFrame.getDefaultInstance()),
-                ZLinkRouteMeshApplicationWire.node(41L, MetadataFrame.getDefaultInstance()),
-                ZLinkRouteMeshApplicationWire.channel(com.google.protobuf.ByteString.copyFromUtf8("orders"), null),
-                ZLinkRouteMeshApplicationWire.channel(com.google.protobuf.ByteString.copyFromUtf8("orders"), 42L));
-        var prefixes = List.of("82013a12", "8a013c08291a", "9201420a066f726465727312",
-                "9a0144082a12066f72646572731a");
+        String multipartDescriptor =
+                "380a175a4c696e6b4672616d65776f726b4d756c746970617274"
+                        + "121d6170706c69636174696f6e2f782d7a6c696e6b2d6d756c746970617274";
+        var records =
+                List.of(
+                        ZLinkRouteMeshApplicationWire.node(
+                                null, MetadataFrame.getDefaultInstance()),
+                        ZLinkRouteMeshApplicationWire.node(41L, MetadataFrame.getDefaultInstance()),
+                        ZLinkRouteMeshApplicationWire.channel(
+                                com.google.protobuf.ByteString.copyFromUtf8("orders"), null),
+                        ZLinkRouteMeshApplicationWire.channel(
+                                com.google.protobuf.ByteString.copyFromUtf8("orders"), 42L));
+        var prefixes =
+                List.of(
+                        "82013a12",
+                        "8a013c08291a",
+                        "9201420a066f726465727312",
+                        "9a0144082a12066f72646572731a");
         for (int index = 0; index < records.size(); index++) {
             var record = records.get(index);
             byte[] expected = hex(prefixes.get(index) + multipartDescriptor);
@@ -158,24 +179,40 @@ final class ZLinkServiceM6AWireCodecTest {
         }
 
         for (long invalid : new long[] {0, Long.MIN_VALUE}) {
-            assertThrows(ZLinkServiceWireException.class,
-                    () -> ZLinkServiceM6AWireCodec.validateRecord(
-                            ZLinkRouteMeshApplicationWire.node(invalid, MetadataFrame.getDefaultInstance()), 2, 1));
-            assertThrows(ZLinkServiceWireException.class,
-                    () -> ZLinkServiceM6AWireCodec.validateRecord(
-                            ZLinkRouteMeshApplicationWire.channel(com.google.protobuf.ByteString.copyFromUtf8("orders"), invalid), 2, 1));
+            assertThrows(
+                    ZLinkServiceWireException.class,
+                    () ->
+                            ZLinkServiceM6AWireCodec.validateRecord(
+                                    ZLinkRouteMeshApplicationWire.node(
+                                            invalid, MetadataFrame.getDefaultInstance()),
+                                    2,
+                                    1));
+            assertThrows(
+                    ZLinkServiceWireException.class,
+                    () ->
+                            ZLinkServiceM6AWireCodec.validateRecord(
+                                    ZLinkRouteMeshApplicationWire.channel(
+                                            com.google.protobuf.ByteString.copyFromUtf8("orders"),
+                                            invalid),
+                                    2,
+                                    1));
         }
     }
 
     @Test
     void channelRequestRejectsTrailingByteAtIngressDecode() {
-        byte[] head = hex("9a0144082a12066f72646572731a380a175a4c696e6b4672616d65776f726b4d756c746970617274"
-                + "121d6170706c69636174696f6e2f782d7a6c696e6b2d6d756c746970617274");
+        byte[] head =
+                hex(
+                        "9a0144082a12066f72646572731a380a175a4c696e6b4672616d65776f726b4d756c746970617274"
+                                + "121d6170706c69636174696f6e2f782d7a6c696e6b2d6d756c746970617274");
         var request = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(head));
         ZLinkServiceM6AWireCodec.validateRecord(request, 2, 1);
         assertEquals(42L, request.getChannelRequest().getCorrelation());
-        assertThrows(ZLinkServiceWireException.class, () ->
-                ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(withTrailingByte(head))));
+        assertThrows(
+                ZLinkServiceWireException.class,
+                () ->
+                        ZLinkServiceM6AWireCodec.parseRecord(
+                                ByteBuffer.wrap(withTrailingByte(head))));
     }
 
     @Test
@@ -185,8 +222,9 @@ final class ZLinkServiceM6AWireCodecTest {
         try (var payload = Message.from(expected);
                 var received = ZLinkServiceM6AWireCodec.encodeMultipartPayload(List.of(payload));
                 var retained = received.copy()) {
-            try (var parts = ZLinkRouteMeshApplicationWire.ownedParts(
-                    ZLinkServiceM6AWireCodec.multipartDescriptor(), retained)) {
+            try (var parts =
+                    ZLinkRouteMeshApplicationWire.ownedParts(
+                            ZLinkServiceM6AWireCodec.multipartDescriptor(), retained)) {
                 received.close();
                 assertArrayEquals(expected, parts.getFirst().toByteArray());
                 assertEquals(1, retained.refCount());
@@ -194,8 +232,11 @@ final class ZLinkServiceM6AWireCodecTest {
             assertEquals(0, retained.refCount());
         }
         try (var malformed = Message.from(new byte[] {0})) {
-            assertThrows(ZLinkServiceWireException.class, () -> ZLinkRouteMeshApplicationWire.ownedParts(
-                    ZLinkServiceM6AWireCodec.multipartDescriptor(), malformed));
+            assertThrows(
+                    ZLinkServiceWireException.class,
+                    () ->
+                            ZLinkRouteMeshApplicationWire.ownedParts(
+                                    ZLinkServiceM6AWireCodec.multipartDescriptor(), malformed));
             assertEquals(0, malformed.refCount());
         }
     }
@@ -213,15 +254,22 @@ final class ZLinkServiceM6AWireCodecTest {
                 missing,
                 ZLinkServiceM6AWireCodec.encodeGenericReply(
                         8, 102, FRAMEWORK_ERROR_CODE_REQUEST_TARGET_NOT_FOUND_VALUE));
-        assertEquals(new ZLinkServiceM6AWireCodec.Reply(7, 0, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE),
-                ZLinkServiceM6AWireCodec.replyStatus(ZLinkServiceM6AWireCodec.readReply(
-                        ByteBuffer.wrap(success), 1, -1, nodeRequest)));
-        assertEquals(new ZLinkServiceM6AWireCodec.Reply(8, 102, FRAMEWORK_ERROR_CODE_REQUEST_TARGET_NOT_FOUND_VALUE),
-                ZLinkServiceM6AWireCodec.replyStatus(ZLinkServiceM6AWireCodec.readReply(
-                        ByteBuffer.wrap(missing), 1, -1, nodeRequest)));
-        assertThrows(ZLinkServiceWireException.class,
-                () -> ZLinkServiceM6AWireCodec.readReply(
-                        ByteBuffer.wrap(withTrailingByte(success)), 1, -1, nodeRequest));
+        assertEquals(
+                new ZLinkServiceM6AWireCodec.Reply(7, 0, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE),
+                ZLinkServiceM6AWireCodec.replyStatus(
+                        ZLinkServiceM6AWireCodec.readReply(
+                                ByteBuffer.wrap(success), 1, -1, nodeRequest)));
+        assertEquals(
+                new ZLinkServiceM6AWireCodec.Reply(
+                        8, 102, FRAMEWORK_ERROR_CODE_REQUEST_TARGET_NOT_FOUND_VALUE),
+                ZLinkServiceM6AWireCodec.replyStatus(
+                        ZLinkServiceM6AWireCodec.readReply(
+                                ByteBuffer.wrap(missing), 1, -1, nodeRequest)));
+        assertThrows(
+                ZLinkServiceWireException.class,
+                () ->
+                        ZLinkServiceM6AWireCodec.readReply(
+                                ByteBuffer.wrap(withTrailingByte(success)), 1, -1, nodeRequest));
     }
 
     @Test
@@ -272,13 +320,16 @@ final class ZLinkServiceM6AWireCodecTest {
                         "complete frame size " + size);
                 assertArrayEquals(
                         multipart.array(),
-                        ZLinkServiceM6AWireCodec.encodeMultipartPayloadBytes(List.of(first, second)),
+                        ZLinkServiceM6AWireCodec.encodeMultipartPayloadBytes(
+                                List.of(first, second)),
                         "direct payload size " + size);
                 try (Message nativePayload =
                         ZLinkServiceM6AWireCodec.encodeMultipartPayload(List.of(first, second))) {
                     assertTrue(nativePayload.dataBuffer().isDirect());
                     assertArrayEquals(
-                            multipart.array(), nativePayload.toByteArray(), "native payload size " + size);
+                            multipart.array(),
+                            nativePayload.toByteArray(),
+                            "native payload size " + size);
                 }
                 assertArrayEquals(header, first.toByteArray());
                 assertArrayEquals(body, second.toByteArray());
@@ -317,8 +368,9 @@ final class ZLinkServiceM6AWireCodecTest {
         try (Message frame = Message.allocate(encoded.length + 11)) {
             var window = frame.mutableDataBuffer();
             window.position(7).put(encoded).position(7).limit(7 + encoded.length);
-            try (var parts = ZLinkServiceM6AWireCodec.decodeApplicationPayloadView(
-                    ZLinkServiceM6AWireCodec.multipartDescriptor(), window)) {
+            try (var parts =
+                    ZLinkServiceM6AWireCodec.decodeApplicationPayloadView(
+                            ZLinkServiceM6AWireCodec.multipartDescriptor(), window)) {
                 assertEquals(7, window.position());
                 assertEquals(7 + encoded.length, window.limit());
 
@@ -326,8 +378,10 @@ final class ZLinkServiceM6AWireCodecTest {
                 window.put(window.limit() - 1, (byte) 0x36);
                 encoded[encoded.length - 1] = 0x36;
                 body[body.length - 1] = 0x36;
-                assertArrayEquals(encoded, ZLinkServiceM6AWireCodec.encodeMultipartPayloadBytes(parts));
-                assertArrayEquals(encoded, ZLinkServiceM6AWireCodec.encodeMultipartPayloadBytes(parts));
+                assertArrayEquals(
+                        encoded, ZLinkServiceM6AWireCodec.encodeMultipartPayloadBytes(parts));
+                assertArrayEquals(
+                        encoded, ZLinkServiceM6AWireCodec.encodeMultipartPayloadBytes(parts));
                 decoded = parts.detachAll();
                 assertEquals(7, window.position());
             }
@@ -371,8 +425,9 @@ final class ZLinkServiceM6AWireCodecTest {
             var view = frame.dataBuffer();
             int position = view.position();
             int limit = view.limit();
-            try (var parts = ZLinkServiceM6AWireCodec.decodeApplicationPayloadView(
-                    ZLinkServiceM6AWireCodec.multipartDescriptor(), view)) {
+            try (var parts =
+                    ZLinkServiceM6AWireCodec.decodeApplicationPayloadView(
+                            ZLinkServiceM6AWireCodec.multipartDescriptor(), view)) {
                 decoded = parts.detachAll();
             }
             assertEquals(position, view.position());
@@ -396,16 +451,19 @@ final class ZLinkServiceM6AWireCodecTest {
             var truncated = java.nio.ByteBuffer.wrap(Arrays.copyOf(frame, size));
             assertThrows(
                     ZLinkServiceWireException.class,
-                    () -> ZLinkServiceM6AWireCodec.decodeApplicationPayloadView(
-                            ZLinkServiceM6AWireCodec.multipartDescriptor(), truncated));
+                    () ->
+                            ZLinkServiceM6AWireCodec.decodeApplicationPayloadView(
+                                    ZLinkServiceM6AWireCodec.multipartDescriptor(), truncated));
             assertEquals(0, truncated.position());
         }
         // The final part's length starts immediately before its three bytes.
         java.nio.ByteBuffer.wrap(frame).putInt(frame.length - 7, Integer.MAX_VALUE);
         assertThrows(
                 ZLinkServiceWireException.class,
-                () -> ZLinkServiceM6AWireCodec.decodeApplicationPayloadView(
-                        ZLinkServiceM6AWireCodec.multipartDescriptor(), ByteBuffer.wrap(frame)));
+                () ->
+                        ZLinkServiceM6AWireCodec.decodeApplicationPayloadView(
+                                ZLinkServiceM6AWireCodec.multipartDescriptor(),
+                                ByteBuffer.wrap(frame)));
     }
 
     @Test
@@ -413,10 +471,8 @@ final class ZLinkServiceM6AWireCodecTest {
         try (Message first = Message.from(new byte[] {1, 2});
                 Message second = Message.from(new byte[] {(byte) 0xaa, (byte) 0xbb, (byte) 0xcc})) {
             var payload = codec.encodeFrameworkMultipart(List.of(first, second));
-            assertEquals(
-                    "ZLinkFrameworkMultipart", payload.packetName());
-            assertEquals(
-                    "application/x-zlink-multipart", payload.contentType());
+            assertEquals("ZLinkFrameworkMultipart", payload.packetName());
+            assertEquals("application/x-zlink-multipart", payload.contentType());
             assertArrayEquals(hex("0000000200000002010200000003aabbcc"), payload.payload());
 
             List<Message> decoded =
@@ -508,7 +564,8 @@ final class ZLinkServiceM6AWireCodecTest {
         assertThrows(
                 ZLinkServiceWireException.class,
                 () ->
-                        ZLinkControlWireTestDecoder.decodeAdmission(codec,
+                        ZLinkControlWireTestDecoder.decodeAdmission(
+                                codec,
                                 truncated(admission),
                                 ServiceRecord.HELLO_FIELD_NUMBER,
                                 RoutingId.from("node-a")));
@@ -523,11 +580,18 @@ final class ZLinkServiceM6AWireCodecTest {
                                                         "event",
                                                         "application/octet-stream",
                                                         new byte[] {1})))));
-        byte[] invalidRejectReason = codec.encodeReject(ServiceWireV1.RejectReason.REJECT_REASON_PROTOCOL_VERSION_UNSUPPORTED);
+        byte[] invalidRejectReason =
+                codec.encodeReject(
+                        ServiceWireV1.RejectReason.REJECT_REASON_PROTOCOL_VERSION_UNSUPPORTED);
         invalidRejectReason[invalidRejectReason.length - 1] = 0;
         assertThrows(
-                ZLinkServiceWireException.class, () -> ZLinkServiceM6AWireCodec.validateRecord(
-                        ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(invalidRejectReason)), 1, -1));
+                ZLinkServiceWireException.class,
+                () ->
+                        ZLinkServiceM6AWireCodec.validateRecord(
+                                ZLinkServiceM6AWireCodec.parseRecord(
+                                        ByteBuffer.wrap(invalidRejectReason)),
+                                1,
+                                -1));
     }
 
     private static ZLinkServiceNodeDescriptor descriptor(RoutingId source) {
@@ -580,11 +644,17 @@ final class ZLinkServiceM6AWireCodecTest {
             var source = RoutingId.from("node-a");
             byte[] frame =
                     codec.encodeAdmission(
-                            ServiceRecord.HELLO_FIELD_NUMBER,
-                            descriptor(source, expected.state()));
-            var extension = ServiceWireV1.ServiceRecord.parseFrom(frame)
-                    .getHello().getAdmission().getCase1().getRouteMesh().getExtension();
-            assertEquals(expected.wire(), extension.getRuntimeStateValue(),
+                            ServiceRecord.HELLO_FIELD_NUMBER, descriptor(source, expected.state()));
+            var extension =
+                    ServiceWireV1.ServiceRecord.parseFrom(frame)
+                            .getHello()
+                            .getAdmission()
+                            .getCase1()
+                            .getRouteMesh()
+                            .getExtension();
+            assertEquals(
+                    expected.wire(),
+                    extension.getRuntimeStateValue(),
                     "runtime state wire value for " + expected.state());
         }
 
@@ -592,7 +662,8 @@ final class ZLinkServiceM6AWireCodecTest {
         var source = RoutingId.from("node-a");
         assertEquals(
                 ZLinkServiceNodeDescriptor.State.DRAINING,
-                ZLinkControlWireTestDecoder.decodeAdmission(codec,
+                ZLinkControlWireTestDecoder.decodeAdmission(
+                                codec,
                                 codec.encodeAdmission(
                                         ServiceRecord.HELLO_FIELD_NUMBER,
                                         descriptor(
@@ -639,7 +710,8 @@ final class ZLinkServiceM6AWireCodecTest {
                             2);
             assertEquals(
                     descriptor,
-                    ZLinkControlWireTestDecoder.decodeAdmission(codec,
+                    ZLinkControlWireTestDecoder.decodeAdmission(
+                            codec,
                             codec.encodeAdmission(ServiceRecord.HELLO_FIELD_NUMBER, descriptor),
                             ServiceRecord.HELLO_FIELD_NUMBER,
                             source),
@@ -659,14 +731,37 @@ final class ZLinkServiceM6AWireCodecTest {
     @Test
     void terminalFailurePairsFollowTheSchemaIntegrityTable() {
         // The generated v2 rule accepts the exact typed pairs and rejects unknown codes.
-        assertTrue(validTerminalFailure(REQUEST_TERMINAL_RESULT_NOT_FOUND, FRAMEWORK_ERROR_CODE_HANDLER_NOT_FOUND_VALUE));
-        assertTrue(validTerminalFailure(REQUEST_TERMINAL_RESULT_INTERNAL_ERROR, FRAMEWORK_ERROR_CODE_REQUEST_FAILED_VALUE));
-        assertTrue(validTerminalFailure(REQUEST_TERMINAL_RESULT_REJECTED, FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL_VALUE));
-        assertTrue(validTerminalFailure(REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR, FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR_VALUE));
-        assertTrue(validTerminalFailure(REQUEST_TERMINAL_RESULT_BUSY, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE));
-        assertFalse(validTerminalFailure(REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR, FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS_VALUE));
-        assertFalse(validTerminalFailure(REQUEST_TERMINAL_RESULT_NOT_FOUND, FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL_VALUE));
-        assertFalse(validTerminalFailure(REQUEST_TERMINAL_RESULT_BUSY, FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED_VALUE));
+        assertTrue(
+                validTerminalFailure(
+                        REQUEST_TERMINAL_RESULT_NOT_FOUND,
+                        FRAMEWORK_ERROR_CODE_HANDLER_NOT_FOUND_VALUE));
+        assertTrue(
+                validTerminalFailure(
+                        REQUEST_TERMINAL_RESULT_INTERNAL_ERROR,
+                        FRAMEWORK_ERROR_CODE_REQUEST_FAILED_VALUE));
+        assertTrue(
+                validTerminalFailure(
+                        REQUEST_TERMINAL_RESULT_REJECTED,
+                        FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL_VALUE));
+        assertTrue(
+                validTerminalFailure(
+                        REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR,
+                        FRAMEWORK_ERROR_CODE_REQUEST_PROTOCOL_ERROR_VALUE));
+        assertTrue(
+                validTerminalFailure(
+                        REQUEST_TERMINAL_RESULT_BUSY, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE));
+        assertFalse(
+                validTerminalFailure(
+                        REQUEST_TERMINAL_RESULT_PROTOCOL_ERROR,
+                        FRAMEWORK_ERROR_CODE_ACTOR_ALREADY_EXISTS_VALUE));
+        assertFalse(
+                validTerminalFailure(
+                        REQUEST_TERMINAL_RESULT_NOT_FOUND,
+                        FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL_VALUE));
+        assertFalse(
+                validTerminalFailure(
+                        REQUEST_TERMINAL_RESULT_BUSY,
+                        FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED_VALUE));
         assertFalse(validTerminalFailure(REQUEST_TERMINAL_RESULT_NOT_FOUND, 24));
         assertFalse(validTerminalFailure(REQUEST_TERMINAL_RESULT_NOT_FOUND, 99));
         //  The codec enforces the same rule on encode and decode.
@@ -692,12 +787,18 @@ final class ZLinkServiceM6AWireCodecTest {
         //  This pins the inheritance that conversion relies on.
         assertTrue(
                 IllegalArgumentException.class.isAssignableFrom(ZLinkServiceWireException.class));
-        byte[] reply = ZLinkServiceM6AWireCodec.encodeGenericReply(43, 0, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
+        byte[] reply =
+                ZLinkServiceM6AWireCodec.encodeGenericReply(
+                        43, 0, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
         ZLinkServiceWireException failure =
                 assertThrows(
                         ZLinkServiceWireException.class,
-                        () -> ZLinkServiceM6AWireCodec.readReply(
-                                ByteBuffer.wrap(truncated(reply)), 1, -1, ServiceWireValidator.NO_CONTEXT));
+                        () ->
+                                ZLinkServiceM6AWireCodec.readReply(
+                                        ByteBuffer.wrap(truncated(reply)),
+                                        1,
+                                        -1,
+                                        ServiceWireValidator.NO_CONTEXT));
         assertTrue(failure instanceof IllegalArgumentException);
     }
 

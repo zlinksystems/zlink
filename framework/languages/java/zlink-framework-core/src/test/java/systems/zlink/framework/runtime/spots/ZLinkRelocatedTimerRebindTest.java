@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.spots;
 
-import zlink.framework.service.v1.ServiceWireV1;
 import static org.junit.jupiter.api.Assertions.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -15,6 +14,8 @@ import systems.zlink.framework.spots.ZLinkTimerOptions;
 import systems.zlink.framework.spots.ZLinkTimerOverrunPolicy;
 import systems.zlink.framework.spots.ZLinkTimerTick;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.nio.file.Files;
 import java.time.Duration;
@@ -43,9 +44,16 @@ final class ZLinkRelocatedTimerRebindTest {
             new ZLinkTimerOptions(ZLinkTimerOverrunPolicy.SKIP_LATE_TICKS, 1, false);
     private static final ZLinkServiceRelocationEnvelopeCodec.TimerRegistration GOLDEN_TIMER =
             new ZLinkServiceRelocationEnvelopeCodec.TimerRegistration(
-                    3, "heartbeat", "HeartbeatTimer", 1_000,
+                    3,
+                    "heartbeat",
+                    "HeartbeatTimer",
+                    1_000,
                     ServiceWireV1.TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_SKIP_LATE_TICKS,
-                    1, false, 4, 5, 1_760_000_000_000L);
+                    1,
+                    false,
+                    4,
+                    5,
+                    1_760_000_000_000L);
     private static final ZLinkServiceRelocationEnvelopeCodec.PendingTimerTick GOLDEN_PENDING =
             new ZLinkServiceRelocationEnvelopeCodec.PendingTimerTick(
                     3, 2, "heartbeat", 5, 6, 1_760_000_000_000L, 1);
@@ -55,23 +63,19 @@ final class ZLinkRelocatedTimerRebindTest {
         var fixture = GOLDEN_TIMER;
         var pending = GOLDEN_PENDING;
         var period = Duration.ofMillis(fixture.periodMilliseconds());
-        var scheduledAt =
-                Instant.ofEpochMilli(pending.scheduledAtUnixMilliseconds());
+        var scheduledAt = Instant.ofEpochMilli(pending.scheduledAtUnixMilliseconds());
         var schedule =
                 new ZLinkSpotTimerSchedule(
                         new ZLinkSpotTimerSchedule.State(
                                 fixture.name(),
                                 period,
                                 OPTIONS,
-                                scheduledAt.minus(
-                                        period.multipliedBy(
-                                                pending.scheduledIndex())),
+                                scheduledAt.minus(period.multipliedBy(pending.scheduledIndex())),
                                 fixture.lastCompletedDeliveryIndex(),
                                 fixture.lastCompletedScheduledIndex()));
         var selected =
                 schedule.nextTick(
-                        period.multipliedBy(pending.scheduledIndex()).toNanos(),
-                        scheduledAt);
+                        period.multipliedBy(pending.scheduledIndex()).toNanos(), scheduledAt);
         var frozen =
                 new ZLinkSpotTimerRegistry.FrozenTimers(
                         List.of(
@@ -86,15 +90,14 @@ final class ZLinkRelocatedTimerRebindTest {
                                 ZLinkSpotTimerRelocationEnvelope.encode(frozen))
                         .getFirst();
 
+        assertEquals(fixture.lastCompletedDeliveryIndex(), canonical.lastCompletedDeliveryIndex());
         assertEquals(
-                fixture.lastCompletedDeliveryIndex(),
-                canonical.lastCompletedDeliveryIndex());
-        assertEquals(
-                fixture.lastCompletedScheduledIndex(),
-                canonical.lastCompletedScheduledIndex());
+                fixture.lastCompletedScheduledIndex(), canonical.lastCompletedScheduledIndex());
         assertEquals(pending.deliveryIndex(), canonical.pending().deliveryIndex());
         assertEquals(pending.scheduledIndex(), canonical.pending().scheduledIndex());
-        assertEquals(pending.scheduledAtUnixMilliseconds(), canonical.pending().scheduledAtUnixMilliseconds());
+        assertEquals(
+                pending.scheduledAtUnixMilliseconds(),
+                canonical.pending().scheduledAtUnixMilliseconds());
         assertEquals(fixture.periodMilliseconds(), canonical.periodMilliseconds());
     }
 
@@ -235,8 +238,10 @@ final class ZLinkRelocatedTimerRebindTest {
         var fixture = new ObjectMapper().readTree(Files.readString(path));
         var canonical = fixture.required("canonical").required(0);
         assertEquals("envelopeStream", canonical.required("name").asText());
-        var reader = new ZLinkServiceRelocationEnvelopeCodec.StreamReader(
-                canonical.required("streamLength").asLong(), canonical.required("streamCrc32c").asLong());
+        var reader =
+                new ZLinkServiceRelocationEnvelopeCodec.StreamReader(
+                        canonical.required("streamLength").asLong(),
+                        canonical.required("streamCrc32c").asLong());
         reader.push(HexFormat.of().parseHex(canonical.required("streamHex").asText()));
         var envelope = reader.finish().envelope();
         assertEquals(List.of(GOLDEN_TIMER), envelope.timerRegistrations());

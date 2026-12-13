@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.spots;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -33,6 +32,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendSpot;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerInstanceOwner;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkSuspendInvocationContext;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
@@ -1006,7 +1006,8 @@ final class ZLinkDefaultSpotContextTest {
             AtomicReference<ZLinkSerialExecutionQueue.ActiveTurnSealHandle> handle =
                     new AtomicReference<>();
             byte[] acceptedBytes = {7, 8, 9};
-            WireRecord acceptedRecord = ZLinkCanonicalRelocationProtocolTest.opaqueJournal(acceptedBytes);
+            WireRecord acceptedRecord =
+                    ZLinkCanonicalRelocationProtocolTest.opaqueJournal(acceptedBytes);
 
             CompletionStage<Void> active =
                     context.enqueueActorDispatch(

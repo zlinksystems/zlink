@@ -55,17 +55,21 @@ final class ZLinkJavaRawMeshNodeControlPacketDispatchTest {
                             record.reply(List.of(replyPacket, replyBody));
                         }
                     });
-            var prepare = ZLinkJavaRawMeshNodeTesting.record(
-                    ZLinkJavaRawMeshNodeM6ATest.canonicalRelocationCommand(40)).getRelocationPrepare();
-            var ready = ZLinkJavaRawMeshNodeTesting.record(
-                    ZLinkJavaRawMeshNodeM6ATest.canonicalRelocationCommand(30));
+            var prepare =
+                    ZLinkJavaRawMeshNodeTesting.record(
+                                    ZLinkJavaRawMeshNodeM6ATest.canonicalRelocationCommand(40))
+                            .getRelocationPrepare();
+            var ready =
+                    ZLinkJavaRawMeshNodeTesting.record(
+                            ZLinkJavaRawMeshNodeM6ATest.canonicalRelocationCommand(30));
             target.setCanonicalRelocationControlHandler(
-                    ZLinkJavaRawMeshNodeTesting.prepareHandler((sender, sequence, command) -> {
-                        assertEquals(sourceRid, sender);
-                        assertEquals(prepare, command);
-                        controlDispatches.incrementAndGet();
-                        return CompletableFuture.completedFuture(ready);
-                    }));
+                    ZLinkJavaRawMeshNodeTesting.prepareHandler(
+                            (sender, sequence, command) -> {
+                                assertEquals(sourceRid, sender);
+                                assertEquals(prepare, command);
+                                controlDispatches.incrementAndGet();
+                                return CompletableFuture.completedFuture(ready);
+                            }));
 
             source.start();
             target.start();
@@ -87,9 +91,16 @@ final class ZLinkJavaRawMeshNodeControlPacketDispatchTest {
                 admitted.get(10, TimeUnit.SECONDS);
             }
 
-            assertEquals(ready, source.requestCanonicalRelocationPrepare(
-                            targetRid, prepare, Duration.ofSeconds(5), null, target.lifecycleGeneration())
-                    .toCompletableFuture().get(10, TimeUnit.SECONDS));
+            assertEquals(
+                    ready,
+                    source.requestCanonicalRelocationPrepare(
+                                    targetRid,
+                                    prepare,
+                                    Duration.ofSeconds(5),
+                                    null,
+                                    target.lifecycleGeneration())
+                            .toCompletableFuture()
+                            .get(10, TimeUnit.SECONDS));
             assertEquals(1, controlDispatches.get());
             assertEquals(0, applicationDispatches.get());
 

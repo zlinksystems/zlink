@@ -225,7 +225,9 @@ public final class ZLinkJavaIngressAllocationTest {
 
                         @Override
                         public CompletionStage<Integer> submitLocalNodeSend(
-                                RoutingId sourceNodeRid, MetadataFrame metadata, List<Message> parts) {
+                                RoutingId sourceNodeRid,
+                                MetadataFrame metadata,
+                                List<Message> parts) {
                             throw new AssertionError("remote ingress fixture");
                         }
                     });

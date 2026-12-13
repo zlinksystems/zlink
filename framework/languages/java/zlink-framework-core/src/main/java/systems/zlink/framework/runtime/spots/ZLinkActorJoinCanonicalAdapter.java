@@ -537,9 +537,9 @@ final class ZLinkActorJoinCanonicalAdapter implements ZLinkActorJoinRelocationPo
     }
 
     /**
-     * Claims the approval-only command-28 admission with the case 15 identity carried by
-     * command 40. Returns false only for ordinary Actor relocation, where neither side of that
-     * identity exists.
+     * Claims the approval-only command-28 admission with the case 15 identity carried by command
+     * 40. Returns false only for ordinary Actor relocation, where neither side of that identity
+     * exists.
      */
     boolean claimRecovery(ZLinkSpotRetireControl.StageRequest request) {
         UUID relocationId = request.fence().aggregateId();

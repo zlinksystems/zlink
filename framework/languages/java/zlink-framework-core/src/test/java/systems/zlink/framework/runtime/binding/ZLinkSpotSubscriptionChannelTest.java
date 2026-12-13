@@ -39,7 +39,12 @@ final class ZLinkSpotSubscriptionChannelTest {
             target.setSubscription("events", topic);
             try (var part = Message.from("payload")) {
                 spots.enqueueLogicalMulticast(
-                        "other", topic, RoutingId.from("source"), MetadataFrame.getDefaultInstance(), null, List.of(part));
+                        "other",
+                        topic,
+                        RoutingId.from("source"),
+                        MetadataFrame.getDefaultInstance(),
+                        null,
+                        List.of(part));
                 var wrongChannel = target.subscribe(ZLinkBackendRecvMode.DONT_WAIT);
                 if (wrongChannel != null) wrongChannel.parts().forEach(Message::close);
                 assertNull(wrongChannel);

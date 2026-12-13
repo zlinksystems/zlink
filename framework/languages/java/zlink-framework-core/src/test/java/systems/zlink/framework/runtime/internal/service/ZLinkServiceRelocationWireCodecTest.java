@@ -1,19 +1,19 @@
 package systems.zlink.framework.runtime.internal.service;
 
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED_VALUE;
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
-import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
-import systems.zlink.framework.errors.ZLinkFrameworkException;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED_VALUE;
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
 
 import java.nio.ByteBuffer;
@@ -28,8 +28,9 @@ final class ZLinkServiceRelocationWireCodecTest {
         var codec = new ZLinkServiceRelocationWireCodec();
         // An incomplete part count and a complete envelope with an invalid protobuf head.
         for (byte[] corrupt : List.of(new byte[] {0}, new byte[] {0, 0, 0, 1, 0, 0, 0, 1, 0})) {
-            var failure = assertThrows(ZLinkFrameworkException.class,
-                    () -> codec.decodeStoredReply(corrupt));
+            var failure =
+                    assertThrows(
+                            ZLinkFrameworkException.class, () -> codec.decodeStoredReply(corrupt));
             assertEquals(ZLinkFrameworkErrorKind.DATA_LOST, failure.kind());
         }
     }
@@ -53,29 +54,35 @@ final class ZLinkServiceRelocationWireCodecTest {
                         FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
 
         byte[] golden = golden("maintenanceReplyRelay");
-        var encoded = codec.encodeReplyRelayFrames(new ZLinkServiceRelocationWireCodec.StoredReply(
-                expected, null, null));
+        var encoded =
+                codec.encodeReplyRelayFrames(
+                        new ZLinkServiceRelocationWireCodec.StoredReply(expected, null, null));
 
         assertEquals(1, encoded.size());
         assertArrayEquals(golden, encoded.getFirst());
         assertEquals(expected, codec.decodeReplyRelayFrames(List.of(golden)).relay());
         assertThrows(
                 IllegalArgumentException.class,
-                () -> codec.decodeReplyRelayFrames(List.of(Arrays.copyOf(golden, golden.length - 1))));
+                () ->
+                        codec.decodeReplyRelayFrames(
+                                List.of(Arrays.copyOf(golden, golden.length - 1))));
         assertThrows(
                 IllegalArgumentException.class,
                 () ->
-                        codec.encodeReplyRelayFrames(new ZLinkServiceRelocationWireCodec.StoredReply(
-                                new ZLinkServiceRelocationWireCodec.ReplyRelay(
-                                        expected.operation(),
-                                        expected.replyRouteId(),
-                                        expected.relocation(),
-                                        expected.targetAttemptGeneration(),
-                                        expected.coordinator(),
-                                        expected.participantId(),
-                                        expected.sequence(),
-                                        102,
-                                        FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED_VALUE), null, null)));
+                        codec.encodeReplyRelayFrames(
+                                new ZLinkServiceRelocationWireCodec.StoredReply(
+                                        new ZLinkServiceRelocationWireCodec.ReplyRelay(
+                                                expected.operation(),
+                                                expected.replyRouteId(),
+                                                expected.relocation(),
+                                                expected.targetAttemptGeneration(),
+                                                expected.coordinator(),
+                                                expected.participantId(),
+                                                expected.sequence(),
+                                                102,
+                                                FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED_VALUE),
+                                        null,
+                                        null)));
     }
 
     @Test
@@ -86,13 +93,18 @@ final class ZLinkServiceRelocationWireCodecTest {
         byte[] received = golden.clone();
         System.arraycopy(golden, golden.length - 2, received, 3, 2);
         System.arraycopy(golden, 3, received, 5, golden.length - 5);
-        assertEquals(codec.decodeReplyRelayFrames(List.of(golden)).relay(),
+        assertEquals(
+                codec.decodeReplyRelayFrames(List.of(golden)).relay(),
                 codec.decodeReplyRelayFrames(List.of(received)).relay());
-        byte[] stored = ByteBuffer.allocate(8 + received.length)
-                .putInt(1).putInt(received.length).put(received).array();
+        byte[] stored =
+                ByteBuffer.allocate(8 + received.length)
+                        .putInt(1)
+                        .putInt(received.length)
+                        .put(received)
+                        .array();
 
-        assertArrayEquals(received,
-                codec.encodeReplyRelayFrames(codec.decodeStoredReply(stored)).getFirst());
+        assertArrayEquals(
+                received, codec.encodeReplyRelayFrames(codec.decodeStoredReply(stored)).getFirst());
     }
 
     @Test
@@ -137,7 +149,9 @@ final class ZLinkServiceRelocationWireCodecTest {
     }
 
     private static byte[] golden(String name) throws Exception {
-        var fixture = new ObjectMapper().readTree(Files.readString(ZLinkWireFiles.golden("reply-relay-v2.json")));
+        var fixture =
+                new ObjectMapper()
+                        .readTree(Files.readString(ZLinkWireFiles.golden("reply-relay-v2.json")));
         for (var entry : fixture.path("canonical")) {
             if (name.equals(entry.path("name").asText())) {
                 return HexFormat.of().parseHex(entry.path("framesHex").get(0).asText());

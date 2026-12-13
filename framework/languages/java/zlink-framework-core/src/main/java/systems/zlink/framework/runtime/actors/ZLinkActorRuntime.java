@@ -1,9 +1,8 @@
 package systems.zlink.framework.runtime.actors;
 
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
-
-import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
 import static systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.BINARY_CONTENT_TYPE;
+
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.errors.ConfigResult;
@@ -65,6 +64,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkPlacementAllocati
 import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
+import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
 import systems.zlink.framework.runtime.internal.service.ZLinkFrameworkMultipartView;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
@@ -97,7 +97,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
-import java.util.UUID;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -3525,7 +3524,8 @@ public final class ZLinkActorRuntime implements ZLinkActorManager, ZLinkActorDir
             Consumer<Throwable> failure,
             Runnable terminalRelease) {
         Consumer<Throwable> onFailure = failure == null ? ignored -> {} : failure;
-        if (header.messageFollowHopCount() + 1 > ServiceWireValidator.BOUNDS.messageFollowHopCount) {
+        if (header.messageFollowHopCount() + 1
+                > ServiceWireValidator.BOUNDS.messageFollowHopCount) {
             return rejectRetainedMessageFollowIngress(
                     parts,
                     failure,

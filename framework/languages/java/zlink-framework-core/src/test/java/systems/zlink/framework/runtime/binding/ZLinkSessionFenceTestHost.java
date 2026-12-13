@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.binding;
 
-import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
 import systems.zlink.contracts.core.*;
@@ -10,6 +9,8 @@ import systems.zlink.framework.runtime.internal.backend.*;
 import systems.zlink.framework.runtime.internal.execution.ZLinkStateLane;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.service.*;
+
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
 import java.time.Duration;
 import java.util.*;
@@ -78,11 +79,7 @@ public final class ZLinkSessionFenceTestHost implements AutoCloseable {
             ZLinkServiceNodeDescriptor local, ZLinkServiceNodeDescriptor peer) {
         var lane = new ZLinkStateLane(Runnable::run);
         var topology = new ZLinkServiceTopologyRegistry(local, lane);
-        if (peer != null)
-            topology.admit(
-                    peer,
-                    "manual",
-                    ServiceRecord.ADMIT_FIELD_NUMBER);
+        if (peer != null) topology.admit(peer, "manual", ServiceRecord.ADMIT_FIELD_NUMBER);
         var node =
                 new ZLinkJavaRawMeshNode(
                         "game",

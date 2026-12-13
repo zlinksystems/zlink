@@ -1103,7 +1103,10 @@ final class ZLinkMeshApplicationDispatcherTest {
 
         Integer status =
                 dispatcher
-                        .submitLocalNodeSend(RoutingId.from("source-node"), MetadataFrame.getDefaultInstance(), parts)
+                        .submitLocalNodeSend(
+                                RoutingId.from("source-node"),
+                                MetadataFrame.getDefaultInstance(),
+                                parts)
                         .toCompletableFuture()
                         .get(2, TimeUnit.SECONDS);
         parts.forEach(Message::close);
@@ -1434,7 +1437,9 @@ final class ZLinkMeshApplicationDispatcherTest {
                 receive,
                 ZLinkChannelEnvelope.encode(
                         header, Message.from(value.getBytes(StandardCharsets.UTF_8))),
-                reply, () -> {}, ZLinkApplicationMetadata.copyOf(metadata).frame());
+                reply,
+                () -> {},
+                ZLinkApplicationMetadata.copyOf(metadata).frame());
     }
 
     private static ZLinkMeshDispatchRecord recordWithWireContentType(
@@ -1520,7 +1525,9 @@ final class ZLinkMeshApplicationDispatcherTest {
                                 null,
                                 null),
                         Message.from(value.getBytes(StandardCharsets.UTF_8))),
-                null, () -> {}, ZLinkApplicationMetadata.copyOf(metadata).frame());
+                null,
+                () -> {},
+                ZLinkApplicationMetadata.copyOf(metadata).frame());
     }
 
     private static ZLinkMeshDispatchRecord recordWithFlow() {

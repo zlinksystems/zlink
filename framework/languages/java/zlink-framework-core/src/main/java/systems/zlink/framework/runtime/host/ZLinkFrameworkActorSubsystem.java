@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.host;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.ZLinkMessageSerializer;
@@ -24,6 +23,7 @@ import systems.zlink.framework.runtime.internal.drain.ZLinkMeshDrainCoordinator;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationRepository;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.spots.SpotTransportAddressResolver;
 import systems.zlink.framework.runtime.locations.ZLinkLocationLifecycle;
@@ -398,7 +398,9 @@ final class ZLinkFrameworkActorSubsystem {
                                                     () ->
                                                             spots
                                                                     .admitCanonicalActorJoinForServiceWire(
-                                                                            join, sourceNodeRid, payload))
+                                                                            join,
+                                                                            sourceNodeRid,
+                                                                            payload))
                                             .whenComplete((ignored, failure) -> claim.close());
                                 }));
         channels.registerRouteInternalRequestHandler(

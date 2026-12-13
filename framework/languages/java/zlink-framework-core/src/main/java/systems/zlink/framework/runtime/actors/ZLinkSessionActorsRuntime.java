@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.actors;
 
-import zlink.framework.service.v1.ServiceWireV1;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.framework.ZLinkMessageSerializer;
@@ -27,6 +26,8 @@ import systems.zlink.framework.streams.ZLinkSessionActors;
 import systems.zlink.framework.streams.ZLinkSessionDispatchContext;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -1371,7 +1372,8 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
         if (relocationStopped || observed == null || gate == null) {
             return CompletableFuture.completedFuture(
                     ZLinkServiceM6BWireCodec.SessionRelocationSealed.replyTo(
-                            command, ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_BINDING_ABSENT));
+                            command,
+                            ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_BINDING_ABSENT));
         }
         if (!sessionRid.equals(command.session().sessionRid())
                 || !sealFenceMatches(command, observed)
@@ -1396,7 +1398,8 @@ public final class ZLinkSessionActorsRuntime implements ZLinkSessionActors {
                 new SealTerminal(
                         command,
                         ZLinkServiceM6BWireCodec.SessionRelocationSealed.replyTo(
-                                command, ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_SEALED));
+                                command,
+                                ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_SEALED));
         sealTerminals.put(sealKey(command), installed);
         installed.armDeadline(() -> expireRelocationSeal(installed), sessionRelocationSealTimeout);
         if (ingressDrainedCore(command)) {

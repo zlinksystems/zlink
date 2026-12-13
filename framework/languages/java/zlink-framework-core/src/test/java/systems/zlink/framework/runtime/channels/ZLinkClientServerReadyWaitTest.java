@@ -439,8 +439,10 @@ final class ZLinkClientServerReadyWaitTest {
                                                 List<Message> parts = (List<Message>) args[0];
                                                 if (parts.size() == 1) {
                                                     assertInstanceOf(
-                                                            ZLinkClientServerServiceWire.Hello.class,
-                                                            ZLinkClientServerServiceWire.decode(parts));
+                                                            ZLinkClientServerServiceWire.Hello
+                                                                    .class,
+                                                            ZLinkClientServerServiceWire.decode(
+                                                                    parts));
                                                     assertEquals(channelTimeout, args[1]);
                                                     if (helloRequests.incrementAndGet() == 1) {
                                                         yield admission;

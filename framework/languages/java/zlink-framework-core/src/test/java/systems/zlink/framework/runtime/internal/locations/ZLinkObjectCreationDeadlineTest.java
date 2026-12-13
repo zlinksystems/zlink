@@ -2,6 +2,8 @@ package systems.zlink.framework.runtime.actors;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE;
+
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -24,7 +26,6 @@ import systems.zlink.framework.locationprovider.ZLinkStoreScanResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
 import systems.zlink.framework.locations.ZLinkLocationOptions;
-import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.binding.ZLinkJavaDurableRequest;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
@@ -45,7 +46,6 @@ import systems.zlink.framework.runtime.locations.ZLinkRegisteredLocationStores;
 import systems.zlink.framework.runtime.locations.ZLinkStoreLocationResolvers;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 import systems.zlink.framework.runtime.messaging.ZLinkJsonMessageSerializer;
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
@@ -399,8 +399,8 @@ final class ZLinkObjectCreationDeadlineTest {
                                                             NODE, MeshNodeState.READY, 1);
                                             case "peers" -> List.of();
                                             case "actorCreateFailure" ->
-                                                    java.lang.reflect.InvocationHandler.invokeDefault(
-                                                            proxy, method, args);
+                                                    java.lang.reflect.InvocationHandler
+                                                            .invokeDefault(proxy, method, args);
                                             case "requestActorCreate" -> {
                                                 assertEquals(NODE, args[0]);
                                                 var intent = (ActorCreateIntent) args[1];

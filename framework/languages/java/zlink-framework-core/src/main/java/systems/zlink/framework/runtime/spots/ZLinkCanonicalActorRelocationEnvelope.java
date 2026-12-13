@@ -4,6 +4,7 @@ import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
+
 import zlink.framework.service.v1.ServiceWireV1;
 
 import java.io.IOException;
@@ -95,17 +96,18 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
             byte[] timerEnvelope,
             ZLinkServiceFrozenRecordCodec.WireRecord actorJoinRecovery) {
         return encodePayload(
-                relocationId,
-                actorId,
-                objectGeneration,
-                expectedAuthorityOwnerGeneration,
-                applicationVersion,
-                restoreSnapshot,
-                state,
-                journal,
-                timerEnvelope,
-                actorJoinRecovery,
-                List.of()).bytes();
+                        relocationId,
+                        actorId,
+                        objectGeneration,
+                        expectedAuthorityOwnerGeneration,
+                        applicationVersion,
+                        restoreSnapshot,
+                        state,
+                        journal,
+                        timerEnvelope,
+                        actorJoinRecovery,
+                        List.of())
+                .bytes();
     }
 
     static ZLinkServiceRelocationEnvelopeCodec.StreamPayload encodePayload(
@@ -152,12 +154,18 @@ public final class ZLinkCanonicalActorRelocationEnvelope {
         }
 
         try {
-            var object = new ZLinkCanonicalRelocationProtocol.ObjectFence(
-                    ZLinkPlacementObjectKind.ACTOR, actorId, "",
-                    objectGeneration, expectedAuthorityOwnerGeneration);
-            var writer = new ZLinkServiceRelocationEnvelopeCodec.Writer(
-                    ZLinkCanonicalRelocationProtocol.generatedId(relocationId),
-                    ZLinkCanonicalRelocationProtocol.generatedObject(object), applicationVersion);
+            var object =
+                    new ZLinkCanonicalRelocationProtocol.ObjectFence(
+                            ZLinkPlacementObjectKind.ACTOR,
+                            actorId,
+                            "",
+                            objectGeneration,
+                            expectedAuthorityOwnerGeneration);
+            var writer =
+                    new ZLinkServiceRelocationEnvelopeCodec.Writer(
+                            ZLinkCanonicalRelocationProtocol.generatedId(relocationId),
+                            ZLinkCanonicalRelocationProtocol.generatedObject(object),
+                            applicationVersion);
             writer.writeApplicationState(PARTICIPANT_ID, restoreSnapshot, applicationState);
             for (var record : records) {
                 writer.writeJournal(PARTICIPANT_ID, record.sequence(), record.payload());

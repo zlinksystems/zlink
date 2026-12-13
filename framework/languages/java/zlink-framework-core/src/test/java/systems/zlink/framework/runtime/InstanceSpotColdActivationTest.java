@@ -1,8 +1,8 @@
 package systems.zlink.framework.runtime;
 
-import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
-
 import static org.junit.jupiter.api.Assertions.*;
+
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
 
 import org.junit.jupiter.api.Test;
 
@@ -915,8 +915,10 @@ final class InstanceSpotColdActivationTest {
             var node = nodes.get("cold-test");
             var parts =
                     systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
-                            .decodeFrameworkMultipart(ZLinkRouteMeshApplicationWire.application(
-                                    envelope.payloadDescriptor(), envelope.payload().asReadOnlyByteBuffer()));
+                            .decodeFrameworkMultipart(
+                                    ZLinkRouteMeshApplicationWire.application(
+                                            envelope.payloadDescriptor(),
+                                            envelope.payload().asReadOnlyByteBuffer()));
             try {
                 var second =
                         ZLinkJavaRawMeshNodeTestAccess.requestInstanceSpot(

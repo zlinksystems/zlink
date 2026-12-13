@@ -369,7 +369,8 @@ final class InstanceSpotFollowPublicationIntegrationTest extends InstanceSpotHos
                         live.authorityOwnerGeneration() + 1,
                         live.leaseGeneration());
         var follow =
-                new InstanceSpotFollow( cached.targetNodeGeneration(), SOURCE, null, 0, cached.spotFence());
+                new InstanceSpotFollow(
+                        cached.targetNodeGeneration(), SOURCE, null, 0, cached.spotFence());
         try (var envelope = probeHeader(flow, FollowProbe.class);
                 var body = Message.from("{}")) {
             await(
@@ -426,7 +427,11 @@ final class InstanceSpotFollowPublicationIntegrationTest extends InstanceSpotHos
                 var body = Message.from("{}")) {
             await(
                     callerNode.submitInstanceSpotSend(
-                            route, SPOT_TYPE, null, MetadataFrame.getDefaultInstance(), List.of(envelope, body)));
+                            route,
+                            SPOT_TYPE,
+                            null,
+                            MetadataFrame.getDefaultInstance(),
+                            List.of(envelope, body)));
         }
     }
 

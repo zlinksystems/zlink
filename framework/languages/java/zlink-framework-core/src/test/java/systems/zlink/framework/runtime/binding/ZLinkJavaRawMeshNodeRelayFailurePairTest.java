@@ -1,10 +1,12 @@
 package systems.zlink.framework.runtime.binding;
 
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
-import static systems.zlink.framework.runtime.internal.service.ZLinkServiceReplyValidationFixture.validTerminalFailure;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import static systems.zlink.framework.runtime.internal.service.ZLinkServiceReplyValidationFixture.validTerminalFailure;
+
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 
 import org.junit.jupiter.api.Test;
 
@@ -101,9 +103,7 @@ final class ZLinkJavaRawMeshNodeRelayFailurePairTest {
                 ZLinkJavaRawMeshNode.relayedFailurePair(
                         new ZLinkFrameworkException(
                                 ZLinkFrameworkErrorKind.UNAVAILABLE, "unavailable"));
-        assertArrayEquals(
-                new int[] {105, FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE},
-                pair);
+        assertArrayEquals(new int[] {105, FRAMEWORK_ERROR_CODE_ROUTE_NOT_CONNECTED_VALUE}, pair);
         assertTrue(validTerminalFailure(pair[0], pair[1]));
         assertEquals(
                 ZLinkFrameworkErrorKind.UNAVAILABLE,

@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.binding;
 
-import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
@@ -8,7 +7,6 @@ import org.junit.jupiter.api.Test;
 import systems.zlink.contracts.core.Context;
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
-import systems.zlink.contracts.messaging.Received;
 import systems.zlink.contracts.messaging.ReceivedTesting;
 import systems.zlink.contracts.messaging.ReplyOperation;
 import systems.zlink.contracts.messaging.ReplySubmitOperation;
@@ -29,9 +27,10 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
-import zlink.framework.service.v1.ServiceWireV1.MeshOperationKind;
 
+import zlink.framework.service.v1.ServiceWireV1.MeshOperationKind;
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
@@ -225,7 +224,8 @@ final class ZLinkJavaActorAuthorityFailureTest {
             ReplyOperation reply =
                     message -> {
                         var record = ZLinkServiceM6AWireCodec.parseRecord(message.dataBuffer());
-                        ZLinkServiceM6AWireCodec.validateRecord(record, 1, -1, operationKind.getNumber());
+                        ZLinkServiceM6AWireCodec.validateRecord(
+                                record, 1, -1, operationKind.getNumber());
                         assertTrue(record.hasReply());
                         replies.add(ZLinkServiceM6AWireCodec.replyStatus(record.getReply()));
                         return submit;
@@ -299,15 +299,22 @@ final class ZLinkJavaActorAuthorityFailureTest {
         }
 
         ZLinkJavaRawServicePort.Inbound dispatchSpot(long correlation) {
-            var header = new ZLinkServiceM6BWireCodec.SpotMessage(
-                    true, correlation, "source-spot",
-                    new ZLinkServiceM6BWireCodec.SpotRouteFence("target-spot", 1, target, 1, 1, 1));
+            var header =
+                    new ZLinkServiceM6BWireCodec.SpotMessage(
+                            true,
+                            correlation,
+                            "source-spot",
+                            new ZLinkServiceM6BWireCodec.SpotRouteFence(
+                                    "target-spot", 1, target, 1, 1, 1));
             List<Message> frames;
             try (var message = Message.from("{}")) {
-                frames = ZLinkRouteMeshApplicationWire.messages(
-                        ZLinkRouteMeshApplicationWire.spot(header), List.of(message));
+                frames =
+                        ZLinkRouteMeshApplicationWire.messages(
+                                ZLinkRouteMeshApplicationWire.spot(header), List.of(message));
             }
-            var received = systems.zlink.internal.ContractAccess.received(source, frames.toArray(Message[]::new));
+            var received =
+                    systems.zlink.internal.ContractAccess.received(
+                            source, frames.toArray(Message[]::new));
             ReceivedTesting.setRouteGeneration(received, 1);
             var inbound = new ZLinkJavaRawServicePort.Inbound(source, token, received);
             node.dispatch(inbound);
@@ -325,12 +332,18 @@ final class ZLinkJavaActorAuthorityFailureTest {
                                     new ZLinkBackendActorRef(target, "actor", 1), 1, 1, 1));
             List<Message> frames;
             try (var message = Message.from("{}")) {
-                frames = ZLinkRouteMeshApplicationWire.messages(
-                        ZLinkRouteMeshApplicationWire.actor(header, MetadataFrame.getDefaultInstance()), List.of(message));
+                frames =
+                        ZLinkRouteMeshApplicationWire.messages(
+                                ZLinkRouteMeshApplicationWire.actor(
+                                        header, MetadataFrame.getDefaultInstance()),
+                                List.of(message));
             }
-            var received = systems.zlink.internal.ContractAccess.received(source, frames.toArray(Message[]::new));
+            var received =
+                    systems.zlink.internal.ContractAccess.received(
+                            source, frames.toArray(Message[]::new));
             ReceivedTesting.setRouteGeneration(received, 1);
-            var inbound = new ZLinkJavaRawServicePort.Inbound(source, request ? token : null, received);
+            var inbound =
+                    new ZLinkJavaRawServicePort.Inbound(source, request ? token : null, received);
             node.dispatch(inbound);
             return inbound;
         }

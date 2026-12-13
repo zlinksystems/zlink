@@ -1,13 +1,12 @@
 package systems.zlink.framework.runtime.locations;
 
-import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
-
-import com.google.protobuf.ByteString;
-import zlink.framework.service.v1.ServiceWireV1;
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
+import com.google.protobuf.ByteString;
 
 import org.junit.jupiter.api.Test;
 
@@ -33,6 +32,8 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationStore;
 import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
@@ -476,14 +477,29 @@ final class ZLinkInstanceActivationStartupRecoveryTest {
     }
 
     private static byte[] recoveryEnvelope() {
-        var application = new ZLinkServiceM6AWireCodec.ApplicationPayload(
-                "packet", "application/json", "{}".getBytes(StandardCharsets.UTF_8));
-        return new ZLinkInstanceActivationRecoveryCodec().encode(
-                new ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope(
-                        SPOT_RID.toString(), STABLE_TYPE, MESH_NAME, NODE_RID, NODE_GENERATION,
-                        "41", RoutingId.from("source-node"), 19, Optional.empty(),
-                        false, 1, 2, null, 1000, ServiceWireV1.MetadataFrame.getDefaultInstance(),
-                        application.descriptor(), ByteString.copyFrom(application.payloadForCodec())));
+        var application =
+                new ZLinkServiceM6AWireCodec.ApplicationPayload(
+                        "packet", "application/json", "{}".getBytes(StandardCharsets.UTF_8));
+        return new ZLinkInstanceActivationRecoveryCodec()
+                .encode(
+                        new ZLinkInstanceActivationRecoveryCodec.RecoveryEnvelope(
+                                SPOT_RID.toString(),
+                                STABLE_TYPE,
+                                MESH_NAME,
+                                NODE_RID,
+                                NODE_GENERATION,
+                                "41",
+                                RoutingId.from("source-node"),
+                                19,
+                                Optional.empty(),
+                                false,
+                                1,
+                                2,
+                                null,
+                                1000,
+                                ServiceWireV1.MetadataFrame.getDefaultInstance(),
+                                application.descriptor(),
+                                ByteString.copyFrom(application.payloadForCodec())));
     }
 
     private static void assertFence(ZLinkServiceM6BWireCodec.InstanceRouteFence fence) {

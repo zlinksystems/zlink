@@ -9,10 +9,10 @@ import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.service.ServiceWireValidator;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
-import zlink.framework.service.v1.ServiceWireV1;
 
 import zlink.framework.channel.v1.ChannelHeaderV1.ChannelHeader;
 import zlink.framework.channel.v1.ChannelHeaderV1.MetadataEntry;
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.nio.ByteBuffer;
 import java.util.Map;
@@ -44,10 +44,12 @@ final class ZLinkMetadataBoundaryTest {
                         .setMessageName("m")
                         .setContentType("x");
         var frame = ServiceWireV1.MetadataFrame.newBuilder();
-        metadata.forEach((key, value) -> {
-            proto.addMetadata(MetadataEntry.newBuilder().setKey(key).setValue(value));
-            frame.addItems(ServiceWireV1.MetadataEntry.newBuilder().setKey(key).setValue(value));
-        });
+        metadata.forEach(
+                (key, value) -> {
+                    proto.addMetadata(MetadataEntry.newBuilder().setKey(key).setValue(value));
+                    frame.addItems(
+                            ServiceWireV1.MetadataEntry.newBuilder().setKey(key).setValue(value));
+                });
         byte[] wireRecord = nodeRecord(metadata);
         if (accepted) {
             ZLinkChannelEnvelope.encodeHeaderBytes(header);
@@ -95,9 +97,12 @@ final class ZLinkMetadataBoundaryTest {
             var bodyBytes = new java.io.ByteArrayOutputStream();
             var body = com.google.protobuf.CodedOutputStream.newInstance(bodyBytes);
             body.writeByteArray(1, fields.toByteArray());
-            body.writeByteArray(2, java.util.HexFormat.of().parseHex(
-                    "0a175a4c696e6b4672616d65776f726b4d756c746970617274"
-                            + "121d6170706c69636174696f6e2f782d7a6c696e6b2d6d756c746970617274"));
+            body.writeByteArray(
+                    2,
+                    java.util.HexFormat.of()
+                            .parseHex(
+                                    "0a175a4c696e6b4672616d65776f726b4d756c746970617274"
+                                            + "121d6170706c69636174696f6e2f782d7a6c696e6b2d6d756c746970617274"));
             body.flush();
             out.writeByteArray(16, bodyBytes.toByteArray());
             out.flush();

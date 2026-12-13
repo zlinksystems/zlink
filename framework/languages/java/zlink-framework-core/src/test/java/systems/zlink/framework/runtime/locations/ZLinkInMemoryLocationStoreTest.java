@@ -1,13 +1,13 @@
 package systems.zlink.framework.runtime.locations;
 
-import static systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec.State.CLOSING;
-import static systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec.State.CREATING;
-import static systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec.State.READY;
-
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import static systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec.State.CLOSING;
+import static systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec.State.CREATING;
+import static systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec.State.READY;
 
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
@@ -87,9 +87,7 @@ class ZLinkInMemoryLocationStoreTest {
                                         .get())
                         .token();
         var descriptor = meshNodeDescriptor(owner, 1, "tcp://127.0.0.1:7000");
-        store.updateMeshNode(
-                        descriptor,
-                        ZLinkLocationWriteIntent.NEW_CLAIM)
+        store.updateMeshNode(descriptor, ZLinkLocationWriteIntent.NEW_CLAIM)
                 .toCompletableFuture()
                 .get();
         byte[] content = new byte[ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES];
@@ -99,16 +97,32 @@ class ZLinkInMemoryLocationStoreTest {
         byte[] sha256 = java.security.MessageDigest.getInstance("SHA-256").digest(content);
         String key = ZLinkAuthorityKeyCodec.actor("one-mib-actor");
         var payloadCodec = new ZLinkActorAuthorityPayloadCodec();
-        byte[] creating = payloadCodec.encode(
-                CREATING, "player", "one-mib-actor", descriptor.entrySpotId().orElseThrow(),
-                1, systems.zlink.framework.spots.ZLinkSpotKind.ENTRY.value(),
-                owner.ownerId(), owner.leaseGeneration(), descriptor.meshName(),
-                descriptor.rid(), descriptor.lifecycleGeneration());
-        byte[] ready = payloadCodec.encode(
-                READY, "player", "one-mib-actor", descriptor.entrySpotId().orElseThrow(),
-                1, systems.zlink.framework.spots.ZLinkSpotKind.ENTRY.value(),
-                owner.ownerId(), owner.leaseGeneration(), descriptor.meshName(),
-                descriptor.rid(), descriptor.lifecycleGeneration());
+        byte[] creating =
+                payloadCodec.encode(
+                        CREATING,
+                        "player",
+                        "one-mib-actor",
+                        descriptor.entrySpotId().orElseThrow(),
+                        1,
+                        systems.zlink.framework.spots.ZLinkSpotKind.ENTRY.value(),
+                        owner.ownerId(),
+                        owner.leaseGeneration(),
+                        descriptor.meshName(),
+                        descriptor.rid(),
+                        descriptor.lifecycleGeneration());
+        byte[] ready =
+                payloadCodec.encode(
+                        READY,
+                        "player",
+                        "one-mib-actor",
+                        descriptor.entrySpotId().orElseThrow(),
+                        1,
+                        systems.zlink.framework.spots.ZLinkSpotKind.ENTRY.value(),
+                        owner.ownerId(),
+                        owner.leaseGeneration(),
+                        descriptor.meshName(),
+                        descriptor.rid(),
+                        descriptor.lifecycleGeneration());
         var reserved =
                 assertInstanceOf(
                         ZLinkObjectReserved.class,
@@ -399,7 +413,8 @@ class ZLinkInMemoryLocationStoreTest {
         ZLinkCreationOperationIdentity secondOperation =
                 new ZLinkCreationOperationIdentity(NODE_A, 7, 1, 3);
 
-        ZLinkObjectReservation first = reserveActor(store, ZLinkAuthorityKeyCodec.actor("actor-a"), owner);
+        ZLinkObjectReservation first =
+                reserveActor(store, ZLinkAuthorityKeyCodec.actor("actor-a"), owner);
         byte[] createdEnvelope = new byte[] {1, 2, 3};
         ZLinkCreationOperationTerminal created =
                 terminal(
@@ -456,7 +471,9 @@ class ZLinkInMemoryLocationStoreTest {
                         .get());
         assertInstanceOf(
                 ZLinkObjectReserved.class,
-                store.reserve(reservationRequest(ZLinkAuthorityKeyCodec.actor("actor-b"), owner), () -> false)
+                store.reserve(
+                                reservationRequest(ZLinkAuthorityKeyCodec.actor("actor-b"), owner),
+                                () -> false)
                         .toCompletableFuture()
                         .get());
     }
@@ -666,7 +683,8 @@ class ZLinkInMemoryLocationStoreTest {
                                                                 "mesh", NODE_A),
                                                         7,
                                                         owner,
-                                                        actorPayload(key, owner, NODE_A, CREATING, 1),
+                                                        actorPayload(
+                                                                key, owner, NODE_A, CREATING, 1),
                                                         ZLinkPlacementCapacityBundle.actor(1)),
                                                 () -> false)
                                         .toCompletableFuture()
@@ -677,7 +695,8 @@ class ZLinkInMemoryLocationStoreTest {
         assertEquals(
                 ZLinkObjectCommitResult.COMMITTED,
                 store.commit(reserved, actorPayload(key, owner, NODE_A, READY, 2), () -> false)
-                        .toCompletableFuture().get());
+                        .toCompletableFuture()
+                        .get());
         assertEquals(actorCapacity(1, 0, 8), onlyMeshNode(store).capacity());
 
         var active =
@@ -798,7 +817,10 @@ class ZLinkInMemoryLocationStoreTest {
                                         store.compareExchange(
                                                         key,
                                                         expected,
-                                                        new ZLinkAuthorityPut(actorPayload(key, owner, NODE_A, CLOSING, 2)),
+                                                        new ZLinkAuthorityPut(
+                                                                actorPayload(
+                                                                        key, owner, NODE_A, CLOSING,
+                                                                        2)),
                                                         () -> false)
                                                 .toCompletableFuture()
                                                 .join());
@@ -811,7 +833,10 @@ class ZLinkInMemoryLocationStoreTest {
                                         store.compareExchange(
                                                         key,
                                                         expected,
-                                                        new ZLinkAuthorityPut(actorPayload(key, owner, NODE_A, CLOSING, 3)),
+                                                        new ZLinkAuthorityPut(
+                                                                actorPayload(
+                                                                        key, owner, NODE_A, CLOSING,
+                                                                        3)),
                                                         () -> false)
                                                 .toCompletableFuture()
                                                 .join());
@@ -885,7 +910,8 @@ class ZLinkInMemoryLocationStoreTest {
                                 key,
                                 new ZLinkAuthorityExpectFound(restored.storeVersion()),
                                 new ZLinkAuthorityRestore(
-                                        actorPayload(key, owner, NODE_A, READY, 8), new ZLinkLocationOwnerToken("other", 1)),
+                                        actorPayload(key, owner, NODE_A, READY, 8),
+                                        new ZLinkLocationOwnerToken("other", 1)),
                                 () -> false)
                         .toCompletableFuture()
                         .get());
@@ -1115,9 +1141,7 @@ class ZLinkInMemoryLocationStoreTest {
 
         assertEquals(
                 ZLinkObjectCommitResult.STALE,
-                store.commit(wrongLifecycle, ready, () -> false)
-                        .toCompletableFuture()
-                        .get());
+                store.commit(wrongLifecycle, ready, () -> false).toCompletableFuture().get());
         assertArrayEquals(
                 creating,
                 assertInstanceOf(
@@ -1658,8 +1682,7 @@ class ZLinkInMemoryLocationStoreTest {
                 new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                 descriptor.lifecycleGeneration(),
                 owner,
-                actorPayload(key, owner, descriptor.rid(),
-                        CREATING, generation),
+                actorPayload(key, owner, descriptor.rid(), CREATING, generation),
                 ZLinkPlacementCapacityBundle.actor(1));
     }
 
@@ -1783,7 +1806,8 @@ class ZLinkInMemoryLocationStoreTest {
                                                                 "mesh", NODE_A),
                                                         7,
                                                         owner,
-                                                        actorPayload(key, owner, NODE_A, CREATING, 1),
+                                                        actorPayload(
+                                                                key, owner, NODE_A, CREATING, 1),
                                                         ZLinkPlacementCapacityBundle.actor(1)),
                                                 () -> false)
                                         .toCompletableFuture()
@@ -1792,19 +1816,32 @@ class ZLinkInMemoryLocationStoreTest {
         assertEquals(
                 ZLinkObjectCommitResult.COMMITTED,
                 store.commit(reserved, actorPayload(key, owner, NODE_A, READY, 1), () -> false)
-                        .toCompletableFuture().get());
+                        .toCompletableFuture()
+                        .get());
         return assertInstanceOf(
                 ZLinkAuthoritySnapshot.class,
                 store.read(key, () -> false).toCompletableFuture().get());
     }
 
     private static byte[] actorPayload(
-            String key, ZLinkLocationOwnerToken owner, RoutingId node,
-            ZLinkActorAuthorityPayloadCodec.State state, long spotGeneration) {
-        return new ZLinkActorAuthorityPayloadCodec().encode(
-                state, "player", ZLinkAuthorityKeyCodec.actorId(key), "entry", spotGeneration,
-                systems.zlink.framework.spots.ZLinkSpotKind.ENTRY.value(),
-                owner.ownerId(), owner.leaseGeneration(), "mesh", node, 1);
+            String key,
+            ZLinkLocationOwnerToken owner,
+            RoutingId node,
+            ZLinkActorAuthorityPayloadCodec.State state,
+            long spotGeneration) {
+        return new ZLinkActorAuthorityPayloadCodec()
+                .encode(
+                        state,
+                        "player",
+                        ZLinkAuthorityKeyCodec.actorId(key),
+                        "entry",
+                        spotGeneration,
+                        systems.zlink.framework.spots.ZLinkSpotKind.ENTRY.value(),
+                        owner.ownerId(),
+                        owner.leaseGeneration(),
+                        "mesh",
+                        node,
+                        1);
     }
 
     private static ZLinkMeshNodeDescriptor onlyMeshNode(ZLinkInMemoryLocationStore store)

@@ -106,7 +106,8 @@ final class ZLinkInMemoryAuthorityStore {
                         var entry = iterator.next();
                         var row = entry.getValue();
                         if (!row.owner.equals(owner)
-                                || scanSnapshot(entry.getKey(), row, clock.instant()) == null) continue;
+                                || scanSnapshot(entry.getKey(), row, clock.instant()) == null)
+                            continue;
                         if (row.allocation.state() == ZLinkPlacementAllocationState.ACTIVE)
                             adjustActive(row.allocation, row.allocation.capacityBundle(), -1);
                         else adjustPending(row.allocation, row.allocation.capacityBundle(), -1);
@@ -151,8 +152,7 @@ final class ZLinkInMemoryAuthorityStore {
                         && !(mutation instanceof ZLinkAuthorityPut preserve
                                 && preserve.preserved() != null)
                         && !ownerLeaseIsLive.test(current.owner))) {
-            return new ZLinkAuthorityConflict(
-                    currentSnapshot, ZLinkFrameworkErrorKind.UNAVAILABLE);
+            return new ZLinkAuthorityConflict(currentSnapshot, ZLinkFrameworkErrorKind.UNAVAILABLE);
         }
         if (mutation instanceof ZLinkAuthorityPut put
                 && put.relocation() != null
@@ -397,7 +397,8 @@ final class ZLinkInMemoryAuthorityStore {
         return spot.user().isPresent()
                         && spot.spotId().equals(membership.currentSpotId())
                         && spot.state() == ZLinkServiceAuthorityPayloadCodec.State.READY
-                ? null : ZLinkFrameworkErrorKind.UNAVAILABLE;
+                ? null
+                : ZLinkFrameworkErrorKind.UNAVAILABLE;
     }
 
     CompletionStage<Boolean> cleanupDiscarded(
@@ -417,7 +418,8 @@ final class ZLinkInMemoryAuthorityStore {
                     if (current == null) return true;
                     var authority = snapshot(key, current, clock.instant());
                     if (!discarded.sameIncarnation(authority)) return true;
-                    return releaseEndedReservationOnLane(key, current, authority, null, currentOwner);
+                    return releaseEndedReservationOnLane(
+                            key, current, authority, null, currentOwner);
                 });
     }
 
@@ -482,8 +484,7 @@ final class ZLinkInMemoryAuthorityStore {
         boolean ownerLive = ownerLeaseIsLive.test(current.owner);
         boolean authorityOwnerWaiting = false;
         if (active && !ownerLive) {
-            boolean steadyReady =
-                    !participantIsPrepared(key) && authority.steadyReady();
+            boolean steadyReady = !participantIsPrepared(key) && authority.steadyReady();
             authorityOwnerWaiting =
                     (discarded || steadyReady) && ownerLeaseWait.shouldWait(current.owner);
         }
@@ -594,8 +595,7 @@ final class ZLinkInMemoryAuthorityStore {
             if (row.allocation.objectKind() != ZLinkPlacementObjectKind.ACTOR) continue;
             var authority = snapshot(entry.getKey(), row, clock.instant());
             var actor = authority.decodedAuthority().actor();
-            if (actor.currentSpotKind()
-                            != systems.zlink.framework.spots.ZLinkSpotKind.USER.value()
+            if (actor.currentSpotKind() != systems.zlink.framework.spots.ZLinkSpotKind.USER.value()
                     || !actor.currentSpotId().equals(spotId)
                     || actor.currentSpotGeneration() != spot.objectGeneration) continue;
             if (creationTarget == null) return new EndedSpotMembers(List.of(entry.getKey()), false);
@@ -1630,8 +1630,11 @@ final class ZLinkInMemoryAuthorityStore {
     }
 
     private ZLinkAuthorityWriteResult moveStandaloneActor(
-            String key, Row current, ZLinkAuthoritySnapshot snapshot,
-            ZLinkAuthorityNewOwner move, Instant now) {
+            String key,
+            Row current,
+            ZLinkAuthoritySnapshot snapshot,
+            ZLinkAuthorityNewOwner move,
+            Instant now) {
         var allocation =
                 current.allocation.moveTo(
                         move.targetDescriptor(), move.targetDescriptorLifecycleGeneration());
@@ -1973,8 +1976,9 @@ final class ZLinkInMemoryAuthorityStore {
     }
 
     private ZLinkAuthoritySnapshot snapshot(String key, Row row, Instant now) {
-        var decoded = ZLinkAuthoritySnapshot.DecodedAuthority.read(
-                row.payload, row.allocation.objectKind(), key);
+        var decoded =
+                ZLinkAuthoritySnapshot.DecodedAuthority.read(
+                        row.payload, row.allocation.objectKind(), key);
         var aggregate = preparedAggregate(key);
         if (aggregate != null) {
             var request = aggregate.request;
@@ -1988,7 +1992,10 @@ final class ZLinkInMemoryAuthorityStore {
     }
 
     private ZLinkAuthoritySnapshot snapshot(
-            Row row, Instant now, ZLinkAuthorityRelocation relocation, long aggregateGeneration,
+            Row row,
+            Instant now,
+            ZLinkAuthorityRelocation relocation,
+            long aggregateGeneration,
             ZLinkAuthoritySnapshot.DecodedAuthority decoded) {
         Optional<ZLinkPendingObjectCreation> pending = Optional.empty();
         if (row.allocation.state() == ZLinkPlacementAllocationState.PENDING) {

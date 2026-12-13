@@ -1,7 +1,5 @@
 package systems.zlink.framework.runtime.binding;
 
-import zlink.framework.service.v1.ServiceWireV1;
-
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -25,6 +23,8 @@ import systems.zlink.contracts.sockets.RouterSocket;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.time.Duration;
 import java.util.List;
@@ -784,14 +784,20 @@ final class ZLinkJavaRawServicePortContractTest {
                         Runnable::run)) {
             node.setRoutingId(local);
             node.setCanonicalRelocationControlHandler(
-                    ZLinkJavaRawMeshNodeTesting.prepareHandler((source, sequence, command) -> {
-                        calls.incrementAndGet();
-                        return physical;
-                    }));
+                    ZLinkJavaRawMeshNodeTesting.prepareHandler(
+                            (source, sequence, command) -> {
+                                calls.incrementAndGet();
+                                return physical;
+                            }));
             var admitted = new java.util.concurrent.CompletableFuture<Void>();
             var caller =
                     node.requestCanonicalRelocationPrepare(
-                                    local, ZLinkJavaRawMeshNodeTesting.record(canonicalCommand(40)).getRelocationPrepare(), Duration.ofSeconds(5), admitted, 0)
+                                    local,
+                                    ZLinkJavaRawMeshNodeTesting.record(canonicalCommand(40))
+                                            .getRelocationPrepare(),
+                                    Duration.ofSeconds(5),
+                                    admitted,
+                                    0)
                             .toCompletableFuture();
             admitted.get(2, TimeUnit.SECONDS);
             assertEquals(1, calls.get());
@@ -836,7 +842,8 @@ final class ZLinkJavaRawServicePortContractTest {
                 new com.fasterxml.jackson.databind.ObjectMapper()
                         .readTree(java.nio.file.Files.readString(file))
                         .path("canonical")) {
-            byte[] head = java.util.HexFormat.of().parseHex(entry.path("framesHex").get(0).asText());
+            byte[] head =
+                    java.util.HexFormat.of().parseHex(entry.path("framesHex").get(0).asText());
             if (ServiceWireV1.ServiceRecord.parseFrom(head).getCommandCase().getNumber() == command)
                 return head;
         }

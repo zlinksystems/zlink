@@ -1,12 +1,11 @@
 package systems.zlink.framework.runtime.spots;
 
+import static systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration.LEGACY_JSON_CONTENT_TYPE;
+
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE;
-
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
-import static systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration.LEGACY_JSON_CONTENT_TYPE;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
@@ -89,6 +88,7 @@ import systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetrics;
 import systems.zlink.framework.runtime.internal.monitoring.ZLinkRuntimeEventDispatcher;
 import systems.zlink.framework.runtime.internal.service.ZLinkActorJoinRecoveryCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkInstanceActivationRecoveryCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.InstanceRouteFence;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec.UserSpotCloseFence;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceOperationRegistry;
@@ -122,8 +122,8 @@ import systems.zlink.framework.spots.ZLinkSpotOutbound;
 import systems.zlink.framework.spots.ZLinkSpotPublisherClient;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
 import systems.zlink.framework.streams.ZLinkStreamMessageKind;
-import zlink.framework.service.v1.ServiceWireV1;
 
+import zlink.framework.service.v1.ServiceWireV1;
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
 
 import java.nio.charset.StandardCharsets;
@@ -1907,10 +1907,11 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                     .exceptionallyCompose(
                                             error -> {
                                                 if (unwrapCompletion(error)
-                                                                instanceof ZLinkFrameworkException
-                                                                        failure
+                                                                instanceof
+                                                                ZLinkFrameworkException failure
                                                         && failure.kind()
-                                                                == ZLinkFrameworkErrorKind.DATA_LOST) {
+                                                                == ZLinkFrameworkErrorKind
+                                                                        .DATA_LOST) {
                                                     return CompletableFuture.failedFuture(failure);
                                                 }
                                                 return locations
@@ -3319,7 +3320,9 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                 || stored.deadlineUnixMs()
                                                                         != envelope.deadlineUnixMs()
                                                                 || !stored.metadata()
-                                                                        .equals(envelope.metadata())))
+                                                                        .equals(
+                                                                                envelope
+                                                                                        .metadata())))
                                                     throw ZLinkFrameworkErrorOrigin.framework(
                                                             ZLinkFrameworkErrorKind.PROTOCOL_ERROR,
                                                             "Instance route does not match the"
@@ -5318,7 +5321,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
         return ZLinkHandlerStages.fromStageSupplier(
                 () -> {
                     var activation = spotLifecycle.actorJoinTarget(target.getSpotId());
-                    if (activation.backendSpot.lifecycleGeneration() != target.getSpotObjectGeneration()
+                    if (activation.backendSpot.lifecycleGeneration()
+                                    != target.getSpotObjectGeneration()
                             || (join.getEntry()
                                     ? !(activation instanceof EntrySpotActivation)
                                     : !(activation instanceof SpotActivation))) {
@@ -5332,7 +5336,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                     if (activation instanceof EntrySpotActivation entry) {
                         return entry.admitCanonicalActorJoin(request, join, raw);
                     }
-                    return ((SpotActivation) activation).admitCanonicalActorJoin(request, join, raw);
+                    return ((SpotActivation) activation)
+                            .admitCanonicalActorJoin(request, join, raw);
                 });
     }
 
@@ -7265,7 +7270,8 @@ public final class ZLinkSpotRuntime extends ZLinkSpotContextHost
                                                                 : ZLinkDispatchMessageKind
                                                                         .ACTOR_SEND,
                                                         ZLinkDispatchErrorReporter.reasonFrom(
-                                                                unwrapCompletion(error), FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE),
+                                                                unwrapCompletion(error),
+                                                                FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE),
                                                         request
                                                                 ? ZLinkDispatchErrorAction
                                                                         .REPLY_ERROR

@@ -5,16 +5,18 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import org.junit.jupiter.api.Test;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.protobuf.ByteString;
 import com.google.protobuf.CodedInputStream;
 import com.google.protobuf.CodedOutputStream;
-import zlink.framework.service.v1.ServiceWireV1;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
+import org.junit.jupiter.api.Test;
+
 import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
 import systems.zlink.framework.testfixtures.ZLinkWireFiles;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -46,7 +48,9 @@ final class ZLinkServiceRelocationEnvelopeCodecTest {
         assertEquals(3, envelope.pendingTimerTicks().getFirst().participantId());
         assertEquals(2, envelope.pendingTimerTicks().getFirst().sequence());
         assertArrayEquals(encoded, received.bytes());
-        var chunked = new ZLinkServiceRelocationEnvelopeCodec.StreamReader(golden.size(), golden.crc32c());
+        var chunked =
+                new ZLinkServiceRelocationEnvelopeCodec.StreamReader(
+                        golden.size(), golden.crc32c());
         for (byte value : encoded) {
             chunked.push(new byte[] {value});
         }
@@ -57,8 +61,9 @@ final class ZLinkServiceRelocationEnvelopeCodecTest {
         assertEquals(ByteString.copyFrom(encoded).hashCode(), separatelyReceived.hashCode());
         var input = CodedInputStream.newInstance(encoded);
         var root = ServiceWireV1.RelocationRecordHeader.parseFrom(input.readByteArray()).getRoot();
-        var writer = new ZLinkServiceRelocationEnvelopeCodec.Writer(
-                root.getRelocation(), root.getObject(), root.getApplicationVersion());
+        var writer =
+                new ZLinkServiceRelocationEnvelopeCodec.Writer(
+                        root.getRelocation(), root.getObject(), root.getApplicationVersion());
         while (!input.isAtEnd()) {
             var header = ServiceWireV1.RelocationRecordHeader.parseFrom(input.readByteArray());
             writer.write(header.toBuilder(), input.readRawBytes((int) header.getPayloadLength()));
@@ -68,16 +73,34 @@ final class ZLinkServiceRelocationEnvelopeCodecTest {
 
     @Test
     void completeAndChunkedDecodersRejectCrossSectionReferenceMutations() throws IOException {
-        byte[] membershipMutation = mutateGolden(header -> header.hasSavedWork()
-                ? header.toBuilder().setSavedWork(header.getSavedWork().toBuilder().setParticipantId(4)).build()
-                : header);
-        assertThrows(IllegalArgumentException.class, () -> ZLinkRelocationStreamFixture.decode(membershipMutation));
+        byte[] membershipMutation =
+                mutateGolden(
+                        header ->
+                                header.hasSavedWork()
+                                        ? header.toBuilder()
+                                                .setSavedWork(
+                                                        header.getSavedWork().toBuilder()
+                                                                .setParticipantId(4))
+                                                .build()
+                                        : header);
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> ZLinkRelocationStreamFixture.decode(membershipMutation));
         assertThrows(IllegalArgumentException.class, () -> pushChunks(membershipMutation));
 
-        byte[] timerNameMutation = mutateGolden(header -> header.hasPendingTimerTick()
-                ? header.toBuilder().setPendingTimerTick(header.getPendingTimerTick().toBuilder().setTimerName("x")).build()
-                : header);
-        assertThrows(IllegalArgumentException.class, () -> ZLinkRelocationStreamFixture.decode(timerNameMutation));
+        byte[] timerNameMutation =
+                mutateGolden(
+                        header ->
+                                header.hasPendingTimerTick()
+                                        ? header.toBuilder()
+                                                .setPendingTimerTick(
+                                                        header.getPendingTimerTick().toBuilder()
+                                                                .setTimerName("x"))
+                                                .build()
+                                        : header);
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> ZLinkRelocationStreamFixture.decode(timerNameMutation));
         assertThrows(IllegalArgumentException.class, () -> pushChunks(timerNameMutation));
     }
 
@@ -93,7 +116,8 @@ final class ZLinkServiceRelocationEnvelopeCodecTest {
         var golden = golden();
         byte[] changed = golden.bytes().clone();
         byte[] payload = "{\"id\":1}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
-        int hexOffset = HexFormat.of().formatHex(changed).indexOf(HexFormat.of().formatHex(payload));
+        int hexOffset =
+                HexFormat.of().formatHex(changed).indexOf(HexFormat.of().formatHex(payload));
         assertTrue(hexOffset > 0 && hexOffset % 2 == 0);
         int offset = hexOffset / 2;
         changed[offset + payload.length - 2] = '2';
@@ -102,7 +126,8 @@ final class ZLinkServiceRelocationEnvelopeCodecTest {
         assertTrue(failure.getMessage().contains("relocation-stream-crc32c"));
     }
 
-    private static byte[] mutateGolden(java.util.function.UnaryOperator<ServiceWireV1.RelocationRecordHeader> mutation)
+    private static byte[] mutateGolden(
+            java.util.function.UnaryOperator<ServiceWireV1.RelocationRecordHeader> mutation)
             throws IOException {
         var input = CodedInputStream.newInstance(golden().bytes());
         var bytes = new java.io.ByteArrayOutputStream();
@@ -120,8 +145,10 @@ final class ZLinkServiceRelocationEnvelopeCodecTest {
     private static GoldenStream golden() throws IOException {
         var path = ZLinkWireFiles.golden("relocation-envelope-v2.json");
         var fixture = new ObjectMapper().readTree(Files.readString(path)).path("canonical").get(0);
-        return new GoldenStream(HexFormat.of().parseHex(fixture.path("streamHex").asText()),
-                fixture.path("streamLength").intValue(), fixture.path("streamCrc32c").longValue());
+        return new GoldenStream(
+                HexFormat.of().parseHex(fixture.path("streamHex").asText()),
+                fixture.path("streamLength").intValue(),
+                fixture.path("streamCrc32c").longValue());
     }
 
     private record GoldenStream(byte[] bytes, int size, long crc32c) {
@@ -135,7 +162,9 @@ final class ZLinkServiceRelocationEnvelopeCodecTest {
     private static void pushChunks(byte[] encoded) {
         var checksum = new CRC32C();
         checksum.update(encoded);
-        var reader = new ZLinkServiceRelocationEnvelopeCodec.StreamReader(encoded.length, checksum.getValue());
+        var reader =
+                new ZLinkServiceRelocationEnvelopeCodec.StreamReader(
+                        encoded.length, checksum.getValue());
         reader.push(Arrays.copyOfRange(encoded, 0, 2));
         reader.push(Arrays.copyOfRange(encoded, 2, encoded.length));
     }

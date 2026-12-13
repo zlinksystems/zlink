@@ -1,9 +1,5 @@
 package systems.zlink.framework.runtime.internal.locations;
 
-import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
-
-import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
-
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -13,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import static systems.zlink.framework.runtime.internal.locations.ZLinkAggregateCommitTestFixture.withPreparedAttempt;
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
 
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
@@ -48,6 +45,7 @@ import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
 import systems.zlink.framework.runtime.InMemoryRelocationStore;
 import systems.zlink.framework.runtime.host.ZLinkFrameworkRuntimeState;
 import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow.State;
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 import systems.zlink.framework.runtime.locations.ZLinkActorAuthorityPayloadCodec;
 import systems.zlink.framework.runtime.locations.ZLinkAuthorityKeyCodec;
 import systems.zlink.framework.runtime.locations.ZLinkInMemoryProviderLocationStore;
@@ -77,34 +75,60 @@ final class ZLinkProviderAuthorityRepositoryTest {
         String id = "broken-actor";
         String authorityKey = ZLinkAuthorityKeyCodec.actor(id);
         var key = ZLinkAuthorityKeyCodec.storeKey(authorityKey);
-        var allocation = new ZLinkPlacementAllocation(
-                ZLinkPlacementAllocationState.ACTIVE, ZLinkPlacementObjectKind.ACTOR, "Player",
-                new ZLinkMeshNodeDescriptorKey("game", RoutingId.from("node")), 1,
-                ZLinkPlacementCapacityBundle.actor(1));
-        byte[] original = corruptPayload
-                ? ZLinkProviderAuthorityRepository.encode(new ZLinkProviderAuthorityRepository.AuthorityRecord(
-                        new byte[] {0x5a, 0x4c, 0x41, 0x55, 1}, 1, 1, "owner", 1, allocation, Optional.empty()))
-                : new byte[] {'{'};
+        var allocation =
+                new ZLinkPlacementAllocation(
+                        ZLinkPlacementAllocationState.ACTIVE,
+                        ZLinkPlacementObjectKind.ACTOR,
+                        "Player",
+                        new ZLinkMeshNodeDescriptorKey("game", RoutingId.from("node")),
+                        1,
+                        ZLinkPlacementCapacityBundle.actor(1));
+        byte[] original =
+                corruptPayload
+                        ? ZLinkProviderAuthorityRepository.encode(
+                                new ZLinkProviderAuthorityRepository.AuthorityRecord(
+                                        new byte[] {0x5a, 0x4c, 0x41, 0x55, 1},
+                                        1,
+                                        1,
+                                        "owner",
+                                        1,
+                                        allocation,
+                                        Optional.empty()))
+                        : new byte[] {'{'};
         var open = (ZLinkStoreCancellation) () -> false;
-        provider.write(new ZLinkStoreWriteRequest(List.of(),
-                List.of(new ZLinkStorePut(key, original, null))), open).toCompletableFuture().join();
-        var before = assertInstanceOf(ZLinkStoreReadFound.class,
-                provider.read(key, open).toCompletableFuture().join());
+        provider.write(
+                        new ZLinkStoreWriteRequest(
+                                List.of(), List.of(new ZLinkStorePut(key, original, null))),
+                        open)
+                .toCompletableFuture()
+                .join();
+        var before =
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        provider.read(key, open).toCompletableFuture().join());
 
         var reads = repository.read(authorityKey, () -> false).toCompletableFuture();
-        var deletion = repository.compareExchange(authorityKey,
-                new ZLinkAuthorityExpectFound(before.value().version().value()),
-                new ZLinkAuthorityDelete(), () -> false).toCompletableFuture();
+        var deletion =
+                repository
+                        .compareExchange(
+                                authorityKey,
+                                new ZLinkAuthorityExpectFound(before.value().version().value()),
+                                new ZLinkAuthorityDelete(),
+                                () -> false)
+                        .toCompletableFuture();
         for (var attempt : List.of(reads, deletion)) {
-            var completion = assertThrows(java.util.concurrent.CompletionException.class, attempt::join);
+            var completion =
+                    assertThrows(java.util.concurrent.CompletionException.class, attempt::join);
             var failure = assertInstanceOf(ZLinkFrameworkException.class, completion.getCause());
             assertEquals(ZLinkFrameworkErrorKind.DATA_LOST, failure.kind());
             assertTrue(failure.getMessage().contains(id));
             assertTrue(failure.getMessage().contains("storeKey="));
         }
 
-        var after = assertInstanceOf(ZLinkStoreReadFound.class,
-                provider.read(key, open).toCompletableFuture().join());
+        var after =
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        provider.read(key, open).toCompletableFuture().join());
         assertEquals(before.value().version(), after.value().version());
         assertArrayEquals(original, after.value().bytes());
     }
@@ -113,36 +137,69 @@ final class ZLinkProviderAuthorityRepositoryTest {
     void discardedUserSpotSkipsAnUndecodableActorScanKey() {
         var provider = new ZLinkInMemoryProviderLocationStore();
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
-        var owner = assertInstanceOf(ZLinkOwnerLeaseClaimed.class,
-                owners.claim("spot-owner", Duration.ofMinutes(1)).toCompletableFuture().join()).token();
+        var owner =
+                assertInstanceOf(
+                                ZLinkOwnerLeaseClaimed.class,
+                                owners.claim("spot-owner", Duration.ofMinutes(1))
+                                        .toCompletableFuture()
+                                        .join())
+                        .token();
         var descriptors = new ZLinkProviderDescriptorRepository(provider);
         var descriptor = capacityDescriptor(owner);
-        descriptors.updateMeshNode(descriptor, ZLinkLocationWriteIntent.NEW_CLAIM)
-                .toCompletableFuture().join();
+        descriptors
+                .updateMeshNode(descriptor, ZLinkLocationWriteIntent.NEW_CLAIM)
+                .toCompletableFuture()
+                .join();
         var repository = new ZLinkProviderAuthorityRepository(provider, descriptors);
         var key = ZLinkAuthorityKeyCodec.spot("membership-evidence");
-        var reservation = assertInstanceOf(ZLinkObjectReserved.class,
-                repository.reserve(capacityRequest(key, descriptor, owner), () -> false)
-                        .toCompletableFuture().join()).reservation();
-        assertEquals(ZLinkObjectCommitResult.COMMITTED,
-                repository.commit(reservation,
-                        roomPayload(reservation, ZLinkServiceAuthorityPayloadCodec.State.READY),
-                        null, () -> false).toCompletableFuture().join());
-        var snapshot = assertInstanceOf(ZLinkAuthoritySnapshot.class,
-                repository.read(key, () -> false).toCompletableFuture().join());
+        var reservation =
+                assertInstanceOf(
+                                ZLinkObjectReserved.class,
+                                repository
+                                        .reserve(
+                                                capacityRequest(key, descriptor, owner),
+                                                () -> false)
+                                        .toCompletableFuture()
+                                        .join())
+                        .reservation();
+        assertEquals(
+                ZLinkObjectCommitResult.COMMITTED,
+                repository
+                        .commit(
+                                reservation,
+                                roomPayload(
+                                        reservation, ZLinkServiceAuthorityPayloadCodec.State.READY),
+                                null,
+                                () -> false)
+                        .toCompletableFuture()
+                        .join());
+        var snapshot =
+                assertInstanceOf(
+                        ZLinkAuthoritySnapshot.class,
+                        repository.read(key, () -> false).toCompletableFuture().join());
         var malformed = new ZLinkStoreKey("authority\0actor\0");
         byte[] invalid = {'{'};
-        provider.write(new ZLinkStoreWriteRequest(List.of(),
-                        List.of(new ZLinkStorePut(malformed, invalid, null))), () -> false)
-                .toCompletableFuture().join();
-        var before = assertInstanceOf(ZLinkStoreReadFound.class,
-                provider.read(malformed, () -> false).toCompletableFuture().join());
+        provider.write(
+                        new ZLinkStoreWriteRequest(
+                                List.of(), List.of(new ZLinkStorePut(malformed, invalid, null))),
+                        () -> false)
+                .toCompletableFuture()
+                .join();
+        var before =
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        provider.read(malformed, () -> false).toCompletableFuture().join());
 
-        assertTrue(repository.cleanupDiscarded(key, snapshot, owner, () -> false)
-                .toCompletableFuture().join());
+        assertTrue(
+                repository
+                        .cleanupDiscarded(key, snapshot, owner, () -> false)
+                        .toCompletableFuture()
+                        .join());
 
-        var after = assertInstanceOf(ZLinkStoreReadFound.class,
-                provider.read(malformed, () -> false).toCompletableFuture().join());
+        var after =
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        provider.read(malformed, () -> false).toCompletableFuture().join());
         assertEquals(before.value().version(), after.value().version());
         assertArrayEquals(invalid, after.value().bytes());
     }
@@ -152,51 +209,93 @@ final class ZLinkProviderAuthorityRepositoryTest {
     void discardedUserSpotRequiresCompleteActorMembershipEvidence(boolean corruptActor) {
         var provider = new ZLinkInMemoryProviderLocationStore();
         var owners = new ZLinkProviderOwnerLeaseRepository(provider);
-        var owner = assertInstanceOf(ZLinkOwnerLeaseClaimed.class,
-                owners.claim("spot-owner", Duration.ofMinutes(1)).toCompletableFuture().join()).token();
+        var owner =
+                assertInstanceOf(
+                                ZLinkOwnerLeaseClaimed.class,
+                                owners.claim("spot-owner", Duration.ofMinutes(1))
+                                        .toCompletableFuture()
+                                        .join())
+                        .token();
         var descriptors = new ZLinkProviderDescriptorRepository(provider);
         var descriptor = capacityDescriptor(owner);
-        descriptors.updateMeshNode(descriptor, ZLinkLocationWriteIntent.NEW_CLAIM)
-                .toCompletableFuture().join();
+        descriptors
+                .updateMeshNode(descriptor, ZLinkLocationWriteIntent.NEW_CLAIM)
+                .toCompletableFuture()
+                .join();
         var repository = new ZLinkProviderAuthorityRepository(provider, descriptors);
         var key = ZLinkAuthorityKeyCodec.spot("membership-evidence");
-        var reservation = assertInstanceOf(ZLinkObjectReserved.class,
-                repository.reserve(capacityRequest(key, descriptor, owner), () -> false)
-                        .toCompletableFuture().join()).reservation();
-        assertEquals(ZLinkObjectCommitResult.COMMITTED,
-                repository.commit(reservation,
-                        roomPayload(reservation, ZLinkServiceAuthorityPayloadCodec.State.READY),
-                        null, () -> false).toCompletableFuture().join());
-        var snapshot = assertInstanceOf(ZLinkAuthoritySnapshot.class,
-                repository.read(key, () -> false).toCompletableFuture().join());
+        var reservation =
+                assertInstanceOf(
+                                ZLinkObjectReserved.class,
+                                repository
+                                        .reserve(
+                                                capacityRequest(key, descriptor, owner),
+                                                () -> false)
+                                        .toCompletableFuture()
+                                        .join())
+                        .reservation();
+        assertEquals(
+                ZLinkObjectCommitResult.COMMITTED,
+                repository
+                        .commit(
+                                reservation,
+                                roomPayload(
+                                        reservation, ZLinkServiceAuthorityPayloadCodec.State.READY),
+                                null,
+                                () -> false)
+                        .toCompletableFuture()
+                        .join());
+        var snapshot =
+                assertInstanceOf(
+                        ZLinkAuthoritySnapshot.class,
+                        repository.read(key, () -> false).toCompletableFuture().join());
 
         if (!corruptActor) {
-            assertTrue(repository.cleanupDiscarded(key, snapshot, owner, () -> false)
-                    .toCompletableFuture().join());
-            assertInstanceOf(ZLinkAuthorityMissing.class,
+            assertTrue(
+                    repository
+                            .cleanupDiscarded(key, snapshot, owner, () -> false)
+                            .toCompletableFuture()
+                            .join());
+            assertInstanceOf(
+                    ZLinkAuthorityMissing.class,
                     repository.read(key, () -> false).toCompletableFuture().join());
             return;
         }
 
-        var actorKey = ZLinkAuthorityKeyCodec.storeKey(ZLinkAuthorityKeyCodec.actor("unreadable-member"));
+        var actorKey =
+                ZLinkAuthorityKeyCodec.storeKey(ZLinkAuthorityKeyCodec.actor("unreadable-member"));
         byte[] invalid = {'{'};
-        provider.write(new ZLinkStoreWriteRequest(List.of(),
-                        List.of(new ZLinkStorePut(actorKey, invalid, null))), () -> false)
-                .toCompletableFuture().join();
-        var actorBefore = assertInstanceOf(ZLinkStoreReadFound.class,
-                provider.read(actorKey, () -> false).toCompletableFuture().join());
-        var failure = assertThrows(java.util.concurrent.CompletionException.class,
-                () -> repository.cleanupDiscarded(key, snapshot, owner, () -> false)
-                        .toCompletableFuture().join());
+        provider.write(
+                        new ZLinkStoreWriteRequest(
+                                List.of(), List.of(new ZLinkStorePut(actorKey, invalid, null))),
+                        () -> false)
+                .toCompletableFuture()
+                .join();
+        var actorBefore =
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        provider.read(actorKey, () -> false).toCompletableFuture().join());
+        var failure =
+                assertThrows(
+                        java.util.concurrent.CompletionException.class,
+                        () ->
+                                repository
+                                        .cleanupDiscarded(key, snapshot, owner, () -> false)
+                                        .toCompletableFuture()
+                                        .join());
         var dataLost = assertInstanceOf(ZLinkFrameworkException.class, failure.getCause());
         assertEquals(ZLinkFrameworkErrorKind.DATA_LOST, dataLost.kind());
         assertTrue(dataLost.getMessage().contains("unreadable-member"));
-        var spotAfter = assertInstanceOf(ZLinkAuthoritySnapshot.class,
-                repository.read(key, () -> false).toCompletableFuture().join());
+        var spotAfter =
+                assertInstanceOf(
+                        ZLinkAuthoritySnapshot.class,
+                        repository.read(key, () -> false).toCompletableFuture().join());
         assertEquals(snapshot.storeVersion(), spotAfter.storeVersion());
         assertArrayEquals(snapshot.payload(), spotAfter.payload());
-        var actorAfter = assertInstanceOf(ZLinkStoreReadFound.class,
-                provider.read(actorKey, () -> false).toCompletableFuture().join());
+        var actorAfter =
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        provider.read(actorKey, () -> false).toCompletableFuture().join());
         assertEquals(actorBefore.value().version(), actorAfter.value().version());
         assertArrayEquals(invalid, actorAfter.value().bytes());
     }
@@ -209,32 +308,54 @@ final class ZLinkProviderAuthorityRepositoryTest {
         var corrupt = ZLinkAuthorityKeyCodec.storeKey(ZLinkAuthorityKeyCodec.actor("broken-actor"));
         var open = (ZLinkStoreCancellation) () -> false;
         byte[] invalid = {'{'};
-        provider.write(new ZLinkStoreWriteRequest(List.of(),
-                List.of(new ZLinkStorePut(corrupt, invalid, null))), open)
-                .toCompletableFuture().join();
-        var before = assertInstanceOf(ZLinkStoreReadFound.class,
-                provider.read(corrupt, open).toCompletableFuture().join());
+        provider.write(
+                        new ZLinkStoreWriteRequest(
+                                List.of(), List.of(new ZLinkStorePut(corrupt, invalid, null))),
+                        open)
+                .toCompletableFuture()
+                .join();
+        var before =
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        provider.read(corrupt, open).toCompletableFuture().join());
 
-        var fence = new ZLinkAggregateFence(
-                UUID.fromString("0f1e2d3c-4b5a-4968-8778-a1b2c3d4e5f6"), 7);
+        var fence =
+                new ZLinkAggregateFence(UUID.fromString("0f1e2d3c-4b5a-4968-8778-a1b2c3d4e5f6"), 7);
         assertAll(
                 () -> {
-                    var page = assertInstanceOf(ZLinkAuthorityPage.class,
-                            repository.list("zla1:a:", Optional.empty(), 10, () -> false)
-                                    .toCompletableFuture().join());
+                    var page =
+                            assertInstanceOf(
+                                    ZLinkAuthorityPage.class,
+                                    repository
+                                            .list("zla1:a:", Optional.empty(), 10, () -> false)
+                                            .toCompletableFuture()
+                                            .join());
                     assertEquals(1, page.items().size());
                     assertEquals(healthy, page.items().getFirst().key());
                 },
-                () -> assertEquals(ZLinkAggregateAbortResult.ALREADY_ABORTED,
-                        repository.abortAggregate(fence, () -> false).toCompletableFuture().join()),
-                () -> assertEquals(1L,
-                        repository.removeAllByOwner(new ZLinkLocationOwnerToken("idle-owner", 1))
-                                .toCompletableFuture().join()));
-        assertInstanceOf(ZLinkAuthorityMissing.class,
+                () ->
+                        assertEquals(
+                                ZLinkAggregateAbortResult.ALREADY_ABORTED,
+                                repository
+                                        .abortAggregate(fence, () -> false)
+                                        .toCompletableFuture()
+                                        .join()),
+                () ->
+                        assertEquals(
+                                1L,
+                                repository
+                                        .removeAllByOwner(
+                                                new ZLinkLocationOwnerToken("idle-owner", 1))
+                                        .toCompletableFuture()
+                                        .join()));
+        assertInstanceOf(
+                ZLinkAuthorityMissing.class,
                 repository.read(healthy, () -> false).toCompletableFuture().join());
 
-        var after = assertInstanceOf(ZLinkStoreReadFound.class,
-                provider.read(corrupt, open).toCompletableFuture().join());
+        var after =
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        provider.read(corrupt, open).toCompletableFuture().join());
         assertEquals(before.value().version(), after.value().version());
         assertArrayEquals(invalid, after.value().bytes());
     }
@@ -247,30 +368,57 @@ final class ZLinkProviderAuthorityRepositoryTest {
         String authorityKey = ZLinkAuthorityKeyCodec.actor(id);
         var key = ZLinkAuthorityKeyCodec.storeKey(authorityKey);
         var open = (ZLinkStoreCancellation) () -> false;
-        var valid = assertInstanceOf(ZLinkStoreReadFound.class,
-                provider.read(key, open).toCompletableFuture().join());
+        var valid =
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        provider.read(key, open).toCompletableFuture().join());
         var json = new com.fasterxml.jackson.databind.ObjectMapper();
-        var row = (com.fasterxml.jackson.databind.node.ObjectNode) json.readTree(valid.value().bytes());
+        var row =
+                (com.fasterxml.jackson.databind.node.ObjectNode)
+                        json.readTree(valid.value().bytes());
         row.remove("ownerId");
         byte[] original = json.writeValueAsBytes(row);
-        provider.write(new ZLinkStoreWriteRequest(List.of(),
-                List.of(new ZLinkStorePut(key, original, null))), open).toCompletableFuture().join();
-        var damaged = assertInstanceOf(ZLinkStoreReadFound.class,
-                provider.read(key, open).toCompletableFuture().join());
+        provider.write(
+                        new ZLinkStoreWriteRequest(
+                                List.of(), List.of(new ZLinkStorePut(key, original, null))),
+                        open)
+                .toCompletableFuture()
+                .join();
+        var damaged =
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        provider.read(key, open).toCompletableFuture().join());
 
-        var readFailure = assertThrows(java.util.concurrent.CompletionException.class,
-                () -> repository.read(authorityKey, () -> false).toCompletableFuture().join());
-        var deletionFailure = assertThrows(java.util.concurrent.CompletionException.class,
-                () -> repository.compareExchange(authorityKey,
-                        new ZLinkAuthorityExpectFound(damaged.value().version().value()),
-                        new ZLinkAuthorityDelete(), () -> false).toCompletableFuture().join());
+        var readFailure =
+                assertThrows(
+                        java.util.concurrent.CompletionException.class,
+                        () ->
+                                repository
+                                        .read(authorityKey, () -> false)
+                                        .toCompletableFuture()
+                                        .join());
+        var deletionFailure =
+                assertThrows(
+                        java.util.concurrent.CompletionException.class,
+                        () ->
+                                repository
+                                        .compareExchange(
+                                                authorityKey,
+                                                new ZLinkAuthorityExpectFound(
+                                                        damaged.value().version().value()),
+                                                new ZLinkAuthorityDelete(),
+                                                () -> false)
+                                        .toCompletableFuture()
+                                        .join());
         for (var result : List.of(readFailure, deletionFailure)) {
             var failure = assertInstanceOf(ZLinkFrameworkException.class, result.getCause());
             assertEquals(ZLinkFrameworkErrorKind.DATA_LOST, failure.kind());
             assertTrue(failure.getMessage().contains(id));
         }
-        var after = assertInstanceOf(ZLinkStoreReadFound.class,
-                provider.read(key, open).toCompletableFuture().join());
+        var after =
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        provider.read(key, open).toCompletableFuture().join());
         assertEquals(damaged.value().version(), after.value().version());
         assertArrayEquals(original, after.value().bytes());
     }
@@ -438,19 +586,45 @@ final class ZLinkProviderAuthorityRepositoryTest {
             ZLinkServiceAuthorityPayloadCodec codec,
             boolean ready) {
         if (kind == ZLinkPlacementObjectKind.ACTOR) {
-            return new ZLinkActorAuthorityPayloadCodec().encode(
-                    ready ? ZLinkActorAuthorityPayloadCodec.State.READY
-                            : ZLinkActorAuthorityPayloadCodec.State.CREATING,
-                    "room", id, descriptor.entrySpotId().orElseThrow(), 1, 1,
-                    owner.ownerId(), owner.leaseGeneration(), "idle", descriptor.rid(), 1);
+            return new ZLinkActorAuthorityPayloadCodec()
+                    .encode(
+                            ready
+                                    ? ZLinkActorAuthorityPayloadCodec.State.READY
+                                    : ZLinkActorAuthorityPayloadCodec.State.CREATING,
+                            "room",
+                            id,
+                            descriptor.entrySpotId().orElseThrow(),
+                            1,
+                            1,
+                            owner.ownerId(),
+                            owner.leaseGeneration(),
+                            "idle",
+                            descriptor.rid(),
+                            1);
         }
-        var state = ready ? ZLinkServiceAuthorityPayloadCodec.State.READY
-                : ZLinkServiceAuthorityPayloadCodec.State.CREATING;
+        var state =
+                ready
+                        ? ZLinkServiceAuthorityPayloadCodec.State.READY
+                        : ZLinkServiceAuthorityPayloadCodec.State.CREATING;
         return kind == ZLinkPlacementObjectKind.USER_SPOT
-                ? codec.encodeUser(state, "room", id, owner.ownerId(), owner.leaseGeneration(),
-                        "idle", descriptor.rid(), 1)
-                : codec.encodeInstance(state, "room", id, owner.ownerId(), owner.leaseGeneration(),
-                        "idle", descriptor.rid(), 1);
+                ? codec.encodeUser(
+                        state,
+                        "room",
+                        id,
+                        owner.ownerId(),
+                        owner.leaseGeneration(),
+                        "idle",
+                        descriptor.rid(),
+                        1)
+                : codec.encodeInstance(
+                        state,
+                        "room",
+                        id,
+                        owner.ownerId(),
+                        owner.leaseGeneration(),
+                        "idle",
+                        descriptor.rid(),
+                        1);
     }
 
     @Test
@@ -871,7 +1045,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
         fixture.repository()
                 .commit(
                         fixture.reservation(),
-                        roomPayload(fixture.reservation(), ZLinkServiceAuthorityPayloadCodec.State.READY),
+                        roomPayload(
+                                fixture.reservation(),
+                                ZLinkServiceAuthorityPayloadCodec.State.READY),
                         null,
                         () -> false)
                 .toCompletableFuture()
@@ -903,8 +1079,10 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                     && put.key().equals(authorityKey(fixture.key()))) {
                                 try {
                                     var record = json.readTree(put.bytes());
-                                    assertArrayEquals(before.payload(), java.util.Base64.getDecoder()
-                                            .decode(record.path("payload").asText()));
+                                    assertArrayEquals(
+                                            before.payload(),
+                                            java.util.Base64.getDecoder()
+                                                    .decode(record.path("payload").asText()));
                                     var relocation = record.path("aggregate").path("relocation");
                                     phases.add(
                                             relocation.isMissingNode()
@@ -1151,7 +1329,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 fixture.repository()
                         .commit(
                                 fixture.reservation(),
-                                roomPayload(fixture.reservation(), ZLinkServiceAuthorityPayloadCodec.State.READY),
+                                roomPayload(
+                                        fixture.reservation(),
+                                        ZLinkServiceAuthorityPayloadCodec.State.READY),
                                 null,
                                 () -> false)
                         .toCompletableFuture()
@@ -1167,7 +1347,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         fixture.repository()
                                 .commit(
                                         fixture.reservation(),
-                                        roomPayload(fixture.reservation(), ZLinkServiceAuthorityPayloadCodec.State.READY),
+                                        roomPayload(
+                                                fixture.reservation(),
+                                                ZLinkServiceAuthorityPayloadCodec.State.READY),
                                         null,
                                         () -> true)
                                 .toCompletableFuture()
@@ -1322,8 +1504,11 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                         descriptor.lifecycleGeneration(),
                         owner,
-                        reclaimActorPayload(ZLinkActorAuthorityPayloadCodec.State.CREATING,
-                                "player", owner, descriptor),
+                        reclaimActorPayload(
+                                ZLinkActorAuthorityPayloadCodec.State.CREATING,
+                                "player",
+                                owner,
+                                descriptor),
                         ZLinkPlacementCapacityBundle.actor(1));
         var first =
                 ((ZLinkObjectReserved)
@@ -1340,8 +1525,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         ZLinkCreationTerminalState.CREATED,
                         new byte[] {1},
                         Instant.now().plusSeconds(300));
-        byte[] readyPayload = reclaimActorPayload(
-                ZLinkActorAuthorityPayloadCodec.State.READY, "player", owner, descriptor);
+        byte[] readyPayload =
+                reclaimActorPayload(
+                        ZLinkActorAuthorityPayloadCodec.State.READY, "player", owner, descriptor);
         if (scenario.equals("relocation") || scenario.equals("relocationRecreate")) {
             byte[] canonical = readyPayload;
             var relocation =
@@ -1411,9 +1597,11 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                 nextDescriptor.meshName(), nextDescriptor.rid()),
                         nextDescriptor.lifecycleGeneration(),
                         newOwner,
-                        reclaimActorPayload(ZLinkActorAuthorityPayloadCodec.State.CREATING,
+                        reclaimActorPayload(
+                                ZLinkActorAuthorityPayloadCodec.State.CREATING,
                                 scenario.equals("typeMismatch") ? "different" : "player",
-                                newOwner, nextDescriptor),
+                                newOwner,
+                                nextDescriptor),
                         ZLinkPlacementCapacityBundle.actor(1));
         var retainedBefore = repository.read(key, () -> false).toCompletableFuture().get();
         if (testsReleaseWait) {
@@ -1513,12 +1701,24 @@ final class ZLinkProviderAuthorityRepositoryTest {
         }
     }
 
-    private static byte[] reclaimActorPayload(ZLinkActorAuthorityPayloadCodec.State state,
-            String type, ZLinkLocationOwnerToken owner, ZLinkMeshNodeDescriptor descriptor) {
-        return new ZLinkActorAuthorityPayloadCodec().encode(
-                state, type, "reclaim-actor", "reclaim-entry", 1, 1,
-                owner.ownerId(), owner.leaseGeneration(), descriptor.meshName(), descriptor.rid(),
-                descriptor.lifecycleGeneration());
+    private static byte[] reclaimActorPayload(
+            ZLinkActorAuthorityPayloadCodec.State state,
+            String type,
+            ZLinkLocationOwnerToken owner,
+            ZLinkMeshNodeDescriptor descriptor) {
+        return new ZLinkActorAuthorityPayloadCodec()
+                .encode(
+                        state,
+                        type,
+                        "reclaim-actor",
+                        "reclaim-entry",
+                        1,
+                        1,
+                        owner.ownerId(),
+                        owner.leaseGeneration(),
+                        descriptor.meshName(),
+                        descriptor.rid(),
+                        descriptor.lifecycleGeneration());
     }
 
     @RepeatedTest(100)
@@ -1599,7 +1799,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
         fixture.repository()
                 .commit(
                         fixture.reservation(),
-                        roomPayload(fixture.reservation(), ZLinkServiceAuthorityPayloadCodec.State.READY),
+                        roomPayload(
+                                fixture.reservation(),
+                                ZLinkServiceAuthorityPayloadCodec.State.READY),
                         null,
                         () -> false)
                 .toCompletableFuture()
@@ -2128,7 +2330,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 fixture.repository()
                         .commit(
                                 fixture.reservation(),
-                                roomPayload(fixture.reservation(), ZLinkServiceAuthorityPayloadCodec.State.CLOSING),
+                                roomPayload(
+                                        fixture.reservation(),
+                                        ZLinkServiceAuthorityPayloadCodec.State.CLOSING),
                                 null,
                                 () -> false)
                         .toCompletableFuture()
@@ -2147,7 +2351,11 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                 .compareExchange(
                                         fixture.key(),
                                         new ZLinkAuthorityExpectFound(before.storeVersion()),
-                                        ZLinkAuthorityMutation.reincarnate(roomPayload(fixture.reservation(), ZLinkServiceAuthorityPayloadCodec.State.READY)),
+                                        ZLinkAuthorityMutation.reincarnate(
+                                                roomPayload(
+                                                        fixture.reservation(),
+                                                        ZLinkServiceAuthorityPayloadCodec.State
+                                                                .READY)),
                                         () -> false)
                                 .toCompletableFuture()
                                 .get());
@@ -2157,7 +2365,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
         assertEquals(before.ownerId(), after.ownerId());
         assertEquals(before.ownerLeaseGeneration(), after.ownerLeaseGeneration());
         assertEquals(before.allocation(), after.allocation());
-        assertArrayEquals(roomPayload(fixture.reservation(), ZLinkServiceAuthorityPayloadCodec.State.READY), after.payload());
+        assertArrayEquals(
+                roomPayload(fixture.reservation(), ZLinkServiceAuthorityPayloadCodec.State.READY),
+                after.payload());
         assertCounterValue(
                 fixture.provider(), generationKey(OBJECT_COUNTER_KEY, fixture.key()), "3");
         assertCounterValue(
@@ -2201,7 +2411,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
             fixture.repository()
                     .commit(
                             fixture.reservation(),
-                            roomPayload(fixture.reservation(), ZLinkServiceAuthorityPayloadCodec.State.CLOSING),
+                            roomPayload(
+                                    fixture.reservation(),
+                                    ZLinkServiceAuthorityPayloadCodec.State.CLOSING),
                             null,
                             () -> false)
                     .toCompletableFuture()
@@ -2237,7 +2449,10 @@ final class ZLinkProviderAuthorityRepositoryTest {
                             .compareExchange(
                                     fixture.key(),
                                     new ZLinkAuthorityExpectFound(before.storeVersion()),
-                                    ZLinkAuthorityMutation.reincarnate(roomPayload(fixture.reservation(), ZLinkServiceAuthorityPayloadCodec.State.READY)),
+                                    ZLinkAuthorityMutation.reincarnate(
+                                            roomPayload(
+                                                    fixture.reservation(),
+                                                    ZLinkServiceAuthorityPayloadCodec.State.READY)),
                                     () -> false)
                             .toCompletableFuture()
                             .get());
@@ -2298,7 +2513,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
             fixture.repository()
                     .commit(
                             fixture.reservation(),
-                            roomPayload(fixture.reservation(), ZLinkServiceAuthorityPayloadCodec.State.CLOSING),
+                            roomPayload(
+                                    fixture.reservation(),
+                                    ZLinkServiceAuthorityPayloadCodec.State.CLOSING),
                             null,
                             () -> false)
                     .toCompletableFuture()
@@ -2327,7 +2544,11 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                     .compareExchange(
                                             fixture.key(),
                                             new ZLinkAuthorityExpectFound(before.storeVersion()),
-                                            ZLinkAuthorityMutation.reincarnate(roomPayload(fixture.reservation(), ZLinkServiceAuthorityPayloadCodec.State.READY)),
+                                            ZLinkAuthorityMutation.reincarnate(
+                                                    roomPayload(
+                                                            fixture.reservation(),
+                                                            ZLinkServiceAuthorityPayloadCodec.State
+                                                                    .READY)),
                                             () -> false)
                                     .toCompletableFuture()
                                     .get());
@@ -2346,7 +2567,10 @@ final class ZLinkProviderAuthorityRepositoryTest {
                                     .toCompletableFuture()
                                     .get());
             assertEquals(stored.storeVersion(), after.storeVersion());
-            assertArrayEquals(roomPayload(fixture.reservation(), ZLinkServiceAuthorityPayloadCodec.State.READY), after.payload());
+            assertArrayEquals(
+                    roomPayload(
+                            fixture.reservation(), ZLinkServiceAuthorityPayloadCodec.State.READY),
+                    after.payload());
             assertEquals(counterKey.equals(OBJECT_COUNTER_KEY) ? 7 : 2, after.objectGeneration());
             assertEquals(
                     counterKey.equals(AUTHORITY_OWNER_COUNTER_KEY) ? 7 : 2,
@@ -2360,7 +2584,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
         fixture.repository()
                 .commit(
                         fixture.reservation(),
-                        roomPayload(fixture.reservation(), ZLinkServiceAuthorityPayloadCodec.State.CLOSING),
+                        roomPayload(
+                                fixture.reservation(),
+                                ZLinkServiceAuthorityPayloadCodec.State.CLOSING),
                         null,
                         () -> false)
                 .toCompletableFuture()
@@ -2382,7 +2608,10 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         .compareExchange(
                                 fixture.key(),
                                 new ZLinkAuthorityExpectFound(before.storeVersion()),
-                                ZLinkAuthorityMutation.reincarnate(roomPayload(fixture.reservation(), ZLinkServiceAuthorityPayloadCodec.State.READY)),
+                                ZLinkAuthorityMutation.reincarnate(
+                                        roomPayload(
+                                                fixture.reservation(),
+                                                ZLinkServiceAuthorityPayloadCodec.State.READY)),
                                 () -> false)
                         .toCompletableFuture()
                         .get());
@@ -2440,7 +2669,8 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 repository
                         .commit(
                                 reservation,
-                                roomPayload(reservation, ZLinkServiceAuthorityPayloadCodec.State.READY),
+                                roomPayload(
+                                        reservation, ZLinkServiceAuthorityPayloadCodec.State.READY),
                                 null,
                                 () -> false)
                         .toCompletableFuture()
@@ -2508,7 +2738,8 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 repository
                         .commit(
                                 reservation,
-                                roomPayload(reservation, ZLinkServiceAuthorityPayloadCodec.State.READY),
+                                roomPayload(
+                                        reservation, ZLinkServiceAuthorityPayloadCodec.State.READY),
                                 null,
                                 () -> false)
                         .toCompletableFuture()
@@ -2680,7 +2911,8 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 repository
                         .commit(
                                 reservation,
-                                roomPayload(reservation, ZLinkServiceAuthorityPayloadCodec.State.READY),
+                                roomPayload(
+                                        reservation, ZLinkServiceAuthorityPayloadCodec.State.READY),
                                 null,
                                 () -> false)
                         .toCompletableFuture()
@@ -3164,7 +3396,8 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 repository
                         .commit(
                                 reservation,
-                                roomPayload(reservation, ZLinkServiceAuthorityPayloadCodec.State.READY),
+                                roomPayload(
+                                        reservation, ZLinkServiceAuthorityPayloadCodec.State.READY),
                                 null,
                                 () -> false)
                         .toCompletableFuture()
@@ -3367,7 +3600,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 repository
                         .commit(
                                 oldReservation,
-                                roomPayload(oldReservation, ZLinkServiceAuthorityPayloadCodec.State.READY),
+                                roomPayload(
+                                        oldReservation,
+                                        ZLinkServiceAuthorityPayloadCodec.State.READY),
                                 null,
                                 () -> false)
                         .toCompletableFuture()
@@ -3384,7 +3619,11 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         .token();
         var replacementDescriptor =
                 capacityDescriptor(
-                        replacementOwner, "mesh", RoutingId.from("zone-rid-replacement"), 1, List.of());
+                        replacementOwner,
+                        "mesh",
+                        RoutingId.from("zone-rid-replacement"),
+                        1,
+                        List.of());
         assertEquals(
                 ZLinkLocationWriteStatus.STORED,
                 descriptors
@@ -3446,7 +3685,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 repository
                         .commit(
                                 oldReservation,
-                                roomPayload(oldReservation, ZLinkServiceAuthorityPayloadCodec.State.READY),
+                                roomPayload(
+                                        oldReservation,
+                                        ZLinkServiceAuthorityPayloadCodec.State.READY),
                                 null,
                                 () -> false)
                         .toCompletableFuture()
@@ -3482,7 +3723,11 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         .token();
         var replacementDescriptor =
                 capacityDescriptor(
-                        replacementOwner, "mesh", RoutingId.from("zone-rid-replacement"), 1, List.of());
+                        replacementOwner,
+                        "mesh",
+                        RoutingId.from("zone-rid-replacement"),
+                        1,
+                        List.of());
         assertEquals(
                 ZLinkLocationWriteStatus.STORED,
                 descriptors
@@ -3540,7 +3785,11 @@ final class ZLinkProviderAuthorityRepositoryTest {
                         .token();
         var replacementDescriptor =
                 capacityDescriptor(
-                        replacementOwner, "mesh", RoutingId.from("zone-rid-replacement"), 1, List.of());
+                        replacementOwner,
+                        "mesh",
+                        RoutingId.from("zone-rid-replacement"),
+                        1,
+                        List.of());
         assertEquals(
                 ZLinkLocationWriteStatus.STORED,
                 descriptors
@@ -3658,7 +3907,8 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 repository
                         .commit(
                                 reservation,
-                                roomPayload(reservation, ZLinkServiceAuthorityPayloadCodec.State.READY),
+                                roomPayload(
+                                        reservation, ZLinkServiceAuthorityPayloadCodec.State.READY),
                                 null,
                                 () -> false)
                         .toCompletableFuture()
@@ -3800,27 +4050,46 @@ final class ZLinkProviderAuthorityRepositoryTest {
         var bad = ZLinkRelocationReplyRow.key(id, source, badOperation);
         var good = ZLinkRelocationReplyRow.key(id, source, goodOperation);
         byte[] damaged = {'{'};
-        byte[] row = """
+        byte[] row =
+                """
                 {"formatVersion":"1","objectKey":"zla1:a:5:actor","operationId":"00000000000000000000000000000002","relocationId":"00000000-0000-0001-0000-000000000002","replyRouteId":"1","source":{"leaseGeneration":"1","nodeGeneration":"1","nodeRid":"61","ownerId":"source"},"state":"accepted","writer":{"leaseGeneration":"1","ownerId":"writer"}}"""
-                .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8);
 
-        provider.write(new ZLinkStoreWriteRequest(List.of(), List.of(
-                new ZLinkStorePut(bad, damaged, Duration.ofHours(1)),
-                new ZLinkStorePut(good, row, Duration.ofHours(1)))), () -> false)
-                .toCompletableFuture().join();
-        var before = assertInstanceOf(ZLinkStoreReadFound.class,
-                provider.read(bad, () -> false).toCompletableFuture().join());
+        provider.write(
+                        new ZLinkStoreWriteRequest(
+                                List.of(),
+                                List.of(
+                                        new ZLinkStorePut(bad, damaged, Duration.ofHours(1)),
+                                        new ZLinkStorePut(good, row, Duration.ofHours(1)))),
+                        () -> false)
+                .toCompletableFuture()
+                .join();
+        var before =
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        provider.read(bad, () -> false).toCompletableFuture().join());
 
-        var failure = assertThrows(java.util.concurrent.CompletionException.class,
-                () -> repository.readRelocationReply(id, source, badOperation, () -> false)
-                        .toCompletableFuture().join());
-        assertEquals(ZLinkFrameworkErrorKind.DATA_LOST,
+        var failure =
+                assertThrows(
+                        java.util.concurrent.CompletionException.class,
+                        () ->
+                                repository
+                                        .readRelocationReply(id, source, badOperation, () -> false)
+                                        .toCompletableFuture()
+                                        .join());
+        assertEquals(
+                ZLinkFrameworkErrorKind.DATA_LOST,
                 assertInstanceOf(ZLinkFrameworkException.class, failure.getCause()).kind());
-        var active = repository.readActiveRelocationReplies(id, () -> false)
-                .toCompletableFuture().join();
+        var active =
+                repository
+                        .readActiveRelocationReplies(id, () -> false)
+                        .toCompletableFuture()
+                        .join();
         assertEquals(List.of(good), active.stream().map(entry -> entry.row().key()).toList());
-        var after = assertInstanceOf(ZLinkStoreReadFound.class,
-                provider.read(bad, () -> false).toCompletableFuture().join());
+        var after =
+                assertInstanceOf(
+                        ZLinkStoreReadFound.class,
+                        provider.read(bad, () -> false).toCompletableFuture().join());
         assertEquals(before.value().version(), after.value().version());
         assertArrayEquals(damaged, after.value().bytes());
     }
@@ -3867,11 +4136,12 @@ final class ZLinkProviderAuthorityRepositoryTest {
         }
         assertTrue(
                 new ZLinkProviderLocationRepository(fixture.store())
-                        .readActiveRelocationReplies(prepared.fence().aggregateId(), () -> false)
-                        .toCompletableFuture()
-                        .join()
-                        .stream()
-                        .noneMatch(stored -> stored.row().state() == State.PENDING));
+                                .readActiveRelocationReplies(
+                                        prepared.fence().aggregateId(), () -> false)
+                                .toCompletableFuture()
+                                .join()
+                                .stream()
+                                .noneMatch(stored -> stored.row().state() == State.PENDING));
     }
 
     @org.junit.jupiter.params.ParameterizedTest
@@ -3967,12 +4237,12 @@ final class ZLinkProviderAuthorityRepositoryTest {
         assertEquals(
                 1,
                 new ZLinkProviderLocationRepository(dropped)
-                        .readActiveRelocationReplies(result.relocationId(), () -> false)
-                        .toCompletableFuture()
-                        .join()
-                        .stream()
-                        .filter(entry -> entry.row().state() == State.PENDING)
-                        .count());
+                                .readActiveRelocationReplies(result.relocationId(), () -> false)
+                                .toCompletableFuture()
+                                .join()
+                                .stream()
+                                .filter(entry -> entry.row().state() == State.PENDING)
+                                .count());
         var next =
                 repository
                         .updateRelocationReply(result.withState(terminal), () -> false)
@@ -4001,11 +4271,11 @@ final class ZLinkProviderAuthorityRepositoryTest {
         assertEquals(2, dropped.writes);
         assertTrue(
                 new ZLinkProviderLocationRepository(dropped)
-                        .readActiveRelocationReplies(result.relocationId(), () -> false)
-                        .toCompletableFuture()
-                        .join()
-                        .stream()
-                        .noneMatch(entry -> entry.row().state() == State.PENDING));
+                                .readActiveRelocationReplies(result.relocationId(), () -> false)
+                                .toCompletableFuture()
+                                .join()
+                                .stream()
+                                .noneMatch(entry -> entry.row().state() == State.PENDING));
         clock.advance(Duration.ofMinutes(5).minusNanos(1));
         assertInstanceOf(
                 ZLinkStoreReadFound.class,
@@ -4385,7 +4655,12 @@ final class ZLinkProviderAuthorityRepositoryTest {
             assertEquals(
                     ZLinkObjectCommitResult.COMMITTED,
                     repository
-                            .commit(reservation, roomPayload(reservation, ZLinkServiceAuthorityPayloadCodec.State.READY), () -> false)
+                            .commit(
+                                    reservation,
+                                    roomPayload(
+                                            reservation,
+                                            ZLinkServiceAuthorityPayloadCodec.State.READY),
+                                    () -> false)
                             .toCompletableFuture()
                             .join());
         }
@@ -5342,8 +5617,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
 
     private static byte[] encodedAuthorityRecord() {
         var descriptor = new ZLinkMeshNodeDescriptorKey("game", RoutingId.from("node-a"));
-        return encodedAuthorityRecord(sourceActorPayload("seed", new ZLinkLocationOwnerToken("owner-a", 1),
-                descriptor, 1));
+        return encodedAuthorityRecord(
+                sourceActorPayload(
+                        "seed", new ZLinkLocationOwnerToken("owner-a", 1), descriptor, 1));
     }
 
     static ZLinkObjectReservationRequest capacityRequest(
@@ -5358,11 +5634,16 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 new ZLinkMeshNodeDescriptorKey(descriptor.meshName(), descriptor.rid()),
                 descriptor.lifecycleGeneration(),
                 owner,
-                new ZLinkServiceAuthorityPayloadCodec().encodeUser(
-                        ZLinkServiceAuthorityPayloadCodec.State.CREATING, "room",
-                        ZLinkAuthorityKeyCodec.decode(authorityKey).id(), owner.ownerId(),
-                        owner.leaseGeneration(), descriptor.meshName(), descriptor.rid(),
-                        descriptor.lifecycleGeneration()),
+                new ZLinkServiceAuthorityPayloadCodec()
+                        .encodeUser(
+                                ZLinkServiceAuthorityPayloadCodec.State.CREATING,
+                                "room",
+                                ZLinkAuthorityKeyCodec.decode(authorityKey).id(),
+                                owner.ownerId(),
+                                owner.leaseGeneration(),
+                                descriptor.meshName(),
+                                descriptor.rid(),
+                                descriptor.lifecycleGeneration()),
                 ZLinkPlacementCapacityBundle.spot(ZLinkPlacementObjectKind.USER_SPOT, "room", 1));
     }
 
@@ -5370,10 +5651,16 @@ final class ZLinkProviderAuthorityRepositoryTest {
             ZLinkObjectReservation reservation, ZLinkServiceAuthorityPayloadCodec.State state) {
         var owner = reservation.targetOwner();
         var target = reservation.targetDescriptor();
-        return new ZLinkServiceAuthorityPayloadCodec().encodeUser(
-                state, "room", ZLinkAuthorityKeyCodec.decode(reservation.authorityKey()).id(),
-                owner.ownerId(), owner.leaseGeneration(), target.meshName(), target.rid(),
-                reservation.targetDescriptorLifecycleGeneration());
+        return new ZLinkServiceAuthorityPayloadCodec()
+                .encodeUser(
+                        state,
+                        "room",
+                        ZLinkAuthorityKeyCodec.decode(reservation.authorityKey()).id(),
+                        owner.ownerId(),
+                        owner.leaseGeneration(),
+                        target.meshName(),
+                        target.rid(),
+                        reservation.targetDescriptorLifecycleGeneration());
     }
 
     private static void assertCounterValue(ZLinkLocationStore provider, String key, String expected)
@@ -5418,7 +5705,8 @@ final class ZLinkProviderAuthorityRepositoryTest {
                 repository
                         .commit(
                                 reservation,
-                                roomPayload(reservation, ZLinkServiceAuthorityPayloadCodec.State.READY),
+                                roomPayload(
+                                        reservation, ZLinkServiceAuthorityPayloadCodec.State.READY),
                                 null,
                                 () -> false)
                         .toCompletableFuture()
@@ -5448,7 +5736,9 @@ final class ZLinkProviderAuthorityRepositoryTest {
         assertEquals(original.targetOwner().ownerId(), observed.ownerId());
         assertEquals(original.targetOwner().leaseGeneration(), observed.ownerLeaseGeneration());
         assertEquals(original.targetDescriptor(), observed.allocation().descriptor());
-        assertArrayEquals(roomPayload(original, ZLinkServiceAuthorityPayloadCodec.State.READY), observed.payload());
+        assertArrayEquals(
+                roomPayload(original, ZLinkServiceAuthorityPayloadCodec.State.READY),
+                observed.payload());
     }
 
     private static void zeroCapacityRow(ZLinkLocationStore provider, ZLinkStoreKey key)
@@ -5537,10 +5827,14 @@ final class ZLinkProviderAuthorityRepositoryTest {
     }
 
     private static byte[] encodedAuthorityRecord(byte[] payload) {
-        var allocation = new ZLinkPlacementAllocation(
-                ZLinkPlacementAllocationState.ACTIVE, ZLinkPlacementObjectKind.ACTOR, "actor",
-                new ZLinkMeshNodeDescriptorKey("game", RoutingId.from("node-a")), 1,
-                ZLinkPlacementCapacityBundle.actor(1));
+        var allocation =
+                new ZLinkPlacementAllocation(
+                        ZLinkPlacementAllocationState.ACTIVE,
+                        ZLinkPlacementObjectKind.ACTOR,
+                        "actor",
+                        new ZLinkMeshNodeDescriptorKey("game", RoutingId.from("node-a")),
+                        1,
+                        ZLinkPlacementCapacityBundle.actor(1));
         return ZLinkProviderAuthorityRepository.encode(
                 new ZLinkProviderAuthorityRepository.AuthorityRecord(
                         payload, 1, 1, "owner-a", 1, allocation, Optional.empty()));

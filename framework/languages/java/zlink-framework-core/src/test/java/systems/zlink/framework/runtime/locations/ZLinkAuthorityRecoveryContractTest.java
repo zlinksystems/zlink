@@ -1,8 +1,8 @@
 package systems.zlink.framework.runtime.locations;
 
-import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
-
 import static org.junit.jupiter.api.Assertions.*;
+
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
 
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
@@ -421,10 +421,19 @@ final class ZLinkAuthorityRecoveryContractTest {
         assertEquals(capacity, f.capacity());
         f.publish(1);
         String reserved = ZLinkAuthorityKeyCodec.spot("reserved");
-        f.reserve(reserved, false, new ZLinkServiceAuthorityPayloadCodec().encodeUser(
-                ZLinkServiceAuthorityPayloadCodec.State.CREATING, "room", "reserved",
-                f.owner.ownerId(), f.owner.leaseGeneration(), f.node.meshName(), f.node.rid(),
-                f.publishedLifecycle));
+        f.reserve(
+                reserved,
+                false,
+                new ZLinkServiceAuthorityPayloadCodec()
+                        .encodeUser(
+                                ZLinkServiceAuthorityPayloadCodec.State.CREATING,
+                                "room",
+                                "reserved",
+                                f.owner.ownerId(),
+                                f.owner.leaseGeneration(),
+                                f.node.meshName(),
+                                f.node.rid(),
+                                f.publishedLifecycle));
         var reservation = f.read(reserved);
         assertInstanceOf(ZLinkAuthorityConflict.class, f.preserve(reserved, reservation));
         assertFalse(f.cleanup(reserved, reservation));
@@ -582,63 +591,85 @@ final class ZLinkAuthorityRecoveryContractTest {
         var invalidSpot = invalid.spot("invalid");
         var member = invalid.actor("member", "invalid", invalidSpot.objectGeneration());
         String invalidKey = ZLinkAuthorityKeyCodec.spot("invalid");
-        var corrupted = assertInstanceOf(
-                ZLinkAuthorityStored.class,
-                await(
-                        invalid.repository.compareExchange(
-                                invalidKey,
-                                new ZLinkAuthorityExpectFound(invalidSpot.storeVersion()),
-                                new ZLinkAuthorityPut(new byte[] {1}),
-                                () -> false)));
+        var corrupted =
+                assertInstanceOf(
+                        ZLinkAuthorityStored.class,
+                        await(
+                                invalid.repository.compareExchange(
+                                        invalidKey,
+                                        new ZLinkAuthorityExpectFound(invalidSpot.storeVersion()),
+                                        new ZLinkAuthorityPut(new byte[] {1}),
+                                        () -> false)));
         // Location runtime §3.4, spec/66 01855e2dfa and #66 condition 5
         // require DataLost and retention for unreadable records in either store.
         if (provider) {
             var key = ZLinkAuthorityKeyCodec.storeKey(invalidKey);
-            var persisted = assertInstanceOf(
-                    systems.zlink.framework.locationprovider.ZLinkStoreReadFound.class,
-                    await(invalid.raw.read(key, () -> false)));
-            for (Runnable action : List.<Runnable>of(
-                    () -> invalid.read(invalidKey), () -> invalid.cleanup(invalidKey, invalidSpot))) {
+            var persisted =
+                    assertInstanceOf(
+                            systems.zlink.framework.locationprovider.ZLinkStoreReadFound.class,
+                            await(invalid.raw.read(key, () -> false)));
+            for (Runnable action :
+                    List.<Runnable>of(
+                            () -> invalid.read(invalidKey),
+                            () -> invalid.cleanup(invalidKey, invalidSpot))) {
                 Throwable failure = assertThrows(RuntimeException.class, action::run);
                 while (failure instanceof CompletionException && failure.getCause() != null) {
                     failure = failure.getCause();
                 }
-                assertEquals(systems.zlink.framework.errors.ZLinkFrameworkErrorKind.DATA_LOST,
-                        assertInstanceOf(systems.zlink.framework.errors.ZLinkFrameworkException.class,
-                                failure).kind());
+                assertEquals(
+                        systems.zlink.framework.errors.ZLinkFrameworkErrorKind.DATA_LOST,
+                        assertInstanceOf(
+                                        systems.zlink.framework.errors.ZLinkFrameworkException
+                                                .class,
+                                        failure)
+                                .kind());
             }
-            var retained = assertInstanceOf(
-                    systems.zlink.framework.locationprovider.ZLinkStoreReadFound.class,
-                    await(invalid.raw.read(key, () -> false)));
+            var retained =
+                    assertInstanceOf(
+                            systems.zlink.framework.locationprovider.ZLinkStoreReadFound.class,
+                            await(invalid.raw.read(key, () -> false)));
             assertEquals(persisted.value().version(), retained.value().version());
             assertArrayEquals(persisted.value().bytes(), retained.value().bytes());
         } else {
             var rowsField = ZLinkInMemoryAuthorityStore.class.getDeclaredField("rows");
             rowsField.setAccessible(true);
-            var rows = (Map<?, ?>) rowsField.get(
-                    ((ZLinkInMemoryLocationStore) invalid.repository).authority);
+            var rows =
+                    (Map<?, ?>)
+                            rowsField.get(
+                                    ((ZLinkInMemoryLocationStore) invalid.repository).authority);
             var persisted = rows.get(invalidKey);
             assertNotNull(persisted);
-            for (Runnable action : List.<Runnable>of(
-                    () -> invalid.cleanup(invalidKey, invalidSpot),
-                    () -> invalid.read(invalidKey),
-                    () -> await(invalid.repository.compareExchange(
-                            invalidKey,
-                            new ZLinkAuthorityExpectFound(corrupted.storeVersion()),
-                            new ZLinkAuthorityPut(invalidSpot.payload()),
-                            () -> false)))) {
+            for (Runnable action :
+                    List.<Runnable>of(
+                            () -> invalid.cleanup(invalidKey, invalidSpot),
+                            () -> invalid.read(invalidKey),
+                            () ->
+                                    await(
+                                            invalid.repository.compareExchange(
+                                                    invalidKey,
+                                                    new ZLinkAuthorityExpectFound(
+                                                            corrupted.storeVersion()),
+                                                    new ZLinkAuthorityPut(invalidSpot.payload()),
+                                                    () -> false)))) {
                 Throwable failure = assertThrows(RuntimeException.class, action::run);
                 while (failure instanceof CompletionException && failure.getCause() != null) {
                     failure = failure.getCause();
                 }
-                assertEquals(systems.zlink.framework.errors.ZLinkFrameworkErrorKind.DATA_LOST,
-                        assertInstanceOf(systems.zlink.framework.errors.ZLinkFrameworkException.class,
-                                failure).kind());
+                assertEquals(
+                        systems.zlink.framework.errors.ZLinkFrameworkErrorKind.DATA_LOST,
+                        assertInstanceOf(
+                                        systems.zlink.framework.errors.ZLinkFrameworkException
+                                                .class,
+                                        failure)
+                                .kind());
             }
             assertSame(persisted, rows.get(invalidKey));
-            var page = assertInstanceOf(ZLinkAuthorityPage.class, await(invalid.repository.list(
-                    "", Optional.empty(), 10, () -> false)));
-            assertEquals(List.of(ZLinkAuthorityKeyCodec.actor("member")),
+            var page =
+                    assertInstanceOf(
+                            ZLinkAuthorityPage.class,
+                            await(invalid.repository.list("", Optional.empty(), 10, () -> false)));
+            assertEquals(
+                    List.of(ZLinkAuthorityKeyCodec.actor("member")),
                     page.items().stream().map(ZLinkAuthorityEntry::key).toList());
         }
         assertEquals(

@@ -29,10 +29,26 @@ final class ZLinkServiceAuthorityPayloadCodecTest {
         var state = ZLinkServiceAuthorityPayloadCodec.State.READY;
         var node = RoutingId.from("node");
         for (long generation : new long[] {1, Long.MAX_VALUE}) {
-            var user = codec.encodeUser(ZLinkServiceAuthorityPayloadCodec.State.READY,
-                    "room", "spot", "owner", 1, "mesh", node, generation);
-            var instance = codec.encodeInstance(ZLinkServiceAuthorityPayloadCodec.State.READY,
-                    "room", "spot", "owner", 1, "mesh", node, generation);
+            var user =
+                    codec.encodeUser(
+                            ZLinkServiceAuthorityPayloadCodec.State.READY,
+                            "room",
+                            "spot",
+                            "owner",
+                            1,
+                            "mesh",
+                            node,
+                            generation);
+            var instance =
+                    codec.encodeInstance(
+                            ZLinkServiceAuthorityPayloadCodec.State.READY,
+                            "room",
+                            "spot",
+                            "owner",
+                            1,
+                            "mesh",
+                            node,
+                            generation);
             assertEquals(generation, codec.decode(user).orElseThrow().nodeGeneration());
             assertEquals(generation, codec.decode(instance).orElseThrow().nodeGeneration());
         }
@@ -40,16 +56,22 @@ final class ZLinkServiceAuthorityPayloadCodecTest {
             var user = codec.encodeUser(state, "room", "spot", "owner", 1, "mesh", node, 1);
             var instance = codec.encodeInstance(state, "room", "spot", "owner", 1, "mesh", node, 1);
             for (byte[] encoded : new byte[][] {user, instance}) {
-                int generationOffset = encoded.length - Integer.BYTES - 2 * (1 + Integer.BYTES)
-                        - Long.BYTES;
+                int generationOffset =
+                        encoded.length - Integer.BYTES - 2 * (1 + Integer.BYTES) - Long.BYTES;
                 ByteBuffer.wrap(encoded).putLong(generationOffset, generation);
                 updateChecksum(encoded);
                 assertTrue(codec.decode(encoded).isEmpty());
             }
-            assertThrows(IllegalArgumentException.class,
-                    () -> codec.encodeUser(state, "room", "spot", "owner", 1, "mesh", node, generation));
-            assertThrows(IllegalArgumentException.class,
-                    () -> codec.encodeInstance(state, "room", "spot", "owner", 1, "mesh", node, generation));
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () ->
+                            codec.encodeUser(
+                                    state, "room", "spot", "owner", 1, "mesh", node, generation));
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () ->
+                            codec.encodeInstance(
+                                    state, "room", "spot", "owner", 1, "mesh", node, generation));
         }
     }
 

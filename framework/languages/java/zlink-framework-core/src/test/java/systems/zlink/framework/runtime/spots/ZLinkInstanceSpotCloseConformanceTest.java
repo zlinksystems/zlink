@@ -1,7 +1,8 @@
 package systems.zlink.framework.runtime.spots;
 
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
 import static org.junit.jupiter.api.Assertions.*;
+
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
 
 import com.fasterxml.jackson.databind.JsonNode;
 

@@ -833,8 +833,10 @@ final class ZLinkInMemoryAggregateCapacityTest {
                                                         7,
                                                         owner,
                                                         sourceActorPayload(
-                                                                owner, actorId,
-                                                                ZLinkActorAuthorityPayloadCodec.State.CREATING),
+                                                                owner,
+                                                                actorId,
+                                                                ZLinkActorAuthorityPayloadCodec
+                                                                        .State.CREATING),
                                                         ZLinkPlacementCapacityBundle.actor(1)),
                                                 () -> false)
                                         .toCompletableFuture()
@@ -849,9 +851,15 @@ final class ZLinkInMemoryAggregateCapacityTest {
                         .state());
         assertEquals(
                 ZLinkObjectCommitResult.COMMITTED,
-                store.commit(reserved, sourceActorPayload(
-                                owner, actorId, ZLinkActorAuthorityPayloadCodec.State.READY), () -> false)
-                        .toCompletableFuture().get());
+                store.commit(
+                                reserved,
+                                sourceActorPayload(
+                                        owner,
+                                        actorId,
+                                        ZLinkActorAuthorityPayloadCodec.State.READY),
+                                () -> false)
+                        .toCompletableFuture()
+                        .get());
         assertEquals(0, store.pendingCapacity(SOURCE_DESCRIPTOR, 7));
         assertEquals(1, store.activeCapacity(SOURCE_DESCRIPTOR, 7));
         return assertInstanceOf(
@@ -860,11 +868,14 @@ final class ZLinkInMemoryAggregateCapacityTest {
     }
 
     private static byte[] sourceActorPayload(Fixture fixture, String actorId) {
-        return sourceActorPayload(fixture.source, actorId, ZLinkActorAuthorityPayloadCodec.State.READY);
+        return sourceActorPayload(
+                fixture.source, actorId, ZLinkActorAuthorityPayloadCodec.State.READY);
     }
 
     private static byte[] sourceActorPayload(
-            ZLinkLocationOwnerToken source, String actorId, ZLinkActorAuthorityPayloadCodec.State state) {
+            ZLinkLocationOwnerToken source,
+            String actorId,
+            ZLinkActorAuthorityPayloadCodec.State state) {
         return new ZLinkActorAuthorityPayloadCodec()
                 .encode(
                         state,

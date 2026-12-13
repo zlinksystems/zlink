@@ -1,6 +1,7 @@
 package systems.zlink.framework.runtime.internal.service;
 
 import systems.zlink.contracts.core.RoutingId;
+
 import zlink.framework.service.v1.ServiceWireV1;
 
 import java.nio.ByteBuffer;
@@ -11,7 +12,9 @@ public final class ZLinkControlWireTestDecoder {
 
     public static ZLinkServiceNodeDescriptor decodeAdmission(
             ZLinkServiceM6AWireCodec codec,
-            byte[] frame, int expectedCommand, RoutingId sourceRoutingId) {
+            byte[] frame,
+            int expectedCommand,
+            RoutingId sourceRoutingId) {
         var record = ZLinkServiceM6AWireCodec.parseRecord(ByteBuffer.wrap(frame));
         ZLinkServiceM6AWireCodec.validateRecord(record, 1, -1);
         if (record.getCommandCase().getNumber() != expectedCommand) {
@@ -22,57 +25,76 @@ public final class ZLinkControlWireTestDecoder {
 
     public static ZLinkServiceM6BWireCodec.BoundSessionBind decodeBoundSessionBindHeader(
             ZLinkServiceM6BWireCodec codec, byte[] frame) {
-        return codec.projectBoundSessionBind(requireControlRecord(
-                frame, ServiceWireV1.ServiceRecord.CommandCase.BOUND_SESSION_BIND).getBoundSessionBind());
+        return codec.projectBoundSessionBind(
+                requireControlRecord(
+                                frame, ServiceWireV1.ServiceRecord.CommandCase.BOUND_SESSION_BIND)
+                        .getBoundSessionBind());
     }
 
     public static ZLinkServiceM6BWireCodec.BoundSessionClose decodeBoundSessionClose(
             ZLinkServiceM6BWireCodec codec, byte[] frame) {
-        return codec.projectBoundSessionClose(requireControlRecord(
-                frame, ServiceWireV1.ServiceRecord.CommandCase.BOUND_SESSION_CLOSE).getBoundSessionClose());
+        return codec.projectBoundSessionClose(
+                requireControlRecord(
+                                frame, ServiceWireV1.ServiceRecord.CommandCase.BOUND_SESSION_CLOSE)
+                        .getBoundSessionClose());
     }
 
     public static ZLinkServiceM6BWireCodec.BoundSessionReplaced decodeBoundSessionReplaced(
             ZLinkServiceM6BWireCodec codec, byte[] frame) {
-        return codec.projectBoundSessionReplaced(requireControlRecord(
-                frame, ServiceWireV1.ServiceRecord.CommandCase.BOUND_SESSION_REPLACED)
-                .getBoundSessionReplaced());
+        return codec.projectBoundSessionReplaced(
+                requireControlRecord(
+                                frame,
+                                ServiceWireV1.ServiceRecord.CommandCase.BOUND_SESSION_REPLACED)
+                        .getBoundSessionReplaced());
     }
 
     public static ZLinkServiceM6BWireCodec.UserSpotCreate decodeUserSpotCreateHeader(
             ZLinkServiceM6BWireCodec codec, byte[] frame) {
-        return codec.projectUserSpotCreate(requireControlRecord(
-                frame, ServiceWireV1.ServiceRecord.CommandCase.USER_SPOT_CREATE).getUserSpotCreate());
+        return codec.projectUserSpotCreate(
+                requireControlRecord(
+                                frame, ServiceWireV1.ServiceRecord.CommandCase.USER_SPOT_CREATE)
+                        .getUserSpotCreate());
     }
 
     public static ZLinkServiceM6BWireCodec.ActorCreate decodeActorCreateHeader(
             ZLinkServiceM6BWireCodec codec, byte[] frame) {
-        return codec.projectActorCreate(requireControlRecord(
-                frame, ServiceWireV1.ServiceRecord.CommandCase.ACTOR_CREATE).getActorCreate());
+        return codec.projectActorCreate(
+                requireControlRecord(frame, ServiceWireV1.ServiceRecord.CommandCase.ACTOR_CREATE)
+                        .getActorCreate());
     }
 
     public static ZLinkServiceM6BWireCodec.UserSpotClose decodeUserSpotCloseHeader(
             ZLinkServiceM6BWireCodec codec, byte[] frame) {
-        return codec.projectUserSpotClose(requireControlRecord(
-                frame, ServiceWireV1.ServiceRecord.CommandCase.USER_SPOT_CLOSE).getUserSpotClose());
+        return codec.projectUserSpotClose(
+                requireControlRecord(frame, ServiceWireV1.ServiceRecord.CommandCase.USER_SPOT_CLOSE)
+                        .getUserSpotClose());
     }
 
     public static ZLinkServiceM6BWireCodec.SessionRelocationRoute decodeSessionRelocationRoute(
             ZLinkServiceM6BWireCodec codec, byte[] frame) {
-        return codec.projectSessionRelocationRoute(requireControlRecord(
-                frame, ServiceWireV1.ServiceRecord.CommandCase.SESSION_RELOCATION_ROUTE).getSessionRelocationRoute());
+        return codec.projectSessionRelocationRoute(
+                requireControlRecord(
+                                frame,
+                                ServiceWireV1.ServiceRecord.CommandCase.SESSION_RELOCATION_ROUTE)
+                        .getSessionRelocationRoute());
     }
 
     public static ZLinkServiceM6BWireCodec.SessionRelocationSeal decodeSessionRelocationSeal(
             ZLinkServiceM6BWireCodec codec, byte[] frame) {
-        return codec.projectSessionRelocationSeal(requireControlRecord(
-                frame, ServiceWireV1.ServiceRecord.CommandCase.SESSION_RELOCATION_SEAL).getSessionRelocationSeal());
+        return codec.projectSessionRelocationSeal(
+                requireControlRecord(
+                                frame,
+                                ServiceWireV1.ServiceRecord.CommandCase.SESSION_RELOCATION_SEAL)
+                        .getSessionRelocationSeal());
     }
 
     public static ZLinkServiceM6BWireCodec.SessionRelocationSealed decodeSessionRelocationSealed(
             ZLinkServiceM6BWireCodec codec, byte[] frame) {
-        return codec.projectSessionRelocationSealed(requireControlRecord(
-                frame, ServiceWireV1.ServiceRecord.CommandCase.SESSION_RELOCATION_SEALED).getSessionRelocationSealed());
+        return codec.projectSessionRelocationSealed(
+                requireControlRecord(
+                                frame,
+                                ServiceWireV1.ServiceRecord.CommandCase.SESSION_RELOCATION_SEALED)
+                        .getSessionRelocationSealed());
     }
 
     private static ServiceWireV1.ServiceRecord requireControlRecord(

@@ -1,12 +1,11 @@
 package systems.zlink.framework.runtime.spots;
 
-import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
-
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.actors.*;
@@ -24,6 +23,7 @@ import systems.zlink.framework.runtime.internal.execution.ZLinkConfirmedReplay;
 import systems.zlink.framework.runtime.internal.handlers.ZLinkHandlerActivator;
 import systems.zlink.framework.runtime.internal.locations.*;
 import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRow.State;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationWireCodec.ReplyRelayAck;
@@ -94,7 +94,8 @@ final class ZLinkUserSpotRetireTargetFixture {
                         (proxy, method, arguments) -> {
                             if (method.getName().equals("sendSessionRelocationRoute")) {
                                 var command =
-                                        (ZLinkServiceM6BWireCodec.SessionRelocationRoute) arguments[1];
+                                        (ZLinkServiceM6BWireCodec.SessionRelocationRoute)
+                                                arguments[1];
                                 operations.add("command44");
                                 return CompletableFuture.completedFuture(null);
                             }
@@ -102,7 +103,8 @@ final class ZLinkUserSpotRetireTargetFixture {
                                 relayDestinations.add((RoutingId) arguments[0]);
                                 var expected = (RequestSourceFence) arguments[1];
                                 relayExpectedSources.add(expected);
-                                var reply = (ZLinkServiceRelocationWireCodec.StoredReply) arguments[2];
+                                var reply =
+                                        (ZLinkServiceRelocationWireCodec.StoredReply) arguments[2];
                                 var relay = reply.relay();
                                 relayAttempts.add(relay.targetAttemptGeneration());
                                 int status =
@@ -111,12 +113,12 @@ final class ZLinkUserSpotRetireTargetFixture {
                                                 : ReplyRelayAck.ALREADY_TERMINAL;
                                 return CompletableFuture.completedFuture(
                                         new ReplyRelayAck(
-                                                        relay.relocation(),
-                                                        relay.coordinator(),
-                                                        relay.operation(),
-                                                        relay.replyRouteId(),
-                                                        expected,
-                                                        status));
+                                                relay.relocation(),
+                                                relay.coordinator(),
+                                                relay.operation(),
+                                                relay.replyRouteId(),
+                                                expected,
+                                                status));
                             }
                             if (method.getDeclaringClass() == Object.class) {
                                 return method.invoke(proxy, arguments);

@@ -820,12 +820,15 @@ final class ZLinkJavaDurableRequestTest {
         var codec = new ZLinkServiceM6BWireCodec();
         return switch (operation) {
             case ACTOR_JOIN -> {
-                var fixture = new com.fasterxml.jackson.databind.ObjectMapper().readTree(
-                        java.nio.file.Files.readString(
-                                systems.zlink.framework.testfixtures.ZLinkWireFiles.golden(
-                                        "actor-join-request-v2.json")));
+                var fixture =
+                        new com.fasterxml.jackson.databind.ObjectMapper()
+                                .readTree(
+                                        java.nio.file.Files.readString(
+                                                systems.zlink.framework.testfixtures.ZLinkWireFiles
+                                                        .golden("actor-join-request-v2.json")));
                 var frames = fixture.path("canonical").get(1).path("framesHex");
-                yield List.of(java.util.HexFormat.of().parseHex(frames.get(0).asText()),
+                yield List.of(
+                        java.util.HexFormat.of().parseHex(frames.get(0).asText()),
                         java.util.HexFormat.of().parseHex(frames.get(1).asText()));
             }
             case ACTOR_CREATE ->

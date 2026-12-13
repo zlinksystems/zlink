@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.binding;
 
-import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
@@ -12,6 +11,8 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
+
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
 import java.time.Duration;
 import java.util.List;
@@ -138,7 +139,8 @@ final class ZLinkJavaRawMeshNodeAdmissionSourceTest {
                                 assertEquals(generation, inbound.routeGeneration());
                                 assertEquals(
                                         ServiceRecord.HELLO_FIELD_NUMBER,
-                                        ZLinkJavaRawMeshNodeTesting.observedCommand(inbound.frames().getFirst()));
+                                        ZLinkJavaRawMeshNodeTesting.observedCommand(
+                                                inbound.frames().getFirst()));
                             } catch (Throwable failure) {
                                 inbound.close();
                                 throw failure;
@@ -160,8 +162,11 @@ final class ZLinkJavaRawMeshNodeAdmissionSourceTest {
                                 assertEquals(1, rejection.frames().size());
                                 assertEquals(
                                         ServiceRecord.REJECT_FIELD_NUMBER,
-                                        ZLinkJavaRawMeshNodeTesting.observedCommand(rejection.frames().getFirst()));
-                                var reject = ZLinkJavaRawMeshNodeTesting.record(rejection.frames().getFirst());
+                                        ZLinkJavaRawMeshNodeTesting.observedCommand(
+                                                rejection.frames().getFirst()));
+                                var reject =
+                                        ZLinkJavaRawMeshNodeTesting.record(
+                                                rejection.frames().getFirst());
                                 ZLinkServiceM6AWireCodec.validateRecord(reject, 1, -1);
                                 break;
                             }

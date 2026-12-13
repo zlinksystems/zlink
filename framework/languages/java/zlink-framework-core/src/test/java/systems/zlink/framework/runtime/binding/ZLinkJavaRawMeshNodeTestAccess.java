@@ -91,9 +91,14 @@ public final class ZLinkJavaRawMeshNodeTestAccess {
             InstanceSpotFollow original, SpotRouteFence target, List<Message> parts) {
         var payload = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(parts);
         return ZLinkRouteMeshApplicationWire.bytes(
-                ZLinkRouteMeshApplicationWire.follow(original, target, MetadataFrame.getDefaultInstance(),
+                ZLinkRouteMeshApplicationWire.follow(
+                        original,
+                        target,
+                        MetadataFrame.getDefaultInstance(),
                         zlink.framework.service.v1.ServiceWireV1.PayloadDescriptor.newBuilder()
-                                .setPacketName(payload.packetName()).setContentType(payload.contentType()).build()),
+                                .setPacketName(payload.packetName())
+                                .setContentType(payload.contentType())
+                                .build()),
                 payload.payload());
     }
 

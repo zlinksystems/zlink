@@ -1,9 +1,5 @@
 package systems.zlink.framework.runtime.internal.locations;
 
-import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
-
-import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
-
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
@@ -11,10 +7,13 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import static systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshotFixture.authoritySnapshot;
+
 import org.junit.jupiter.api.Test;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.framework.locations.ZLinkPlacementObjectKind;
+import systems.zlink.framework.runtime.internal.service.ZLinkRelocationStreamFixture;
 import systems.zlink.framework.runtime.locations.ZLinkServiceAuthorityPayloadCodec;
 import systems.zlink.framework.testing.ZLinkLocationStoreTestAdapter;
 
@@ -162,7 +161,9 @@ final class ZLinkAggregateRelocationCoordinatorTest {
                                 ZLinkAuthorityGenerationTransition.NEW_OWNER,
                                 payload,
                                 new byte[] {'[', ']'})),
-                ZLinkRelocationStreamFixture.receive(ZLinkCanonicalRelocationAuthorityStateCodecTestAccess.goldenRoot(new UUID(0, 9))),
+                ZLinkRelocationStreamFixture.receive(
+                        ZLinkCanonicalRelocationAuthorityStateCodecTestAccess.goldenRoot(
+                                new UUID(0, 9))),
                 new ZLinkMeshNodeDescriptorKey("game", RoutingId.from("node-b")),
                 4,
                 ZLinkPlacementCapacityBundle.spot(

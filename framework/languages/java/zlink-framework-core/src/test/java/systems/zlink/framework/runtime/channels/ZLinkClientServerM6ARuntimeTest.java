@@ -3,8 +3,8 @@ package systems.zlink.framework.runtime.channels;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -167,18 +167,21 @@ final class ZLinkClientServerM6ARuntimeTest {
 
     @Test
     void serviceHelloCarriesV2AndRejectsVersionOneAndAnExtraFrame() throws Exception {
-        var encoded = ZLinkClientServerServiceWire.encodeHello(
-                new ZLinkClientServerServiceWire.Hello("orders", "default", 4096));
+        var encoded =
+                ZLinkClientServerServiceWire.encodeHello(
+                        new ZLinkClientServerServiceWire.Hello("orders", "default", 4096));
         var record = zlink.framework.service.v1.ServiceWireV1.ServiceRecord.parseFrom(encoded);
         assertEquals(2, record.getHello().getWireMajor());
-        assertInstanceOf(ZLinkClientServerServiceWire.Hello.class,
-                decodeControl(encoded));
+        assertInstanceOf(ZLinkClientServerServiceWire.Hello.class, decodeControl(encoded));
 
         var oldMajor = record.toBuilder().setHello(record.getHello().toBuilder().setWireMajor(1));
-        assertThrows(IllegalArgumentException.class,
+        assertThrows(
+                IllegalArgumentException.class,
                 () -> decodeControl(oldMajor.build().toByteArray()));
-        try (var head = Message.from(encoded); var extra = Message.from(new byte[0])) {
-            assertThrows(IllegalArgumentException.class,
+        try (var head = Message.from(encoded);
+                var extra = Message.from(new byte[0])) {
+            assertThrows(
+                    IllegalArgumentException.class,
                     () -> ZLinkClientServerServiceWire.decode(List.of(head, extra)));
         }
     }
@@ -202,12 +205,10 @@ final class ZLinkClientServerM6ARuntimeTest {
     void serviceWireRoundTripsExactLivenessProbeAndAck() {
         ZLinkClientServerServiceWire.LivenessProbe probe =
                 (ZLinkClientServerServiceWire.LivenessProbe)
-                        decodeControl(
-                                ZLinkClientServerServiceWire.encodeLivenessProbe(91));
+                        decodeControl(ZLinkClientServerServiceWire.encodeLivenessProbe(91));
         ZLinkClientServerServiceWire.LivenessAck ack =
                 (ZLinkClientServerServiceWire.LivenessAck)
-                        decodeControl(
-                                ZLinkClientServerServiceWire.encodeLivenessAck(91));
+                        decodeControl(ZLinkClientServerServiceWire.encodeLivenessAck(91));
         assertEquals(91, probe.probeId());
         assertEquals(91, ack.probeId());
     }
@@ -364,8 +365,7 @@ final class ZLinkClientServerM6ARuntimeTest {
         sockets.receiveClientServerControls("automatic");
         sockets.tickClientServerLiveness(base + TimeUnit.SECONDS.toNanos(6));
         ZLinkClientServerServiceWire.LivenessProbe probe =
-                (ZLinkClientServerServiceWire.LivenessProbe)
-                        decodeControl(dealer.sent.get(0));
+                (ZLinkClientServerServiceWire.LivenessProbe) decodeControl(dealer.sent.get(0));
         assertTrue(dealer.requests.isEmpty());
         dealer.inbound.add(
                 received(ZLinkClientServerServiceWire.encodeLivenessAck(probe.probeId() + 1)));
@@ -380,8 +380,7 @@ final class ZLinkClientServerM6ARuntimeTest {
         sockets.receiveClientServerControls("automatic");
         sockets.tickClientServerLiveness(nextBase + TimeUnit.SECONDS.toNanos(6));
         ZLinkClientServerServiceWire.LivenessProbe nextProbe =
-                (ZLinkClientServerServiceWire.LivenessProbe)
-                        decodeControl(dealer.sent.get(1));
+                (ZLinkClientServerServiceWire.LivenessProbe) decodeControl(dealer.sent.get(1));
         dealer.inbound.add(
                 received(ZLinkClientServerServiceWire.encodeLivenessAck(nextProbe.probeId())));
         sockets.receiveClientServerControls("automatic");
@@ -580,8 +579,7 @@ final class ZLinkClientServerM6ARuntimeTest {
         assertEquals(1, reply.size());
         try (Message response = reply.get(0)) {
             ZLinkClientServerServiceWire.Admit admit =
-                    (ZLinkClientServerServiceWire.Admit)
-                            decodeControl(response.toByteArray());
+                    (ZLinkClientServerServiceWire.Admit) decodeControl(response.toByteArray());
             assertEquals(descriptor.serverRid(), admit.admission().serverRid());
         }
     }
@@ -616,8 +614,7 @@ final class ZLinkClientServerM6ARuntimeTest {
         assertEquals(1, reply.size());
         try (Message response = reply.get(0)) {
             ZLinkClientServerServiceWire.Admit admit =
-                    (ZLinkClientServerServiceWire.Admit)
-                            decodeControl(response.toByteArray());
+                    (ZLinkClientServerServiceWire.Admit) decodeControl(response.toByteArray());
             assertEquals(descriptor.serverRid(), admit.admission().serverRid());
         }
     }
@@ -629,37 +626,55 @@ final class ZLinkClientServerM6ARuntimeTest {
         RoutingId source = RoutingId.from("client");
         byte[] probe = java.util.HexFormat.of().parseHex("2a02085b");
         List<byte[]> replies = new ArrayList<>();
-        ZLinkBackendReceived request = new ZLinkBackendReceived(
-                ZLinkBackendRequestResult.OK, Optional.of(source), Optional.empty(),
-                Optional.empty(), List.of(Message.from(probe)),
-                parts -> replies.add(parts.getFirst().toByteArray()), () -> {});
+        ZLinkBackendReceived request =
+                new ZLinkBackendReceived(
+                        ZLinkBackendRequestResult.OK,
+                        Optional.of(source),
+                        Optional.empty(),
+                        Optional.empty(),
+                        List.of(Message.from(probe)),
+                        parts -> replies.add(parts.getFirst().toByteArray()),
+                        () -> {});
 
         assertTrue(sockets.tryHandleClientServerControl("orders", router, request));
         assertTrue(replies.isEmpty());
         assertTrue(router.sent.isEmpty());
         assertTrue(router.disconnected.isEmpty());
 
-        ZLinkBackendReceived send = new ZLinkBackendReceived(
-                Optional.of(source), Optional.empty(), Optional.empty(), List.of(Message.from(probe)));
+        ZLinkBackendReceived send =
+                new ZLinkBackendReceived(
+                        Optional.of(source),
+                        Optional.empty(),
+                        Optional.empty(),
+                        List.of(Message.from(probe)));
         assertTrue(sockets.tryHandleClientServerControl("orders", router, send));
         assertEquals(1, router.sent.size());
-        assertArrayEquals(java.util.HexFormat.of().parseHex("3202085b"),
-                router.sent.getFirst());
-        assertEquals(91, assertInstanceOf(ZLinkClientServerServiceWire.LivenessAck.class,
-                decodeControl(router.sent.getFirst())).probeId());
+        assertArrayEquals(java.util.HexFormat.of().parseHex("3202085b"), router.sent.getFirst());
+        assertEquals(
+                91,
+                assertInstanceOf(
+                                ZLinkClientServerServiceWire.LivenessAck.class,
+                                decodeControl(router.sent.getFirst()))
+                        .probeId());
     }
 
     @Test
     void sendHelloDoesNotAdmitPeer() {
         ZLinkChannelSocketRegistry sockets = new ZLinkChannelSocketRegistry();
-        sockets.setClientServerServerDescriptor("orders",
+        sockets.setClientServerServerDescriptor(
+                "orders",
                 descriptor("orders", RoutingId.from("server"), 5, 2, "tcp://127.0.0.1:7001", 80));
         ControlledRouter router = new ControlledRouter();
         RoutingId source = RoutingId.from("client");
-        byte[] hello = ZLinkClientServerServiceWire.encodeHello(
-                new ZLinkClientServerServiceWire.Hello("orders", "default", 4096));
-        ZLinkBackendReceived received = new ZLinkBackendReceived(
-                Optional.of(source), Optional.empty(), Optional.empty(), List.of(Message.from(hello)));
+        byte[] hello =
+                ZLinkClientServerServiceWire.encodeHello(
+                        new ZLinkClientServerServiceWire.Hello("orders", "default", 4096));
+        ZLinkBackendReceived received =
+                new ZLinkBackendReceived(
+                        Optional.of(source),
+                        Optional.empty(),
+                        Optional.empty(),
+                        List.of(Message.from(hello)));
 
         assertTrue(sockets.tryHandleClientServerControl("orders", router, received));
         assertFalse(sockets.clientServerServerPeersForChannel("orders").containsKey(source));
@@ -720,13 +735,11 @@ final class ZLinkClientServerM6ARuntimeTest {
         long base = System.nanoTime();
         sockets.tickClientServerLiveness(base + TimeUnit.SECONDS.toNanos(6));
         ZLinkClientServerServiceWire.LivenessProbe probe =
-                (ZLinkClientServerServiceWire.LivenessProbe)
-                        decodeControl(router.sent.get(0));
+                (ZLinkClientServerServiceWire.LivenessProbe) decodeControl(router.sent.get(0));
         router.acceptSend = false;
         sockets.tickClientServerLiveness(base + TimeUnit.SECONDS.toNanos(12));
         ZLinkClientServerServiceWire.LivenessProbe retry =
-                (ZLinkClientServerServiceWire.LivenessProbe)
-                        decodeControl(router.sent.get(1));
+                (ZLinkClientServerServiceWire.LivenessProbe) decodeControl(router.sent.get(1));
         assertEquals(probe.probeId(), retry.probeId());
         Message wrongAck =
                 Message.from(ZLinkClientServerServiceWire.encodeLivenessAck(probe.probeId()));
@@ -841,8 +854,7 @@ final class ZLinkClientServerM6ARuntimeTest {
                                             @SuppressWarnings("unchecked")
                                             List<Message> parts = (List<Message>) arguments[0];
                                             assertTrue(
-                                                    decodeControl(
-                                                                    parts.getFirst().toByteArray())
+                                                    decodeControl(parts.getFirst().toByteArray())
                                                             instanceof
                                                             ZLinkClientServerServiceWire.Hello);
                                             if (requests.incrementAndGet() == 1 && timeoutFirst) {

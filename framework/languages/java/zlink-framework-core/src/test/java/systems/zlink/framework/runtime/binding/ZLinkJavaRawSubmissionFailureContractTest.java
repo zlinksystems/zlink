@@ -179,7 +179,8 @@ final class ZLinkJavaRawSubmissionFailureContractTest {
                                                                         1,
                                                                         target
                                                                                 .lifecycleGeneration(),
-                                                                        MetadataFrame.getDefaultInstance(),
+                                                                        MetadataFrame
+                                                                                .getDefaultInstance(),
                                                                         List.of(payload),
                                                                         source.operationRegistry(),
                                                                         operation,

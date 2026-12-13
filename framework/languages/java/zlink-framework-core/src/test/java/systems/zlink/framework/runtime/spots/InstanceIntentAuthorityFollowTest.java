@@ -1,10 +1,11 @@
 package systems.zlink.framework.runtime.spots;
 
+import static org.junit.jupiter.api.Assertions.*;
+
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
 import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL_VALUE;
-import static org.junit.jupiter.api.Assertions.*;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -353,15 +354,21 @@ final class InstanceIntentAuthorityFollowTest {
                                                 || attempt <= scenario.path("refusals").asInt()) {
                                             ((CompletableFuture<?>) args[admissionIndex])
                                                     .complete(null);
-                                            int failureCode = switch (scenario.path("name").asText()) {
-                                                case "node-generation-stale" -> FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE;
-                                                case "spot-generation-stale" -> FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE;
-                                                case "other-unavailable" -> FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL_VALUE;
-                                                default -> FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
-                                            };
+                                            int failureCode =
+                                                    switch (scenario.path("name").asText()) {
+                                                        case "node-generation-stale" ->
+                                                                FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE;
+                                                        case "spot-generation-stale" ->
+                                                                FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE;
+                                                        case "other-unavailable" ->
+                                                                FRAMEWORK_ERROR_CODE_WORKER_QUEUE_FULL_VALUE;
+                                                        default ->
+                                                                FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE;
+                                                    };
                                             return CompletableFuture.failedFuture(
                                                     ZLinkRequestFailureMapping.receivedFailure(
-                                                            failureCode == FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE
+                                                            failureCode
+                                                                            == FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE
                                                                     ? ZLinkFrameworkErrorKind
                                                                             .INVALID_OPERATION
                                                                     : ZLinkFrameworkErrorKind

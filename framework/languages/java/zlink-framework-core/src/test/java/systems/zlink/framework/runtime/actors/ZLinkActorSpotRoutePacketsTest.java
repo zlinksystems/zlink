@@ -19,6 +19,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
+
 import zlink.framework.service.v1.ServiceWireV1;
 
 import java.nio.charset.StandardCharsets;
@@ -30,7 +31,8 @@ import java.util.Optional;
 
 final class ZLinkActorSpotRoutePacketsTest {
     private static final long JOIN_CORRELATION = 42L;
-    private static final int JOIN = ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_ACTOR_JOIN_VALUE;
+    private static final int JOIN =
+            ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_ACTOR_JOIN_VALUE;
 
     @Test
     void entrySpotJoinMetadataRoundTrips() {
@@ -110,21 +112,33 @@ final class ZLinkActorSpotRoutePacketsTest {
     void handoffActorPacketRoundTripsCanonicalAcceptedJournal() {
         ZLinkBackendActorRef actor =
                 new ZLinkBackendActorRef(RoutingId.from("target"), "actor-1", 9);
-        var source = ServiceWireV1.FrozenSourceIdentity.Case1.newBuilder()
-                .setSourceNodeRid(ByteString.copyFromUtf8("source"))
-                .setSourceNodeGeneration(1).setSourceOwnerId("owner").setSourceOwnerLeaseGeneration(1);
-        var route = ServiceWireV1.ActorRouteFence.newBuilder()
-                .setActorId(actor.actorId()).setActorObjectGeneration(actor.generation())
-                .setTargetNodeRid(ByteString.copyFromUtf8("target")).setTargetNodeGeneration(1)
-                .setExpectedAuthorityOwnerGeneration(1).setExpectedOwnerLeaseGeneration(1);
-        var send = ServiceWireV1.FrozenRecordBody.Case9.newBuilder().setTargetActor(route)
-                .setPayloadDescriptor(ServiceWireV1.PayloadDescriptor.newBuilder()
-                        .setPacketName("DeferredSend").setContentType("application/octet-stream"));
-        var frozen = ServiceWireV1.FrozenRecord.newBuilder()
-                .setSource(ServiceWireV1.FrozenSourceIdentity.newBuilder().setCase1(source))
-                .setOperationId(ServiceWireV1.OperationId.newBuilder().setHigh(0).setLow(1))
-                .setBody(ServiceWireV1.FrozenRecordBody.newBuilder().setCase9(send))
-                .build();
+        var source =
+                ServiceWireV1.FrozenSourceIdentity.Case1.newBuilder()
+                        .setSourceNodeRid(ByteString.copyFromUtf8("source"))
+                        .setSourceNodeGeneration(1)
+                        .setSourceOwnerId("owner")
+                        .setSourceOwnerLeaseGeneration(1);
+        var route =
+                ServiceWireV1.ActorRouteFence.newBuilder()
+                        .setActorId(actor.actorId())
+                        .setActorObjectGeneration(actor.generation())
+                        .setTargetNodeRid(ByteString.copyFromUtf8("target"))
+                        .setTargetNodeGeneration(1)
+                        .setExpectedAuthorityOwnerGeneration(1)
+                        .setExpectedOwnerLeaseGeneration(1);
+        var send =
+                ServiceWireV1.FrozenRecordBody.Case9.newBuilder()
+                        .setTargetActor(route)
+                        .setPayloadDescriptor(
+                                ServiceWireV1.PayloadDescriptor.newBuilder()
+                                        .setPacketName("DeferredSend")
+                                        .setContentType("application/octet-stream"));
+        var frozen =
+                ServiceWireV1.FrozenRecord.newBuilder()
+                        .setSource(ServiceWireV1.FrozenSourceIdentity.newBuilder().setCase1(source))
+                        .setOperationId(ServiceWireV1.OperationId.newBuilder().setHigh(0).setLow(1))
+                        .setBody(ServiceWireV1.FrozenRecordBody.newBuilder().setCase9(send))
+                        .build();
         byte[] journal = {4, 3, 2, 1};
         try (Message payload = Message.from("payload")) {
             List<Message> parts =
@@ -155,23 +169,33 @@ final class ZLinkActorSpotRoutePacketsTest {
     @Test
     void forwardsTheReceivedFrozenRecordFieldBytes() {
         // Encoded with protoc, with the body field placed before source and operation ID.
-        byte[] receivedHeader = HexFormat.of().parseHex(
-                "324e4a4c0a200a076163746f722d3110091a0674617267657421010000000000000028013001"
-                + "12280a0c446566657272656453656e6412186170706c69636174696f6e2f6f637465742d73747265616d"
-                + "0a1c0a1a0a06736f757263651101000000000000001a056f776e657220011a0b0900000000000000001001");
+        byte[] receivedHeader =
+                HexFormat.of()
+                        .parseHex(
+                                "324e4a4c0a200a076163746f722d3110091a0674617267657421010000000000000028013001"
+                                        + "12280a0c446566657272656453656e6412186170706c69636174696f6e2f6f637465742d73747265616d"
+                                        + "0a1c0a1a0a06736f757263651101000000000000001a056f776e657220011a0b0900000000000000001001");
         byte[] journalPayload = {4, 3, 2, 1};
         var actor = new ZLinkBackendActorRef(RoutingId.from("target"), "actor-1", 9);
         var header = new ZLinkStreamHeader("DeferredSend", Map.of(), Optional.empty());
         try (var payload = Message.from("payload");
                 var journalHead = Message.from(receivedHeader);
                 var journalBody = Message.from(journalPayload)) {
-            var incoming = new ArrayList<>(
-                    ZLinkActorSpotRoutePackets.createActorPacketParts(actor, header, payload, null));
+            var incoming =
+                    new ArrayList<>(
+                            ZLinkActorSpotRoutePackets.createActorPacketParts(
+                                    actor, header, payload, null));
             incoming.removeLast().close();
             incoming.add(ZLinkActorEntryTransferEnvelope.encode(List.of(journalHead, journalBody)));
             try (var decoded = ZLinkActorSpotRoutePackets.decodeActorPacket(incoming)) {
-                var outgoing = ZLinkActorSpotRoutePackets.createActorPacketParts(
-                        actor, header, payload, null, null, decoded.acceptedJournalRecord());
+                var outgoing =
+                        ZLinkActorSpotRoutePackets.createActorPacketParts(
+                                actor,
+                                header,
+                                payload,
+                                null,
+                                null,
+                                decoded.acceptedJournalRecord());
                 try {
                     var forwarded = ZLinkActorEntryTransferEnvelope.decode(outgoing.getLast());
                     try {
@@ -195,11 +219,15 @@ final class ZLinkActorSpotRoutePacketsTest {
      */
     @Test
     void admissionReplyRoundTripsAcceptedAndAdvertisedChunkLimit() {
-        var tail = ServiceWireV1.ActorJoinReplyTail.newBuilder()
-                .setCase1(ServiceWireV1.ActorJoinReplyTail.Case1.newBuilder()
-                        .setSpotId("spot-1").setSpotObjectGeneration(3L)
-                        .setMembershipEpoch(5L).setReceiveChunkLimitBytes(32_768))
-                .build();
+        var tail =
+                ServiceWireV1.ActorJoinReplyTail.newBuilder()
+                        .setCase1(
+                                ServiceWireV1.ActorJoinReplyTail.Case1.newBuilder()
+                                        .setSpotId("spot-1")
+                                        .setSpotObjectGeneration(3L)
+                                        .setMembershipEpoch(5L)
+                                        .setReceiveChunkLimitBytes(32_768))
+                        .build();
         try (Message reply = Message.from("payload")) {
             var frames = encodeJoinReply(tail, reply);
             try {
@@ -211,11 +239,13 @@ final class ZLinkActorSpotRoutePacketsTest {
                 assertEquals(3L, join.getCase1().getSpotObjectGeneration());
                 assertEquals(5L, join.getCase1().getMembershipEpoch());
                 assertEquals(32_768L, join.getCase1().getReceiveChunkLimitBytes());
-                var payload = ZLinkServiceM6AWireCodec.decodeBorrowedReplyPayload(decoded, frames.get(1));
+                var payload =
+                        ZLinkServiceM6AWireCodec.decodeBorrowedReplyPayload(decoded, frames.get(1));
                 try {
                     assertEquals(1, payload.size());
                     assertArrayEquals(
-                            "payload".getBytes(StandardCharsets.UTF_8), payload.getFirst().toByteArray());
+                            "payload".getBytes(StandardCharsets.UTF_8),
+                            payload.getFirst().toByteArray());
                 } finally {
                     Message.closeAll(payload);
                 }
@@ -227,8 +257,10 @@ final class ZLinkActorSpotRoutePacketsTest {
 
     @Test
     void admissionReplyRoundTripsRejected() {
-        var tail = ServiceWireV1.ActorJoinReplyTail.newBuilder()
-                .setCase2(ServiceWireV1.ActorJoinReplyTail.Case2.getDefaultInstance()).build();
+        var tail =
+                ServiceWireV1.ActorJoinReplyTail.newBuilder()
+                        .setCase2(ServiceWireV1.ActorJoinReplyTail.Case2.getDefaultInstance())
+                        .build();
         try (Message reply = Message.from(new byte[0])) {
             var frames = encodeJoinReply(tail, reply);
             try {
@@ -237,7 +269,8 @@ final class ZLinkActorSpotRoutePacketsTest {
                 var join = decoded.getTail().getCase2().getJoin();
                 assertFalse(join.hasCase1());
                 assertTrue(join.hasCase2());
-                var payload = ZLinkServiceM6AWireCodec.decodeBorrowedReplyPayload(decoded, frames.get(1));
+                var payload =
+                        ZLinkServiceM6AWireCodec.decodeBorrowedReplyPayload(decoded, frames.get(1));
                 try {
                     assertEquals(1, payload.size());
                     assertEquals(0, payload.getFirst().toByteArray().length);
@@ -250,16 +283,23 @@ final class ZLinkActorSpotRoutePacketsTest {
         }
     }
 
-    private static List<Message> encodeJoinReply(ServiceWireV1.ActorJoinReplyTail join, Message reply) {
-        var tail = ServiceWireV1.RequestSpecificTail.newBuilder()
-                .setCase2(ServiceWireV1.RequestSpecificTail.Case2.newBuilder().setJoin(join))
-                .build();
-        return ZLinkServiceM6AWireCodec.encodeReplyParts(JOIN_CORRELATION, tail, JOIN, List.of(reply));
+    private static List<Message> encodeJoinReply(
+            ServiceWireV1.ActorJoinReplyTail join, Message reply) {
+        var tail =
+                ServiceWireV1.RequestSpecificTail.newBuilder()
+                        .setCase2(
+                                ServiceWireV1.RequestSpecificTail.Case2.newBuilder().setJoin(join))
+                        .build();
+        return ZLinkServiceM6AWireCodec.encodeReplyParts(
+                JOIN_CORRELATION, tail, JOIN, List.of(reply));
     }
 
     private static ServiceWireV1.Reply readJoinReply(List<Message> frames) {
         return ZLinkServiceM6AWireCodec.readReply(
-                frames.getFirst().dataBuffer(), frames.size(), frames.get(1).dataBuffer().remaining(),
-                JOIN, JOIN_CORRELATION);
+                frames.getFirst().dataBuffer(),
+                frames.size(),
+                frames.get(1).dataBuffer().remaining(),
+                JOIN,
+                JOIN_CORRELATION);
     }
 }

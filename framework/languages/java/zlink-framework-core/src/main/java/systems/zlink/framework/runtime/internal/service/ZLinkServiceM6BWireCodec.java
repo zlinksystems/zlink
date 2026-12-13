@@ -14,9 +14,7 @@ import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
 
 import zlink.framework.service.v1.ServiceWireV1;
 
-import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 
@@ -28,10 +26,13 @@ public final class ZLinkServiceM6BWireCodec {
     private static final long MAX_U32_VALUE = ServiceWireValidator.BOUNDS.uint32Max;
 
     public byte[] encodeActorDestroy(long correlation, ActorRouteFence actor) {
-        return ZLinkServiceM6AWireCodec.encodeRecord(ServiceWireV1.ServiceRecord.newBuilder()
-                .setActorDestroy(ServiceWireV1.ActorDestroy.newBuilder()
-                        .setCorrelation(correlation).setActor(protobufActorRoute(actor)))
-                .build());
+        return ZLinkServiceM6AWireCodec.encodeRecord(
+                ServiceWireV1.ServiceRecord.newBuilder()
+                        .setActorDestroy(
+                                ServiceWireV1.ActorDestroy.newBuilder()
+                                        .setCorrelation(correlation)
+                                        .setActor(protobufActorRoute(actor)))
+                        .build());
     }
 
     public static ServiceWireV1.ActorRouteFence protobufActorRoute(ActorRouteFence value) {
@@ -47,8 +48,10 @@ public final class ZLinkServiceM6BWireCodec {
 
     public static ActorRouteFence projectActorRoute(ServiceWireV1.ActorRouteFence value) {
         return new ActorRouteFence(
-                new ZLinkBackendActorRef(RoutingId.from(value.getTargetNodeRid().toByteArray()),
-                        value.getActorId(), value.getActorObjectGeneration()),
+                new ZLinkBackendActorRef(
+                        RoutingId.from(value.getTargetNodeRid().toByteArray()),
+                        value.getActorId(),
+                        value.getActorObjectGeneration()),
                 value.getTargetNodeGeneration(),
                 value.getExpectedAuthorityOwnerGeneration(),
                 value.getExpectedOwnerLeaseGeneration());
@@ -57,19 +60,24 @@ public final class ZLinkServiceM6BWireCodec {
     public byte[] encodeBoundSessionBindHeader(BoundSessionBind binding) {
         var transition = ServiceWireV1.BoundSessionBindingTransition.newBuilder();
         if (binding.active()) {
-            transition.setCase1(ServiceWireV1.BoundSessionBindingTransition.Case1.newBuilder()
-                    .setBindingGeneration(binding.bindingGeneration()));
+            transition.setCase1(
+                    ServiceWireV1.BoundSessionBindingTransition.Case1.newBuilder()
+                            .setBindingGeneration(binding.bindingGeneration()));
         } else {
-            transition.setCase2(ServiceWireV1.BoundSessionBindingTransition.Case2.newBuilder()
-                    .setRetiredBindingGeneration(binding.bindingGeneration()));
+            transition.setCase2(
+                    ServiceWireV1.BoundSessionBindingTransition.Case2.newBuilder()
+                            .setRetiredBindingGeneration(binding.bindingGeneration()));
         }
-        return ZLinkServiceM6AWireCodec.encodeRecord(ServiceWireV1.ServiceRecord.newBuilder()
-                .setBoundSessionBind(ServiceWireV1.BoundSessionBind.newBuilder()
-                        .setCorrelation(binding.correlation())
-                        .setActor(protobufActorRoute(binding.actor()))
-                        .setSessionRid(ByteString.copyFrom(binding.sessionRid().toBytes()))
-                        .setBinding(transition))
-                .build());
+        return ZLinkServiceM6AWireCodec.encodeRecord(
+                ServiceWireV1.ServiceRecord.newBuilder()
+                        .setBoundSessionBind(
+                                ServiceWireV1.BoundSessionBind.newBuilder()
+                                        .setCorrelation(binding.correlation())
+                                        .setActor(protobufActorRoute(binding.actor()))
+                                        .setSessionRid(
+                                                ByteString.copyFrom(binding.sessionRid().toBytes()))
+                                        .setBinding(transition))
+                        .build());
     }
 
     public record BoundSessionBindReply(
@@ -98,32 +106,47 @@ public final class ZLinkServiceM6BWireCodec {
     public byte[] encodeBoundSessionBindReply(BoundSessionBindReply reply, boolean active) {
         var tail = ZLinkServiceM6AWireCodec.genericReplyTail();
         if (active && reply.terminalResult() == RequestResult.OK.value()) {
-            tail = ServiceWireV1.RequestSpecificTail.newBuilder()
-                    .setCase3(ServiceWireV1.RequestSpecificTail.Case3.newBuilder()
-                            .setBindingGeneration(reply.bindingGeneration())
-                            .setAuthorityOwnerGeneration(reply.authorityOwnerGeneration()))
-                    .build();
+            tail =
+                    ServiceWireV1.RequestSpecificTail.newBuilder()
+                            .setCase3(
+                                    ServiceWireV1.RequestSpecificTail.Case3.newBuilder()
+                                            .setBindingGeneration(reply.bindingGeneration())
+                                            .setAuthorityOwnerGeneration(
+                                                    reply.authorityOwnerGeneration()))
+                            .build();
         } else if (active && reply.terminalResult() == RequestResult.REJECTED.value()) {
-            tail = ServiceWireV1.RequestSpecificTail.newBuilder()
-                    .setCase4(ServiceWireV1.RequestSpecificTail.Case4.newBuilder()
-                            .setRejectionMessage(reply.rejectionMessage()))
-                    .build();
+            tail =
+                    ServiceWireV1.RequestSpecificTail.newBuilder()
+                            .setCase4(
+                                    ServiceWireV1.RequestSpecificTail.Case4.newBuilder()
+                                            .setRejectionMessage(reply.rejectionMessage()))
+                            .build();
         }
-        return ZLinkServiceM6AWireCodec.encodeReplyRecord(reply.correlation(),
-                reply.terminalResult(), reply.failureCode(), tail, null, -1, bindingOperation(active));
+        return ZLinkServiceM6AWireCodec.encodeReplyRecord(
+                reply.correlation(),
+                reply.terminalResult(),
+                reply.failureCode(),
+                tail,
+                null,
+                -1,
+                bindingOperation(active));
     }
 
     public BoundSessionBindReply decodeBoundSessionBindReply(byte[] frame, boolean active) {
         var reply = readControlReply(List.of(frame), bindingOperation(active));
         var status = ZLinkServiceM6AWireCodec.replyStatus(reply);
-        return new BoundSessionBindReply(status.correlation(), status.terminalResult(), status.failureCode(),
+        return new BoundSessionBindReply(
+                status.correlation(),
+                status.terminalResult(),
+                status.failureCode(),
                 reply.getTail().getCase3().getBindingGeneration(),
                 reply.getTail().getCase3().getAuthorityOwnerGeneration(),
                 reply.getTail().getCase4().getRejectionMessage());
     }
 
     private static int bindingOperation(boolean active) {
-        return active ? ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_STREAM_BIND_VALUE
+        return active
+                ? ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_STREAM_BIND_VALUE
                 : ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_STREAM_UNBIND_VALUE;
     }
 
@@ -131,9 +154,12 @@ public final class ZLinkServiceM6BWireCodec {
         var transition = value.getBinding();
         boolean active = transition.hasCase1();
         return new BoundSessionBind(
-                value.getCorrelation(), projectActorRoute(value.getActor()),
-                RoutingId.from(value.getSessionRid().toByteArray()), active,
-                active ? transition.getCase1().getBindingGeneration()
+                value.getCorrelation(),
+                projectActorRoute(value.getActor()),
+                RoutingId.from(value.getSessionRid().toByteArray()),
+                active,
+                active
+                        ? transition.getCase1().getBindingGeneration()
                         : transition.getCase2().getRetiredBindingGeneration());
     }
 
@@ -144,42 +170,57 @@ public final class ZLinkServiceM6BWireCodec {
             RetiredSessionRouteFence session) {}
 
     public ZLinkServiceM6AWireCodec.Reply decodeBoundSessionCloseReply(byte[] frame) {
-        return ZLinkServiceM6AWireCodec.replyStatus(readControlReply(List.of(frame),
-                ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_STREAM_CLOSE_VALUE));
+        return ZLinkServiceM6AWireCodec.replyStatus(
+                readControlReply(
+                        List.of(frame),
+                        ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_STREAM_CLOSE_VALUE));
     }
 
     public byte[] encodeBoundSessionClose(BoundSessionClose close) {
-        return ZLinkServiceM6AWireCodec.encodeRecord(ServiceWireV1.ServiceRecord.newBuilder()
-                .setBoundSessionClose(ServiceWireV1.BoundSessionClose.newBuilder()
-                        .setCorrelation(close.correlation())
-                        .setActorId(close.actorId())
-                        .setActorObjectGeneration(close.objectGeneration())
-                        .setSession(protobufRetiredSession(close.session())))
-                .build());
+        return ZLinkServiceM6AWireCodec.encodeRecord(
+                ServiceWireV1.ServiceRecord.newBuilder()
+                        .setBoundSessionClose(
+                                ServiceWireV1.BoundSessionClose.newBuilder()
+                                        .setCorrelation(close.correlation())
+                                        .setActorId(close.actorId())
+                                        .setActorObjectGeneration(close.objectGeneration())
+                                        .setSession(protobufRetiredSession(close.session())))
+                        .build());
     }
 
     public BoundSessionClose projectBoundSessionClose(ServiceWireV1.BoundSessionClose close) {
-        return new BoundSessionClose(close.getCorrelation(), close.getActorId(),
-                close.getActorObjectGeneration(), projectRetiredSession(close.getSession()));
+        return new BoundSessionClose(
+                close.getCorrelation(),
+                close.getActorId(),
+                close.getActorObjectGeneration(),
+                projectRetiredSession(close.getSession()));
     }
 
     public byte[] encodeBoundSessionReplaced(BoundSessionReplaced replacement) {
-        return ZLinkServiceM6AWireCodec.encodeRecord(ServiceWireV1.ServiceRecord.newBuilder()
-                .setBoundSessionReplaced(ServiceWireV1.BoundSessionReplaced.newBuilder()
-                        .setActorAuthority(protobufActorRoute(replacement.actorAuthority()))
-                        .setRetiredSession(protobufRetiredSession(replacement.retiredSession())))
-                .build());
+        return ZLinkServiceM6AWireCodec.encodeRecord(
+                ServiceWireV1.ServiceRecord.newBuilder()
+                        .setBoundSessionReplaced(
+                                ServiceWireV1.BoundSessionReplaced.newBuilder()
+                                        .setActorAuthority(
+                                                protobufActorRoute(replacement.actorAuthority()))
+                                        .setRetiredSession(
+                                                protobufRetiredSession(
+                                                        replacement.retiredSession())))
+                        .build());
     }
 
-    public BoundSessionReplaced projectBoundSessionReplaced(ServiceWireV1.BoundSessionReplaced value) {
-        return new BoundSessionReplaced(projectActorRoute(value.getActorAuthority()),
+    public BoundSessionReplaced projectBoundSessionReplaced(
+            ServiceWireV1.BoundSessionReplaced value) {
+        return new BoundSessionReplaced(
+                projectActorRoute(value.getActorAuthority()),
                 projectRetiredSession(value.getRetiredSession()));
     }
 
     private static ServiceWireV1.RetiredBoundSessionRouteFence protobufRetiredSession(
             RetiredSessionRouteFence session) {
         return ServiceWireV1.RetiredBoundSessionRouteFence.newBuilder()
-                .setSessionOwnerNodeRid(ByteString.copyFrom(session.sessionOwnerNodeRid().toBytes()))
+                .setSessionOwnerNodeRid(
+                        ByteString.copyFrom(session.sessionOwnerNodeRid().toBytes()))
                 .setSessionOwnerNodeGeneration(session.sessionOwnerNodeGeneration())
                 .setSessionOwnerId(session.sessionOwnerId())
                 .setSessionOwnerLeaseGeneration(session.sessionOwnerLeaseGeneration())
@@ -188,90 +229,146 @@ public final class ZLinkServiceM6BWireCodec {
                 .build();
     }
 
-    private static RetiredSessionRouteFence projectRetiredSession(ServiceWireV1.RetiredBoundSessionRouteFence value) {
-        return new RetiredSessionRouteFence(RoutingId.from(value.getSessionOwnerNodeRid().toByteArray()),
-                value.getSessionOwnerNodeGeneration(), value.getSessionOwnerId(),
-                value.getSessionOwnerLeaseGeneration(), RoutingId.from(value.getSessionRid().toByteArray()),
+    private static RetiredSessionRouteFence projectRetiredSession(
+            ServiceWireV1.RetiredBoundSessionRouteFence value) {
+        return new RetiredSessionRouteFence(
+                RoutingId.from(value.getSessionOwnerNodeRid().toByteArray()),
+                value.getSessionOwnerNodeGeneration(),
+                value.getSessionOwnerId(),
+                value.getSessionOwnerLeaseGeneration(),
+                RoutingId.from(value.getSessionRid().toByteArray()),
                 value.getRetiredBindingGeneration());
     }
 
     public byte[] encodeUserSpotCreateHeader(UserSpotCreate message) {
-        return ZLinkServiceM6AWireCodec.encodeRecord(ServiceWireV1.ServiceRecord.newBuilder()
-                .setUserSpotCreate(ServiceWireV1.UserSpotCreate.newBuilder()
-                        .setCorrelation(message.correlation())
-                        .setOperation(protobufOperation(message.operationHigh(), message.operationLow()))
-                        .setSourceNodeRid(ByteString.copyFrom(message.sourceNodeRid().toBytes()))
-                        .setSourceNodeGeneration(message.sourceNodeGeneration())
-                        .setSpotId(message.spotId())
-                        .setStableType(message.stableType())
-                        .setReservation(protobufReservation(message.reservation()))
-                        .setDeadlineUnixMs(message.deadlineUnixMs()))
-                .build());
+        return ZLinkServiceM6AWireCodec.encodeRecord(
+                ServiceWireV1.ServiceRecord.newBuilder()
+                        .setUserSpotCreate(
+                                ServiceWireV1.UserSpotCreate.newBuilder()
+                                        .setCorrelation(message.correlation())
+                                        .setOperation(
+                                                protobufOperation(
+                                                        message.operationHigh(),
+                                                        message.operationLow()))
+                                        .setSourceNodeRid(
+                                                ByteString.copyFrom(
+                                                        message.sourceNodeRid().toBytes()))
+                                        .setSourceNodeGeneration(message.sourceNodeGeneration())
+                                        .setSpotId(message.spotId())
+                                        .setStableType(message.stableType())
+                                        .setReservation(protobufReservation(message.reservation()))
+                                        .setDeadlineUnixMs(message.deadlineUnixMs()))
+                        .build());
     }
 
     public UserSpotCreate projectUserSpotCreate(ServiceWireV1.UserSpotCreate value) {
-        return new UserSpotCreate(value.getCorrelation(), value.getOperation().getHigh(),
-                value.getOperation().getLow(), RoutingId.from(value.getSourceNodeRid().toByteArray()),
-                value.getSourceNodeGeneration(), value.getSpotId(), value.getStableType(),
-                projectReservation(value.getReservation()), value.getDeadlineUnixMs());
+        return new UserSpotCreate(
+                value.getCorrelation(),
+                value.getOperation().getHigh(),
+                value.getOperation().getLow(),
+                RoutingId.from(value.getSourceNodeRid().toByteArray()),
+                value.getSourceNodeGeneration(),
+                value.getSpotId(),
+                value.getStableType(),
+                projectReservation(value.getReservation()),
+                value.getDeadlineUnixMs());
     }
 
     public byte[] encodeActorCreateHeader(ActorCreate message) {
-        return ZLinkServiceM6AWireCodec.encodeRecord(ServiceWireV1.ServiceRecord.newBuilder()
-                .setActorCreate(ServiceWireV1.ActorCreate.newBuilder()
-                        .setCorrelation(message.correlation())
-                        .setOperation(protobufOperation(message.operationHigh(), message.operationLow()))
-                        .setSourceNodeRid(ByteString.copyFrom(message.sourceNodeRid().toBytes()))
-                        .setSourceNodeGeneration(message.sourceNodeGeneration())
-                        .setActorId(message.actorId())
-                        .setStableType(message.stableType())
-                        .setReservation(protobufReservation(message.reservation()))
-                        .setDeadlineUnixMs(message.deadlineUnixMs()))
-                .build());
+        return ZLinkServiceM6AWireCodec.encodeRecord(
+                ServiceWireV1.ServiceRecord.newBuilder()
+                        .setActorCreate(
+                                ServiceWireV1.ActorCreate.newBuilder()
+                                        .setCorrelation(message.correlation())
+                                        .setOperation(
+                                                protobufOperation(
+                                                        message.operationHigh(),
+                                                        message.operationLow()))
+                                        .setSourceNodeRid(
+                                                ByteString.copyFrom(
+                                                        message.sourceNodeRid().toBytes()))
+                                        .setSourceNodeGeneration(message.sourceNodeGeneration())
+                                        .setActorId(message.actorId())
+                                        .setStableType(message.stableType())
+                                        .setReservation(protobufReservation(message.reservation()))
+                                        .setDeadlineUnixMs(message.deadlineUnixMs()))
+                        .build());
     }
 
     public ActorCreate projectActorCreate(ServiceWireV1.ActorCreate value) {
-        return new ActorCreate(value.getCorrelation(), value.getOperation().getHigh(),
-                value.getOperation().getLow(), RoutingId.from(value.getSourceNodeRid().toByteArray()),
-                value.getSourceNodeGeneration(), value.getActorId(), value.getStableType(),
-                projectReservation(value.getReservation()), value.getDeadlineUnixMs());
+        return new ActorCreate(
+                value.getCorrelation(),
+                value.getOperation().getHigh(),
+                value.getOperation().getLow(),
+                RoutingId.from(value.getSourceNodeRid().toByteArray()),
+                value.getSourceNodeGeneration(),
+                value.getActorId(),
+                value.getStableType(),
+                projectReservation(value.getReservation()),
+                value.getDeadlineUnixMs());
     }
 
     public byte[] encodeUserSpotCloseHeader(UserSpotClose message) {
         var target = message.target();
-        return ZLinkServiceM6AWireCodec.encodeRecord(ServiceWireV1.ServiceRecord.newBuilder()
-                .setUserSpotClose(ServiceWireV1.UserSpotClose.newBuilder()
-                        .setCorrelation(message.correlation())
-                        .setOperation(protobufOperation(message.operationHigh(), message.operationLow()))
-                        .setSourceNodeRid(ByteString.copyFrom(message.sourceNodeRid().toBytes()))
-                        .setSourceNodeGeneration(message.sourceNodeGeneration())
-                        .setTarget(ServiceWireV1.UserSpotCloseFenceV1.newBuilder()
-                                .setSpotId(target.spotId()).setSpotObjectGeneration(target.objectGeneration())
-                                .setTargetNodeRid(ByteString.copyFrom(target.targetNodeRid().toBytes()))
-                                .setTargetNodeGeneration(target.targetNodeGeneration())
-                                .setExpectedAuthorityOwnerGeneration(target.authorityOwnerGeneration())
-                                .setExpectedStoreVersion(target.storeVersion()))
-                        .setDeadlineUnixMs(message.deadlineUnixMs()))
-                .build());
+        return ZLinkServiceM6AWireCodec.encodeRecord(
+                ServiceWireV1.ServiceRecord.newBuilder()
+                        .setUserSpotClose(
+                                ServiceWireV1.UserSpotClose.newBuilder()
+                                        .setCorrelation(message.correlation())
+                                        .setOperation(
+                                                protobufOperation(
+                                                        message.operationHigh(),
+                                                        message.operationLow()))
+                                        .setSourceNodeRid(
+                                                ByteString.copyFrom(
+                                                        message.sourceNodeRid().toBytes()))
+                                        .setSourceNodeGeneration(message.sourceNodeGeneration())
+                                        .setTarget(
+                                                ServiceWireV1.UserSpotCloseFenceV1.newBuilder()
+                                                        .setSpotId(target.spotId())
+                                                        .setSpotObjectGeneration(
+                                                                target.objectGeneration())
+                                                        .setTargetNodeRid(
+                                                                ByteString.copyFrom(
+                                                                        target.targetNodeRid()
+                                                                                .toBytes()))
+                                                        .setTargetNodeGeneration(
+                                                                target.targetNodeGeneration())
+                                                        .setExpectedAuthorityOwnerGeneration(
+                                                                target.authorityOwnerGeneration())
+                                                        .setExpectedStoreVersion(
+                                                                target.storeVersion()))
+                                        .setDeadlineUnixMs(message.deadlineUnixMs()))
+                        .build());
     }
 
     public UserSpotClose projectUserSpotClose(ServiceWireV1.UserSpotClose value) {
         var target = value.getTarget();
-        return new UserSpotClose(value.getCorrelation(), value.getOperation().getHigh(),
-                value.getOperation().getLow(), RoutingId.from(value.getSourceNodeRid().toByteArray()),
-                value.getSourceNodeGeneration(), new UserSpotCloseFence(target.getSpotId(),
-                        target.getSpotObjectGeneration(), RoutingId.from(target.getTargetNodeRid().toByteArray()),
-                        target.getTargetNodeGeneration(), target.getExpectedAuthorityOwnerGeneration(),
-                        target.getExpectedStoreVersion()), value.getDeadlineUnixMs());
+        return new UserSpotClose(
+                value.getCorrelation(),
+                value.getOperation().getHigh(),
+                value.getOperation().getLow(),
+                RoutingId.from(value.getSourceNodeRid().toByteArray()),
+                value.getSourceNodeGeneration(),
+                new UserSpotCloseFence(
+                        target.getSpotId(),
+                        target.getSpotObjectGeneration(),
+                        RoutingId.from(target.getTargetNodeRid().toByteArray()),
+                        target.getTargetNodeGeneration(),
+                        target.getExpectedAuthorityOwnerGeneration(),
+                        target.getExpectedStoreVersion()),
+                value.getDeadlineUnixMs());
     }
 
     private static ServiceWireV1.OperationId protobufOperation(long high, long low) {
         return ServiceWireV1.OperationId.newBuilder().setHigh(high).setLow(low).build();
     }
 
-    private static ServiceWireV1.ObjectReservationFence protobufReservation(ReservationFence value) {
+    private static ServiceWireV1.ObjectReservationFence protobufReservation(
+            ReservationFence value) {
         return ServiceWireV1.ObjectReservationFence.newBuilder()
-                .setReservationId(value.reservationId()).setExpectedStoreVersion(value.storeVersion())
+                .setReservationId(value.reservationId())
+                .setExpectedStoreVersion(value.storeVersion())
                 .setObjectGeneration(value.objectGeneration())
                 .setAuthorityOwnerGeneration(value.authorityOwnerGeneration())
                 .setTargetNodeRid(ByteString.copyFrom(value.targetNodeRid().toBytes()))
@@ -283,83 +380,143 @@ public final class ZLinkServiceM6BWireCodec {
     }
 
     private static ReservationFence projectReservation(ServiceWireV1.ObjectReservationFence value) {
-        return new ReservationFence(value.getReservationId(), value.getExpectedStoreVersion(),
-                value.getObjectGeneration(), value.getAuthorityOwnerGeneration(),
-                RoutingId.from(value.getTargetNodeRid().toByteArray()), value.getTargetNodeGeneration(),
-                value.getTargetOwnerId(), value.getTargetOwnerLeaseGeneration(),
+        return new ReservationFence(
+                value.getReservationId(),
+                value.getExpectedStoreVersion(),
+                value.getObjectGeneration(),
+                value.getAuthorityOwnerGeneration(),
+                RoutingId.from(value.getTargetNodeRid().toByteArray()),
+                value.getTargetNodeGeneration(),
+                value.getTargetOwnerId(),
+                value.getTargetOwnerLeaseGeneration(),
                 Integer.toUnsignedLong(value.getPendingCapacityDelta()));
     }
 
     public byte[] encodeUserSpotCreateReply(
             long correlation, int terminalResult, int failureCode, UserSpotCreateTerminal success) {
-        return encodeUserSpotCreateReply(correlation, terminalResult, failureCode, success, null).getFirst();
+        return encodeUserSpotCreateReply(correlation, terminalResult, failureCode, success, null)
+                .getFirst();
     }
 
-    public List<byte[]> encodeUserSpotCreateReply(long correlation, int terminalResult, int failureCode,
-            UserSpotCreateTerminal success, ZLinkServiceM6AWireCodec.ApplicationPayload application) {
-        var tail = success == null ? ZLinkServiceM6AWireCodec.genericReplyTail()
-                : ServiceWireV1.RequestSpecificTail.newBuilder()
-                        .setCase5(ServiceWireV1.RequestSpecificTail.Case5.newBuilder()
-                                .setCreateResult(success.result().wireValue)
-                                .setSpotId(success.spotId())
-                                .setSpotObjectGeneration(success.objectGeneration()))
-                        .build();
-        return encodeControlReply(correlation, terminalResult, failureCode, tail, application,
+    public List<byte[]> encodeUserSpotCreateReply(
+            long correlation,
+            int terminalResult,
+            int failureCode,
+            UserSpotCreateTerminal success,
+            ZLinkServiceM6AWireCodec.ApplicationPayload application) {
+        var tail =
+                success == null
+                        ? ZLinkServiceM6AWireCodec.genericReplyTail()
+                        : ServiceWireV1.RequestSpecificTail.newBuilder()
+                                .setCase5(
+                                        ServiceWireV1.RequestSpecificTail.Case5.newBuilder()
+                                                .setCreateResult(success.result().wireValue)
+                                                .setSpotId(success.spotId())
+                                                .setSpotObjectGeneration(
+                                                        success.objectGeneration()))
+                                .build();
+        return encodeControlReply(
+                correlation,
+                terminalResult,
+                failureCode,
+                tail,
+                application,
                 ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_USER_SPOT_CREATE_VALUE);
     }
 
     public UserSpotCreateReply decodeUserSpotCreateReply(List<byte[]> frames) {
-        var reply = readControlReply(frames,
-                ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_USER_SPOT_CREATE_VALUE);
+        var reply =
+                readControlReply(
+                        frames,
+                        ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_USER_SPOT_CREATE_VALUE);
         var status = ZLinkServiceM6AWireCodec.replyStatus(reply);
         var tail = reply.getTail();
         UserSpotCreateTerminal creation = null;
         if (tail.hasCase5()) {
             var value = tail.getCase5();
-            creation = new UserSpotCreateTerminal(UserSpotCreateResult.fromWire(value.getCreateResult()),
-                    value.getSpotId(), value.getSpotObjectGeneration());
+            creation =
+                    new UserSpotCreateTerminal(
+                            UserSpotCreateResult.fromWire(value.getCreateResult()),
+                            value.getSpotId(),
+                            value.getSpotObjectGeneration());
         }
-        return new UserSpotCreateReply(status.correlation(), status.terminalResult(), status.failureCode(),
-                creation, projectControlReplyApplication(reply, frames));
+        return new UserSpotCreateReply(
+                status.correlation(),
+                status.terminalResult(),
+                status.failureCode(),
+                creation,
+                projectControlReplyApplication(reply, frames));
     }
 
     public List<byte[]> encodeActorCreateReply(long correlation, ActorCreationTerminal terminal) {
-        var tail = terminal.creation() == null ? ZLinkServiceM6AWireCodec.genericReplyTail()
-                : ServiceWireV1.RequestSpecificTail.newBuilder()
-                        .setCase7(ServiceWireV1.RequestSpecificTail.Case7.newBuilder()
-                                .setCreation(protobufCreation(terminal.creation())))
-                        .build();
-        return encodeControlReply(correlation, terminal.terminalResult(), terminal.failureCode(), tail,
+        var tail =
+                terminal.creation() == null
+                        ? ZLinkServiceM6AWireCodec.genericReplyTail()
+                        : ServiceWireV1.RequestSpecificTail.newBuilder()
+                                .setCase7(
+                                        ServiceWireV1.RequestSpecificTail.Case7.newBuilder()
+                                                .setCreation(protobufCreation(terminal.creation())))
+                                .build();
+        return encodeControlReply(
+                correlation,
+                terminal.terminalResult(),
+                terminal.failureCode(),
+                tail,
                 terminal.applicationPayload(),
                 ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_ACTOR_CREATE_VALUE);
     }
 
-    public ActorCreateReply decodeActorCreateReply(List<byte[]> frames, String meshName, RoutingId nodeRid) {
-        var reply = readControlReply(frames, ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_ACTOR_CREATE_VALUE);
+    public ActorCreateReply decodeActorCreateReply(
+            List<byte[]> frames, String meshName, RoutingId nodeRid) {
+        var reply =
+                readControlReply(
+                        frames,
+                        ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_ACTOR_CREATE_VALUE);
         var status = ZLinkServiceM6AWireCodec.replyStatus(reply);
         var tail = reply.getTail();
-        var creation = tail.hasCase7() ? projectCreation(tail.getCase7().getCreation(), meshName, nodeRid) : null;
+        var creation =
+                tail.hasCase7()
+                        ? projectCreation(tail.getCase7().getCreation(), meshName, nodeRid)
+                        : null;
         var application = projectControlReplyApplication(reply, frames);
-        return new ActorCreateReply(status.correlation(), new ActorCreationTerminal(
-                status.terminalResult(), status.failureCode(), creation, application));
+        return new ActorCreateReply(
+                status.correlation(),
+                new ActorCreationTerminal(
+                        status.terminalResult(), status.failureCode(), creation, application));
     }
 
-    private static List<byte[]> encodeControlReply(long correlation, int terminal, int failure,
+    private static List<byte[]> encodeControlReply(
+            long correlation,
+            int terminal,
+            int failure,
             ServiceWireV1.RequestSpecificTail tail,
-            ZLinkServiceM6AWireCodec.ApplicationPayload payload, int operationKind) {
+            ZLinkServiceM6AWireCodec.ApplicationPayload payload,
+            int operationKind) {
         if (payload == null) {
-            return List.of(ZLinkServiceM6AWireCodec.encodeReplyRecord(
-                    correlation, terminal, failure, tail, null, -1, operationKind));
+            return List.of(
+                    ZLinkServiceM6AWireCodec.encodeReplyRecord(
+                            correlation, terminal, failure, tail, null, -1, operationKind));
         }
         int size = payload.payloadForCodec().remaining();
-        return List.of(ZLinkServiceM6AWireCodec.encodeReplyRecord(
-                correlation, terminal, failure, tail, payload.descriptor(), size, operationKind), payload.payload());
+        return List.of(
+                ZLinkServiceM6AWireCodec.encodeReplyRecord(
+                        correlation,
+                        terminal,
+                        failure,
+                        tail,
+                        payload.descriptor(),
+                        size,
+                        operationKind),
+                payload.payload());
     }
 
     private static ServiceWireV1.Reply readControlReply(List<byte[]> frames, int operationKind) {
         if (frames.isEmpty()) throw protocol("missing service reply head");
-        return ZLinkServiceM6AWireCodec.readReply(ByteBuffer.wrap(frames.getFirst()), frames.size(),
-                frames.size() == 2 ? frames.get(1).length : -1, operationKind);
+        return ZLinkServiceM6AWireCodec.readReply(
+                ByteBuffer.wrap(frames.getFirst()),
+                frames.size(),
+                frames.size() == 2 ? frames.get(1).length : -1,
+                operationKind);
     }
 
     private static ZLinkServiceM6AWireCodec.ApplicationPayload projectControlReplyApplication(
@@ -367,12 +524,17 @@ public final class ZLinkServiceM6BWireCodec {
         if (!reply.hasPayloadDescriptor()) return null;
         var descriptor = reply.getPayloadDescriptor();
         return new ZLinkServiceM6AWireCodec.ApplicationPayload(
-                descriptor.getPacketName(), descriptor.getContentType(), ByteBuffer.wrap(frames.get(1)));
+                descriptor.getPacketName(),
+                descriptor.getContentType(),
+                ByteBuffer.wrap(frames.get(1)));
     }
 
     public byte[] encodeCreationOperationTerminal(ActorCreationTerminal terminal) {
-        var value = ServiceWireV1.CreationOperationTerminalV2.newBuilder()
-                .setTerminalResult(ZLinkServiceM6AWireCodec.protobufTerminal(terminal.terminalResult()));
+        var value =
+                ServiceWireV1.CreationOperationTerminalV2.newBuilder()
+                        .setTerminalResult(
+                                ZLinkServiceM6AWireCodec.protobufTerminal(
+                                        terminal.terminalResult()));
         if (terminal.failureCode() != FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) {
             value.setFailureCodeValue(terminal.failureCode());
         }
@@ -399,33 +561,50 @@ public final class ZLinkServiceM6BWireCodec {
                     "Stored creation operation terminal could not be decoded",
                     failure);
         }
-        var application = terminal.hasPayload()
-                ? ZLinkRouteMeshApplicationWire.application(
-                        terminal.getPayloadDescriptor(), terminal.getPayload().asReadOnlyByteBuffer())
-                : null;
+        var application =
+                terminal.hasPayload()
+                        ? ZLinkRouteMeshApplicationWire.application(
+                                terminal.getPayloadDescriptor(),
+                                terminal.getPayload().asReadOnlyByteBuffer())
+                        : null;
         return new ActorCreationTerminal(
                 ZLinkServiceM6AWireCodec.terminalResult(terminal.getTerminalResult()),
                 terminal.getFailureCodeValue(),
-                terminal.hasCreation() ? projectCreation(terminal.getCreation(), targetMeshName, targetNodeRid) : null,
+                terminal.hasCreation()
+                        ? projectCreation(terminal.getCreation(), targetMeshName, targetNodeRid)
+                        : null,
                 application);
     }
 
-    private static void validateCreationOperationTerminal(ServiceWireV1.CreationOperationTerminalV2 value) {
+    private static void validateCreationOperationTerminal(
+            ServiceWireV1.CreationOperationTerminalV2 value) {
         var error = ServiceWireValidator.validate(value);
         if (error != null) {
-            throw protocol("invalid creation operation terminal " + error.rule() + " at " + error.field());
+            throw protocol(
+                    "invalid creation operation terminal " + error.rule() + " at " + error.field());
         }
     }
 
-    private static ServiceWireV1.ActorCreateTerminal protobufCreation(ActorCreateTerminal terminal) {
+    private static ServiceWireV1.ActorCreateTerminal protobufCreation(
+            ActorCreateTerminal terminal) {
         var value = ServiceWireV1.ActorCreateTerminal.newBuilder();
         var actor = terminal.actor();
         return switch (terminal.result()) {
-            case EXISTING -> value.setCase1(ServiceWireV1.ActorCreateTerminal.Case1.newBuilder()
-                    .setActorId(actor.actorId()).setActorObjectGeneration(actor.objectGeneration())).build();
-            case CREATED -> value.setCase2(ServiceWireV1.ActorCreateTerminal.Case2.newBuilder()
-                    .setActorId(actor.actorId()).setActorObjectGeneration(actor.objectGeneration())).build();
-            case REJECTED -> value.setCase3(ServiceWireV1.ActorCreateTerminal.Case3.getDefaultInstance()).build();
+            case EXISTING ->
+                    value.setCase1(
+                                    ServiceWireV1.ActorCreateTerminal.Case1.newBuilder()
+                                            .setActorId(actor.actorId())
+                                            .setActorObjectGeneration(actor.objectGeneration()))
+                            .build();
+            case CREATED ->
+                    value.setCase2(
+                                    ServiceWireV1.ActorCreateTerminal.Case2.newBuilder()
+                                            .setActorId(actor.actorId())
+                                            .setActorObjectGeneration(actor.objectGeneration()))
+                            .build();
+            case REJECTED ->
+                    value.setCase3(ServiceWireV1.ActorCreateTerminal.Case3.getDefaultInstance())
+                            .build();
         };
     }
 
@@ -437,149 +616,229 @@ public final class ZLinkServiceM6BWireCodec {
         }
         if (terminal.hasCase1()) {
             var existing = terminal.getCase1();
-            return new ActorCreateTerminal(ActorCreateResult.EXISTING, new ActorRef(
-                    existing.getActorId(), existing.getActorObjectGeneration(), meshName, nodeRid));
+            return new ActorCreateTerminal(
+                    ActorCreateResult.EXISTING,
+                    new ActorRef(
+                            existing.getActorId(),
+                            existing.getActorObjectGeneration(),
+                            meshName,
+                            nodeRid));
         }
         var created = terminal.getCase2();
-        return new ActorCreateTerminal(ActorCreateResult.CREATED, new ActorRef(
-                created.getActorId(), created.getActorObjectGeneration(), meshName, nodeRid));
+        return new ActorCreateTerminal(
+                ActorCreateResult.CREATED,
+                new ActorRef(
+                        created.getActorId(),
+                        created.getActorObjectGeneration(),
+                        meshName,
+                        nodeRid));
     }
 
     public byte[] encodeUserSpotCloseReply(
             long correlation, int terminalResult, int failureCode, Boolean closed) {
-        var tail = closed == null ? ZLinkServiceM6AWireCodec.genericReplyTail()
-                : ServiceWireV1.RequestSpecificTail.newBuilder()
-                        .setCase6(ServiceWireV1.RequestSpecificTail.Case6.newBuilder().setClosed(closed))
-                        .build();
-        return ZLinkServiceM6AWireCodec.encodeReplyRecord(correlation, terminalResult, failureCode,
-                tail, null, -1, ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_USER_SPOT_CLOSE_VALUE);
+        var tail =
+                closed == null
+                        ? ZLinkServiceM6AWireCodec.genericReplyTail()
+                        : ServiceWireV1.RequestSpecificTail.newBuilder()
+                                .setCase6(
+                                        ServiceWireV1.RequestSpecificTail.Case6.newBuilder()
+                                                .setClosed(closed))
+                                .build();
+        return ZLinkServiceM6AWireCodec.encodeReplyRecord(
+                correlation,
+                terminalResult,
+                failureCode,
+                tail,
+                null,
+                -1,
+                ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_USER_SPOT_CLOSE_VALUE);
     }
 
     public UserSpotCloseReply decodeUserSpotCloseReply(byte[] frame) {
-        var reply = readControlReply(List.of(frame),
-                ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_USER_SPOT_CLOSE_VALUE);
+        var reply =
+                readControlReply(
+                        List.of(frame),
+                        ServiceWireV1.MeshOperationKind.MESH_OPERATION_KIND_USER_SPOT_CLOSE_VALUE);
         var status = ZLinkServiceM6AWireCodec.replyStatus(reply);
-        return new UserSpotCloseReply(status.correlation(), status.terminalResult(), status.failureCode(),
+        return new UserSpotCloseReply(
+                status.correlation(),
+                status.terminalResult(),
+                status.failureCode(),
                 reply.getTail().hasCase6() ? reply.getTail().getCase6().getClosed() : null);
     }
 
     public byte[] encodeSessionRelocationRoute(SessionRelocationRoute route) {
         var update = ServiceWireV1.SessionRelocationRouteUpdate.newBuilder();
         if (route.action() == SessionRelocationRouteAction.COMMIT) {
-            update.setCase1(ServiceWireV1.SessionRelocationRouteUpdate.Case1.newBuilder()
-                    .setPreviousAuthorityOwnerGeneration(route.previousAuthorityOwnerGeneration())
-                    .setTargetAuthorityOwnerGeneration(route.currentAuthorityOwnerGeneration())
-                    .setTargetNodeRid(ByteString.copyFrom(route.targetNodeRid().toBytes()))
-                    .setTargetNodeGeneration(route.targetNodeGeneration())
-                    .setTargetOwnerLeaseGeneration(route.targetOwnerLeaseGeneration()));
+            update.setCase1(
+                    ServiceWireV1.SessionRelocationRouteUpdate.Case1.newBuilder()
+                            .setPreviousAuthorityOwnerGeneration(
+                                    route.previousAuthorityOwnerGeneration())
+                            .setTargetAuthorityOwnerGeneration(
+                                    route.currentAuthorityOwnerGeneration())
+                            .setTargetNodeRid(ByteString.copyFrom(route.targetNodeRid().toBytes()))
+                            .setTargetNodeGeneration(route.targetNodeGeneration())
+                            .setTargetOwnerLeaseGeneration(route.targetOwnerLeaseGeneration()));
         } else {
-            update.setCase2(ServiceWireV1.SessionRelocationRouteUpdate.Case2.newBuilder()
-                    .setCurrentAuthorityOwnerGeneration(route.currentAuthorityOwnerGeneration()));
+            update.setCase2(
+                    ServiceWireV1.SessionRelocationRouteUpdate.Case2.newBuilder()
+                            .setCurrentAuthorityOwnerGeneration(
+                                    route.currentAuthorityOwnerGeneration()));
         }
         var session = route.session();
-        return ZLinkServiceM6AWireCodec.encodeRecord(ServiceWireV1.ServiceRecord.newBuilder()
-                .setSessionRelocationRoute(ServiceWireV1.SessionRelocationRoute.newBuilder()
-                        .setRelocation(protobufRelocationId(route.relocation()))
-                        .setCoordinator(protobufCoordinator(route.coordinator()))
-                        .setSenderRole(route.senderRole().wireValue)
-                        .setActorId(route.actor().actorId())
-                        .setActorObjectGeneration(route.actor().generation())
-                        .setSessionOwnerNodeRid(ByteString.copyFrom(session.nodeRid().toBytes()))
-                        .setSessionOwnerNodeGeneration(session.nodeGeneration())
-                        .setSessionOwnerId(session.ownerId())
-                        .setSessionOwnerLeaseGeneration(session.ownerLeaseGeneration())
-                        .setSessionRid(ByteString.copyFrom(session.sessionRid().toBytes()))
-                        .setBindingGeneration(session.bindingGeneration())
-                        .setRoute(update))
-                .build());
+        return ZLinkServiceM6AWireCodec.encodeRecord(
+                ServiceWireV1.ServiceRecord.newBuilder()
+                        .setSessionRelocationRoute(
+                                ServiceWireV1.SessionRelocationRoute.newBuilder()
+                                        .setRelocation(protobufRelocationId(route.relocation()))
+                                        .setCoordinator(protobufCoordinator(route.coordinator()))
+                                        .setSenderRole(route.senderRole().wireValue)
+                                        .setActorId(route.actor().actorId())
+                                        .setActorObjectGeneration(route.actor().generation())
+                                        .setSessionOwnerNodeRid(
+                                                ByteString.copyFrom(session.nodeRid().toBytes()))
+                                        .setSessionOwnerNodeGeneration(session.nodeGeneration())
+                                        .setSessionOwnerId(session.ownerId())
+                                        .setSessionOwnerLeaseGeneration(
+                                                session.ownerLeaseGeneration())
+                                        .setSessionRid(
+                                                ByteString.copyFrom(session.sessionRid().toBytes()))
+                                        .setBindingGeneration(session.bindingGeneration())
+                                        .setRoute(update))
+                        .build());
     }
 
-    public SessionRelocationRoute projectSessionRelocationRoute(ServiceWireV1.SessionRelocationRoute value) {
+    public SessionRelocationRoute projectSessionRelocationRoute(
+            ServiceWireV1.SessionRelocationRoute value) {
         var route = value.getRoute();
         var commit = route.getCase1();
-        var session = projectSessionOwnerFence(value.getSessionOwnerNodeRid(), value.getSessionOwnerNodeGeneration(),
-                value.getSessionOwnerId(), value.getSessionOwnerLeaseGeneration(),
-                value.getSessionRid(), value.getBindingGeneration());
-        return new SessionRelocationRoute(projectRelocationId(value.getRelocation()),
-                projectCoordinator(value.getCoordinator()), RelocationRole.fromWire(value.getSenderRole()),
-                new ActorIdentity(value.getActorId(), value.getActorObjectGeneration()), session,
-                route.hasCase1() ? SessionRelocationRouteAction.COMMIT : SessionRelocationRouteAction.ABORT,
+        var session =
+                projectSessionOwnerFence(
+                        value.getSessionOwnerNodeRid(),
+                        value.getSessionOwnerNodeGeneration(),
+                        value.getSessionOwnerId(),
+                        value.getSessionOwnerLeaseGeneration(),
+                        value.getSessionRid(),
+                        value.getBindingGeneration());
+        return new SessionRelocationRoute(
+                projectRelocationId(value.getRelocation()),
+                projectCoordinator(value.getCoordinator()),
+                RelocationRole.fromWire(value.getSenderRole()),
+                new ActorIdentity(value.getActorId(), value.getActorObjectGeneration()),
+                session,
+                route.hasCase1()
+                        ? SessionRelocationRouteAction.COMMIT
+                        : SessionRelocationRouteAction.ABORT,
                 commit.getPreviousAuthorityOwnerGeneration(),
-                route.hasCase1() ? commit.getTargetAuthorityOwnerGeneration()
+                route.hasCase1()
+                        ? commit.getTargetAuthorityOwnerGeneration()
                         : route.getCase2().getCurrentAuthorityOwnerGeneration(),
                 route.hasCase1() ? RoutingId.from(commit.getTargetNodeRid().toByteArray()) : null,
-                commit.getTargetNodeGeneration(), commit.getTargetOwnerLeaseGeneration());
+                commit.getTargetNodeGeneration(),
+                commit.getTargetOwnerLeaseGeneration());
     }
 
     public byte[] encodeActorLeft(ActorLeft left) {
-        return ZLinkServiceM6AWireCodec.encodeRecord(ServiceWireV1.ServiceRecord.newBuilder()
-                .setActorLeft(ServiceWireV1.ActorLeft.newBuilder()
-                        .setActorId(left.actor().actorId())
-                        .setActorObjectGeneration(left.actor().generation())
-                        .setPreviousMembershipSpotId(left.previousSpotId())
-                        .setPreviousMembershipSpotObjectGeneration(left.previousSpotGeneration())
-                        .setCurrentAuthorityOwnerGeneration(left.currentAuthorityOwnerGeneration()))
-                .build());
+        return ZLinkServiceM6AWireCodec.encodeRecord(
+                ServiceWireV1.ServiceRecord.newBuilder()
+                        .setActorLeft(
+                                ServiceWireV1.ActorLeft.newBuilder()
+                                        .setActorId(left.actor().actorId())
+                                        .setActorObjectGeneration(left.actor().generation())
+                                        .setPreviousMembershipSpotId(left.previousSpotId())
+                                        .setPreviousMembershipSpotObjectGeneration(
+                                                left.previousSpotGeneration())
+                                        .setCurrentAuthorityOwnerGeneration(
+                                                left.currentAuthorityOwnerGeneration()))
+                        .build());
     }
 
     public ActorLeft projectActorLeft(ServiceWireV1.ActorLeft left) {
-        return new ActorLeft(new ActorIdentity(left.getActorId(), left.getActorObjectGeneration()),
-                left.getPreviousMembershipSpotId(), left.getPreviousMembershipSpotObjectGeneration(),
+        return new ActorLeft(
+                new ActorIdentity(left.getActorId(), left.getActorObjectGeneration()),
+                left.getPreviousMembershipSpotId(),
+                left.getPreviousMembershipSpotObjectGeneration(),
                 left.getCurrentAuthorityOwnerGeneration());
     }
 
     public byte[] encodeSessionRelocationSeal(SessionRelocationSeal seal) {
         var session = seal.session();
-        return ZLinkServiceM6AWireCodec.encodeRecord(ServiceWireV1.ServiceRecord.newBuilder()
-                .setSessionRelocationSeal(ServiceWireV1.SessionRelocationSeal.newBuilder()
-                        .setRelocation(protobufRelocationId(seal.relocation()))
-                        .setCoordinator(protobufCoordinator(seal.coordinator()))
-                        .setSenderRole(seal.senderRole().wireValue)
-                        .setActor(protobufActorRoute(seal.actor()))
-                        .setSessionOwnerNodeRid(ByteString.copyFrom(session.nodeRid().toBytes()))
-                        .setSessionOwnerNodeGeneration(session.nodeGeneration())
-                        .setSessionOwnerId(session.ownerId())
-                        .setSessionOwnerLeaseGeneration(session.ownerLeaseGeneration())
-                        .setSessionRid(ByteString.copyFrom(session.sessionRid().toBytes()))
-                        .setBindingGeneration(session.bindingGeneration())
-                        .setTargetNodeRid(ByteString.copyFrom(seal.targetNodeRid().toBytes()))
-                        .setTargetNodeGeneration(seal.targetNodeGeneration()))
-                .build());
+        return ZLinkServiceM6AWireCodec.encodeRecord(
+                ServiceWireV1.ServiceRecord.newBuilder()
+                        .setSessionRelocationSeal(
+                                ServiceWireV1.SessionRelocationSeal.newBuilder()
+                                        .setRelocation(protobufRelocationId(seal.relocation()))
+                                        .setCoordinator(protobufCoordinator(seal.coordinator()))
+                                        .setSenderRole(seal.senderRole().wireValue)
+                                        .setActor(protobufActorRoute(seal.actor()))
+                                        .setSessionOwnerNodeRid(
+                                                ByteString.copyFrom(session.nodeRid().toBytes()))
+                                        .setSessionOwnerNodeGeneration(session.nodeGeneration())
+                                        .setSessionOwnerId(session.ownerId())
+                                        .setSessionOwnerLeaseGeneration(
+                                                session.ownerLeaseGeneration())
+                                        .setSessionRid(
+                                                ByteString.copyFrom(session.sessionRid().toBytes()))
+                                        .setBindingGeneration(session.bindingGeneration())
+                                        .setTargetNodeRid(
+                                                ByteString.copyFrom(seal.targetNodeRid().toBytes()))
+                                        .setTargetNodeGeneration(seal.targetNodeGeneration()))
+                        .build());
     }
 
-    public SessionRelocationSeal projectSessionRelocationSeal(ServiceWireV1.SessionRelocationSeal value) {
-        return new SessionRelocationSeal(projectRelocationId(value.getRelocation()),
-                projectCoordinator(value.getCoordinator()), RelocationRole.fromWire(value.getSenderRole()),
+    public SessionRelocationSeal projectSessionRelocationSeal(
+            ServiceWireV1.SessionRelocationSeal value) {
+        return new SessionRelocationSeal(
+                projectRelocationId(value.getRelocation()),
+                projectCoordinator(value.getCoordinator()),
+                RelocationRole.fromWire(value.getSenderRole()),
                 projectActorRoute(value.getActor()),
-                projectSessionOwnerFence(value.getSessionOwnerNodeRid(), value.getSessionOwnerNodeGeneration(),
-                        value.getSessionOwnerId(), value.getSessionOwnerLeaseGeneration(),
-                        value.getSessionRid(), value.getBindingGeneration()),
-                RoutingId.from(value.getTargetNodeRid().toByteArray()), value.getTargetNodeGeneration());
+                projectSessionOwnerFence(
+                        value.getSessionOwnerNodeRid(),
+                        value.getSessionOwnerNodeGeneration(),
+                        value.getSessionOwnerId(),
+                        value.getSessionOwnerLeaseGeneration(),
+                        value.getSessionRid(),
+                        value.getBindingGeneration()),
+                RoutingId.from(value.getTargetNodeRid().toByteArray()),
+                value.getTargetNodeGeneration());
     }
 
     public byte[] encodeSessionRelocationSealed(SessionRelocationSealed sealed) {
         var session = sealed.session();
-        return ZLinkServiceM6AWireCodec.encodeRecord(ServiceWireV1.ServiceRecord.newBuilder()
-                .setSessionRelocationSealed(ServiceWireV1.SessionRelocationSealed.newBuilder()
-                        .setRelocation(protobufRelocationId(sealed.relocation()))
-                        .setCoordinator(protobufCoordinator(sealed.coordinator()))
-                        .setActor(protobufActorRoute(sealed.actor()))
-                        .setSessionOwnerNodeRid(ByteString.copyFrom(session.nodeRid().toBytes()))
-                        .setSessionOwnerNodeGeneration(session.nodeGeneration())
-                        .setSessionOwnerId(session.ownerId())
-                        .setSessionOwnerLeaseGeneration(session.ownerLeaseGeneration())
-                        .setSessionRid(ByteString.copyFrom(session.sessionRid().toBytes()))
-                        .setBindingGeneration(session.bindingGeneration())
-                        .setSealResult(sealed.result()))
-                .build());
+        return ZLinkServiceM6AWireCodec.encodeRecord(
+                ServiceWireV1.ServiceRecord.newBuilder()
+                        .setSessionRelocationSealed(
+                                ServiceWireV1.SessionRelocationSealed.newBuilder()
+                                        .setRelocation(protobufRelocationId(sealed.relocation()))
+                                        .setCoordinator(protobufCoordinator(sealed.coordinator()))
+                                        .setActor(protobufActorRoute(sealed.actor()))
+                                        .setSessionOwnerNodeRid(
+                                                ByteString.copyFrom(session.nodeRid().toBytes()))
+                                        .setSessionOwnerNodeGeneration(session.nodeGeneration())
+                                        .setSessionOwnerId(session.ownerId())
+                                        .setSessionOwnerLeaseGeneration(
+                                                session.ownerLeaseGeneration())
+                                        .setSessionRid(
+                                                ByteString.copyFrom(session.sessionRid().toBytes()))
+                                        .setBindingGeneration(session.bindingGeneration())
+                                        .setSealResult(sealed.result()))
+                        .build());
     }
 
-    public SessionRelocationSealed projectSessionRelocationSealed(ServiceWireV1.SessionRelocationSealed value) {
-        return new SessionRelocationSealed(projectRelocationId(value.getRelocation()),
-                projectCoordinator(value.getCoordinator()), projectActorRoute(value.getActor()),
-                projectSessionOwnerFence(value.getSessionOwnerNodeRid(), value.getSessionOwnerNodeGeneration(),
-                        value.getSessionOwnerId(), value.getSessionOwnerLeaseGeneration(),
-                        value.getSessionRid(), value.getBindingGeneration()),
+    public SessionRelocationSealed projectSessionRelocationSealed(
+            ServiceWireV1.SessionRelocationSealed value) {
+        return new SessionRelocationSealed(
+                projectRelocationId(value.getRelocation()),
+                projectCoordinator(value.getCoordinator()),
+                projectActorRoute(value.getActor()),
+                projectSessionOwnerFence(
+                        value.getSessionOwnerNodeRid(),
+                        value.getSessionOwnerNodeGeneration(),
+                        value.getSessionOwnerId(),
+                        value.getSessionOwnerLeaseGeneration(),
+                        value.getSessionRid(),
+                        value.getBindingGeneration()),
                 value.getSealResult());
     }
 
@@ -691,7 +950,8 @@ public final class ZLinkServiceM6BWireCodec {
             Objects.requireNonNull(actor, "actor");
             Objects.requireNonNull(session, "session");
             if (result != ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_SEALED
-                    && result != ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_BINDING_ABSENT) {
+                    && result
+                            != ServiceWireV1.SessionSealResult.SESSION_SEAL_RESULT_BINDING_ABSENT) {
                 throw protocol("invalid Session relocation seal result");
             }
         }
@@ -793,10 +1053,7 @@ public final class ZLinkServiceM6BWireCodec {
             String sourceSpotId,
             SpotRouteFence target) {
         public SpotMessage(
-                boolean request,
-                Long correlation,
-                String sourceSpotId,
-                SpotRouteFence target) {
+                boolean request, Long correlation, String sourceSpotId, SpotRouteFence target) {
             this(request, correlation, 1, 1, 0, sourceSpotId, target);
         }
     }
@@ -897,7 +1154,8 @@ public final class ZLinkServiceM6BWireCodec {
         }
     }
 
-    public record BoundSessionSend(ActorRouteFence actor, long expectedBindingGeneration, int channel) {
+    public record BoundSessionSend(
+            ActorRouteFence actor, long expectedBindingGeneration, int channel) {
         public BoundSessionSend(ActorRouteFence actor, long expectedBindingGeneration) {
             this(actor, expectedBindingGeneration, -1);
         }
@@ -1259,20 +1517,25 @@ public final class ZLinkServiceM6BWireCodec {
             long correlation,
             int terminalResult,
             int failureCode,
-            UserSpotCreateTerminal success, ZLinkServiceM6AWireCodec.ApplicationPayload application) {}
+            UserSpotCreateTerminal success,
+            ZLinkServiceM6AWireCodec.ApplicationPayload application) {}
 
     public record UserSpotCloseReply(
             long correlation, int terminalResult, int failureCode, Boolean closed) {}
 
     static ServiceWireV1.RelocationId protobufRelocationId(RelocationIdentity value) {
-        return ServiceWireV1.RelocationId.newBuilder().setHigh(value.high()).setLow(value.low()).build();
+        return ServiceWireV1.RelocationId.newBuilder()
+                .setHigh(value.high())
+                .setLow(value.low())
+                .build();
     }
 
     static RelocationIdentity projectRelocationId(ServiceWireV1.RelocationId value) {
         return new RelocationIdentity(value.getHigh(), value.getLow());
     }
 
-    static ServiceWireV1.RelocationCoordinatorFence protobufCoordinator(RelocationCoordinatorFence value) {
+    static ServiceWireV1.RelocationCoordinatorFence protobufCoordinator(
+            RelocationCoordinatorFence value) {
         return ServiceWireV1.RelocationCoordinatorFence.newBuilder()
                 .setCoordinatorOwnerId(value.ownerId())
                 .setCoordinatorLeaseGeneration(value.leaseGeneration())
@@ -1282,17 +1545,30 @@ public final class ZLinkServiceM6BWireCodec {
                 .build();
     }
 
-    static RelocationCoordinatorFence projectCoordinator(ServiceWireV1.RelocationCoordinatorFence value) {
-        return new RelocationCoordinatorFence(value.getCoordinatorOwnerId(),
-                value.getCoordinatorLeaseGeneration(), RoutingId.from(value.getCoordinatorNodeRid().toByteArray()),
-                value.getCoordinatorNodeGeneration(), value.getExpectedAuthorityStoreVersion());
+    static RelocationCoordinatorFence projectCoordinator(
+            ServiceWireV1.RelocationCoordinatorFence value) {
+        return new RelocationCoordinatorFence(
+                value.getCoordinatorOwnerId(),
+                value.getCoordinatorLeaseGeneration(),
+                RoutingId.from(value.getCoordinatorNodeRid().toByteArray()),
+                value.getCoordinatorNodeGeneration(),
+                value.getExpectedAuthorityStoreVersion());
     }
 
     private static SessionOwnerFence projectSessionOwnerFence(
-            ByteString nodeRid, long nodeGeneration, String ownerId, long leaseGeneration,
-            ByteString sessionRid, long bindingGeneration) {
-        return new SessionOwnerFence(RoutingId.from(nodeRid.toByteArray()), nodeGeneration,
-                ownerId, leaseGeneration, RoutingId.from(sessionRid.toByteArray()), bindingGeneration);
+            ByteString nodeRid,
+            long nodeGeneration,
+            String ownerId,
+            long leaseGeneration,
+            ByteString sessionRid,
+            long bindingGeneration) {
+        return new SessionOwnerFence(
+                RoutingId.from(nodeRid.toByteArray()),
+                nodeGeneration,
+                ownerId,
+                leaseGeneration,
+                RoutingId.from(sessionRid.toByteArray()),
+                bindingGeneration);
     }
 
     private static ZLinkServiceWireException protocol(String message) {

@@ -1,7 +1,5 @@
 package systems.zlink.framework.runtime.spots;
 
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
-import zlink.framework.service.v1.ServiceWireV1;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
@@ -13,10 +11,13 @@ import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.execution.ZLinkSerialExecutionQueue;
 import systems.zlink.framework.runtime.actors.ZLinkActorDispatchTarget.QueuedTurn;
 import systems.zlink.framework.runtime.internal.drain.AsyncDrainProbe;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.mesh.ZLinkActivationAdmission;
 import systems.zlink.framework.runtime.spots.ZLinkUserSpotAggregateStagingOwner.PreparedSpot;
 import systems.zlink.framework.spots.ZLinkSpot;
 import systems.zlink.framework.spots.ZLinkSpotContext;
+
+import zlink.framework.service.v1.ServiceWireV1;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -158,7 +159,11 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
                                 "room-a", "room-a", 0, "spot.send", Map.of(), new byte[] {1}),
                         null,
                         ignored -> {}));
-        owner.stageRelayedRecord(staged, "room-a", false, ZLinkCanonicalRelocationProtocolTest.opaqueJournal(new byte[] {2}))
+        owner.stageRelayedRecord(
+                        staged,
+                        "room-a",
+                        false,
+                        ZLinkCanonicalRelocationProtocolTest.opaqueJournal(new byte[] {2}))
                 .toCompletableFuture()
                 .join();
         var pending = staged.pendingDrainWork();
@@ -184,7 +189,11 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
                                 "room-a", "room-a", 0, "spot.send", Map.of(), new byte[] {1}),
                         null,
                         ignored -> {}));
-        owner.stageRelayedRecord(staged, "room-a", false, ZLinkCanonicalRelocationProtocolTest.opaqueJournal(new byte[] {2}))
+        owner.stageRelayedRecord(
+                        staged,
+                        "room-a",
+                        false,
+                        ZLinkCanonicalRelocationProtocolTest.opaqueJournal(new byte[] {2}))
                 .toCompletableFuture()
                 .join();
         assertEquals(
@@ -490,7 +499,10 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
         AtomicInteger failures = new AtomicInteger();
         assertTrue(
                 owner.acceptSpotIngress(
-                        staged, ZLinkCanonicalRelocationProtocolTest.opaqueJournal(new byte[] {1}), null, ignored -> failures.incrementAndGet()));
+                        staged,
+                        ZLinkCanonicalRelocationProtocolTest.opaqueJournal(new byte[] {1}),
+                        null,
+                        ignored -> failures.incrementAndGet()));
         assertTrue(
                 owner.acceptActorIngress(
                         staged,
@@ -544,7 +556,8 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
                                         "actor-heartbeat",
                                         TestSpot.class.getName(),
                                         1000,
-                                        ServiceWireV1.TimerOverrunPolicyKind.TIMER_OVERRUN_POLICY_KIND_SKIP_LATE_TICKS,
+                                        ServiceWireV1.TimerOverrunPolicyKind
+                                                .TIMER_OVERRUN_POLICY_KIND_SKIP_LATE_TICKS,
                                         1,
                                         true,
                                         2,
@@ -636,11 +649,20 @@ final class ZLinkUserSpotAggregateStagingOwnerTest {
         journal.put(
                 "spot",
                 List.of(
-                        new ZLinkSerialExecutionQueue.QueuedRecord(1, ZLinkCanonicalRelocationProtocolTest.opaqueJournal(new byte[] {1})),
-                        new ZLinkSerialExecutionQueue.QueuedRecord(2, ZLinkCanonicalRelocationProtocolTest.opaqueJournal(new byte[] {2}))));
+                        new ZLinkSerialExecutionQueue.QueuedRecord(
+                                1,
+                                ZLinkCanonicalRelocationProtocolTest.opaqueJournal(new byte[] {1})),
+                        new ZLinkSerialExecutionQueue.QueuedRecord(
+                                2,
+                                ZLinkCanonicalRelocationProtocolTest.opaqueJournal(
+                                        new byte[] {2}))));
         journal.put(
                 "actor:actor-a",
-                List.of(new ZLinkSerialExecutionQueue.QueuedRecord(3, ZLinkCanonicalRelocationProtocolTest.opaqueJournal(new byte[] {3}))));
+                List.of(
+                        new ZLinkSerialExecutionQueue.QueuedRecord(
+                                3,
+                                ZLinkCanonicalRelocationProtocolTest.opaqueJournal(
+                                        new byte[] {3}))));
         return new ZLinkUserSpotAggregateStagingOwner.Request(
                 TestSpot.class,
                 "room",

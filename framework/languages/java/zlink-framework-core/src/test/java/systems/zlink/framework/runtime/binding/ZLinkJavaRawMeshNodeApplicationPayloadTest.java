@@ -35,8 +35,7 @@ final class ZLinkJavaRawMeshNodeApplicationPayloadTest {
                 Message payload = Message.from(body)) {
             var wirePayload = ZLinkJavaRawMeshNode.applicationPayload(List.of(header, payload));
 
-            assertEquals(
-                    "ZLinkFrameworkMultipart", wirePayload.packetName());
+            assertEquals("ZLinkFrameworkMultipart", wirePayload.packetName());
             List<Message> decoded =
                     systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
                             .decodeFrameworkMultipart(wirePayload);
@@ -69,8 +68,7 @@ final class ZLinkJavaRawMeshNodeApplicationPayloadTest {
                 Message payload = Message.from(new byte[] {1, 2, 3})) {
             var wirePayload = ZLinkJavaRawMeshNode.applicationPayload(List.of(packetName, payload));
 
-            assertEquals(
-                    "ZLinkFrameworkMultipart", wirePayload.packetName());
+            assertEquals("ZLinkFrameworkMultipart", wirePayload.packetName());
             List<Message> decoded =
                     systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec
                             .decodeFrameworkMultipart(wirePayload);

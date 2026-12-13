@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.binding;
 
-import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
@@ -21,6 +20,7 @@ import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescript
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
 
 import zlink.framework.service.v1.ServiceWireV1.MetadataFrame;
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
 import java.time.Duration;
 import java.util.ArrayDeque;
@@ -270,15 +270,25 @@ final class BoundSessionRelayOrderTest {
         }
 
         void send(long sequence, long generation) {
-            var header = new ZLinkServiceM6BWireCodec.ActorMessage(
-                    false,
-                    null, 1, sequence, 0, null, route,
-                    new ZLinkServiceM6BWireCodec.BoundSessionTail(session, generation, sequence));
+            var header =
+                    new ZLinkServiceM6BWireCodec.ActorMessage(
+                            false,
+                            null,
+                            1,
+                            sequence,
+                            0,
+                            null,
+                            route,
+                            new ZLinkServiceM6BWireCodec.BoundSessionTail(
+                                    session, generation, sequence));
             List<Message> frames;
             try (var packet = Message.from("MoveRequest");
                     var body = Message.from(Long.toString(sequence))) {
-                frames = ZLinkRouteMeshApplicationWire.messages(
-                        ZLinkRouteMeshApplicationWire.actor(header, MetadataFrame.getDefaultInstance()), List.of(packet, body));
+                frames =
+                        ZLinkRouteMeshApplicationWire.messages(
+                                ZLinkRouteMeshApplicationWire.actor(
+                                        header, MetadataFrame.getDefaultInstance()),
+                                List.of(packet, body));
             }
             var received = new Received(source, frames.toArray(Message[]::new));
             node.dispatch(new ZLinkJavaRawServicePort.Inbound(source, null, received));

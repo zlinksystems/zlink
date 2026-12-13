@@ -1,6 +1,5 @@
 package systems.zlink.framework.runtime.binding;
 
-import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 import static org.junit.jupiter.api.Assertions.*;
 
 import org.junit.jupiter.api.Test;
@@ -16,6 +15,8 @@ import systems.zlink.framework.runtime.internal.drain.ZLinkMeshDrainCoordinator;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistryTesting;
+
+import zlink.framework.service.v1.ServiceWireV1.ServiceRecord;
 
 import java.time.Duration;
 import java.util.List;
@@ -82,7 +83,8 @@ final class ZLinkJavaRawMeshNodeShutdownSealTest {
                     if (inbound != null) {
                         try (var message = inbound) {
                             // ROUTER probe is an empty transport frame, not admission.
-                            assertTrue(message.frames().stream().allMatch(frame -> frame.length == 0),
+                            assertTrue(
+                                    message.frames().stream().allMatch(frame -> frame.length == 0),
                                     "sealed Hello must be unanswered");
                         }
                     }
@@ -105,8 +107,10 @@ final class ZLinkJavaRawMeshNodeShutdownSealTest {
                             }
                             try (var message = inbound) {
                                 receivedAdmit.set(
-                                        message.frames().size() == 1 && message.frames().getFirst().length != 0
-                                                && ZLinkJavaRawMeshNodeTesting.record(message.frames().getFirst())
+                                        message.frames().size() == 1
+                                                && message.frames().getFirst().length != 0
+                                                && ZLinkJavaRawMeshNodeTesting.record(
+                                                                message.frames().getFirst())
                                                         .hasAdmit());
                                 return receivedAdmit.get();
                             }
@@ -160,8 +164,7 @@ final class ZLinkJavaRawMeshNodeShutdownSealTest {
                             List.of(
                                     new ZLinkServiceM6AWireCodec()
                                             .encodeAdmission(
-                                                    ServiceRecord.HELLO_FIELD_NUMBER,
-                                                    laterHello)))
+                                                    ServiceRecord.HELLO_FIELD_NUMBER, laterHello)))
                     .toCompletableFuture()
                     .get(2, TimeUnit.SECONDS);
             // If the sealed Hello advances revision to 99, the next Update

@@ -1,10 +1,9 @@
 package systems.zlink.framework.runtime.spots;
 
-import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
-
-import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import static systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration.LEGACY_JSON_CONTENT_TYPE;
 import static systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec.BINARY_CONTENT_TYPE;
+
+import static zlink.framework.service.v1.ServiceWireV1.FrameworkErrorCode.*;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.messaging.Message;
@@ -34,6 +33,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkRelocationReplyRo
 import systems.zlink.framework.runtime.internal.locations.ZLinkStoreCancellation;
 import systems.zlink.framework.runtime.internal.relocation.ZLinkActorJoinRelocationPort;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec;
+import systems.zlink.framework.runtime.internal.service.ZLinkServiceFrozenRecordCodec.WireRecord;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceRelocationEnvelopeCodec;
@@ -1236,8 +1236,13 @@ final class ZLinkUserSpotRetireTargetEndpoint
             ParticipantSlot participant,
             CanonicalReply result) {
         var payload = result.payload();
-        var descriptor = payload == null ? null : zlink.framework.service.v1.ServiceWireV1.PayloadDescriptor
-                .newBuilder().setPacketName(payload.packetName()).setContentType(payload.contentType()).build();
+        var descriptor =
+                payload == null
+                        ? null
+                        : zlink.framework.service.v1.ServiceWireV1.PayloadDescriptor.newBuilder()
+                                .setPacketName(payload.packetName())
+                                .setContentType(payload.contentType())
+                                .build();
         return replyRow(
                 request,
                 participant,
@@ -1250,7 +1255,8 @@ final class ZLinkUserSpotRetireTargetEndpoint
                 State.PENDING,
                 relocationWire.encodeStoredReply(
                         new ZLinkServiceRelocationWireCodec.StoredReply(
-                                canonicalRelay(request, participant, result), descriptor,
+                                canonicalRelay(request, participant, result),
+                                descriptor,
                                 payload == null ? null : payload.bytes())));
     }
 
@@ -1288,13 +1294,12 @@ final class ZLinkUserSpotRetireTargetEndpoint
                         RoutingId.fromHex(source.nodeRid()),
                         source.nodeGeneration());
         return relocationClient
-                .relayCanonicalReply(
-                        expectedSource.nodeRid(),
-                        expectedSource,
-                        stored,
-                        routeTimeout)
-                .thenApply(ack -> ack.status() == ReplyRelayAck.TERMINAL_RECEIVED
-                        ? State.TERMINAL_RECEIVED : State.ALREADY_TERMINAL);
+                .relayCanonicalReply(expectedSource.nodeRid(), expectedSource, stored, routeTimeout)
+                .thenApply(
+                        ack ->
+                                ack.status() == ReplyRelayAck.TERMINAL_RECEIVED
+                                        ? State.TERMINAL_RECEIVED
+                                        : State.ALREADY_TERMINAL);
     }
 
     private static ParticipantSlot participant(
