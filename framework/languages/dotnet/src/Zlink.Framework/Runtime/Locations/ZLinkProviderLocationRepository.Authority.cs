@@ -1433,7 +1433,9 @@ internal sealed partial class ZLinkProviderLocationRepository
                 fence,
                 new ZLinkStoreCondition.Missing(key),
                 cancellationToken,
-                verifiedRecords
+                verifiedRecords,
+                aggregate: null,
+                markerCandidates: null
             )
             .ConfigureAwait(false);
     }
@@ -2122,7 +2124,13 @@ internal sealed partial class ZLinkProviderLocationRepository
                 }
             )
             .ConfigureAwait(false);
-        await CleanupAggregateChildrenAsync(fence, cancellationToken, verifiedRecords)
+        await CleanupAggregateChildrenAsync(
+                fence,
+                cancellationToken,
+                verifiedRecords,
+                aggregate,
+                markerCandidates
+            )
             .ConfigureAwait(false);
     }
 
@@ -2352,7 +2360,9 @@ internal sealed partial class ZLinkProviderLocationRepository
     private async ValueTask CleanupAggregateChildrenAsync(
         ZLinkAggregateFence fence,
         CancellationToken cancellationToken,
-        IReadOnlyDictionary<ZLinkStoreKey, ZLinkStoreVersion> verifiedRecords
+        Dictionary<ZLinkStoreKey, ZLinkStoreVersion> verifiedRecords,
+        Aggregate aggregate,
+        AggregateMarkerCandidates? markerCandidates = null
     )
     {
         var aggregateKey = AggregateKey(Prefix, fence);
@@ -2364,7 +2374,9 @@ internal sealed partial class ZLinkProviderLocationRepository
                 fence,
                 new ZLinkStoreCondition.Version(aggregateKey, terminal.Version),
                 cancellationToken,
-                verifiedRecords
+                verifiedRecords,
+                aggregate,
+                markerCandidates
             )
             .ConfigureAwait(false);
     }
@@ -2373,13 +2385,16 @@ internal sealed partial class ZLinkProviderLocationRepository
         ZLinkAggregateFence fence,
         ZLinkStoreCondition fenceCondition,
         CancellationToken cancellationToken,
-        IReadOnlyDictionary<ZLinkStoreKey, ZLinkStoreVersion> verifiedRecords
+        Dictionary<ZLinkStoreKey, ZLinkStoreVersion> verifiedRecords,
+        Aggregate? aggregate,
+        AggregateMarkerCandidates? markerCandidates
     )
     {
         var prefix = ZLinkAggregateInventory.KeyPrefix(Prefix, fence);
         var root = ZLinkAggregateInventory.RootKey(Prefix, fence);
         ZLinkStoreScanCursor? cursor = null;
-        for (var restart = 0; ; )
+        var restart = 0;
+        while (true)
         {
             var scan = await _provider
                 .ScanAsync(new(prefix, cursor, InventoryScanPageItems), cancellationToken)
@@ -2415,15 +2430,47 @@ internal sealed partial class ZLinkProviderLocationRepository
                             .ConfigureAwait(false)
                     )
                         return;
+                    if (!await RestartAndRevalidateAsync().ConfigureAwait(false))
+                        return;
+                    continue;
                 }
-                if (!await MatchesAsync(fenceCondition, cancellationToken).ConfigureAwait(false))
-                    return;
+                else
+                {
+                    if (!await RestartAndRevalidateAsync().ConfigureAwait(false))
+                        return;
+                    continue;
+                }
             }
             if (++restart > 8)
                 throw new IOException(
                     "Aggregate inventory cleanup repeatedly expired or conflicted."
                 );
             cursor = null;
+        }
+
+        async ValueTask<bool> RestartAndRevalidateAsync()
+        {
+            if (++restart > 8)
+                throw new IOException(
+                    "Aggregate inventory cleanup repeatedly expired or conflicted."
+                );
+            verifiedRecords.Clear();
+            if (
+                await ReadInventoryForCleanupAsync(
+                        fence,
+                        aggregate,
+                        cancellationToken,
+                        verifiedRecords,
+                        markerCandidates
+                    )
+                    .ConfigureAwait(false)
+                is null
+            )
+                return false;
+            if (!await MatchesAsync(fenceCondition, cancellationToken).ConfigureAwait(false))
+                return false;
+            cursor = null;
+            return true;
         }
     }
 
@@ -2445,12 +2492,10 @@ internal sealed partial class ZLinkProviderLocationRepository
                 !verifiedRecords.TryGetValue(row.Key, out var version)
                 || version != row.Value.Version
             )
-                throw new ZLinkRelocationDataLostException(
-                    $"Aggregate inventory record '{row.Key.Value}' was not verified."
-                );
+                return false;
+            conditions.Add(new ZLinkStoreCondition.Version(row.Key, version));
             if (row.Key == keep)
                 continue;
-            conditions.Add(new ZLinkStoreCondition.Version(row.Key, version));
             mutations.Add(new ZLinkStoreMutation.Delete(row.Key));
         }
         return mutations.Count == 0
@@ -2698,7 +2743,13 @@ internal sealed partial class ZLinkProviderLocationRepository
                 }
             )
             .ConfigureAwait(false);
-        await CleanupAggregateChildrenAsync(fence, cancellationToken, verifiedRecords)
+        await CleanupAggregateChildrenAsync(
+                fence,
+                cancellationToken,
+                verifiedRecords,
+                aggregate,
+                markerCandidates
+            )
             .ConfigureAwait(false);
     }
 
