@@ -5,10 +5,11 @@
 
 #include <zlink.h>
 #include <msquic.h>
+
+#ifndef _WIN32
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 
-#ifndef _WIN32
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -241,7 +242,10 @@ struct control
         const std::string buffer = line + "\n";
         size_t offset = 0;
         while (offset < buffer.size ()) {
-            const auto n = send (fd, buffer.data () + offset, buffer.size () - offset, control_send_flags);
+            // Fixed control tokens and settings with seven int fields fit in
+            // the 512-byte control line limit, so the remaining length fits in int.
+            const auto n = send (fd, buffer.data () + offset,
+                                 static_cast<int> (buffer.size () - offset), control_send_flags);
             check (n > 0, "write control");
             offset += static_cast<size_t> (n);
         }
@@ -605,7 +609,9 @@ struct quic_client
                 alpns.push_back ({static_cast<uint32_t> (padding[i].size ()), padding[i].data ()});
             }
         }
-        quic_check (api->ConfigurationOpen (registration, alpns.data (), alpns.size (),
+        // The primary ALPN and at most six padding ALPNs fit in uint32_t.
+        quic_check (api->ConfigurationOpen (registration, alpns.data (),
+                                            static_cast<uint32_t> (alpns.size ()),
                                             &settings, sizeof settings,
                                             nullptr, &config), "ConfigurationOpen");
         QUIC_CREDENTIAL_CONFIG credentials = {};
