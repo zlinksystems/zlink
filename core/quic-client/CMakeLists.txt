@@ -226,9 +226,10 @@ if(ZLINK_QUIC_SIMULATOR_TESTS)
   target_link_libraries(zlink_quic_simulator_test PRIVATE
     zlink_quic_client_test zlink_quic_platform_test zlink_quic_client_dns_test ${ZLINK_QUIC_CLIENT_LINK_DEPS})
 
-  # Run 49133762858 measured up to 10.9 s per spawn, and 49122547122
-  # exceeded 15 s without entering main. Allow 20 s once for the suite launch.
-  set(ZLINK_QUIC_SIMULATOR_SPAWN_ALLOWANCE_SECONDS 20)
+  # The 200-spawn comparison run 49137628501 entered main after up to 33.93 s
+  # (static app; P95 17.16 s), and run 49160212372 exceeded 20 s once before
+  # main. Allow 60 s once for the suite launch; case budgets are unchanged.
+  set(ZLINK_QUIC_SIMULATOR_SPAWN_ALLOWANCE_SECONDS 60)
   add_test(NAME zlink_quic_simulator_suite COMMAND "${Python3_EXECUTABLE}" "${simulator_runner}"
     run "${simulator_log}" "${ZLINK_QUIC_SIMULATOR_SPAWN_ALLOWANCE_SECONDS}" "${simulator_case_budget}"
     ${CMAKE_CROSSCOMPILING_EMULATOR} "$<TARGET_FILE:zlink_quic_simulator_test>")
