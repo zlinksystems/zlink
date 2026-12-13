@@ -335,6 +335,19 @@ if(ZLINK_STREAM_CONNECTOR_WITH_QUIC AND
     COMMAND test_cpp_stream_connector_quic unreliable-disconnected)
   set(_connector_quic_tests test_cpp_stream_connector_quic_reason_mapping
     test_cpp_stream_connector_quic_unreliable_disconnected)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_executable(test_cpp_stream_connector_quic_busy
+      "${ZLINK_FRAMEWORK_CPP_DIR}/tests/Systems.Zlink.Stream.Connector.Tests/test_cpp_stream_connector_quic_busy.cpp"
+      core/src/runtime/transport/quic_connection.cpp)
+    target_compile_features(test_cpp_stream_connector_quic_busy PRIVATE cxx_std_20)
+    target_include_directories(test_cpp_stream_connector_quic_busy PRIVATE
+      core/src core/include "${ZLINK_FRAMEWORK_CPP_DIR}/common/include" "${_quic_client_dir}")
+    zlink_framework_cpp_add_boost_headers(test_cpp_stream_connector_quic_busy)
+    target_link_libraries(test_cpp_stream_connector_quic_busy PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+    add_dependencies(test_cpp_stream_connector_quic test_cpp_stream_connector_quic_busy)
+    add_test(NAME test_cpp_stream_connector_quic_busy COMMAND test_cpp_stream_connector_quic_busy)
+    list(APPEND _connector_quic_tests test_cpp_stream_connector_quic_busy)
+  endif()
   if(WIN32 OR ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
     add_test(NAME test_cpp_stream_connector_quic_missing_pem
       COMMAND test_cpp_stream_connector_quic missing-pem)

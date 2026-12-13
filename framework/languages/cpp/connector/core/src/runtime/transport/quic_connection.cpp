@@ -2,7 +2,7 @@
 
 #include "runtime/transport/quic_connection.hpp"
 
-#include <boost/asio/steady_timer.hpp>
+#include <boost/asio/strand.hpp>
 #ifdef ZLINK_STREAM_CONNECTOR_QUIC_DLL_IMPORT
 // The C ABI header also serves static consumers. Mark this import here so
 // its address resolves to the DLL implementation instead of the PE thunk.
@@ -17,7 +17,6 @@ zlink_quic_client_create (const zlink_quic_client_config *config);
 #include <cassert>
 #include <cerrno>
 #include <charconv>
-#include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <mutex>
@@ -38,10 +37,6 @@ namespace zlink::stream_connector::detail
 {
 namespace
 {
-// Native ACK processing frees the reliable send budget without an event.
-// Keep the existing retry latency while one reliable write owns the queue head.
-constexpr auto reliable_send_busy_retry_interval = std::chrono::milliseconds (2);
-
 using connect_completion_t =
   std::function<void (boost::system::error_code, std::unique_ptr<stream_connection_t>)>;
 
@@ -164,16 +159,17 @@ struct quic_polled_event_t
 class quic_waiter_t final
 {
   public:
-    using ready_handler_t = std::function<void (boost::system::error_code)>;
+    using ready_handler_t = std::function<void (boost::system::error_code, bool event_ready)>;
 
     quic_waiter_t (boost::asio::io_context &io_context, const zlink_quic_client_config &config) :
-        _io_context (io_context), _handle (zlink_quic_client_create (&config))
+        _strand (boost::asio::make_strand (io_context)), _handle (zlink_quic_client_create (&config))
     {
     }
 
     ~quic_waiter_t () { close (); }
 
     zlink_quic_client *handle () const noexcept { return _handle.load (); }
+    const auto &strand () const noexcept { return _strand; }
 
     void start () { _worker = std::thread ([this] { wait_for_events (); }); }
 
@@ -182,7 +178,7 @@ class quic_waiter_t final
     {
         std::lock_guard lock (_mutex);
         if (!handle ()) {
-            post_ready (std::move (ready), boost::asio::error::operation_aborted);
+            post_ready (std::move (ready), boost::asio::error::operation_aborted, false);
             return;
         }
         assert (!_ready);
@@ -210,17 +206,19 @@ class quic_waiter_t final
             if (_worker.joinable ())
                 _worker.join ();
             if (ready)
-                post_ready (std::move (ready), boost::asio::error::operation_aborted);
+                post_ready (std::move (ready), boost::asio::error::operation_aborted, false);
         });
         return _close_error;
     }
 
   private:
-    void post_ready (ready_handler_t ready, boost::system::error_code error)
+    void post_ready (ready_handler_t ready, boost::system::error_code error, bool event_ready)
     {
         // The runtime callbacks retain the connector state (and its context).
-        if (!_io_context.stopped ())
-            boost::asio::post (_io_context, [ready = std::move (ready), error] { ready (error); });
+        if (!_strand.get_inner_executor ().context ().stopped ())
+            boost::asio::post (_strand, [ready = std::move (ready), error, event_ready] {
+                ready (error, event_ready);
+            });
     }
 
     void wait_for_events ()
@@ -238,12 +236,12 @@ class quic_waiter_t final
             lock.lock ();
             if (!handle ())
                 return;
-            if (result != 0)
-                post_ready (std::exchange (_ready, {}), error);
+            // An ACK can wake wait with zero and no packet to poll.
+            post_ready (std::exchange (_ready, {}), error, result == 1);
         }
     }
 
-    boost::asio::io_context &_io_context;
+    boost::asio::strand<boost::asio::io_context::executor_type> _strand;
     std::atomic<zlink_quic_client *> _handle;
     std::mutex _mutex;
     std::condition_variable _changed;
@@ -256,12 +254,12 @@ class quic_waiter_t final
 class quic_connection_t final : public stream_connection_t
 {
   public:
-    quic_connection_t (boost::asio::io_context &io_context, std::shared_ptr<quic_waiter_t> waiter) :
-        _io_context (io_context), _waiter (std::move (waiter))
+    explicit quic_connection_t (std::shared_ptr<quic_waiter_t> waiter) :
+        _waiter (std::move (waiter))
     {
     }
 
-    ~quic_connection_t () override { shutdown_and_close (); }
+    ~quic_connection_t () override { _waiter->close (); }
 
     void async_read_some (
       std::size_t max_size,
@@ -278,20 +276,27 @@ class quic_connection_t final : public stream_connection_t
         // Native MESSAGE already contains a framed PACKET. Keep it whole so
         // the receive pump can apply DATAGRAM metadata to exactly one frame.
         _waiter->async_wait ([self = self (), completion = std::move (completion)] (
-                               auto error) mutable {
-            if (error)
+                               auto error, bool event_ready) mutable {
+            if (error) {
                 completion (error, {}, std::nullopt);
-            else
+                self->cancel_pending_write ();
+                return;
+            }
+            if (auto write = std::exchange (self->_pending_write, std::nullopt))
+                self->submit_write (std::move (*write));
+            if (event_ready)
                 self->poll_read (std::move (completion));
+            else
+                self->async_read_packet (0, std::move (completion));
         });
     }
 
     void async_write (std::vector<std::uint8_t> bytes,
                       std::function<void (boost::system::error_code)> completion) override
     {
-        boost::asio::post (_io_context, [self = self (), bytes = std::move (bytes),
-                                        completion = std::move (completion)] () mutable {
-            self->submit_write ({}, std::move (bytes), std::move (completion));
+        boost::asio::post (_waiter->strand (), [self = self (), bytes = std::move (bytes),
+                                                completion = std::move (completion)] () mutable {
+            self->submit_write ({std::move (bytes), std::move (completion)});
         });
     }
 
@@ -310,9 +315,24 @@ class quic_connection_t final : public stream_connection_t
         return boost::asio::error::not_connected;
     }
 
-    boost::system::error_code shutdown_and_close () override { return _waiter->close (); }
+    boost::system::error_code shutdown_and_close () override
+    {
+        auto error = _waiter->close ();
+        // Close may precede the first read request after connection handoff.
+        if (auto owner = std::static_pointer_cast<quic_connection_t> (weak_from_this ().lock ()))
+            boost::asio::post (_waiter->strand (), [owner = std::move (owner)] {
+                owner->cancel_pending_write ();
+            });
+        return error;
+    }
 
   private:
+    struct pending_write_t
+    {
+        std::vector<std::uint8_t> bytes;
+        std::function<void (boost::system::error_code)> completion;
+    };
+
     std::shared_ptr<quic_connection_t> self ()
     {
         return std::static_pointer_cast<quic_connection_t> (shared_from_this ());
@@ -351,45 +371,42 @@ class quic_connection_t final : public stream_connection_t
         async_read_packet (0, std::move (completion));
     }
 
-    void submit_write (std::shared_ptr<boost::asio::steady_timer> timer,
-                       std::vector<std::uint8_t> bytes,
-                       std::function<void (boost::system::error_code)> completion)
+    void submit_write (pending_write_t write)
     {
+        assert (!_pending_write);
         auto *client = _waiter->handle ();
         if (!client) {
-            completion (boost::asio::error::operation_aborted);
+            write.completion (boost::asio::error::operation_aborted);
             return;
         }
-        const auto result = zlink_quic_client_send (client, bytes.data (), bytes.size ());
-        if (result != ZLINK_QUIC_SEND_BUSY) {
-            completion (result == 0 ? boost::system::error_code{} : native_error ());
-            return;
-        }
-        // The existing active write retains FIFO ownership while the native
-        // budget is full. Its PACKET has not been copied by the native queue.
-        if (!timer)
-            timer = std::make_shared<boost::asio::steady_timer> (_io_context);
-        timer->expires_after (reliable_send_busy_retry_interval);
-        timer->async_wait ([self = self (), timer, bytes = std::move (bytes),
-                            completion = std::move (completion)] (auto error) mutable {
-            if (error)
-                completion (error);
-            else
-                self->submit_write (timer, std::move (bytes), std::move (completion));
-        });
+        const auto result = zlink_quic_client_send (client, write.bytes.data (), write.bytes.size ());
+        if (result == ZLINK_QUIC_SEND_BUSY)
+            _pending_write = std::move (write);
+        else
+            write.completion (result == 0 ? boost::system::error_code{} : native_error ());
     }
 
-    boost::asio::io_context &_io_context;
+    void cancel_pending_write ()
+    {
+        if (auto write = std::exchange (_pending_write, std::nullopt))
+            write->completion (boost::asio::error::operation_aborted);
+    }
+
     std::shared_ptr<quic_waiter_t> _waiter;
+    // The runtime keeps one FIFO write active and one read waiting for native progress.
+    std::optional<pending_write_t> _pending_write;
 };
 
-void await_connect (boost::asio::io_context &io_context,
-                    const std::shared_ptr<quic_waiter_t> &waiter,
+void await_connect (const std::shared_ptr<quic_waiter_t> &waiter,
                     const std::shared_ptr<transport_connect_control_t> &control,
                     connect_completion_t completion)
 {
-    waiter->async_wait ([&io_context, waiter, control, completion = std::move (completion)] (
-                          boost::system::error_code error) mutable {
+    waiter->async_wait ([waiter, control, completion = std::move (completion)] (
+                          boost::system::error_code error, bool event_ready) mutable {
+        if (!error && !event_ready) {
+            await_connect (waiter, control, std::move (completion));
+            return;
+        }
         if (!error) {
             if (auto *client = waiter->handle ()) {
                 quic_polled_event_t item;
@@ -398,14 +415,14 @@ void await_connect (boost::asio::io_context &io_context,
                     error = native_error ();
                 } else if (count != 0 && item.packet.event.type == ZLINK_QUIC_CONNECTED) {
                     if (control->release_cancel_handler ()) {
-                        completion ({}, std::make_unique<quic_connection_t> (io_context, waiter));
+                        completion ({}, std::make_unique<quic_connection_t> (waiter));
                         return;
                     }
                     error = boost::asio::error::operation_aborted;
                 } else if (count != 0 && item.packet.event.type == ZLINK_QUIC_DISCONNECTED) {
                     error = disconnect_error (item.packet.event.reason);
                 } else {
-                    await_connect (io_context, waiter, control, std::move (completion));
+                    await_connect (waiter, control, std::move (completion));
                     return;
                 }
             } else {
@@ -513,7 +530,7 @@ void connect_quic_async (boost::asio::io_context &io_context,
         // Release its bounded connect without waiting for the posted handler.
         completion (boost::asio::error::operation_aborted, nullptr);
     });
-    await_connect (io_context, waiter, control, std::move (completion));
+    await_connect (waiter, control, std::move (completion));
 }
 
 } // namespace zlink::stream_connector::detail
