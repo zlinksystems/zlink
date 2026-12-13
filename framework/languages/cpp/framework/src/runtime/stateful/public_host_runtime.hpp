@@ -385,7 +385,7 @@ struct bound_session_operations_t
       bind;
     std::function<task_t<void> (const protocol::bound_session_send_t &,
                                 const stateful::stream_binding_t &,
-                                std::vector<zlink::message_t>,
+                                std::pair<detail::stream_header_t, zlink::message_t>,
                                 std::optional<message_flow_reason_t> *)>
       send;
     std::function<void (const protocol::bound_session_replaced_t &)> replaced;
@@ -900,7 +900,7 @@ class public_host_runtime_t : public std::enable_shared_from_this<public_host_ru
                         std::uint64_t expected_binding_generation,
                         std::uint64_t authority_owner_generation,
                         std::uint64_t owner_lease_generation,
-                        const std::vector<zlink::message_t> &parts,
+                        std::variant<protocol::application_payload_t, zlink::message_t> application,
                         zlink::framework::detail::backend::raw_send_stage_trace_t trace = {},
                         std::optional<std::uint8_t> channel = std::nullopt);
     task_t<zlink::submit_result_t> request_to_actor (

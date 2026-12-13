@@ -68,9 +68,6 @@ inline bool stream_host_connection_ready (const zlink::monitor_event_t &event) n
 struct stream_host_core_test_faults_t
 {
     std::atomic_bool fail_core_error_frame_send{false};
-#ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-    std::atomic_bool backpressure_next_actor_push{false};
-#endif
 };
 stream_host_core_test_faults_t &stream_host_core_test_faults () noexcept;
 
@@ -224,6 +221,9 @@ struct stream_host_service_test_access_t
     static std::size_t active_session_count (stream_host_service_t &service);
     static std::function<bool ()> probe_core_session_gate (stream_host_service_t &service,
                                                            const zlink::routing_id_t &rid);
+    // The probe is armed only while the returned handle is alive.
+    static std::shared_ptr<const zlink::routing_id_t>
+    backpressure_next_actor_push (stream_host_service_t &service, zlink::routing_id_t rid);
     static std::function<void ()> observe_shutdown (stream_host_service_t &service,
                                                     stream_host_shutdown_test_hooks_t hooks);
 #endif

@@ -1815,7 +1815,7 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_FOUNDATION_TESTS)
     COMMAND test_cpp_framework_m6b_runtime
     LABELS "framework-unit;framework-m6-runtime;stateful;spot;actor;stream-session"
     TIMEOUT 30)
-  foreach(sample reliable unreliableChannel0 unreliableChannel255 malformed drops roundtrip frameCount localDrop)
+  foreach(sample reliable unreliableChannel0 unreliableChannel255 malformed drops roundtrip frameCount compression localDrop)
     string(TOLOWER "${sample}" test_suffix)
     zlink_framework_cpp_add_test(
       NAME test_cpp_framework_bound_session_send_wire_${test_suffix}
@@ -4634,7 +4634,8 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
   add_executable(test_cpp_framework_gtest_harness
     tests/Zlink.Framework.UnitTests/test_cpp_framework_gtest_harness.cpp)
   add_executable(test_cpp_framework_route_payload_ownership
-    tests/Zlink.Framework.UnitTests/test_cpp_framework_route_payload_ownership.cpp)
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_route_payload_ownership.cpp
+    tests/Zlink.Framework.UnitTests/test_cpp_framework_route_payload_relay.cpp)
   target_use_zlink_gtest_main(test_cpp_framework_route_payload_ownership)
   target_link_libraries(test_cpp_framework_route_payload_ownership PRIVATE zlink::framework)
   target_sources(test_cpp_framework_route_payload_ownership PRIVATE
@@ -4651,6 +4652,18 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     COMMAND test_cpp_framework_route_payload_ownership
     LABELS "framework-unit;framework-regression;messaging"
     TIMEOUT 30)
+  foreach(bound_session_case
+      SpotBoundSessionRejectsUnreliablePushAtSubmission
+      ReliableBoundSessionSinkRejectsUnreliablePushAtSubmission
+      NativeBoundSessionWithoutRouteIsUnavailableAtSubmission
+      BoundSessionUnreliablePushLosingRouteAfterAdmissionIsUnavailable)
+    zlink_framework_cpp_add_test(
+      NAME test_cpp_framework_${bound_session_case}
+      COMMAND test_cpp_framework_route_payload_ownership
+        --gtest_filter=RoutePayloadOwnership.${bound_session_case}
+      LABELS "framework-unit;framework-regression;messaging"
+      TIMEOUT 30)
+  endforeach()
   target_use_zlink_gtest_main(test_cpp_framework_gtest_harness)
   target_link_libraries(test_cpp_framework_gtest_harness PRIVATE
     zlink::framework)

@@ -33,7 +33,8 @@ zlink::framework::task_t<zlink::framework::result_t<void>>
 invoke_app_bound_session_sender_with_temporary_arguments (
   const zlink::framework::detail::actor_gateway_state_t::bound_session_sender_t &sender,
   const zlink::framework::node_rid_t &node_rid,
-  const std::string &actor_id)
+  const std::string &actor_id,
+  zlink::framework::detail::actor_bound_session_route_t route)
 {
     using namespace zlink::framework;
     using namespace zlink::framework::detail;
@@ -46,7 +47,7 @@ invoke_app_bound_session_sender_with_temporary_arguments (
     auto payload =
       std::make_unique<zlink::message_t> (zlink::message_t::from (std::string (256, 'p')));
     auto local_sender = sender;
-    return local_sender (*actor, 19, *header, *payload, std::nullopt);
+    return local_sender (*actor, route, *header, *payload, std::nullopt);
 }
 
 int app_bound_session_sender_keeps_arguments_alive_after_route_lookup_suspends ()
@@ -138,8 +139,10 @@ int app_bound_session_sender_keeps_arguments_alive_after_route_lookup_suspends (
     }
 
     const auto sender = state->bound_session_sender;
+    const actor_bound_session_route_t route{node_rid, zlink::routing_id_t::from ("bound-session-lifetime-session"),
+                                            7, 11, 13, 17, 19};
     auto pending = invoke_app_bound_session_sender_with_temporary_arguments (
-      sender, framework_node_rid, actor_id);
+      sender, framework_node_rid, actor_id, route);
     const bool suspended_on_route_lookup = !pending.result_for (std::chrono::milliseconds (0));
     lane_release.set_value ();
     lane_thread.join ();
@@ -156,6 +159,40 @@ int app_bound_session_sender_keeps_arguments_alive_after_route_lookup_suspends (
     // its actor, header, and payload after route lookup has yielded.
     (void) sent;
     return suspended_on_route_lookup ? 0 : 6;
+}
+
+int slotless_terminal_reply_is_submitted_without_slot_lookup ()
+{
+    using namespace zlink::framework;
+    using namespace zlink::framework::detail;
+
+    // An admission failure answers a request that carries no actor slot. The
+    // terminal header then has no slot either, and the session owner must submit
+    // it as is instead of dereferencing the empty slot.
+    serializer_registry_t serializers;
+    actor_gateway_runtime_t gateway;
+    gateway.bind_serializers (serializers);
+    auto manager = gateway.manager ();
+    stream_t stream;
+    session_actor_manager_access_t::attach (manager, stream);
+    const stream_header_t request (stream_message_kind_t::request, stream_codec_t::raw,
+                                   stream_header_flags_t::has_request_seq, 1, "admission.rejected");
+    const auto reply =
+      stream_runtime_t::make_terminal_header (stream_message_kind_t::error, request);
+    if (reply.actor_slot ())
+        return 1;
+    int submitted = 0;
+    auto sent = session_actor_manager_access_t::submit_terminal (
+      stream, reply, zlink::message_t::from (std::string ("rejected")),
+      [&] (const stream_header_t &header, const zlink::message_t &) {
+          ++submitted;
+          if (header.kind () != stream_message_kind_t::error || header.actor_slot ())
+              submitted = 100;
+          return task_t<void> (result_t<void>::success ());
+      });
+    if (!sent.result ())
+        return 2;
+    return submitted == 1 ? 0 : 3;
 }
 
 int bound_session_push_detaches_before_direct_sink_entry ()
@@ -342,13 +379,13 @@ int admitted_bound_session_delivery_keeps_original_session_after_rebind ()
         writer->complete (
           fails ? result_t<void>::failure (framework_error_kind_t::unavailable, "sink failure")
                 : result_t<void>::success ());
-        if (static_cast<bool> (pending.result ()) == fails)
+        const auto terminal = pending.result ();
+        if (fails ? terminal.error_kind () != framework_error_kind_t::unavailable : !terminal)
             return 5;
         const auto expected_id = current.to_hex ();
         const auto completion = [&] (const auto &event) {
-            return event.detail_stage
-                     == (fails ? "session_owner_push" : "detached_delivery_complete")
-                   && event.detail_result == (fails ? "sink failure" : "ok")
+            return event.detail_stage == "detached_delivery_complete"
+                   && event.detail_result == (fails ? "failed" : "ok")
                    && event.stream_session_id == expected_id;
         };
         {
@@ -359,12 +396,9 @@ int admitted_bound_session_delivery_keeps_original_session_after_rebind ()
                 }))
                 return 6;
             const auto drops = std::count_if (
-              observations->events.begin (), observations->events.end (), [&] (const auto &event) {
-                  return event.outcome == message_flow_outcome_t::dropped
-                         && event.reason == message_flow_reason_t::target_closed
-                         && event.stream_session_id == expected_id;
-              });
-            if (drops != (fails ? 1 : 0))
+              observations->events.begin (), observations->events.end (),
+              [] (const auto &event) { return event.outcome == message_flow_outcome_t::dropped; });
+            if (drops != 0)
                 return 7;
             observations->events.clear ();
         }

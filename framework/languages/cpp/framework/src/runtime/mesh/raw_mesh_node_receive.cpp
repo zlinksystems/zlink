@@ -263,7 +263,9 @@ raw_mesh_node_owner_t::receive_next (const receive_turn_t &turn,
               raw_mesh_pump_result_t::infrastructure);
         }
         if (header.kind == protocol::command::boundSessionSend) {
-            if (!received->decode_bound_session_push (admitted->descriptor.lifecycle_generation))
+            if (!received->decode_bound_session_push (
+                  admitted->descriptor.lifecycle_generation,
+                  detail::message_flow_tracer_t (_options.dispatch).flow_tracing ()))
                 return reject ();
             auto owner =
               "bound-session:" + received->application.bound_session_push ()->head.actor.actor_id;

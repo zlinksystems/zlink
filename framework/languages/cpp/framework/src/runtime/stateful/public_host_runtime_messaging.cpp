@@ -627,7 +627,7 @@ task_t<zlink::submit_result_t> public_host_runtime_t::send_bound_session (
   std::uint64_t expected_binding_generation,
   std::uint64_t authority_owner_generation,
   std::uint64_t owner_lease_generation,
-  const std::vector<zlink::message_t> &parts,
+  std::variant<protocol::application_payload_t, zlink::message_t> application,
   zlink::framework::detail::backend::raw_send_stage_trace_t trace,
   std::optional<std::uint8_t> channel)
 {
@@ -643,7 +643,7 @@ task_t<zlink::submit_result_t> public_host_runtime_t::send_bound_session (
                                       local.lifecycle_generation (), authority_owner_generation,
                                       owner_lease_generation},
         expected_binding_generation, channel},
-      encode_application (parts), std::move (trace));
+      std::move (application), std::move (trace));
 }
 
 task_t<void> public_host_runtime_t::register_actor_request (pending_operation_t &operation,

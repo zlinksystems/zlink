@@ -23,24 +23,22 @@
 namespace zlink::framework::detail
 {
 
-std::vector<zlink::message_t> encode_bound_session_frame (const stream_runtime_t &runtime,
-                                                          const stream_header_t &header,
-                                                          const zlink::message_t &payload)
+zlink::message_t encode_bound_session_frame (const stream_header_t &header,
+                                             const zlink::message_t &payload)
 {
-    auto encoded_frame = runtime.encode_frame (header, payload);
+    auto encoded_frame = stream_runtime_t::encode_frame_message (header, payload);
     if (!encoded_frame)
         throw framework_exception_t (encoded_frame.error_kind (),
                                      encoded_frame.error () ? encoded_frame.error ()->what ()
                                                             : "bound Session frame encode failed");
-    return {zlink::message_t::from (std::move (encoded_frame.value ()))};
+    return runtime::protocol::encode_application_frame (encoded_frame.value ());
 }
 
 zlink::framework::task_t<zlink::framework::runtime::host::bound_session_bind_operation_result_t>
 apply_bound_session_bind_async (
   std::weak_ptr<zlink::framework::detail::actor_gateway_state_t> weak_actor_gateway_runtime,
-  std::weak_ptr<zlink::framework::detail::mesh_node_runtime_t> weak_application_mesh,
+  std::function<std::shared_ptr<runtime::host::public_host_runtime_t> ()> native_owner,
   std::shared_ptr<zlink::framework::detail::spot_node_builder_state_t> spot_state,
-  zlink::framework::detail::stream_runtime_t stream_runtime,
   zlink::framework::actor_ref_t actor,
   zlink::framework::runtime::protocol::bound_session_bind_t bind,
   zlink::routing_id_t session_owner,
@@ -75,51 +73,6 @@ apply_bound_session_bind_async (
                                 std::nullopt};
     }
 
-    auto sink = [weak_application_mesh, weak_actor_gateway_runtime, stream_runtime, actor,
-                 session_owner, session_rid, binding_generation = bind.binding.generation,
-                 authority_owner_generation = bind.actor.authority_owner_generation,
-                 owner_lease_generation = bind.actor.owner_lease_generation] (
-                  std::string packet_name, stream_codec_t codec, const zlink::message_t &payload,
-                  std::optional<std::uint8_t> channel,
-                  std::optional<message_flow_reason_t> *) mutable -> task_t<void> {
-        const auto application_mesh = lock_runtime_owner (weak_application_mesh);
-        actor_gateway_runtime_t actor_gateway_runtime (
-          lock_runtime_owner (weak_actor_gateway_runtime));
-        const stream_header_t header (stream_message_kind_t::send, codec,
-                                      stream_header_flags_t::none, std::nullopt,
-                                      std::move (packet_name));
-        const actor_bound_session_route_t staged_route{session_owner,
-                                                       session_rid,
-                                                       actor.object_generation (),
-                                                       0,
-                                                       authority_owner_generation,
-                                                       owner_lease_generation,
-                                                       binding_generation,
-                                                       0,
-                                                       0};
-        const auto current_route =
-          actor_gateway_runtime.resolve_bound_session_push_route (actor, staged_route);
-        if (!current_route || !current_route->session_rid)
-            throw framework_exception_t (framework_error_kind_t::not_configured,
-                                         "Framework Actor bound Session route is unavailable");
-        bound_session_send_stage_trace_context_t trace_context{
-          &actor_gateway_runtime, actor.actor_id ().value (), &*current_route->session_rid};
-        auto stage_trace = make_bound_session_send_stage_trace (trace_context);
-        const auto submitted = co_await application_mesh->native_node ().send_bound_session (
-          actor, current_route->node_rid, current_route->binding_generation,
-          current_route->authority_owner_generation, current_route->owner_lease_generation,
-          encode_bound_session_frame (stream_runtime, header, payload), std::move (stage_trace),
-          channel);
-        const auto result =
-          one_way_native_submit_result (submitted, "Framework Actor bound Session send");
-        if (!result)
-            throw result.error ()
-              ? *result.error ()
-              : framework_exception_t (framework_error_kind_t::internal_failure,
-                                       "Framework Actor bound Session send failed");
-        co_return;
-    };
-
     actor_bound_session_route_t incoming_route{
       session_owner,
       session_rid,
@@ -133,6 +86,39 @@ apply_bound_session_bind_async (
       false,
       session_owner_token.owner_id,
       static_cast<std::uint64_t> (session_owner_token.lease_generation)};
+    auto sink = [native_owner = std::move (native_owner), weak_actor_gateway_runtime, actor,
+                 staged_route = incoming_route] (
+                  std::string packet_name, stream_codec_t codec, const zlink::message_t &payload,
+                  std::optional<std::uint8_t> channel,
+                  std::optional<message_flow_reason_t> *) mutable -> task_t<void> {
+        const auto owner = native_owner ();
+        actor_gateway_runtime_t actor_gateway_runtime (
+          lock_runtime_owner (weak_actor_gateway_runtime));
+        const stream_header_t header (stream_message_kind_t::send, codec,
+                                      stream_header_flags_t::none, std::nullopt,
+                                      std::move (packet_name));
+        const auto current_route =
+          actor_gateway_runtime.resolve_bound_session_push_route (actor, staged_route);
+        if (!current_route || !current_route->session_rid)
+            throw framework_exception_t (framework_error_kind_t::unavailable,
+                                         "Framework Actor bound Session route is unavailable");
+        bound_session_send_stage_trace_context_t trace_context{
+          &actor_gateway_runtime, actor.actor_id ().value (), &*current_route->session_rid};
+        auto stage_trace = make_bound_session_send_stage_trace (trace_context);
+        const auto submitted = co_await owner->send_bound_session (
+          actor, current_route->node_rid, current_route->binding_generation,
+          current_route->authority_owner_generation, current_route->owner_lease_generation,
+          encode_bound_session_frame (header, payload), std::move (stage_trace), channel);
+        const auto result =
+          one_way_native_submit_result (submitted, "Framework Actor bound Session send");
+        if (!result)
+            throw result.error ()
+              ? *result.error ()
+              : framework_exception_t (framework_error_kind_t::internal_failure,
+                                       "Framework Actor bound Session send failed");
+        co_return;
+    };
+
     auto replace_binding =
       [actor_gateway_runtime, actor, bind, incoming_route, sink = std::move (sink),
        submit_terminal_reply] () mutable -> ::zlink::framework::result_t<bind_result_t> {

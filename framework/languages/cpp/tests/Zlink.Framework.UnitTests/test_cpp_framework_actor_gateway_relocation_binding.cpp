@@ -53,10 +53,10 @@ int relocation_target_prewarm_publishes_store_confirmed_actor_and_session_fence_
       });
     gateway.set_dispatch (std::move (trace_options));
     gateway.on_bound_session_send (
-      [sends, sent_node] (const actor_ref_t &actor, std::uint64_t binding_generation,
+      [sends, sent_node] (const actor_ref_t &actor, const actor_bound_session_route_t &route,
                           const stream_header_t &, const zlink::message_t &,
                           std::optional<std::uint8_t>) -> task_t<result_t<void>> {
-          if (binding_generation == 23)
+          if (route.binding_generation == 23)
               *sent_node = std::string (actor.node_rid ().value ());
           ++*sends;
           co_return result_t<void>::success ();
@@ -160,7 +160,7 @@ int relocation_target_prewarm_publishes_store_confirmed_actor_and_session_fence_
     fresh_state->serializers = &serializers;
     actor_gateway_runtime_t fresh_gateway (fresh_state);
     fresh_gateway.on_bound_session_send (
-      [] (const actor_ref_t &, std::uint64_t, const stream_header_t &, const zlink::message_t &,
+      [] (const actor_ref_t &, const actor_bound_session_route_t &, const stream_header_t &, const zlink::message_t &,
           std::optional<std::uint8_t>) -> task_t<result_t<void>> {
           co_return result_t<void>::success ();
       });

@@ -389,6 +389,17 @@ std::size_t stream_host_service_test_access_t::active_session_count (stream_host
     return service.listener_snapshot ().at (0)->active_session_count ();
 }
 
+std::shared_ptr<const zlink::routing_id_t>
+stream_host_service_test_access_t::backpressure_next_actor_push (stream_host_service_t &service,
+                                                                 zlink::routing_id_t rid)
+{
+    auto listener = service.listener_snapshot ().at (0);
+    auto target = std::make_shared<const zlink::routing_id_t> (std::move (rid));
+    const std::lock_guard lock (listener->_core_socket_mutex);
+    listener->_test_actor_push_backpressure = target;
+    return target;
+}
+
 std::function<void ()>
 stream_host_service_test_access_t::observe_shutdown (stream_host_service_t &service,
                                                      stream_host_shutdown_test_hooks_t hooks)

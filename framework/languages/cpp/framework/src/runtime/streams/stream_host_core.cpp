@@ -214,9 +214,13 @@ task_t<void> stream_host_service_t::listener_t::send_core_frame (
                                              "Core STREAM socket is stopped");
             }
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
-            if (header.kind () == stream_message_kind_t::send && header.actor_slot ()
-                && stream_host_core_test_faults ().backpressure_next_actor_push.exchange (false))
-                throw zlink::submit_error_t (zlink::submit_result_t::backpressured, EAGAIN);
+            if (header.kind () == stream_message_kind_t::send && header.actor_slot ()) {
+                const auto target = _test_actor_push_backpressure.lock ();
+                if (target && *target == rid) {
+                    _test_actor_push_backpressure.reset ();
+                    throw zlink::submit_error_t (zlink::submit_result_t::backpressured, EAGAIN);
+                }
+            }
 #endif
             if (header.unreliable) {
                 using codec = detail::stream_runtime_t;
@@ -761,7 +765,9 @@ void stream_host_service_t::listener_t::close_core_session (
 }
 
 void stream_host_service_t::listener_t::finalize_core_session (
-  const std::string &retirement_id, const std::shared_ptr<core_session_t> &current) noexcept
+  const std::string &retirement_id,
+  const std::shared_ptr<core_session_t> &current,
+  detail::bound_session_stop_reason_t reason) noexcept
 {
     std::unique_lock lock (current->gate);
     if (current->finalized)
@@ -770,7 +776,7 @@ void stream_host_service_t::listener_t::finalize_core_session (
     auto scope = std::move (current->scope);
     lock.unlock ();
     // Same as the Asio connection state: the actor manager detaches before its scope closes.
-    detail::session_actor_manager_access_t::disconnect (*current->actors);
+    detail::session_actor_manager_access_t::disconnect (*current->actors, reason);
     scope.close ();
     forget_retiring_session (retirement_id, current.get ());
 }
@@ -799,7 +805,13 @@ void stream_host_service_t::listener_t::begin_core_session_close (
     current->liveness_timer.reset ();
     track_retiring_session (retirement_id, current, current->stream);
     unregister_active_stream (current->stream);
-    auto complete_close = [this, retirement_id, current, disconnect_reason] {
+    // These local close labels include server_shutdown, which has no
+    // stream_close_reason_t wire value.
+    const std::string_view label = close_reason;
+    const auto stop_reason = label == "server_shutdown" || label == "server_drain"
+                               ? detail::bound_session_stop_reason_t::shutdown
+                               : detail::bound_session_stop_reason_t::binding_lost;
+    auto complete_close = [this, retirement_id, current, disconnect_reason, stop_reason] {
         bool dispatch_disconnected = false;
         {
             const std::lock_guard session_lock (current->gate);
@@ -814,9 +826,9 @@ void stream_host_service_t::listener_t::begin_core_session_close (
         const auto session_rid = current->stream.routing_id ().value_or (
           zlink::routing_id_t::from (current->stream.session_id ()));
         auto after_retirement = [this, retirement_id, current, dispatch_disconnected,
-                                 disconnect_reason] {
-            auto finalize = [this, retirement_id, current] (const result_t<void> &) {
-                finalize_core_session (retirement_id, current);
+                                 disconnect_reason, stop_reason] {
+            auto finalize = [this, retirement_id, current, stop_reason] (const result_t<void> &) {
+                finalize_core_session (retirement_id, current, stop_reason);
             };
             if (dispatch_disconnected) {
                 auto disconnected = [this, current, finalize] (const result_t<void> &) {
@@ -842,7 +854,7 @@ void stream_host_service_t::listener_t::begin_core_session_close (
         };
         if (current->transport_connection)
             retire_actor_session_bindings_async (*current->transport_connection, session_rid,
-                                                 *current->actors, std::move (after_retirement));
+                                                 *current->actors, stop_reason, std::move (after_retirement));
         else
             after_retirement ();
         {

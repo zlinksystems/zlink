@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
 #include "runtime/host/app_internal.hpp"
+#include "runtime/actors/actor_gateway_runtime.hpp"
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
 #include "runtime/diagnostics/listener_status_registry.hpp"
@@ -440,6 +441,12 @@ try {
         std::unique_lock lock (_state->termination_teardown_mutex);
         _state->termination_teardown_changed.wait (
           lock, [&] { return _state->stop_requested.load (std::memory_order_acquire); });
+    }
+    if (provider) {
+        _state->monitoring->runtime_failures->capture ([&] {
+            if (auto gateway = provider->get<detail::actor_gateway_runtime_t> ())
+                gateway->get ().stop_bound_session_sends ();
+        });
     }
     _state->delays.stop_and_join ();
     _state->wait_relocation_cleanup ();

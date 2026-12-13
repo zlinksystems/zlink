@@ -339,11 +339,13 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
 
     task_t<void> retire_actor_session_bindings (runtime::stateful::stream_connection_t connection,
                                                 zlink::routing_id_t session_rid,
-                                                session_actor_manager_t &actors);
+                                                session_actor_manager_t &actors,
+                                                detail::bound_session_stop_reason_t reason);
 
     void retire_actor_session_bindings_async (runtime::stateful::stream_connection_t connection,
                                               zlink::routing_id_t session_rid,
                                               session_actor_manager_t &actors,
+                                              detail::bound_session_stop_reason_t reason,
                                               std::function<void ()> completed);
 
     void drain_core_monitor_events ();
@@ -362,7 +364,8 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
                              disconnect_reason_t disconnect_reason) noexcept;
 
     void finalize_core_session (const std::string &retirement_id,
-                                const std::shared_ptr<core_session_t> &current) noexcept;
+                                const std::shared_ptr<core_session_t> &current,
+                                detail::bound_session_stop_reason_t reason) noexcept;
 
     void track_retiring_session (std::string retirement_id,
                                  std::shared_ptr<const void> owner,
@@ -465,6 +468,7 @@ class stream_host_service_t::listener_t : public std::enable_shared_from_this<li
     std::uint64_t _core_sessions_revision = 0;
 #ifdef ZLINK_FRAMEWORK_TEST_CREATION_PROBE
     stream_host_shutdown_test_hooks_t _shutdown_test_hooks;
+    std::weak_ptr<const zlink::routing_id_t> _test_actor_push_backpressure; // _core_socket_mutex
 #endif
     mutable std::mutex _ready_mutex;
     std::condition_variable _ready_cv;

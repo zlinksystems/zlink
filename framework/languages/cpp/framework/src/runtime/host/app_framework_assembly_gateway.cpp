@@ -6,7 +6,6 @@
 #include "runtime/channels/channel_runtime.hpp"
 #include "runtime/configuration/endpoint_connections.hpp"
 #include "runtime/locations/live_location_reader.hpp"
-#include "runtime/streams/stream_runtime.hpp"
 #include "app_framework_assembly_internal.hpp"
 #include <typeindex>
 #include <variant>
@@ -37,7 +36,6 @@ void app_state_t::framework_assembly_t::bind_actor_gateway (
         auto actor_manager = _state->services.build_provider ().get_required<actor_manager_t> ();
         auto *serializers = &_state->serializers;
         const auto request_timeout = std::chrono::seconds (30);
-        const auto stream_runtime = detail::stream_runtime_t::from (_state->zlink);
         actor_gateway_runtime.on_create (
           [actor_manager, serializers, wrap_creation_payload] (
             std::string actor_type, std::string actor_id,
@@ -58,9 +56,9 @@ void app_state_t::framework_assembly_t::bind_actor_gateway (
               return result_t<actor_ref_t>::failure (framework_error_kind_t::rejected,
                                                      "Actor creation was rejected");
           });
-        detail::configure_app_actor_gateway (
-          _state.get (), options, actor_gateway_runtime, mesh_node_service, application_mesh,
-          weak_mesh_nodes, stream_runtime, request_timeout, application_mesh_registration);
+        detail::configure_app_actor_gateway (_state.get (), options, actor_gateway_runtime,
+                                             mesh_node_service, application_mesh, weak_mesh_nodes,
+                                             request_timeout, application_mesh_registration);
     }
 }
 
