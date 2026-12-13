@@ -4451,13 +4451,13 @@ function authorityPreimage(value: string): string {
 }
 
 function tryDecodeScannedAuthorityKey(key: ZLinkStoreKey): ZLinkAuthorityKey | undefined {
-  const [namespace, segment, globalId, extra] = key.value.split('\0', 4);
+  const parts = key.value.split('\0', 4);
+  const [namespace, segment, globalId] = parts;
   try {
     if (
+      parts.length !== 3 ||
       namespace !== 'authority' ||
-      (segment !== 'actor' && segment !== 'spot') ||
-      globalId === undefined ||
-      extra !== undefined
+      (segment !== 'actor' && segment !== 'spot')
     ) {
       throw new TypeError('Authority logical key preimage is malformed.');
     }
