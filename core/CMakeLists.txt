@@ -1213,6 +1213,10 @@ endif()
 # output
 option(BUILD_SHARED "Whether or not to build the shared object" ON)
 option(BUILD_STATIC "Whether or not to build the static archive" ON)
+option(ZLINK_CASE9_DIAG "Enable Case 9 diagnostics in the macOS shared library and its test" OFF)
+if(ZLINK_CASE9_DIAG AND (NOT CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR NOT BUILD_SHARED))
+  message(FATAL_ERROR "ZLINK_CASE9_DIAG requires a macOS shared library build")
+endif()
 
 if(MSVC)
   # Suppress linker warnings caused by #ifdef omission of file content.
@@ -1311,7 +1315,8 @@ else()
     # compiler-conditional path here on purpose: GCC, clang and MSVC all
     # take the same route, so there is nothing left to detect.
     set(ZLINK_STATIC_COMPILE_OWN_SOURCES FALSE)
-    if(BUILD_STATIC AND CMAKE_INTERPROCEDURAL_OPTIMIZATION)
+    # Tracking changes Asio's handler layout in the shared library objects.
+    if(BUILD_STATIC AND (CMAKE_INTERPROCEDURAL_OPTIMIZATION OR ZLINK_CASE9_DIAG))
       set(ZLINK_STATIC_COMPILE_OWN_SOURCES TRUE)
     endif()
   endif()
@@ -1760,6 +1765,22 @@ if(ZLINK_BUILD_TESTS)
     target_sources(test-core PRIVATE $<TARGET_OBJECTS:zlink-udp-objects>)
   endif()
   add_subdirectory(tests)
+endif()
+
+if(ZLINK_CASE9_DIAG)
+  set(case9_diag_targets objects)
+  if(CMAKE_GENERATOR STREQUAL "Xcode")
+    set(case9_diag_targets libzlink)
+  endif()
+  if(TARGET test_stream_packet_progress)
+    list(APPEND case9_diag_targets test_stream_packet_progress)
+  endif()
+  set(case9_diag_dir "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/engine/asio")
+  foreach(target IN LISTS case9_diag_targets)
+    target_compile_definitions(${target} PRIVATE ZLINK_CASE9_DIAG)
+    target_include_directories(${target} PRIVATE "${case9_diag_dir}")
+    target_compile_options(${target} PRIVATE -include "${case9_diag_dir}/case9_diag_config.hpp")
+  endforeach()
 endif()
 
 # -----------------------------------------------------------------------------

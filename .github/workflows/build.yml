@@ -29,11 +29,9 @@ jobs:
           export LDFLAGS="-L$OPENSSL_ROOT_DIR/lib"
           export CPPFLAGS="-I$OPENSSL_ROOT_DIR/include"
           export PKG_CONFIG_PATH="$OPENSSL_ROOT_DIR/lib/pkgconfig"
-          diag_dir="$PWD/core/src/runtime/engine/asio"
-          export CXXFLAGS="${CXXFLAGS:-} -DZLINK_CASE9_DIAG -I\"$diag_dir\" -include case9_diag_config.hpp"
           # Keep the release script's repeats and timeout. Show successful traces too.
           ctest() { command ctest -V "$@"; }
           export -f ctest
           chmod +x ./core/builds/macos/build.sh
-          ./core/builds/macos/build.sh x86_64 "ON"
+          ZLINK_CASE9_DIAG=ON ./core/builds/macos/build.sh x86_64 "ON"
 
