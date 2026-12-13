@@ -9,7 +9,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
-import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.locationprovider.ZLinkLocationStore;
 import systems.zlink.framework.locationprovider.ZLinkStoreCancellation;
 import systems.zlink.framework.locationprovider.ZLinkStoreCondition;
@@ -24,6 +23,9 @@ import systems.zlink.framework.locationprovider.ZLinkStoreScanPage;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanPageResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreVersionCondition;
+import systems.zlink.framework.locationprovider.ZLinkStoreVersion;
+import systems.zlink.framework.errors.ZLinkFrameworkException;
+import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteApplied;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 
@@ -44,6 +46,10 @@ import java.util.concurrent.CompletionStage;
 final class ZLinkAggregateInventoryStore {
     static final int MAX_PAGE_ENTRIES = 1_024;
     static final int MAX_PAGE_BYTES = 1 << 20;
+    // 64 item × 1 MiB = scan page 하나의 최대 보관 bytes 64 MiB, 네 언어 같은 값(#66).
+    static final int INVENTORY_SCAN_PAGE_ITEMS = 64;
+    // 동시 한도 × 1 MiB = 검증 중 보관 bytes 상한.
+    private static final int INVENTORY_VERIFY_READ_CONCURRENCY = 16;
     private static final int MAX_TREE_LEVELS = 32;
     // How many times one cleanup restarts after an expired scan or a conflicting delete.
     private static final int MAX_CLEANUP_RESTARTS = 8;
@@ -496,11 +502,30 @@ final class ZLinkAggregateInventoryStore {
             ZLinkAggregateFence fence, byte[] digest, ZLinkStoreCancellation cancellation) {
         Objects.requireNonNull(fence, "fence");
         Objects.requireNonNull(cancellation, "cancellation");
-        return verifyForDelete(fence, digest, cancellation)
-                .thenCompose(ignored -> delete(inventoryPrefix(fence), null, cancellation, 0));
+        return deleteVerified(fence, digest, cancellation, 0);
     }
 
-    private CompletionStage<Void> verifyForDelete(
+    private CompletionStage<Void> deleteVerified(
+            ZLinkAggregateFence fence,
+            byte[] digest,
+            ZLinkStoreCancellation cancellation,
+            int restartCount) {
+        return verifyForDelete(fence, digest, cancellation)
+                .thenCompose(
+                        versions -> delete(
+                                inventoryPrefix(fence), null, cancellation, 0, versions))
+                .exceptionallyCompose(
+                        failure -> {
+                            Throwable cause = failure;
+                            while (cause instanceof java.util.concurrent.CompletionException
+                                    && cause.getCause() != null) cause = cause.getCause();
+                            if (!(cause instanceof VerifiedVersionChanged)) return failed(failure);
+                            if (restartCount >= MAX_CLEANUP_RESTARTS) return failed(restartLimit());
+                            return deleteVerified(fence, digest, cancellation, restartCount + 1);
+                        });
+    }
+
+    private CompletionStage<java.util.Map<String, ZLinkStoreVersion>> verifyForDelete(
             ZLinkAggregateFence fence, byte[] digest, ZLinkStoreCancellation cancellation) {
         return provider.read(rootKey(fence), cancellation)
                 .thenCompose(
@@ -510,26 +535,25 @@ final class ZLinkAggregateInventoryStore {
                             // pages and participants first and the root last
                             // (01-location-runtime.ko.md:1688, :1691-1695).
                             if (digest == null || !(read instanceof ZLinkStoreReadFound)) {
-                                return completed(null);
+                                return completed((java.util.Map<String, ZLinkStoreVersion>) null);
                             }
                             byte[] expected = digest;
+                            ZLinkStoreVersion rootVersion = ((ZLinkStoreReadFound) read).value().version();
                             // Pages and participant records are deleted before the root, so a root
                             // whose children are already gone is an interrupted cleanup; every
                             // other mismatch is DataLost.
                             var pageKeys = new java.util.HashSet<String>();
                             return loadEntries(fence, -1, expected, pageKeys, cancellation)
-                                    .thenCompose(
-                                            entries ->
-                                                    readParticipants(fence, entries, cancellation)
-                                                            .thenCompose(
-                                                                    ignored ->
-                                                                            requireNoUnlistedRecord(
-                                                                                    fence,
-                                                                                    entries.size(),
-                                                                                    pageKeys,
-                                                                                    cancellation)))
+                                    .thenCompose(entries -> verifyParticipantVersions(fence, entries, cancellation)
+                                            .thenCompose(versions -> requireNoUnlistedRecord(
+                                                    fence, entries.size(), pageKeys, cancellation)
+                                            .thenApply(ignored -> {
+                                                var allVersions = new java.util.HashMap<>(versions);
+                                                allVersions.put(rootKey(fence).value(), rootVersion);
+                                                return java.util.Map.copyOf(allVersions);
+                                            })))
                                     .handle(
-                                            (ignored, failure) -> {
+                                            (versions, failure) -> {
                                                 Throwable cause =
                                                         failure
                                                                         instanceof
@@ -540,12 +564,54 @@ final class ZLinkAggregateInventoryStore {
                                                                 : failure;
                                                 if (cause == null
                                                         || cause.getCause() instanceof MissingInventoryValue) {
-                                                    return CompletableFuture.<Void>completedFuture(null);
+                                                    return CompletableFuture.<java.util.Map<String, ZLinkStoreVersion>>completedFuture(null);
                                                 }
-                                                return CompletableFuture.<Void>failedFuture(cause);
+                                                return CompletableFuture.<java.util.Map<String, ZLinkStoreVersion>>failedFuture(cause);
                                             })
                                     .thenCompose(stage -> stage);
                         });
+    }
+
+    private CompletionStage<java.util.Map<String, ZLinkStoreVersion>> verifyParticipantVersions(
+            ZLinkAggregateFence fence, List<ObjectNode> entries, ZLinkStoreCancellation cancellation) {
+        var versions = new java.util.HashMap<String, ZLinkStoreVersion>();
+        CompletionStage<Void> reads = completed(null);
+        for (ObjectNode entry : entries) {
+            int index = number(entry, "index");
+            var payloadKey = participantPayloadKey(fence, index);
+            var membershipKey = participantMembershipKey(fence, index);
+            reads = reads.thenCompose(ignored -> provider.read(payloadKey, cancellation)
+                    .thenCompose(payloadRead -> {
+                        if (!(payloadRead instanceof ZLinkStoreReadFound payloadFound))
+                            return failed(missingValue(payloadKey));
+                        byte[] payload = payloadFound.value().bytes();
+                        if (payload.length > MAX_PAGE_BYTES || !hash(payload).equals(text(entry, "authorityPayloadSha256")))
+                            return failed(dataLost("aggregate participant checksum is invalid: " + payloadKey.value()));
+                        versions.put(payloadKey.value(), payloadFound.value().version());
+                        return provider.read(membershipKey, cancellation).thenAccept(membershipRead -> {
+                            if (!(membershipRead instanceof ZLinkStoreReadFound membershipFound))
+                                throw missingValue(membershipKey);
+                            byte[] membership = membershipFound.value().bytes();
+                            if (membership.length == 0 || membership.length > MAX_PAGE_BYTES
+                                    || !hash(membership).equals(text(entry, "membershipMutationSha256")))
+                                throw dataLost("aggregate participant checksum is invalid: " + membershipKey.value());
+                            versions.put(membershipKey.value(), membershipFound.value().version());
+                        });
+                    }));
+        }
+        return reads.thenApply(ignored -> java.util.Map.copyOf(versions));
+    }
+
+    private static RuntimeException missingValue(ZLinkStoreKey key) {
+        return new ZLinkAggregateRelocationCoordinator.RelocationDataLostException(
+                "aggregate inventory value is missing: " + key.value(), new MissingInventoryValue());
+    }
+
+    private static final class VerifiedVersionChanged extends RuntimeException {}
+
+    private static ZLinkFrameworkException restartLimit() {
+        return new ZLinkFrameworkException(ZLinkFrameworkErrorKind.UNAVAILABLE,
+                "aggregate inventory cleanup repeatedly expired or conflicted");
     }
 
     // A record under the prefix that the sealed list does not name is not the list we verified
@@ -572,16 +638,13 @@ final class ZLinkAggregateInventoryStore {
             int restartCount) {
         return provider.scan(
                         new ZLinkStoreScanRequest(
-                                prefix, cursor, ZLinkLocationStoreLimits.MAXIMUM_SCAN_ITEMS),
+                        prefix, cursor, INVENTORY_SCAN_PAGE_ITEMS),
                         cancellation)
                 .thenCompose(
                         result -> {
                             if (result instanceof ZLinkStoreScanExpired) {
                                 if (restartCount >= MAX_CLEANUP_RESTARTS) {
-                                    return failed(
-                                            new IllegalStateException(
-                                                    "aggregate inventory cleanup scan repeatedly"
-                                                            + " expired"));
+                                    return failed(restartLimit());
                                 }
                                 return findUnlisted(
                                         prefix, null, listed, cancellation, restartCount + 1);
@@ -610,28 +673,29 @@ final class ZLinkAggregateInventoryStore {
             String prefix,
             ZLinkStoreScanCursor cursor,
             ZLinkStoreCancellation cancellation,
-            int restartCount) {
+            int restartCount,
+            java.util.Map<String, ZLinkStoreVersion> verifiedVersions) {
         return provider.scan(new ZLinkStoreScanRequest(
-                        prefix, cursor, ZLinkLocationStoreLimits.MAXIMUM_SCAN_ITEMS), cancellation)
+                        prefix, cursor, INVENTORY_SCAN_PAGE_ITEMS), cancellation)
                 .thenCompose(
                         result -> {
                             if (result instanceof ZLinkStoreScanExpired) {
                                 if (restartCount >= MAX_CLEANUP_RESTARTS) {
-                                    return failed(
-                                            new IllegalStateException(
-                                                    "aggregate inventory cleanup scan repeatedly"
-                                                            + " expired"));
+                                    return failed(restartLimit());
                                 }
-                                return delete(prefix, null, cancellation, restartCount + 1);
+                                return delete(prefix, null, cancellation, restartCount + 1, verifiedVersions);
                             }
                             ZLinkStoreScanPage page = ((ZLinkStoreScanPageResult) result).value();
                             List<ZLinkStoreCondition> conditions = new ArrayList<>();
                             List<ZLinkStoreMutation> mutations = new ArrayList<>();
                             for (var item : page.items()) {
                                 if (item.key().value().equals(prefix + "root")) continue;
+                                ZLinkStoreVersion verified = verifiedVersions == null ? null : verifiedVersions.get(item.key().value());
+                                if (verifiedVersions != null && (verified == null || !verified.equals(item.value().version())))
+                                    return failed(new VerifiedVersionChanged());
                                 conditions.add(
                                         new ZLinkStoreVersionCondition(
-                                                item.key(), item.value().version()));
+                                                item.key(), verified == null ? item.value().version() : verified));
                                 mutations.add(new ZLinkStoreDelete(item.key()));
                             }
                             CompletionStage<Void> deleted =
@@ -649,34 +713,31 @@ final class ZLinkAggregateInventoryStore {
                                                                     return completed(null);
                                                                 }
                                                                 if (restartCount >= MAX_CLEANUP_RESTARTS) {
-                                                                    return failed(
-                                                                            new IllegalStateException(
-                                                                                    "aggregate"
-                                                                                            + " inventory"
-                                                                                            + " cleanup"
-                                                                                            + " repeatedly"
-                                                                                            + " conflicted"));
+                                                                    return failed(restartLimit());
                                                                 }
                                                                 return delete(
                                                                         prefix,
                                                                         null,
                                                                         cancellation,
-                                                                        restartCount + 1);
+                                                                        restartCount + 1,
+                                                                        verifiedVersions);
                                                             });
                             return deleted.thenCompose(
                                     ignored ->
                                             page.nextCursor() == null
-                                                    ? deleteRoot(prefix, cancellation, restartCount)
-                                                    : delete(
+                                                    ? deleteRoot(prefix, cancellation, restartCount, verifiedVersions)
+                                                            : delete(
                                                             prefix,
                                                             page.nextCursor(),
                                                             cancellation,
-                                                            restartCount));
+                                                                    restartCount,
+                                                                    verifiedVersions));
                         });
     }
 
     private CompletionStage<Void> deleteRoot(
-            String prefix, ZLinkStoreCancellation cancellation, int restartCount) {
+            String prefix, ZLinkStoreCancellation cancellation, int restartCount,
+            java.util.Map<String, ZLinkStoreVersion> verifiedVersions) {
         var root = new ZLinkStoreKey(prefix + "root");
         return provider.read(root, cancellation)
                 .thenCompose(
@@ -684,11 +745,14 @@ final class ZLinkAggregateInventoryStore {
                             if (!(read instanceof ZLinkStoreReadFound found)) {
                                 return completed(null);
                             }
+                            ZLinkStoreVersion verified = verifiedVersions == null ? null : verifiedVersions.get(root.value());
+                            if (verifiedVersions != null && (verified == null || !verified.equals(found.value().version())))
+                                return failed(new VerifiedVersionChanged());
                             return provider.write(
                                             new ZLinkStoreWriteRequest(
                                                     List.of(
                                                             new ZLinkStoreVersionCondition(
-                                                                    root, found.value().version())),
+                                                                    root, verified == null ? found.value().version() : verified)),
                                                     List.of(new ZLinkStoreDelete(root))),
                                             cancellation)
                                     .thenCompose(
@@ -697,14 +761,11 @@ final class ZLinkAggregateInventoryStore {
                                                     return completed(null);
                                                 }
                                                 if (restartCount >= MAX_CLEANUP_RESTARTS) {
-                                                    return failed(
-                                                            new IllegalStateException(
-                                                                    "aggregate inventory cleanup"
-                                                                            + " repeatedly"
-                                                                            + " conflicted"));
+                                                    return failed(restartLimit());
                                                 }
                                                 return delete(
-                                                        prefix, null, cancellation, restartCount + 1);
+                                                        prefix, null, cancellation, restartCount + 1,
+                                                        verifiedVersions);
                                             });
                         });
     }
