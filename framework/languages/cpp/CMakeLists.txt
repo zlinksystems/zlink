@@ -4777,6 +4777,43 @@ if(ZLINK_FRAMEWORK_CPP_BUILD_TESTS)
     tests/Systems.Zlink.Stream.Connector.Tests/test_cpp_stream_heartbeat_disabled.cpp
     "connector-unit;connector-contract;stream;liveness"
     contract)
+  if(ZLINK_STREAM_CONNECTOR_WITH_QUIC)
+    add_executable(test_cpp_stream_connector_quic
+      tests/Systems.Zlink.Stream.Connector.Tests/test_cpp_stream_connector_quic.cpp)
+    target_include_directories(test_cpp_stream_connector_quic PRIVATE
+      "${ZLINK_FRAMEWORK_CPP_DIR}/connector/core/src"
+      "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}/core/quic-client")
+    target_link_libraries(test_cpp_stream_connector_quic PRIVATE
+      zlink::stream_connector zlink::cpp Threads::Threads)
+    if(WIN32)
+      get_target_property(_connector_quic_runtime zlink_stream_connector ZLINK_QUIC_RUNTIME)
+      add_custom_command(TARGET test_cpp_stream_connector_quic POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_connector_quic_runtime}"
+          "$<TARGET_FILE_DIR:test_cpp_stream_connector_quic>")
+    endif()
+    zlink_framework_cpp_add_boost_headers(test_cpp_stream_connector_quic)
+    add_test(NAME test_cpp_stream_connector_quic_reason_mapping
+      COMMAND test_cpp_stream_connector_quic reasons)
+    set(_connector_quic_tests test_cpp_stream_connector_quic_reason_mapping)
+    if(WIN32 OR ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
+      add_test(NAME test_cpp_stream_connector_quic_missing_pem
+        COMMAND test_cpp_stream_connector_quic missing-pem)
+      list(APPEND _connector_quic_tests test_cpp_stream_connector_quic_missing_pem)
+    endif()
+    if(ZLINK_HTTP_CLIENT_TEST_WITH_OPENSSL)
+      add_test(NAME test_cpp_stream_connector_quic_close_pending
+        COMMAND test_cpp_stream_connector_quic close-pending "${ZLINK_HTTP_CLIENT_TEST_CERT}")
+      add_test(NAME test_cpp_stream_connector_quic_packet_round_trip
+        COMMAND test_cpp_stream_connector_quic round-trip
+          "${ZLINK_HTTP_CLIENT_TEST_CERT}" "${ZLINK_HTTP_CLIENT_TEST_KEY}")
+      set_tests_properties(test_cpp_stream_connector_quic_packet_round_trip PROPERTIES
+        SKIP_RETURN_CODE 77)
+      list(APPEND _connector_quic_tests test_cpp_stream_connector_quic_close_pending
+        test_cpp_stream_connector_quic_packet_round_trip)
+    endif()
+    set_tests_properties(${_connector_quic_tests} PROPERTIES
+      LABELS "contract;connector-contract;connector-transport" TIMEOUT 30)
+  endif()
   add_zlink_connector_test(
     test_cpp_stream_connector_websocket_endpoint
     tests/Systems.Zlink.Stream.Connector.Tests/test_cpp_stream_connector_websocket_endpoint.cpp

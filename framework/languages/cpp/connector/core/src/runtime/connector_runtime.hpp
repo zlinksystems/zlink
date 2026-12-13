@@ -247,7 +247,13 @@ class connector_state_t : public std::enable_shared_from_this<connector_state_t>
       admission_position_handlers;
     std::vector<handler_entry_t<std::function<void (std::optional<close_reason_t>)>>>
       disconnected_handlers;
-    std::vector<std::pair<std::uint16_t, std::shared_ptr<actor_t>>> actors_by_slot;
+    struct actor_slot_t
+    {
+        std::uint16_t slot;
+        std::shared_ptr<actor_t> actor;
+        std::uint16_t binding_generation = 0;
+    };
+    std::vector<actor_slot_t> actors_by_slot;
     std::map<std::string, std::shared_ptr<actor_t>, std::less<>> actors_by_id;
     actor_handlers_t actor_bound_handlers;
     actor_handlers_t actor_unbound_handlers;
@@ -385,6 +391,9 @@ class connector_runtime_t
 
     void receive_packet (packet_t packet);
     std::size_t pending_request_count () const noexcept;
+    result_t<void> send_unreliable (const packet_t &packet,
+                                    std::uint8_t channel,
+                                    const std::optional<actor_binding_ref_t> &binding = {});
 
   private:
     std::shared_ptr<connector_state_t> _state;
@@ -529,7 +538,8 @@ post_runtime_operation_at (const std::shared_ptr<connector_state_t> &state,
 bool change_state (std::shared_ptr<connector_state_t> state,
                    connection_state_t next,
                    std::optional<error_t> error = std::nullopt,
-                   std::unique_ptr<stream_connection_t> connection = nullptr);
+                   std::unique_ptr<stream_connection_t> connection = nullptr,
+                   std::optional<close_reason_t> transport_close_reason = std::nullopt);
 /* Removes every registered wait and hands it back, timers cancelled
  * and pending_waits_version bumped. The caller must hold transport_mutex and
  * owns the delivery. */
@@ -564,6 +574,7 @@ void fail_connection_operations (const std::shared_ptr<connector_state_t> &state
 bool connection_ended (const std::shared_ptr<connector_state_t> &state,
                        const error_t &error,
                        const std::shared_ptr<stream_connection_t> &observed_connection,
-                       bool malformed_admission_push = false);
+                       bool malformed_admission_push = false,
+                       std::optional<close_reason_t> transport_close_reason = std::nullopt);
 
 } // namespace zlink::stream_connector::detail

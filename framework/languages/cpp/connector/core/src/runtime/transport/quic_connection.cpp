@@ -1,0 +1,402 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+#include "runtime/transport/quic_connection.hpp"
+
+#include <boost/asio/steady_timer.hpp>
+#include <zlink_quic_client.h>
+
+#include <array>
+#include <cerrno>
+#include <charconv>
+#include <chrono>
+#include <string_view>
+#ifdef _WIN32
+#include <windows.h>
+#elif defined(__APPLE__)
+#include <TargetConditionals.h>
+#else
+#include <dlfcn.h>
+#endif
+
+namespace zlink::stream_connector::detail
+{
+namespace
+{
+constexpr auto poll_interval = std::chrono::milliseconds (2);
+
+using connect_completion_t =
+  std::function<void (boost::system::error_code, std::unique_ptr<stream_connection_t>)>;
+
+struct quic_reason_t
+{
+    int value;
+    const char *name;
+    std::optional<error_code_t> connect_error;
+    close_reason_t connect_close;
+    std::optional<close_reason_t> connected_close;
+};
+
+using code = error_code_t;
+using close = close_reason_t;
+constexpr std::array reasons{
+    quic_reason_t{ZLINK_QUIC_CERT_VERIFY_FAILED, "CERT_VERIFY_FAILED", code::tls_validation_failed,
+                  close::transport_error, close::transport_error},
+    quic_reason_t{ZLINK_QUIC_ALPN_MISMATCH, "ALPN_MISMATCH", code::disconnected,
+                  close::transport_error, close::transport_error},
+    quic_reason_t{ZLINK_QUIC_NO_DATAGRAM, "NO_DATAGRAM", code::disconnected,
+                  close::transport_error, close::transport_error},
+    quic_reason_t{ZLINK_QUIC_REFUSED, "REFUSED", code::disconnected,
+                  close::transport_error, close::transport_error},
+    quic_reason_t{ZLINK_QUIC_TIMEOUT, "TIMEOUT", code::connect_timeout,
+                  close::transport_error, close::transport_error},
+    quic_reason_t{ZLINK_QUIC_NETWORK_ERROR, "NETWORK_ERROR", code::disconnected,
+                  close::transport_error, close::transport_error},
+    quic_reason_t{ZLINK_QUIC_CLOSED_BY_PEER, "CLOSED_BY_PEER", code::disconnected,
+                  close::transport_error, std::nullopt},
+    quic_reason_t{ZLINK_QUIC_CLOSED_BY_APP, "CLOSED_BY_APP", std::nullopt,
+                  close::client_close, close::client_close},
+    quic_reason_t{ZLINK_QUIC_IDLE_TIMEOUT, "IDLE_TIMEOUT", code::connect_timeout,
+                  close::transport_error, close::heartbeat_timeout},
+    quic_reason_t{ZLINK_QUIC_PROTOCOL_ERROR, "PROTOCOL_ERROR", code::frame_decode_failed,
+                  close::protocol_error, close::protocol_error},
+};
+
+const quic_reason_t &reason_for (int value) noexcept
+{
+    for (const auto &reason : reasons) {
+        if (reason.value == value)
+            return reason;
+    }
+    static constexpr quic_reason_t unknown{0, "UNKNOWN", code::disconnected,
+                                           close::transport_error, close::transport_error};
+    return unknown;
+}
+
+class quic_category_t final : public boost::system::error_category
+{
+  public:
+    const char *name () const noexcept override { return "zlink QUIC"; }
+
+    std::string message (int value) const override
+    {
+        return "QUIC " + std::string (reason_for (value).name) + " (" + std::to_string (value) + ")";
+    }
+};
+
+const quic_category_t quic_category;
+
+boost::system::error_code disconnect_error (int reason)
+{
+    // error_code reserves zero for success.
+    return {reason == 0 ? -1 : reason, quic_category};
+}
+
+boost::system::error_code native_error ()
+{
+    return {errno, boost::system::generic_category ()};
+}
+
+bool keep_native_module_loaded ()
+{
+#ifdef _WIN32
+    // A cancelled native resolver can still return after its client is destroyed.
+    static const bool pinned = [] {
+        HMODULE module = nullptr;
+        return GetModuleHandleExW (GET_MODULE_HANDLE_EX_FLAG_PIN, L"zlink_quic_client.dll", &module)
+               != 0;
+    } ();
+    return pinned;
+#elif defined(__APPLE__)
+    // iOS links the packaged static slice.
+    return true;
+#else
+    // Keep a process-lifetime reference to the already linked shared module.
+    static const auto *module = dlopen ("libzlink_quic_client.so", RTLD_NOW | RTLD_NOLOAD);
+    return module != nullptr;
+#endif
+}
+
+struct quic_polled_event_t
+{
+    zlink_quic_packet_event packet{};
+    ~quic_polled_event_t () { zlink_quic_event_release (&packet.event); }
+};
+
+class quic_connection_t final : public stream_connection_t
+{
+  public:
+    explicit quic_connection_t (boost::asio::io_context &io_context,
+                                const zlink_quic_client_config &config) :
+        _io_context (io_context), _handle (zlink_quic_client_create (&config))
+    {
+    }
+
+    ~quic_connection_t () override { shutdown_and_close (); }
+
+    zlink_quic_client *handle () const noexcept { return _handle.load (); }
+
+    void async_read_some (
+      std::size_t max_size,
+      std::function<void (boost::system::error_code, std::vector<std::uint8_t>)> completion) override
+    {
+        async_read_packet (max_size, [completion = std::move (completion)] (
+                                       auto error, auto bytes, auto) {
+            completion (error, std::move (bytes));
+        });
+    }
+
+    void async_read_packet (std::size_t, packet_read_completion_t completion) override
+    {
+        // Native MESSAGE already contains a framed PACKET. Keep it whole so
+        // the receive pump can apply DATAGRAM metadata to exactly one frame.
+        auto timer = std::make_shared<boost::asio::steady_timer> (_io_context);
+        boost::asio::post (_io_context, [self = self (), timer,
+                                        completion = std::move (completion)] () mutable {
+            self->poll_read (timer, std::move (completion));
+        });
+    }
+
+    void async_write (std::vector<std::uint8_t> bytes,
+                      std::function<void (boost::system::error_code)> completion) override
+    {
+        boost::asio::post (_io_context, [self = self (), bytes = std::move (bytes),
+                                        completion = std::move (completion)] () mutable {
+            self->submit_write ({}, std::move (bytes), std::move (completion));
+        });
+    }
+
+    boost::system::error_code send_unreliable (
+      std::uint8_t channel, std::uint16_t generation, std::uint16_t header_size,
+      std::span<const std::uint8_t> body) override
+    {
+        if (auto *client = handle ()) {
+            // Native submission checks both 890 bytes and the current path limit.
+            if (zlink_quic_client_send_unreliable (client, channel, generation, header_size,
+                                                  body.data (), body.size ())
+                == ZLINK_QUIC_SUBMIT_OK)
+                return {};
+            return native_error ();
+        }
+        return boost::asio::error::not_connected;
+    }
+
+    boost::system::error_code shutdown_and_close () override
+    {
+        // Retire the C handle once. In-flight calls with a copied value are
+        // drained or rejected by the native registry, including across threads.
+        auto *client = _handle.exchange (nullptr);
+        boost::system::error_code error;
+        if (client) {
+            if (zlink_quic_client_close (client) != 0)
+                error = native_error ();
+            zlink_quic_client_destroy (&client);
+        }
+        return error;
+    }
+
+  private:
+    std::shared_ptr<quic_connection_t> self ()
+    {
+        return std::static_pointer_cast<quic_connection_t> (shared_from_this ());
+    }
+
+    void poll_read (const std::shared_ptr<boost::asio::steady_timer> &timer,
+                    packet_read_completion_t completion)
+    {
+        auto *client = handle ();
+        if (!client) {
+            completion (boost::asio::error::operation_aborted, {}, std::nullopt);
+            return;
+        }
+        boost::system::error_code error;
+        std::vector<std::uint8_t> bytes;
+        std::optional<std::uint16_t> generation;
+        {
+            quic_polled_event_t item;
+            const auto count = zlink_quic_client_poll_packet (client, &item.packet, 1);
+            if (count == static_cast<std::size_t> (-1)) {
+                error = native_error ();
+            } else if (count != 0) {
+                const auto &event = item.packet.event;
+                if (event.type == ZLINK_QUIC_DISCONNECTED) {
+                    error = disconnect_error (event.reason);
+                } else if (event.type == ZLINK_QUIC_MESSAGE && event.len != 0) {
+                    bytes.assign (event.data, event.data + event.len);
+                    if (item.packet.info.unreliable)
+                        generation = item.packet.info.binding_generation;
+                }
+            }
+        }
+        if (error || !bytes.empty ()) {
+            completion (error, std::move (bytes), generation);
+            return;
+        }
+        timer->expires_after (poll_interval);
+        timer->async_wait ([self = self (), timer, completion = std::move (completion)] (
+                             auto error) mutable {
+            if (error)
+                completion (error, {}, std::nullopt);
+            else
+                self->poll_read (timer, std::move (completion));
+        });
+    }
+
+    void submit_write (std::shared_ptr<boost::asio::steady_timer> timer,
+                       std::vector<std::uint8_t> bytes,
+                       std::function<void (boost::system::error_code)> completion)
+    {
+        auto *client = handle ();
+        if (!client) {
+            completion (boost::asio::error::operation_aborted);
+            return;
+        }
+        const auto result = zlink_quic_client_send (client, bytes.data (), bytes.size ());
+        if (result != ZLINK_QUIC_SEND_BUSY) {
+            completion (result == 0 ? boost::system::error_code{} : native_error ());
+            return;
+        }
+        // The existing active write retains FIFO ownership while the native
+        // budget is full. Its PACKET has not been copied by the native queue.
+        if (!timer)
+            timer = std::make_shared<boost::asio::steady_timer> (_io_context);
+        timer->expires_after (poll_interval);
+        timer->async_wait ([self = self (), timer, bytes = std::move (bytes),
+                            completion = std::move (completion)] (auto error) mutable {
+            if (error)
+                completion (error);
+            else
+                self->submit_write (timer, std::move (bytes), std::move (completion));
+        });
+    }
+
+    boost::asio::io_context &_io_context;
+    std::atomic<zlink_quic_client *> _handle;
+};
+
+void poll_connect (std::unique_ptr<quic_connection_t> connection,
+                   std::shared_ptr<boost::asio::steady_timer> timer,
+                   std::shared_ptr<transport_connect_control_t> control,
+                   connect_completion_t completion)
+{
+    if (control->cancelled ()) {
+        completion (boost::asio::error::operation_aborted, nullptr);
+        return;
+    }
+    quic_polled_event_t item;
+    const auto count = zlink_quic_client_poll_packet (connection->handle (), &item.packet, 1);
+    if (count == static_cast<std::size_t> (-1)) {
+        completion (native_error (), nullptr);
+        return;
+    }
+    if (count != 0 && item.packet.event.type == ZLINK_QUIC_CONNECTED) {
+        completion ({}, std::move (connection));
+        return;
+    }
+    if (count != 0 && item.packet.event.type == ZLINK_QUIC_DISCONNECTED) {
+        completion (disconnect_error (item.packet.event.reason), nullptr);
+        return;
+    }
+    timer->expires_after (poll_interval);
+    auto &wait = *timer;
+    wait.async_wait ([connection = std::move (connection), timer = std::move (timer),
+                      control = std::move (control), completion = std::move (completion)] (
+                       auto error) mutable {
+        if (error)
+            completion (error, nullptr);
+        else
+            poll_connect (std::move (connection), std::move (timer), std::move (control),
+                          std::move (completion));
+    });
+}
+
+} // namespace
+
+quic_failure_t classify_quic_failure (int reason) noexcept
+{
+    const auto &mapping = reason_for (reason);
+    // UDP draft §7(2). The connect attempt retains this classification for S4.
+    const bool eligible = reason != ZLINK_QUIC_CERT_VERIFY_FAILED
+                          && reason != ZLINK_QUIC_ALPN_MISMATCH
+                          && reason != ZLINK_QUIC_NO_DATAGRAM
+                          && reason != ZLINK_QUIC_REFUSED;
+    return {mapping.connect_error, mapping.connect_close, mapping.connected_close, eligible};
+}
+
+std::optional<quic_failure_t> quic_failure (const boost::system::error_code &error) noexcept
+{
+    if (error.category () != quic_category)
+        return std::nullopt;
+    return classify_quic_failure (error.value ());
+}
+
+std::optional<quic_endpoint_t> parse_quic_endpoint (const std::string &endpoint)
+{
+    std::string_view authority (endpoint);
+    if (!authority.starts_with ("udp://"))
+        return std::nullopt;
+    authority.remove_prefix (std::string_view ("udp://").size ());
+    const auto separator = authority.rfind (':');
+    if (separator == std::string_view::npos || separator == 0)
+        return std::nullopt;
+    auto host = authority.substr (0, separator);
+    if (host.starts_with ('[') && host.ends_with (']')) {
+        host.remove_prefix (1);
+        host.remove_suffix (1);
+    } else if (host.find_first_of (":[]") != std::string_view::npos) {
+        return std::nullopt;
+    }
+    if (host.empty () || host.find_first_of ("/?#@ \t\r\n") != std::string_view::npos
+        || host.find ('\0') != std::string_view::npos)
+        return std::nullopt;
+    const auto service = authority.substr (separator + 1);
+    std::uint16_t port = 0;
+    const auto parsed = std::from_chars (service.data (), service.data () + service.size (), port);
+    if (parsed.ec != std::errc{} || parsed.ptr != service.data () + service.size () || port == 0)
+        return std::nullopt;
+    return quic_endpoint_t{std::string (host), port};
+}
+
+bool quic_requires_ca () noexcept
+{
+#if defined(_WIN32) || defined(__ANDROID__) || (defined(__APPLE__) && TARGET_OS_IPHONE)
+    return true;
+#else
+    return false;
+#endif
+}
+
+void connect_quic_async (boost::asio::io_context &io_context,
+                         const quic_endpoint_t &endpoint,
+                         const connector_options_t &options,
+                         std::shared_ptr<transport_connect_control_t> control,
+                         connect_completion_t completion)
+{
+    if (control->cancelled ()) {
+        completion (boost::asio::error::operation_aborted, nullptr);
+        return;
+    }
+    if (!keep_native_module_loaded ()) {
+        completion (boost::asio::error::operation_not_supported, nullptr);
+        return;
+    }
+    const zlink_quic_client_config config{
+      sizeof (zlink_quic_client_config), endpoint.host.c_str (), endpoint.port,
+      options.server_name.empty () ? nullptr : options.server_name.c_str (),
+      options.ca_certificate_path.empty () ? nullptr : options.ca_certificate_path.c_str ()};
+    auto connection = std::make_unique<quic_connection_t> (io_context, config);
+    auto *client = connection->handle ();
+    if (!client || zlink_quic_client_connect (client) != 0) {
+        completion (native_error (), nullptr);
+        return;
+    }
+
+    auto timer = std::make_shared<boost::asio::steady_timer> (io_context);
+    boost::asio::post (io_context, [connection = std::move (connection), timer,
+                                   control = std::move (control),
+                                   completion = std::move (completion)] () mutable {
+        poll_connect (std::move (connection), std::move (timer), std::move (control),
+                      std::move (completion));
+    });
+}
+
+} // namespace zlink::stream_connector::detail

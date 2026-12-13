@@ -170,10 +170,21 @@ foreach(native_target IN ITEMS
   zlink_unreal_append_unique(ZLINK_UNREAL_MANIFEST_LIBRARIES "${native_artifact}")
 endforeach()
 
+file(GLOB quic_link_artifacts LIST_DIRECTORIES FALSE
+  "${ZLINK_UNREAL_OUTPUT_DIR}/lib/zlink_quic_client.lib"
+  "${ZLINK_UNREAL_OUTPUT_DIR}/lib/libzlink_quic_client.a"
+  "${ZLINK_UNREAL_OUTPUT_DIR}/lib/libzlink_quic_client.so")
+foreach(link_artifact IN LISTS quic_link_artifacts)
+  file(RELATIVE_PATH relative_path "${ZLINK_UNREAL_OUTPUT_DIR}" "${link_artifact}")
+  zlink_unreal_append_unique(ZLINK_UNREAL_MANIFEST_LIBRARIES "${relative_path}")
+endforeach()
+
 file(GLOB connector_runtime_artifacts LIST_DIRECTORIES FALSE
   "${ZLINK_UNREAL_OUTPUT_DIR}/lib/*zlink_stream_connector*.so*"
   "${ZLINK_UNREAL_OUTPUT_DIR}/lib/*zlink_stream_connector*.dylib*"
-  "${ZLINK_UNREAL_OUTPUT_DIR}/bin/*zlink_stream_connector*.dll")
+  "${ZLINK_UNREAL_OUTPUT_DIR}/bin/*zlink_stream_connector*.dll"
+  "${ZLINK_UNREAL_OUTPUT_DIR}/lib/libzlink_quic_client.so"
+  "${ZLINK_UNREAL_OUTPUT_DIR}/bin/zlink_quic_client.dll")
 foreach(runtime_artifact IN LISTS connector_runtime_artifacts)
   if(NOT IS_SYMLINK "${runtime_artifact}")
     file(RELATIVE_PATH relative_path "${ZLINK_UNREAL_OUTPUT_DIR}" "${runtime_artifact}")

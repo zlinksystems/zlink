@@ -24,6 +24,15 @@ option(ZLINK_STREAM_CONNECTOR_BUILD_AXMOL "Build Axmol Stream Connector source a
 option(ZLINK_STREAM_CONNECTOR_WITH_LZ4 "Enable Stream Connector LZ4 compression" ON)
 option(ZLINK_STREAM_CONNECTOR_WITH_TLS "Enable Stream Connector TLS transport" ON)
 option(ZLINK_STREAM_CONNECTOR_WITH_WEBSOCKET "Enable Stream Connector WebSocket transport" ON)
+set(ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY "" CACHE FILEPATH
+  "Core QUIC client linker artifact (.so, Windows import .lib, or packaged iOS .a slice)")
+set(ZLINK_STREAM_CONNECTOR_QUIC_RUNTIME "" CACHE FILEPATH
+  "Core QUIC client DLL (Windows, defaults to the import library directory)")
+set(_zlink_quic_default OFF)
+if(ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY)
+  set(_zlink_quic_default ON)
+endif()
+option(ZLINK_STREAM_CONNECTOR_WITH_QUIC "Enable Stream Connector QUIC transport" ${_zlink_quic_default})
 
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   include("${ZLINK_FRAMEWORK_CPP_DIR}/cmake/zlink-cpp-project-defaults.cmake")
@@ -67,6 +76,47 @@ zlink_framework_cpp_add_asio_system_libraries(zlink_stream_connector)
 target_link_libraries(zlink_stream_connector
   PUBLIC nlohmann_json::nlohmann_json
   PRIVATE Threads::Threads yyjson::yyjson)
+if(ZLINK_STREAM_CONNECTOR_WITH_QUIC)
+  set(_quic_client_dir "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}/core/quic-client")
+  if(NOT EXISTS "${ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY}")
+    message(FATAL_ERROR "Set ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY to the Core QUIC client linker artifact")
+  endif()
+  target_sources(zlink_stream_connector PRIVATE core/src/runtime/transport/quic_connection.cpp)
+  target_include_directories(zlink_stream_connector PRIVATE "${_quic_client_dir}")
+  target_compile_definitions(zlink_stream_connector PRIVATE ZLINK_STREAM_CONNECTOR_WITH_QUIC)
+  get_filename_component(_quic_library_name "${ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY}" NAME)
+  if(WIN32)
+    set(_quic_runtime "${ZLINK_STREAM_CONNECTOR_QUIC_RUNTIME}")
+    if(NOT _quic_runtime)
+      get_filename_component(_quic_library_dir "${ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY}" DIRECTORY)
+      set(_quic_runtime "${_quic_library_dir}/zlink_quic_client.dll")
+    endif()
+    if(NOT EXISTS "${_quic_runtime}")
+      message(FATAL_ERROR "Set ZLINK_STREAM_CONNECTOR_QUIC_RUNTIME to zlink_quic_client.dll")
+    endif()
+    set_property(TARGET zlink_stream_connector PROPERTY ZLINK_QUIC_RUNTIME "${_quic_runtime}")
+    add_custom_command(TARGET zlink_stream_connector POST_BUILD
+      COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_quic_runtime}"
+        "$<TARGET_FILE_DIR:zlink_stream_connector>")
+    install(FILES "${_quic_runtime}" DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT StreamConnector)
+  elseif(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_libraries(zlink_stream_connector PRIVATE ${CMAKE_DL_LIBS})
+    if(ZLINK_FRAMEWORK_CPP_SHARED)
+      # The shared connector uses the same $ORIGIN lookup in both trees.
+      add_custom_command(TARGET zlink_stream_connector POST_BUILD
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY}"
+          "$<TARGET_FILE_DIR:zlink_stream_connector>")
+    endif()
+  elseif(NOT CMAKE_SYSTEM_NAME STREQUAL "iOS")
+    message(FATAL_ERROR "QUIC connector packages support Windows, Linux, Android and iOS")
+  endif()
+  # The packaged iOS archive includes ngtcp2 and symbol-isolated OpenSSL.
+  target_link_libraries(zlink_stream_connector PRIVATE
+    "$<BUILD_INTERFACE:${ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY}>"
+    "$<INSTALL_INTERFACE:$<INSTALL_PREFIX>/${CMAKE_INSTALL_LIBDIR}/${_quic_library_name}>")
+  install(FILES "${ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY}"
+    DESTINATION "${CMAKE_INSTALL_LIBDIR}" COMPONENT StreamConnector)
+endif()
 target_compile_definitions(zlink_stream_connector
   PRIVATE ZLINK_JSON_PROFILE_ENGINE_NS=connector_engine
   INTERFACE ZLINK_JSON_PROFILE_ENGINE_CONNECTOR)

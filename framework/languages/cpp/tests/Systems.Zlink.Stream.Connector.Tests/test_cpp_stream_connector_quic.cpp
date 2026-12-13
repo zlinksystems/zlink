@@ -1,0 +1,314 @@
+/* SPDX-License-Identifier: Apache-2.0 */
+
+#include "runtime/connector_runtime.hpp"
+#include "runtime/protocol/framing/frame_codec.hpp"
+#include "runtime/protocol/header_codec.hpp"
+#include "runtime/transport/quic_connection.hpp"
+
+#include <zlink.h>
+#include <zlink_quic_client.h>
+
+#include <array>
+#include <cstring>
+#include <future>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+#include <string_view>
+#include <thread>
+
+namespace
+{
+using namespace std::chrono_literals;
+namespace sc = zlink::stream_connector;
+namespace detail = sc::detail;
+using code = sc::error_code_t;
+using reason = sc::close_reason_t;
+using udp = boost::asio::ip::udp;
+
+void require (bool condition, const char *message)
+{
+    if (!condition)
+        throw std::runtime_error (message);
+}
+
+void quic_reason_mapping ()
+{
+    struct row_t
+    {
+        int native;
+        std::optional<code> connect;
+        reason before;
+        std::optional<reason> after;
+        bool eligible;
+    };
+    const std::array rows{
+        row_t{ZLINK_QUIC_CERT_VERIFY_FAILED, code::tls_validation_failed,
+              reason::transport_error, reason::transport_error, false},
+        row_t{ZLINK_QUIC_ALPN_MISMATCH, code::disconnected,
+              reason::transport_error, reason::transport_error, false},
+        row_t{ZLINK_QUIC_NO_DATAGRAM, code::disconnected,
+              reason::transport_error, reason::transport_error, false},
+        row_t{ZLINK_QUIC_REFUSED, code::disconnected,
+              reason::transport_error, reason::transport_error, false},
+        row_t{ZLINK_QUIC_TIMEOUT, code::connect_timeout,
+              reason::transport_error, reason::transport_error, true},
+        row_t{ZLINK_QUIC_NETWORK_ERROR, code::disconnected,
+              reason::transport_error, reason::transport_error, true},
+        row_t{ZLINK_QUIC_CLOSED_BY_PEER, code::disconnected,
+              reason::transport_error, std::nullopt, true},
+        row_t{ZLINK_QUIC_CLOSED_BY_APP, std::nullopt,
+              reason::client_close, reason::client_close, true},
+        row_t{ZLINK_QUIC_IDLE_TIMEOUT, code::connect_timeout,
+              reason::transport_error, reason::heartbeat_timeout, true},
+        row_t{ZLINK_QUIC_PROTOCOL_ERROR, code::frame_decode_failed,
+              reason::protocol_error, reason::protocol_error, true},
+        row_t{101, code::disconnected, reason::transport_error, reason::transport_error, true},
+    };
+    for (const auto &row : rows) {
+        const auto mapped = detail::classify_quic_failure (row.native);
+        if (mapped.connect_error != row.connect || mapped.connect_close_reason != row.before
+            || mapped.connected_close_reason != row.after || mapped.fallback_eligible != row.eligible)
+            throw std::runtime_error ("Unexpected QUIC mapping for reason "
+                                      + std::to_string (row.native));
+    }
+}
+
+struct udp_probe_t
+{
+    boost::asio::io_context io;
+    udp::socket socket{io, udp::endpoint (boost::asio::ip::address_v4::loopback (), 0)};
+
+    udp_probe_t () { socket.non_blocking (true); }
+
+    std::string endpoint () const
+    {
+        return "udp://127.0.0.1:" + std::to_string (socket.local_endpoint ().port ());
+    }
+
+    bool received_initial ()
+    {
+        std::array<std::uint8_t, 2048> buffer{};
+        udp::endpoint sender;
+        boost::system::error_code error;
+        const auto count = socket.receive_from (boost::asio::buffer (buffer), sender, 0, error);
+        if (error == boost::asio::error::would_block || error == boost::asio::error::try_again)
+            return false;
+        require (!error && count != 0, "receive QUIC Initial");
+        return true;
+    }
+};
+
+void quic_missing_pem ()
+{
+    udp_probe_t probe;
+    sc::connector_options_t options;
+    options.endpoint = probe.endpoint ();
+    options.dispatch_mode = sc::dispatch_mode_t::immediate;
+    auto client = sc::connector_factory_t::create (options);
+    unsigned transitions = 0;
+    auto observer = client.on_connection_state_changed ([&] (const auto &) { ++transitions; });
+    const auto result = client.connect ();
+    require (result.error_code () == code::configuration_error, "PEM omission is configuration error");
+    require (client.state () == sc::connection_state_t::created && !client.close_reason (),
+             "invalid options preserve the initial state");
+    require (transitions == 0 && !probe.received_initial (), "PEM validation made a connect attempt");
+}
+
+void quic_close_pending (const char *cert)
+{
+    udp_probe_t probe;
+    sc::connector_options_t options;
+    options.endpoint = probe.endpoint ();
+    options.ca_certificate_path = cert;
+    options.server_name = "localhost";
+    options.reconnect.enabled = false;
+    auto client = sc::connector_factory_t::create (options);
+    auto result = std::async (std::launch::async, [&] { return client.connect (); });
+    const auto deadline = std::chrono::steady_clock::now () + 2s;
+    while (!probe.received_initial ()) {
+        require (std::chrono::steady_clock::now () < deadline, "native attempt emitted no Initial");
+        std::this_thread::sleep_for (1ms);
+    }
+    require (static_cast<bool> (client.close ()), "close pending QUIC attempt");
+    require (result.get ().error_code () == code::disconnected, "pending connect completed as closed");
+    require (client.state () == sc::connection_state_t::closed
+               && client.close_reason () == reason::client_close,
+             "late native completion changed the terminal close state");
+}
+
+struct message_t
+{
+    zlink_msg_t value{};
+    explicit message_t (std::size_t size = 0)
+    {
+        require (zlink_msg_init_size (&value, size) == ZLINK_CONFIG_OK, "initialize STREAM message");
+    }
+    ~message_t () { (void) zlink_msg_close (&value); }
+
+    std::vector<std::uint8_t> bytes ()
+    {
+        const auto size = zlink_msg_size (&value);
+        if (size == 0)
+            return {};
+        const auto *data = static_cast<const std::uint8_t *> (zlink_msg_data (&value));
+        return {data, data + size};
+    }
+};
+
+int quic_packet_round_trip (const char *cert, const char *key)
+{
+    // Core S1 fixture contract: PACKET receive mode, PEM TLS options and
+    // ephemeral UDP bind. A Core build without the QUIC transport cannot run it.
+    std::unique_ptr<void, decltype (&zlink_ctx_term)> context (zlink_ctx_new (), &zlink_ctx_term);
+    require (static_cast<bool> (context), "create Core context");
+    std::unique_ptr<void, decltype (&zlink_close)> server (
+      zlink_socket (context.get (), ZLINK_SOCKET_STREAM), &zlink_close);
+    require (static_cast<bool> (server), "create STREAM listener");
+    const auto mode = ZLINK_STREAM_RECV_MODE_PACKET;
+    const int linger = 0;
+    const int timeout = 2000;
+    require (zlink_set_stream_option (server.get (), ZLINK_STREAM_OPT_RECV_MODE, &mode, sizeof mode)
+               == ZLINK_CONFIG_OK,
+             "set PACKET receive mode");
+    require (zlink_set_option (server.get (), ZLINK_OPT_LINGER, &linger, sizeof linger)
+               == ZLINK_CONFIG_OK
+               && zlink_set_option (server.get (), ZLINK_OPT_RCVTIMEO, &timeout, sizeof timeout)
+                    == ZLINK_CONFIG_OK,
+             "configure STREAM listener lifetime");
+    require (zlink_set_option (server.get (), ZLINK_OPT_TLS_CERT, cert, std::strlen (cert))
+               == ZLINK_CONFIG_OK
+               && zlink_set_option (server.get (), ZLINK_OPT_TLS_KEY, key, std::strlen (key))
+                    == ZLINK_CONFIG_OK,
+             "configure STREAM listener certificate");
+    const auto bound = zlink_bind (server.get (), "udp://127.0.0.1:*");
+    if (bound == ZLINK_BIND_NOT_SUPPORTED) {
+        std::cout << "Core STREAM QUIC transport is unavailable\n";
+        return 77;
+    }
+    require (bound == ZLINK_BIND_OK, "bind STREAM QUIC listener");
+    char endpoint[256]{};
+    std::size_t length = sizeof endpoint;
+    require (zlink_get_option (server.get (), ZLINK_OPT_LAST_ENDPOINT, endpoint, &length)
+               == ZLINK_CONFIG_OK,
+             "get bound UDP endpoint");
+
+    sc::connector_options_t options;
+    options.endpoint = endpoint;
+    options.ca_certificate_path = cert;
+    options.server_name = "localhost";
+    options.reconnect.enabled = false;
+    options.heartbeat.interval = 20ms;
+    auto client = sc::connector_factory_t::create (options);
+    const auto connected = client.connect ();
+    if (!connected)
+        throw std::runtime_error (connected.error ()->message);
+
+    const zlink_routing_id_t *source = nullptr;
+    message_t header, body;
+    const auto quiet_until = std::chrono::steady_clock::now () + 150ms;
+    do {
+        require (zlink_stream_recv_packet (server.get (), &source, &header.value, &body.value,
+                                           ZLINK_RECV_FLAGS_DONTWAIT) == ZLINK_RECV_NO_DATA,
+                 "connector sent reliable bytes before the application's Request");
+        std::this_thread::sleep_for (1ms);
+    } while (std::chrono::steady_clock::now () < quiet_until);
+
+    const std::vector<std::uint8_t> application_token{'{', '}'};
+    auto reply = std::make_shared<std::promise<sc::result_t<std::string>>> ();
+    auto reply_result = reply->get_future ();
+    client.request (sc::packet_t{.name = "Authenticate", .codec = sc::codec_t::json,
+                                 .payload = application_token})
+      .timeout (2s)
+      .submit<std::string> ([reply] (auto result) { reply->set_value (std::move (result)); });
+    require (zlink_stream_recv_packet (server.get (), &source, &header.value, &body.value,
+                                       ZLINK_RECV_FLAGS_NONE) == ZLINK_RECV_OK && source,
+             "server received the application Request");
+    auto request = detail::header_codec_t{}.decode (header.bytes ());
+    require (request && request.value ().kind == sc::message_kind_t::request
+               && request.value ().name == "Authenticate" && body.bytes () == application_token,
+             "first reliable PACKET is the application Request");
+    auto response = request.value ();
+    response.kind = sc::message_kind_t::response;
+    response.correlation_id.clear ();
+    auto encoded = detail::header_codec_t{}.encode (response);
+    require (static_cast<bool> (encoded), "encode reply header");
+    const auto framed = detail::frame_codec_t::encode (encoded.value (), {'"', 'o', 'k', '"'});
+    require (static_cast<bool> (framed), "frame the reliable reply");
+    message_t reply_message (framed.value ().size ());
+    std::memcpy (zlink_msg_data (&reply_message.value), framed.value ().data (),
+                 framed.value ().size ());
+    require (zlink_send_rid (server.get (), source, &reply_message.value, 1,
+                             ZLINK_SEND_FLAGS_DONTWAIT, nullptr, nullptr) == ZLINK_SUBMIT_OK,
+             "queue reliable reply");
+    require (reply_result.wait_for (2s) == std::future_status::ready, "receive reliable reply");
+    auto reply_value = reply_result.get ();
+    require (reply_value && reply_value.value () == "ok", "round trip reliable payload");
+
+    auto runtime = detail::connector_runtime_t::from (client);
+    auto large = runtime.send_unreliable (sc::packet_t{.name = "Move", .payload =
+                                             std::vector<std::uint8_t> (890)}, 5);
+    require (large.error_code () == code::validation_failed && client.is_connected (),
+             "oversize DATAGRAM fails validation while preserving the connection");
+
+    const sc::packet_t update{.name = "Move", .payload = {1, 2, 3}};
+    require (static_cast<bool> (runtime.send_unreliable (update, 5)), "submit QUIC DATAGRAM");
+    const auto datagram_deadline = std::chrono::steady_clock::now () + 2s;
+    for (;;) {
+        require (std::chrono::steady_clock::now () < datagram_deadline, "DATAGRAM did not arrive");
+        message_t datagram_header, datagram_body;
+        require (zlink_stream_recv_packet (server.get (), &source, &datagram_header.value,
+                                           &datagram_body.value, ZLINK_RECV_FLAGS_NONE)
+                   == ZLINK_RECV_OK && source,
+                 "receive DATAGRAM on server");
+        zlink_stream_udp_message_info_t info{};
+        info.size = sizeof info;
+        require (zlink_stream_get_udp_message_info (&datagram_header.value, &info) == ZLINK_CONFIG_OK,
+                 "read DATAGRAM metadata");
+        if (!info.unreliable) {
+            auto control = detail::header_codec_t{}.decode (datagram_header.bytes ());
+            require (control && control.value ().kind == sc::message_kind_t::control,
+                     "only heartbeat control can precede DATAGRAM");
+            continue;
+        }
+        require (info.channel == 5 && info.binding_generation == 0
+                   && info.sequence == 0 && datagram_body.bytes () == update.payload,
+                 "DATAGRAM metadata and payload");
+        auto datagram = datagram_header.bytes ();
+        auto wire_header = detail::header_codec_t{}.decode (datagram);
+        require (wire_header && wire_header.value ().kind == sc::message_kind_t::send,
+                 "QUIC DATAGRAM uses Send header");
+        const auto header_size = static_cast<std::uint16_t> (datagram.size ());
+        datagram.insert (datagram.end (), update.payload.begin (), update.payload.end ());
+        require (zlink_stream_send_unreliable (server.get (), source, 5, 0, header_size,
+                                               datagram.data (), datagram.size ()) == ZLINK_SUBMIT_OK,
+                 "echo QUIC DATAGRAM");
+        break;
+    }
+    auto echoed = client.wait_for ("Move", 2s);
+    require (echoed && echoed.value ().payload == update.payload, "round trip DATAGRAM payload");
+    require (static_cast<bool> (client.close ()), "close connected QUIC client");
+    return 0;
+}
+} // namespace
+
+int main (int argc, char **argv)
+{
+    try {
+        if (argc == 2 && std::string_view (argv[1]) == "reasons")
+            quic_reason_mapping ();
+        else if (argc == 2 && std::string_view (argv[1]) == "missing-pem")
+            quic_missing_pem ();
+        else if (argc == 3 && std::string_view (argv[1]) == "close-pending")
+            quic_close_pending (argv[2]);
+        else if (argc == 4 && std::string_view (argv[1]) == "round-trip")
+            return quic_packet_round_trip (argv[2], argv[3]);
+        else
+            return 2;
+    }
+    catch (const std::exception &error) {
+        std::cerr << error.what () << '\n';
+        return 1;
+    }
+    return 0;
+}
