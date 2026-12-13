@@ -324,6 +324,29 @@ final class ZLinkLocationStoreFormatStartupTest {
     }
 
     @Test
+    void brokenInventoryOfOneV11AggregateDoesNotStopSettlingTheOthers() throws Exception {
+        var store = new ZLinkInMemoryProviderLocationStore();
+        var brokenId = UUID.fromString("00000000-0000-4000-8000-0000000000a2");
+        var healthyId = UUID.fromString("00000000-0000-4000-8000-0000000000a3");
+        var brokenKey = new ZLinkStoreKey("zlink:v11:aggregate:" + brokenId + ":1");
+        var healthyKey = new ZLinkStoreKey("zlink:v11:aggregate:" + healthyId + ":1");
+        var brokenRootKey =
+                new ZLinkStoreKey("zlink:v11:aggregate-inventory:" + brokenId + ":1:root");
+        byte[] broken = legacyAggregateRecord(brokenId, 0);
+        put(store, brokenKey, broken);
+        put(store, healthyKey, legacyAggregateRecord(healthyId, 0));
+        put(store, brokenRootKey, "{}");
+
+        try (var host = start(store)) {
+            startup(host);
+        }
+
+        assertNull(value(store, healthyKey));
+        assertArrayEquals(broken, bytes(store, brokenKey));
+        assertEquals("{}", value(store, brokenRootKey));
+    }
+
+    @Test
     void uncompensatablePreparedAggregateStopsBeforeOtherWrites() throws Exception {
         var store = new ZLinkInMemoryProviderLocationStore();
         var stagingId = UUID.fromString("00000000-0000-4000-8000-0000000000a2");
