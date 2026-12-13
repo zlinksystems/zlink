@@ -161,7 +161,7 @@ jobs:
           grep -Fx 'Total Tests: 5' <<< "${tests}"
           ctest --test-dir build-quic-connector --no-tests=error --output-on-failure \
             --output-junit quic-connector-tests.xml -R '^test_cpp_stream_connector_quic_'
-          python3 -c 'import sys, xml.etree.ElementTree as ET; root = ET.parse(sys.argv[1]).getroot(); cases = list(root.iter("testcase")); failures = sum(case.find("failure") is not None for case in cases); errors = sum(case.find("error") is not None for case in cases); skipped = sum(case.find("skipped") is not None or case.get("status") in ("notrun", "skipped") for case in cases); print({"testcases": len(cases), "failures": failures, "errors": errors, "skipped": skipped}); sys.exit(0 if (len(cases), failures, errors, skipped) == (5, 0, 0, 0) else 1)' quic-connector-tests.xml
+          python3 -c 'import sys, xml.etree.ElementTree as ET; root = ET.parse(sys.argv[1]).getroot(); cases = list(root.iter("testcase")); failures = sum(case.find("failure") is not None for case in cases); errors = sum(case.find("error") is not None for case in cases); skipped = sum(case.find("skipped") is not None or case.get("status") in ("notrun", "skipped") for case in cases); print({"testcases": len(cases), "failures": failures, "errors": errors, "skipped": skipped}); sys.exit(0 if (len(cases), failures, errors, skipped) == (5, 0, 0, 0) else 1)' build-quic-connector/quic-connector-tests.xml
 
   quic-client-windows:
     name: Windows x64 QUIC client and S1 V2 interop
