@@ -24,6 +24,8 @@ const MAX_MEMBERSHIP_MUTATION_BYTES = 1_024 * 1_024;
 const MAX_COUNT = 0x7fff_ffff;
 const IO_CONCURRENCY = 64;
 const MAX_CLEANUP_RESTARTS = 8;
+// 64 item × 1 MiB = scan page 하나의 최대 보관 bytes 64 MiB, 네 언어 같은 값(#66).
+const INVENTORY_SCAN_PAGE_ITEMS = 64;
 // 동시 한도 × 1 MiB = 검증 중 보관 bytes 상한.
 const INVENTORY_VERIFY_READ_CONCURRENCY = 16;
 const EMPTY_MEMBERSHIP_MUTATION = Buffer.from('[]');
@@ -157,7 +159,7 @@ export class ZLinkAggregateInventoryStore {
         if (!(error instanceof AggregateInventoryCleanupRestartError)) throw error;
         if (restart >= MAX_CLEANUP_RESTARTS) {
           throw new ZLinkFrameworkException(
-            ZLinkFrameworkErrorKind.DataLost,
+            ZLinkFrameworkErrorKind.Unavailable,
             `Aggregate '${fence.aggregateId.value}:${fence.aggregateGeneration}' inventory cleanup could not obtain a stable scan after ${MAX_CLEANUP_RESTARTS} restarts.`,
             error
           );
@@ -190,7 +192,10 @@ export class ZLinkAggregateInventoryStore {
     const rows = new Map<string, { key: ZLinkStoreKey; version: ZLinkStoreValue['version'] }>();
     let cursor: ZLinkStoreScanCursor | undefined;
     for (;;) {
-      const page = await this.provider.scan({ prefix, cursor, limit: 256 }, signal);
+      const page = await this.provider.scan(
+        { prefix, cursor, limit: INVENTORY_SCAN_PAGE_ITEMS },
+        signal
+      );
       if (page.kind === 'expired') {
         throw new AggregateInventoryCleanupRestartError('Aggregate inventory scan expired.');
       }
