@@ -143,20 +143,8 @@ for (const transport of transports) {
         await submit(rid, message);
         captures.push({ rid: rid.toHex(), name: header.name, at, reason: frame.payload[1] });
       });
-      if (transport === 'inproc') {
-        // Core also reports extra monitor RIDs for this PAIR fixture. The test above covers Ready.
-        // Exercise liveness only for RIDs that can receive STREAM frames.
-        const recvPacket = socket.recvPacket.bind(socket);
-        t.mock.method(socket, 'recvPacket', (packet, flags) => {
-          const received = recvPacket(packet, flags);
-          if (received && runtime.findSession(packet.routingId) === undefined) {
-            runtime.markConnected(packet.routingId, socket.lastEndpoint);
-          }
-          return received;
-        });
-      } else {
-        monitor = factory.createMonitoringAdapter().openSocketMonitor(socket);
-      }
+      // Core reports one ConnectionReady edge per INPROC STREAM peer.
+      monitor = factory.createMonitoringAdapter().openSocketMonitor(socket);
       runtime = new ZLinkStreamSessionNodeRuntime({
         socket,
         monitor,
