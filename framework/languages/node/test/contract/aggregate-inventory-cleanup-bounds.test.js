@@ -1,0 +1,144 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const golden = require('../../scripts/wire-paths').goldenPath;
+const vectors = require(golden('aggregate-storage-v1.json'));
+const { fixtureInventory } = require('./helpers/aggregate-inventory-golden');
+const {
+  ZLinkAggregateInventoryStore
+} = require('../../packages/framework/dist/runtime/locations/aggregate-inventory-store');
+const {
+  ZLinkInMemoryProviderLocationStore,
+  storeKey
+} = require('../../packages/framework/dist/runtime/locations/in-memory-provider-location-store');
+const { ZLinkFrameworkErrorKind } = require('../../packages/framework/dist/contracts/Errors/ZLinkFrameworkException');
+
+const READ_CONCURRENCY_LIMIT = 16;
+const MAX_RESTARTS = 8;
+const INVENTORY_SCAN_PAGE_ITEMS = 64;
+
+function cleanupFixture() {
+  const vector = vectors.cases.find(({ name }) => name === 'two-level-1025');
+  const fixture = fixtureInventory(vector);
+  assert(fixture.participants.length > READ_CONCURRENCY_LIMIT);
+  return fixture;
+}
+
+async function populate(provider, records) {
+  for (const [key, bytes] of records) {
+    await provider.write({
+      conditions: [],
+      mutations: [{ kind: 'put', key: storeKey(key), bytes }]
+    });
+  }
+}
+
+function trackedProvider(provider, { mutateReadKey, alwaysChange = false } = {}) {
+  let activeReads = 0;
+  let maximumActiveReads = 0;
+  let readCount = 0;
+  let scanCount = 0;
+  let maximumScanLimit = 0;
+  let scanPageCount = 0;
+  let changed = false;
+  const read = provider.read.bind(provider);
+  return {
+    provider: {
+      ...provider,
+      async scan(request, signal) {
+        maximumScanLimit = Math.max(maximumScanLimit, request.limit);
+        const result = await provider.scan(request, signal);
+        if (result.kind === 'page') scanPageCount++;
+        if (result.kind === 'page' && result.value.nextCursor === undefined) scanCount++;
+        return result;
+      },
+      async read(key, signal) {
+        if (key.value === mutateReadKey && (alwaysChange || !changed)) {
+          changed = true;
+          const current = await read(key, signal);
+          if (current.kind === 'found') {
+            await provider.write({
+              conditions: [],
+              mutations: [{ kind: 'put', key, bytes: current.value.bytes }]
+            }, signal);
+          }
+        }
+        activeReads++;
+        readCount++;
+        maximumActiveReads = Math.max(maximumActiveReads, activeReads);
+        try {
+          await new Promise((resolve) => setImmediate(resolve));
+          return await read(key, signal);
+        } finally {
+          activeReads--;
+        }
+      },
+      write: provider.write.bind(provider)
+    },
+    counts: () => ({ maximumActiveReads, readCount, scanCount, scanPageCount, maximumScanLimit })
+  };
+}
+
+test('X01 cleanup bounds simultaneous inventory reads for two-level-1025', async () => {
+  const provider = new ZLinkInMemoryProviderLocationStore();
+  const { fence, records } = cleanupFixture();
+  await populate(provider, records);
+  const tracked = trackedProvider(provider);
+  const inventory = new ZLinkAggregateInventoryStore(tracked.provider, () => 'committed');
+
+  await inventory.deleteIfAggregateMissing(fence);
+
+  const counts = tracked.counts();
+  assert(counts.readCount > 0, 'cleanup verifies inventory values through provider.read');
+  assert(counts.maximumActiveReads <= READ_CONCURRENCY_LIMIT);
+  assert.equal(counts.scanCount, 1);
+});
+
+test('X01 cleanup scans multiple pages within the inventory page item limit', async () => {
+  const provider = new ZLinkInMemoryProviderLocationStore();
+  const { fence, records } = cleanupFixture();
+  await populate(provider, records);
+  const tracked = trackedProvider(provider);
+  const inventory = new ZLinkAggregateInventoryStore(tracked.provider, () => 'committed');
+
+  await inventory.deleteIfAggregateMissing(fence);
+
+  assert(tracked.counts().scanPageCount > 1, 'cleanup traverses multiple scan pages');
+  assert(tracked.counts().maximumScanLimit <= INVENTORY_SCAN_PAGE_ITEMS);
+  for (const key of records.keys()) assert.equal((await provider.read(storeKey(key))).kind, 'missing');
+});
+
+test('X01 cleanup rescans when a verified record version changes', async () => {
+  const provider = new ZLinkInMemoryProviderLocationStore();
+  const { fence, records } = cleanupFixture();
+  await populate(provider, records);
+  const changedKey = [...records.keys()].find((key) => key.endsWith(':0:authorityPayload'));
+  const tracked = trackedProvider(provider, { mutateReadKey: changedKey });
+  const inventory = new ZLinkAggregateInventoryStore(tracked.provider, () => 'committed');
+
+  await inventory.deleteIfAggregateMissing(fence);
+
+  assert(tracked.counts().scanCount >= 2);
+  for (const key of records.keys()) assert.equal((await provider.read(storeKey(key))).kind, 'missing');
+});
+
+test('X01 cleanup fails after the bounded version-change restarts', async () => {
+  const provider = new ZLinkInMemoryProviderLocationStore();
+  const { fence, records } = cleanupFixture();
+  await populate(provider, records);
+  const changedKey = [...records.keys()].find((key) => key.endsWith(':0:authorityPayload'));
+  const tracked = trackedProvider(provider, { mutateReadKey: changedKey, alwaysChange: true });
+  const inventory = new ZLinkAggregateInventoryStore(tracked.provider, () => 'committed');
+
+  await assert.rejects(
+    inventory.deleteIfAggregateMissing(fence),
+    (error) => {
+      assert.equal(error.kind, ZLinkFrameworkErrorKind.Unavailable);
+      assert.match(error.message, /restart|changed|version/i);
+      assert(error.cause);
+      return true;
+    }
+  );
+
+  assert(tracked.counts().scanCount > MAX_RESTARTS);
+  assert.equal((await provider.read(storeKey(changedKey))).kind, 'found');
+});
