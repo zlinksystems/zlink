@@ -11,7 +11,7 @@
 - command drain 중에도 blocking receive의 wakeup을 유지하고, 읽기 가능한 Core Poller primary만 확인 응답합니다(#14, #6848).
 - 거부된 record가 다시 들어갈 수 있을 때 low-water mark 아래에서도 byte-credit 대기자를 깨웁니다(#110).
 - session pipe가 쓰기를 거부하는 동안 STREAM byte stream 읽기를 멈춰 receive backpressure를 유지합니다(#85).
-- 빈 pipe 예외를 포함해 decoder admission을 한 번만 결정합니다.
+- 빈 pipe 예외를 포함해 decoder admission을 한 번만 결정합니다(#171).
 - routing ID 복구 뒤 backpressure 상태였던 raw REPLY에 `POLLOUT`을 다시 알립니다(#102).
 - probe와 close/context termination 경로를 포함해 accepted ROUTER session이 READY까지 진행되도록 합니다(#57, #5306).
 

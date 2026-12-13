@@ -11,7 +11,7 @@
 - Keep blocking receive wakeups live across command drains and acknowledge only readable Core Poller primaries (#14, #6848).
 - Wake byte-credit waiters when a refused record fits again, including below the low-water mark (#110).
 - Stop reading a STREAM byte stream while the session pipe refuses writes, preserving receive backpressure (#85).
-- Make decoder admission a single decision, including the empty-pipe exception.
+- Make decoder admission a single decision, including the empty-pipe exception (#171).
 - Restore `POLLOUT` after a backpressured raw REPLY's routing ID recovers (#102).
 - Keep accepted ROUTER sessions progressing through READY, including probe and close/termination paths (#57, #5306).
 
