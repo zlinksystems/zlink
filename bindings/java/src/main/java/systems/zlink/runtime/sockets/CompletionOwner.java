@@ -35,6 +35,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.RecursiveAction;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -472,22 +473,24 @@ final class CompletionOwner implements AutoCloseable {
             return;
         }
 
-        boolean schedule;
+        CompletionStrand.Submission submission = null;
         boolean completeInline;
         // Keep the handoff ordered with respect to the next capture.
         synchronized (strand) {
             PublicSettlement tail = publicSettlementTail;
             PublicSettlement head = detachPublicSettlements();
             drainLock.unlock();
-            schedule = strand.enqueue(head, tail);
+            boolean schedule = strand.enqueue(head, tail);
             completeInline = schedule && strand.closed;
             if (completeInline)
                 strand.runner = Thread.currentThread();
+            else if (schedule)
+                submission = strand.takeSubmission();
         }
         if (completeInline) {
             strand.completeQueued(true);
-        } else if (schedule) {
-            ForkJoinPool.commonPool().execute(strand);
+        } else if (submission != null) {
+            ForkJoinPool.commonPool().execute(submission);
         }
     }
 
@@ -975,7 +978,7 @@ final class CompletionOwner implements AutoCloseable {
         }
     }
 
-    private static final class CompletionStrand implements Runnable {
+    private static final class CompletionStrand {
         private static final Object SCHEDULED = new Object();
         private static final ThreadLocal<CompletionStrand> ACTIVE = new ThreadLocal<>();
 
@@ -984,6 +987,7 @@ final class CompletionOwner implements AutoCloseable {
         // Guarded by this monitor. An active runner is represented by its thread.
         private Object runner;
         private boolean closed;
+        private Submission cachedSubmission;
 
         // Called with the strand monitor held. The existing nodes form the FIFO.
         boolean enqueue(PublicSettlement batch, PublicSettlement last) {
@@ -1003,8 +1007,17 @@ final class CompletionOwner implements AutoCloseable {
             return head != null;
         }
 
-        @Override
-        public void run() {
+        // Called with the strand monitor held. The runner can release the queue
+        // before ForkJoinPool finishes the task.
+        private Submission takeSubmission() {
+            if (cachedSubmission == null || !cachedSubmission.isDone())
+                cachedSubmission = new Submission();
+            else
+                cachedSubmission.reinitialize();
+            return cachedSubmission;
+        }
+
+        private void runScheduled() {
             synchronized (this) {
                 if (runner != SCHEDULED)
                     return;
@@ -1091,14 +1104,35 @@ final class CompletionOwner implements AutoCloseable {
         }
 
         private void resumeAfterFailure() {
-            boolean schedule;
+            Submission submission;
             synchronized (this) {
-                schedule = head != null;
-                runner = schedule ? SCHEDULED : null;
+                submission = head == null ? null : takeSubmission();
+                runner = submission == null ? null : SCHEDULED;
                 notifyAll();
             }
-            if (schedule)
-                ForkJoinPool.commonPool().execute(this);
+            if (submission != null)
+                ForkJoinPool.commonPool().execute(submission);
+        }
+
+        private final class Submission extends RecursiveAction {
+            private static final long serialVersionUID = 1L;
+
+            @Override
+            protected void compute() {
+                try {
+                    runScheduled();
+                } catch (RuntimeException | Error failure) {
+                    Thread thread = Thread.currentThread();
+                    Thread.UncaughtExceptionHandler handler = thread.getUncaughtExceptionHandler();
+                    if (handler != null) {
+                        try {
+                            handler.uncaughtException(thread, failure);
+                        } catch (Throwable ignored) {
+                            // Match ForkJoinPool.execute(Runnable) exception reporting.
+                        }
+                    }
+                }
+            }
         }
     }
 

@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ForkJoinPool;
+import java.util.concurrent.ForkJoinTask;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -358,7 +359,7 @@ class CompletionStrandContractTest {
     }
 
     @Test
-    void settlementFailureDoesNotStrandRemainingReplies() throws Exception {
+    void submissionIsReusedAfterThePoolCompletesIt() throws Exception {
         try (Fixture fixture = new Fixture()) {
             var entered = new CompletableFuture<Void>();
             var release = new CompletableFuture<Void>();
@@ -369,23 +370,114 @@ class CompletionStrandContractTest {
             });
             fixture.echo("first");
             fixture.waitFor(1);
+            Object strand = strand(fixture.a);
+            ForkJoinTask<?> task;
             try {
                 await(entered);
+                task = cachedSubmission(strand);
+                var queued = request(fixture.a, "queued").thenAccept(Message::closeAll);
+                fixture.echo("queued");
+                fixture.waitFor(1);
+                assertSame(task, cachedSubmission(strand));
+                assertFalse(task.isDone());
+                assertFalse(queued.isDone());
+                release.complete(null);
+                await(first);
+                await(queued);
+                TestSupport.awaitCondition(task::isDone);
+            } finally {
+                release.complete(null);
+            }
+
+            var next = request(fixture.a, "next").thenAccept(Message::closeAll);
+            fixture.echo("next");
+            fixture.waitFor(1);
+            await(next);
+            assertSame(task, cachedSubmission(strand));
+        }
+    }
+
+    @Test
+    void settlementFailureDoesNotStrandRemainingReplies() throws Exception {
+        checkSubmissionDuringFailureCleanup(true);
+    }
+
+    @Test
+    void drainDuringTaskCleanupUsesAnotherSubmission() throws Exception {
+        checkSubmissionDuringFailureCleanup(false);
+    }
+
+    private static void checkSubmissionDuringFailureCleanup(boolean alreadyQueued)
+            throws Exception {
+        try (Fixture fixture = new Fixture()) {
+            var entered = new CompletableFuture<Void>();
+            var release = new CompletableFuture<Void>();
+            var handling = new CompletableFuture<Throwable>();
+            var finishHandling = new CompletableFuture<Void>();
+            var injected = new AssertionError("injected settlement failure");
+            var first = request(fixture.a, "first").thenAccept(parts -> {
+                Message.closeAll(parts);
+                entered.complete(null);
+                release.join();
+            });
+            fixture.echo("first");
+            fixture.waitFor(1);
+            // Common-pool workers can ignore per-thread handlers.
+            var previous = Thread.getDefaultUncaughtExceptionHandler();
+            Thread.setDefaultUncaughtExceptionHandler((thread, failure) -> {
+                if (failure == injected) {
+                    handling.complete(failure);
+                    finishHandling.join();
+                } else if (previous != null) {
+                    previous.uncaughtException(thread, failure);
+                } else {
+                    failure.printStackTrace();
+                }
+            });
+            try {
+                await(entered);
+                Object strand = strand(fixture.a);
+                var original = cachedSubmission(strand);
                 var failing = request(fixture.a, "failing").thenAccept(Message::closeAll);
                 fixture.echo("failing");
                 fixture.waitFor(1);
                 owner(fixture.a).wrapQueuedSettlements(settlement -> () -> {
                     settlement.run();
-                    throw new AssertionError("injected settlement failure");
+                    throw injected;
                 });
                 var next = request(fixture.a, "next").thenAccept(Message::closeAll);
-                fixture.echo("next");
-                fixture.waitFor(1);
+                if (alreadyQueued) {
+                    fixture.echo("next");
+                    fixture.waitFor(1);
+                }
                 release.complete(null);
                 await(failing);
+                assertSame(injected, await(handling));
+                assertFalse(original.isDone(), "the pool is still executing the old task");
+                if (!alreadyQueued) {
+                    fixture.echo("next");
+                    fixture.waitFor(1);
+                }
                 await(next);
+                var replacement = cachedSubmission(strand);
+                assertNotSame(original, replacement);
+                TestSupport.awaitCondition(replacement::isDone);
+
+                // Shutdown can finish while the retired task is still unwinding.
+                var close = new FutureTask<Void>(() -> {
+                    fixture.a.close();
+                    return null;
+                });
+                Thread.ofPlatform().daemon().start(close);
+                close.get(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+                assertFalse(original.isDone());
+                assertSame(replacement, cachedSubmission(strand));
+                finishHandling.complete(null);
+                TestSupport.awaitCondition(original::isDone);
             } finally {
                 release.complete(null);
+                finishHandling.complete(null);
+                Thread.setDefaultUncaughtExceptionHandler(previous);
             }
             await(first);
         }
@@ -448,6 +540,15 @@ class CompletionStrandContractTest {
                 }
             }
         });
+    }
+
+    private static ForkJoinTask<?> cachedSubmission(Object strand)
+            throws ReflectiveOperationException {
+        var field = strand.getClass().getDeclaredField("cachedSubmission");
+        field.setAccessible(true);
+        synchronized (strand) {
+            return (ForkJoinTask<?>) field.get(strand);
+        }
     }
 
     private static CompletionOwner owner(DealerSocket socket) {
