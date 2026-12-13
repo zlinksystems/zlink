@@ -1805,7 +1805,9 @@ task_t<std::optional<std::vector<aggregate_participant_t>>>
 provider_location_repository_t::read_inventory (const aggregate_fence_t &fence,
                                                 const std::string &digest,
                                                 inventory_rejection_t *rejection,
-                                                std::vector<store_scan_item_t> *records)
+                                                std::vector<store_scan_item_t> *records,
+                                                bool *version_changed,
+                                                std::vector<json_t> *validated_entries)
 {
     using reason_t = inventory_rejection_t::reason_t;
     const auto reject = [rejection] (reason_t reason, const store_key_t &key) {
@@ -1813,13 +1815,23 @@ provider_location_repository_t::read_inventory (const aggregate_fence_t &fence,
             *rejection = {reason, key};
         return std::nullopt;
     };
-    const auto read_record = [this, records] (const store_key_t &key)
+    const auto read_record = [this, records, version_changed] (const store_key_t &key)
       -> task_t<std::optional<std::vector<std::byte>>> {
         if (records) {
             const auto found = std::ranges::lower_bound (
               *records, key.value, {}, [] (const auto &row) -> const auto & { return row.key.value; });
-            if (found != records->end () && found->key.value == key.value)
-                co_return std::move (found->value.bytes);
+            if (found != records->end () && found->key.value == key.value) {
+                auto read = co_await _store.read (key);
+                auto *current = std::get_if<store_found_t> (&read);
+                if (!current)
+                    co_return std::nullopt;
+                if (current->value.version.value != found->value.version.value) {
+                    if (version_changed)
+                        *version_changed = true;
+                    co_return std::nullopt;
+                }
+                co_return std::move (current->value.bytes);
+            }
         } else {
             auto read = co_await _store.read (key);
             if (auto *found = std::get_if<store_found_t> (&read))
@@ -1856,7 +1868,7 @@ provider_location_repository_t::read_inventory (const aggregate_fence_t &fence,
             auto reference = std::move (pending.back ());
             pending.pop_back ();
             record_key = key_inventory_page (fence, reference);
-            const auto bytes = co_await read_record (record_key);
+            auto bytes = co_await read_record (record_key);
             if (!bytes)
                 co_return reject (reason_t::missing_record, record_key);
             if (aggregate_inventory::digest_hex (*bytes)
@@ -1869,6 +1881,7 @@ provider_location_repository_t::read_inventory (const aggregate_fence_t &fence,
             }
 
             auto page = parse_json (*bytes);
+            bytes.reset ();
             for (const auto *field :
                  {location_record_fields::level, location_record_fields::index,
                   location_record_fields::startIndex, location_record_fields::entryCount})
@@ -1890,23 +1903,38 @@ provider_location_repository_t::read_inventory (const aggregate_fence_t &fence,
                 auto payload = co_await read_record (payload_key);
                 if (!payload)
                     co_return reject (reason_t::missing_record, payload_key);
+                std::optional<std::string> payload_digest;
+                if (records) {
+                    payload_digest = aggregate_inventory::digest_hex (*payload);
+                    payload.reset ();
+                }
                 auto membership = co_await read_record (membership_key);
                 if (!membership)
                     co_return reject (reason_t::missing_record, membership_key);
                 if (membership->empty ())
                     remember (reason_t::invalid_record, membership_key);
+                std::optional<std::string> membership_digest;
+                if (records) {
+                    membership_digest = aggregate_inventory::digest_hex (*membership);
+                    membership.reset ();
+                }
                 auto &participant = participants.emplace_back (aggregate_participant_t{
                   {entry.at (location_record_fields::authorityKey).get<std::string> ()},
                   entry.at (location_record_fields::expectedStoreVersion).get<std::string> (),
                   entry.at (location_record_fields::ownerTransition) == "newOwner"
                     ? authority_generation_transition_t::new_owner
                     : authority_generation_transition_t::preserve,
-                  std::move (*payload),
-                  std::move (*membership)});
+                  records ? std::vector<std::byte>{} : std::move (*payload),
+                  records ? std::vector<std::byte>{} : std::move (*membership)});
                 if (std::ranges::equal (participant.membership_mutation,
                                         aggregate_inventory::membership_bytes ({})))
                     participant.membership_mutation.clear ();
-                const auto expected_entry = aggregate_inventory::entry (participant, index);
+                auto expected_entry = aggregate_inventory::entry (participant, index);
+                if (records) {
+                    expected_entry[location_record_fields::authorityPayloadSha256] = *payload_digest;
+                    expected_entry[location_record_fields::membershipMutationSha256] =
+                      *membership_digest;
+                }
                 if (expected_entry != entry) {
                     if (expected_entry.at (location_record_fields::index)
                         != entry.at (location_record_fields::index))
@@ -1920,6 +1948,10 @@ provider_location_repository_t::read_inventory (const aggregate_fence_t &fence,
                     else
                         remember (reason_t::invalid_record, record_key);
                 }
+                if (records) {
+                    if (validated_entries)
+                        validated_entries->push_back (entry);
+                }
                 if (participants.size () > 1
                     && participants[participants.size () - 2].key.value >= participant.key.value)
                     remember (reason_t::entry_order, record_key);
@@ -1931,10 +1963,14 @@ provider_location_repository_t::read_inventory (const aggregate_fence_t &fence,
         }
         if (!invalid.key.value.empty ())
             co_return reject (invalid.reason, invalid.key);
-        const auto expected = aggregate_inventory::build_tree (participants);
-        if (to_bytes (expected.root.dump ()) != *root_bytes || expected.pages.size () != page_count
-            || (records && records->size () != 1 + page_count + 2 * participants.size ()))
-            co_return reject (reason_t::invalid_record, root_key);
+        if (records) {
+            if (records->size () != 1 + page_count + 2 * participants.size ())
+                co_return reject (reason_t::invalid_record, root_key);
+        } else {
+            const auto expected = aggregate_inventory::build_tree (participants);
+            if (to_bytes (expected.root.dump ()) != *root_bytes || expected.pages.size () != page_count)
+                co_return reject (reason_t::invalid_record, root_key);
+        }
         co_return participants;
     }
     catch (const nlohmann::json::exception &) {

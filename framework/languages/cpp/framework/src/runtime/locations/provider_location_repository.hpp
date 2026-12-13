@@ -48,6 +48,11 @@ inline constexpr char committed[] = "committed";
 inline constexpr char aborted[] = "aborted";
 }
 
+inline constexpr std::uint32_t inventory_scan_page_items = 64;
+// Concurrent limit × 1 MiB = maximum bytes retained during verification.
+inline constexpr std::size_t inventory_verify_read_concurrency = 1;
+inline constexpr std::size_t inventory_scan_restart_limit = 8;
+
 
 /*
  * Framework-owned domain repository over the public opaque Store SPI.
@@ -349,7 +354,9 @@ class provider_location_repository_t final : public location_repository_t
     read_inventory (const aggregate_fence_t &fence,
                     const std::string &digest,
                     inventory_rejection_t *rejection = nullptr,
-                    std::vector<store_scan_item_t> *records = nullptr);
+                    std::vector<store_scan_item_t> *records = nullptr,
+                    bool *version_changed = nullptr,
+                    std::vector<json_t> *validated_entries = nullptr);
 
     task_t<std::optional<resolved_authority_t>> resolve_authority_async (const store_key_t &key,
                                                                          store_read_result_t &read);
