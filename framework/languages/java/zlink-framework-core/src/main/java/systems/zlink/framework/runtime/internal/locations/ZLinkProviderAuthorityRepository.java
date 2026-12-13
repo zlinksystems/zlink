@@ -3054,12 +3054,40 @@ final class ZLinkProviderAuthorityRepository {
                                             settled =
                                                     settled.thenCompose(
                                                             done ->
-                                                                    settleLegacyAggregate(
-                                                                            item, cancellation));
+                                                                    keepAfterDataLost(
+                                                                            item,
+                                                                            settleLegacyAggregate(
+                                                                                    item,
+                                                                                    cancellation)));
                                         }
                                         return settled;
                                     });
                         });
+    }
+
+    // A v11 aggregate whose inventory is unreadable is DataLost for that aggregate only
+    // (01-location-runtime.ko.md:521): it is logged and kept, the others are still settled.
+    private static CompletionStage<Void> keepAfterDataLost(
+            ZLinkStoreScanItem item, CompletionStage<Void> settle) {
+        return settle.exceptionallyCompose(
+                failure -> {
+                    Throwable cause =
+                            failure instanceof java.util.concurrent.CompletionException
+                                            && failure.getCause() != null
+                                    ? failure.getCause()
+                                    : failure;
+                    if (cause instanceof ZLinkFrameworkException lost
+                            && lost.kind() == ZLinkFrameworkErrorKind.DATA_LOST) {
+                        System.getLogger(ZLinkProviderAuthorityRepository.class.getName())
+                                .log(
+                                        System.Logger.Level.ERROR,
+                                        "Unsettled v11 aggregate storeKey="
+                                                + item.key().value().replace("\0", "\\0"),
+                                        lost);
+                        return completed(null);
+                    }
+                    return failed(cause);
+                });
     }
 
     private CompletionStage<Void> validateLegacyAggregate(
