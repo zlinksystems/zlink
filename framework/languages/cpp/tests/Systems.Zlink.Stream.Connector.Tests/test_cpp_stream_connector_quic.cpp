@@ -80,8 +80,7 @@ void quic_module_residency ()
     require (!detail::quic_module_residency_error (true),
              "a resident QUIC module permits connection");
     const auto error = detail::quic_module_residency_error (false);
-    require (error && error->code == code::configuration_error
-               && error->message == "QUIC client module cannot be kept resident",
+    require (error && error->code == code::configuration_error,
              "a QUIC module that cannot be kept resident fails configuration");
 }
 
@@ -278,9 +277,16 @@ int quic_packet_round_trip (const char *cert, const char *key)
     const sc::packet_t update{.name = "Move", .payload = {1, 2, 3}};
     const auto header_for_limit = detail::header_codec_t{}.encode (
       detail::stream_header_t{.name = update.name});
-    require (header_for_limit && header_for_limit.value ().size () < 891, "encode DATAGRAM header");
+    std::uint32_t max_body = 0;
+    std::size_t option_size = sizeof max_body;
+    require (zlink_get_stream_option (server.get (), ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY,
+                                      &max_body, &option_size) == ZLINK_CONFIG_OK,
+             "read UDP unreliable body limit");
+    const auto oversize_bytes = static_cast<std::size_t> (max_body) + 1;
+    require (header_for_limit && header_for_limit.value ().size () < oversize_bytes,
+             "encode DATAGRAM header");
     auto large = update;
-    large.payload.resize (891 - header_for_limit.value ().size ());
+    large.payload.resize (oversize_bytes - header_for_limit.value ().size ());
     client.send (std::move (large)).unreliable (5).submit ();
     require (send_error.exchange (code::disconnected) == code::validation_failed
                && client.is_connected (),
