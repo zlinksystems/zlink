@@ -1500,7 +1500,14 @@ int main (int argc, char **argv)
                      STREAM_QUIC_BUILD_DIRTY);
         return 0;
     }
-    std::setvbuf (stdout, nullptr, _IOLBF, 0);
+#ifdef _WIN32
+    // The Windows CRT treats _IOLBF as full buffering and rejects size 0.
+    constexpr int stdout_buffering = _IONBF;
+#else
+    constexpr int stdout_buffering = _IOLBF;
+#endif
+    check (std::setvbuf (stdout, nullptr, stdout_buffering, 0) == 0,
+           "setvbuf stdout");
     std::puts (STREAM_QUIC_BUILD_SHA);
 #ifndef _WIN32
     std::signal (SIGPIPE, SIG_IGN);
