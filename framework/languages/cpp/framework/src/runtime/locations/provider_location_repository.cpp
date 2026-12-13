@@ -61,6 +61,20 @@ namespace
 {
 constexpr std::string_view authority_domain = "authority";
 
+std::optional<std::pair<std::string_view, std::string_view>>
+authority_store_key_fields (std::string_view value)
+{
+    const auto domain_end = authority_domain.size ();
+    if (!value.starts_with (authority_domain) || value.size () <= domain_end
+        || value[domain_end] != '\0')
+        return std::nullopt;
+    value.remove_prefix (domain_end + 1);
+    const auto separator = value.find ('\0');
+    if (separator == std::string_view::npos)
+        return std::nullopt;
+    return std::pair{value.substr (0, separator), value.substr (separator + 1)};
+}
+
 template <class Generation>
 Generation decode_authority_generation (const nlohmann::json &record, const char *field)
 {
@@ -771,15 +785,12 @@ provider_location_repository_t::list_authorities (std::string key_prefix,
     authority_page_t output;
     output.items.reserve (page->items.size ());
     for (const auto &item : page->items) {
-        const auto key = authority_from_store_key (item.key);
-        if (!key)
-            continue;
-        const auto &logical_key = key->value;
-        auto row = store_read_result_t{store_found_t{item.value}};
-        std::get<store_found_t> (row).value.store_now = page->store_now;
         try {
+            auto key = authority_from_store_key (item.key);
+            auto row = store_read_result_t{store_found_t{item.value}};
+            std::get<store_found_t> (row).value.store_now = page->store_now;
             if (auto observed = co_await resolve_authority_async (item.key, row))
-                output.items.push_back ({{logical_key}, std::move (observed->snapshot)});
+                output.items.push_back ({std::move (key), std::move (observed->snapshot)});
         }
         catch (const framework_exception_t &error) {
             if (error.kind () != framework_error_kind_t::data_lost)
@@ -1635,6 +1646,7 @@ provider_location_repository_t::remove_all_by_owner (location_owner_token_t owne
     std::int64_t removed = 0;
     for (const auto &row : rows) {
         try {
+            const auto logical = authority_from_store_key (row.key);
             auto read = store_read_result_t{store_found_t{row.value}};
             const auto observed = co_await resolve_authority_async (row.key, read);
             if (!observed)
@@ -1642,18 +1654,15 @@ provider_location_repository_t::remove_all_by_owner (location_owner_token_t owne
             const auto &snapshot = observed->snapshot;
             if (!same_owner (snapshot.owner, owner))
                 continue;
-            const auto logical = authority_from_store_key (row.key);
-            if (!logical)
-                continue;
             check_deadline ();
             if (snapshot.allocation.state == placement_allocation_state_t::active) {
                 auto result = co_await compare_exchange_authority_core (
-                  *logical, snapshot.store_version, authority_delete_t{}, {}, deadline);
+                  logical, snapshot.store_version, authority_delete_t{}, {}, deadline);
                 if (std::holds_alternative<authority_deleted_t> (result))
                     ++removed;
             } else if (snapshot.pending_creation) {
                 const auto decoded =
-                  authority_key_codec_detail::decode_authority_key (logical->value).value ();
+                  authority_key_codec_detail::decode_authority_key (logical.value).value ();
                 object_abort_request_t request{
                   {snapshot.allocation.object_kind, decoded.object_id},
                   {snapshot.pending_creation->reservation_id, snapshot.store_version,
@@ -1664,7 +1673,7 @@ provider_location_repository_t::remove_all_by_owner (location_owner_token_t owne
                     ++removed;
                 else if (std::holds_alternative<object_abort_conflict_t> (result)) {
                     const auto released = co_await release_ended_reservation (
-                      *logical, snapshot.store_version, {}, std::nullopt, owner);
+                      logical, snapshot.store_version, {}, std::nullopt, owner);
                     if (released)
                         ++removed;
                 }
@@ -1992,15 +2001,14 @@ provider_location_repository_t::project_authority_async (const store_key_t &auth
         } else {
             authority_aggregate_codec::invalid_record ();
         }
-        if (const auto authority = authority_from_store_key (authority_key)) {
-            if (const auto identity = authority_key_codec_detail::decode_authority_key (authority->value)) {
-                try {
-                    actor = require_authority_payload (snapshot, *identity);
-                }
-                catch (const std::invalid_argument &error) {
-                    throw authority_data_loss (authority_key, error.what ());
-                }
-            }
+        const auto authority = authority_from_store_key (authority_key);
+        const auto identity =
+          authority_key_codec_detail::decode_authority_key (authority.value).value ();
+        try {
+            actor = require_authority_payload (snapshot, identity);
+        }
+        catch (const std::invalid_argument &error) {
+            throw authority_data_loss (authority_key, error.what ());
         }
         // A participant read may precede the atomic commit observed in the root read.
         // Older writers also left the prepared participant bytes after committing the root.
@@ -2318,25 +2326,22 @@ store_key_t provider_location_repository_t::key_owner (std::string_view owner_id
     return {preimage ({"owner-lease", owner_id})};
 }
 
-std ::optional<authority_key_t>
-provider_location_repository_t::authority_from_store_key (const store_key_t &key)
+authority_key_t provider_location_repository_t::authority_from_store_key (const store_key_t &key)
 {
-    const auto &value = key.value;
-    const auto domain_end = authority_domain.size ();
-    if (value.size () <= domain_end + 1 || value.compare (0, domain_end, authority_domain) != 0
-        || value[domain_end] != '\0')
-        return std::nullopt;
-    const auto kind_start = domain_end + 1;
-    const auto kind_end = value.find ('\0', kind_start);
-    if (kind_end == std::string::npos)
-        return std::nullopt;
-    const auto kind = value.substr (kind_start, kind_end - kind_start);
-    const auto id = value.substr (kind_end + 1);
-    if (kind == "actor")
-        return actor_authority_key (id);
-    if (kind == "spot")
-        return spot_authority_key (id);
-    return std::nullopt;
+    const auto fields = authority_store_key_fields (key.value);
+    if (fields) {
+        const auto &[kind, id] = *fields;
+        try {
+            if (kind == "actor")
+                return actor_authority_key (id);
+            if (kind == "spot")
+                return spot_authority_key (id);
+        }
+        catch (const std::invalid_argument &error) {
+            throw authority_data_loss (key, error.what ());
+        }
+    }
+    throw authority_data_loss (key, "Malformed authority Store key");
 }
 
 std ::string provider_location_repository_t::prefix_authority (std::string_view key_prefix)
@@ -3038,14 +3043,10 @@ provider_location_repository_t::decode_authority (const json_t &value,
 framework_exception_t
 provider_location_repository_t::authority_data_loss (const store_key_t &key, const char *reason)
 {
-    const auto authority = authority_from_store_key (key);
-    const auto identity =
-      authority ? authority_key_codec_detail::decode_authority_key (authority->value)
-                : std::nullopt;
+    const auto fields = authority_store_key_fields (key.value);
     std::osyncstream (std::clog)
-      << "Unreadable authority record kind="
-      << (identity ? authority_kind_name (identity->kind) : "unknown")
-      << " id=" << (identity ? identity->object_id : "unknown") << " store_key_hex="
+      << "Unreadable authority record DataLost kind=" << (fields ? fields->first : "unknown")
+      << " id=" << (fields ? fields->second : "unknown") << " store_key_hex="
       << zlink::framework::detail::encode_hex (std::as_bytes (std::span (key.value)))
       << " reason=" << reason << '\n';
     return framework_exception_t (framework_error_kind_t::data_lost, reason);
@@ -3058,12 +3059,11 @@ provider_location_repository_t::decode_authority_row (const store_key_t &key,
 {
     const auto authority = authority_from_store_key (key);
     const auto identity =
-      authority ? authority_key_codec_detail::decode_authority_key (authority->value)
-                : std::nullopt;
+      authority_key_codec_detail::decode_authority_key (authority.value).value ();
     try {
         auto record = parse_canonical_record (row.value.bytes, location_record_fields::authority);
         auto snapshot = decode_authority (record, row.value.version.value, row.value.store_now);
-        auto decoded = identity ? require_authority_payload (snapshot, *identity) : std::nullopt;
+        auto decoded = require_authority_payload (snapshot, identity);
         if (actor)
             *actor = std::move (decoded);
         return {std::move (record), std::move (snapshot)};

@@ -415,7 +415,7 @@ class provider_location_repository_t final : public location_repository_t
     static store_key_t key_owner (std::string_view owner_id);
 
 
-    static std::optional<authority_key_t> authority_from_store_key (const store_key_t &key);
+    static authority_key_t authority_from_store_key (const store_key_t &key);
 
     static std::string prefix_authority (std::string_view key_prefix = {});
 
