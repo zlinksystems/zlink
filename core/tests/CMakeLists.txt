@@ -1367,7 +1367,8 @@ if(WITH_UDP)
   set_tests_properties(test_stream_udp test_stream_udp_faults PROPERTIES TIMEOUT 45)
 endif()
 
-if(ZLINK_WITH_QUIC_SERVER AND ZLINK_HAVE_ASIO_SSL AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(ZLINK_WITH_QUIC_SERVER
+   AND (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME STREQUAL "Windows"))
   add_executable(stream_quic_bench EXCLUDE_FROM_ALL perf/stream_quic_bench.cpp)
   set(stream_quic_build_header "${CMAKE_CURRENT_BINARY_DIR}/stream_quic_build_info.hpp")
   add_custom_target(stream_quic_build_info
@@ -1388,7 +1389,7 @@ if(ZLINK_WITH_QUIC_SERVER AND ZLINK_HAVE_ASIO_SSL AND CMAKE_SYSTEM_NAME STREQUAL
   if(TARGET zlink-udp-objects)
     target_sources(stream_quic_bench PRIVATE $<TARGET_OBJECTS:zlink-udp-objects>)
   endif()
-  target_link_libraries(stream_quic_bench PRIVATE objects
+  target_link_libraries(stream_quic_bench PRIVATE objects testutil-common
     $<TARGET_PROPERTY:libzlink-static,INTERFACE_LINK_LIBRARIES>)
 endif()
 

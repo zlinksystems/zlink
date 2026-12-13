@@ -12,6 +12,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string>
+#include <utility>
+#include <vector>
 #include <condition_variable>
 #include <mutex>
 
@@ -88,6 +90,10 @@ size_t test_process_handle_count ();
 const char *test_process_handle_metric ();
 size_t test_process_resident_kib ();
 const char *test_process_resident_metric ();
+size_t test_process_peak_resident_kib ();
+const char *test_process_peak_resident_metric ();
+bool test_socket_readable (fd_t fd_, int timeout_ms_);
+std::vector<std::pair<int, int>> test_process_tcp_socket_buffers (uint16_t port_);
 bool trim_test_process_heap ();
 int run_test_child (const char *switch_, int timeout_ms_);
 #endif
