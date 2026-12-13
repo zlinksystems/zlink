@@ -24,8 +24,8 @@ def device_test(directory, tag, name, command, timeout):
     return (
         f"cd {directory} || exit 1; export LD_LIBRARY_PATH=$PWD; "
         f"{test} > result 2>&1; status=$?; "
-        f'while IFS= read -r line; do log -t {tag} "$line"; done < result; '
-        f'log -t {tag} "{name} EXIT=$status"; exit "$status"'
+        f'while IFS= read -r line; do log -t {tag} "{name} $line" || exit 1; done < result; '
+        f'log -t {tag} "{name} EXIT=$status" || exit 1; exit "$status"'
     )
 
 
