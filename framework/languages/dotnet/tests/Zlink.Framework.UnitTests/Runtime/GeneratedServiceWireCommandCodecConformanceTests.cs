@@ -528,10 +528,16 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     {
         using var index = ReadJson("generated/fixtures/index.json");
         Assert.Equal(4, index.RootElement.GetProperty("version").GetInt32());
-        Assert.Equal(10, index.RootElement.GetProperty("fixtures").GetArrayLength());
+        var fixtures = index.RootElement.GetProperty("fixtures");
+        Assert.Equal(10, fixtures.GetArrayLength());
+        using var actorJoin = ReadJson("golden/actor-join-request-v1.json");
+        var applicationPayload = Convert.FromHexString(
+            actorJoin.RootElement.GetProperty("valid")[1].GetProperty("framesHex")[1].GetString()!
+        );
 
+        var fixturesExercised = 0;
         var cases = new List<ConformanceCase>();
-        foreach (var indexed in index.RootElement.GetProperty("fixtures").EnumerateArray())
+        foreach (var indexed in fixtures.EnumerateArray())
         {
             using var fixture = ReadJson(indexed.GetProperty("goldenFixture").GetString()!);
             var fixtureRoot = fixture.RootElement.Clone();
@@ -548,7 +554,7 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
                     new(
                         label,
                         "accept",
-                        () => AssertCanonical(kind, surface, fixtureRoot, vector, label)
+                        () => AssertCanonical(kind, surface, fixtureRoot, vector, label, applicationPayload)
                     )
                 );
             }
@@ -560,9 +566,14 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
                     $"malformed:{surface.GetProperty("format").GetString()}:"
                     + vector.GetProperty("name").GetString();
                 cases.Add(
-                    new(label, "reject", () => DecodeMalformed(surface, fixtureRoot, vector))
+                    new(
+                        label,
+                        "reject",
+                        () => DecodeMalformed(surface, fixtureRoot, vector, applicationPayload)
+                    )
                 );
             }
+            fixturesExercised++;
         }
 
         foreach (
@@ -627,6 +638,10 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
                 $"{testCase.Label}: {exception}"
             );
         }
+        Assert.Equal(fixtures.GetArrayLength(), fixturesExercised);
+        output.WriteLine(
+            $"Service-wire conformance exercised {fixturesExercised} indexed fixtures (command 36 head and payload)"
+        );
     }
 
     private static void AssertCanonical(
@@ -634,16 +649,16 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
         JsonElement surface,
         JsonElement fixture,
         JsonElement vector,
-        string label
+        string label,
+        byte[] applicationPayload
     )
     {
         if (kind == "command")
         {
             var commandId = surface.GetProperty("commandId").GetInt32();
-            var frames = Frames(fixture, vector);
+            var frames = Frames(fixture, vector, commandId, applicationPayload);
             Assert.Equal(frames, GeneratedCommandRoundTrip(commandId, frames));
-            // The wire module supplies no pilot codec for this command. The golden vector
-            // and the byte-exact Actor-owner head test cover it.
+            // The wire module supplies no pilot codec for command 36.
             if (commandId != (int)ServiceWireConstants.Command.BoundSessionSend)
                 Assert.Equal(frames, PilotCommandRoundTrip(commandId, frames));
             return;
@@ -666,14 +681,15 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
     private static void DecodeMalformed(
         JsonElement surface,
         JsonElement fixture,
-        JsonElement vector
+        JsonElement vector,
+        byte[] applicationPayload
     )
     {
         var commandId = surface.GetProperty("commandId").GetInt32();
-        var frames = Frames(fixture, vector);
+        var frames = Frames(fixture, vector, commandId, applicationPayload);
         if (commandId == 36)
         {
-            ServiceWireCodec.DecodeBoundSessionSend36Header(Assert.Single(frames), Context);
+            ServiceWireCodec.DecodeBoundSessionSend36(frames, Context);
             return;
         }
 
@@ -1304,13 +1320,10 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
                 ServiceWireCodec.DecodeActorJoin28(frames, Context),
                 Context
             ),
-            36 =>
-            [
-                ServiceWireCodec.EncodeBoundSessionSend36Header(
-                    ServiceWireCodec.DecodeBoundSessionSend36Header(Assert.Single(frames), Context),
-                    Context
-                ),
-            ],
+            36 => ServiceWireCodec.EncodeBoundSessionSend36(
+                ServiceWireCodec.DecodeBoundSessionSend36(frames, Context),
+                Context
+            ),
             47 => ServiceWireCodec.EncodeUserSpotCreate47(
                 ServiceWireCodec.DecodeUserSpotCreate47(frames, Context),
                 Context
@@ -1395,19 +1408,26 @@ public sealed class GeneratedServiceWireCommandCodecConformanceTests(
             _ => null,
         };
 
-    private static byte[][] Frames(JsonElement fixture, JsonElement vector)
+    private static byte[][] Frames(
+        JsonElement fixture,
+        JsonElement vector,
+        int commandId,
+        byte[] applicationPayload
+    )
     {
         var pointers = vector.GetProperty("pointers");
         var pointer = pointers.TryGetProperty("framesHex", out var framesHex)
             ? framesHex
             : pointers.GetProperty("hex");
         var value = Pointer(fixture, pointer);
-        return value.ValueKind == JsonValueKind.Array
+        byte[][] frames = value.ValueKind == JsonValueKind.Array
             ? value
                 .EnumerateArray()
                 .Select(item => Convert.FromHexString(item.GetString()!))
                 .ToArray()
             : [Convert.FromHexString(value.GetString()!)];
+        // The command 36 golden supplies only the head.
+        return commandId == 36 ? [.. frames, applicationPayload] : frames;
     }
 
     private static JsonElement Pointer(JsonElement root, JsonElement pointer)

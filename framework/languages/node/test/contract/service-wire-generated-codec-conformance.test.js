@@ -446,7 +446,7 @@ function assertWireEqual(actual, expected, label) {
   }
 }
 
-test('generated TypeScript codec consumes every indexed conformance case', () => {
+test('generated TypeScript codec consumes every indexed conformance case', (t) => {
   assert.equal(catalog.version, 4);
   assert.equal(catalog.fixtures.length, 10);
   assert.equal(
@@ -476,7 +476,9 @@ test('generated TypeScript codec consumes every indexed conformance case', () =>
     );
   }
 
+  const fixturesExercised = new Set();
   for (const item of indexedCases()) {
+    if (item.indexed !== undefined) fixturesExercised.add(item.indexed);
     const operation = item.kind === 'operation' ? item.entry.operation : item.kind;
     const label = `${operation}:${item.entry.name}`;
     if (item.kind === 'canonical') {
@@ -580,6 +582,10 @@ test('generated TypeScript codec consumes every indexed conformance case', () =>
       }
     }
   }
+  assert.equal(fixturesExercised.size, catalog.fixtures.length);
+  t.diagnostic(
+    `Service-wire conformance exercised ${fixturesExercised.size} indexed fixtures (command 36 head and payload)`
+  );
 });
 
 test('command 43 generated codec accepts both seal results and rejects malformed bytes', () => {
