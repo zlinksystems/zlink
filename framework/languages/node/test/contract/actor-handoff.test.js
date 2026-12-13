@@ -13,6 +13,8 @@ const actorHandoff = require('../../packages/framework/dist/runtime/actors/actor
 const actorRelayWire = require('../../packages/framework/dist/runtime/actors/actor-packet-relay-wire');
 const messageFollow = require('../../packages/framework/dist/runtime/actors/actor-message-follow-context');
 const routingIds = require('../../packages/framework/dist/runtime/routing-id');
+const { ZLinkSpotActorPacketDispatch } = require('../../packages/framework/dist/runtime/spots/spot-actor-packet-dispatch');
+const { dispatchActorPacketInMailbox } = require('../../packages/framework/dist/runtime/spots/spot-actor-admission-coordinator');
 const {
   ZLinkActorSerialExecutor
 } = require('../../packages/framework/dist/runtime/actors/actor-mailbox');
@@ -645,6 +647,68 @@ test('Message Follow one-way rejects a failed outbound submit without marking it
     );
     assert.equal(h.markers.some((entry) => entry.marker === 'message_follow_relay'), false);
   } finally {
+    parts.forEach((part) => part.close());
+  }
+});
+
+test('Message Follow one-way dispatch reports one dropped failure without reply or unhandled rejection', async () => {
+  const errors = [];
+  let replies = 0;
+  const dispatch = new ZLinkSpotActorPacketDispatch({
+    spot: {},
+    spotId: () => 'previous-owner-spot',
+    registry: {},
+    resolveActor: () => undefined,
+    onDisconnectActor: async () => {},
+    dispatchErrors: {
+      flow: { flowCreationEnabled: () => false, accepts: () => false },
+      report: (event) => errors.push(event)
+    },
+    actorResponseSender: async () => { replies++; },
+    actorErrorSender: async () => { replies++; }
+  });
+  const failure = new Error('route is not connected');
+  const handoffRuntime = {
+    capture: () => Promise.reject(failure)
+  };
+  const parts = [
+    zlink.Message.from(streamProtocol.encodeStreamHeader({
+      kind: streamProtocol.ZLinkStreamMessageKind.Send,
+      codec: streamProtocol.ZLinkStreamCodec.Json,
+      flags: 0,
+      name: 'Ping',
+      metadata: new Map()
+    })),
+    zlink.Message.from('{}')
+  ];
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    await assert.rejects(
+      dispatchActorPacketInMailbox(
+        async (operation) => operation(undefined),
+        (serial) => dispatch.admitDelivery(
+          serial,
+          {
+            origin: 'remote',
+            actorId: 'actor-1',
+            parts,
+            returnResponse: false,
+            fallbackActorRef: { actorId: 'actor-1', nodeRid: 'source', objectGeneration: 1n }
+          },
+          handoffRuntime
+        )
+      ),
+      /route is not connected/u
+    );
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(replies, 0);
+    assert.equal(errors.length, 1);
+    assert.equal(errors[0].action, 'drop');
+    assert.equal(unhandled.length, 0);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
     parts.forEach((part) => part.close());
   }
 });
