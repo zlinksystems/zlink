@@ -2,12 +2,15 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)]
-    [ValidateSet('OpenSSL', 'BuildClient', 'CTest', 'InstallWsl', 'BuildS1', 'Interop')]
+    [ValidateSet('OpenSSL', 'BuildClient', 'CTest', 'InstallWsl', 'BuildS1', 'Interop', 'NativeInterop')]
     [string] $Step,
     [string] $WindowsOpenSSL = $env:QUIC_OPENSSL_PREFIX,
     [string] $ClientBuildDir = (Join-Path $env:RUNNER_TEMP 'quic-v2-client'),
     [string] $WslBuildDir = '/tmp/zlink-quic-v2',
-    [string] $WslOpenSSL
+    [string] $WslOpenSSL,
+    [string] $NativeServer,
+    [ValidateSet('Success', 'WrongToken', 'WrongCA', 'WrongSAN', 'ReadyTimeout')]
+    [string] $InteropCase = 'Success'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -29,71 +32,139 @@ function Invoke-Cleanup([string] $Action, [ref] $Failure, [scriptblock] $Command
     }
 }
 
-function Invoke-Trial([int] $Trial, [string] $Address, [string] $RunDir, [string] $WslRunDir,
-                      [string] $WslCerts, [string] $Ca) {
+function Start-V2Child([string] $Executable, [string[]] $Arguments, [string] $Name) {
+    $info = [Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = $Executable
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    foreach ($argument in $Arguments) {
+        $info.ArgumentList.Add($argument)
+    }
+    $process = [Diagnostics.Process]::Start($info)
+    return @{
+        Process = $process
+        Output = $process.StandardOutput.ReadToEndAsync()
+        ErrorOutput = $process.StandardError.ReadToEndAsync()
+        Name = $Name
+    }
+}
+
+function Assert-V2ChildExit($Child) {
+    if ($Child.Process.ExitCode -ne 0) {
+        throw "$($Child.Name) exit code $($Child.Process.ExitCode)"
+    }
+}
+
+function Close-V2Child($Child, [bool] $GuestServer) {
+    try {
+        # Let the guest timeout reap the fixture before closing the WSL launcher.
+        if ($GuestServer) { [void] $Child.Process.WaitForExit(80000) }
+        if (!$Child.Process.HasExited) {
+            $Child.Process.Kill($true)
+            if (!$Child.Process.WaitForExit(5000)) { throw "$($Child.Name) did not stop" }
+            Write-Host "Stopped $($Child.Name) (exit code $($Child.Process.ExitCode))"
+        } elseif ($Child.Process.ExitCode -ne 0) {
+            Write-Host "$($Child.Name) exit code $($Child.Process.ExitCode)"
+        }
+        foreach ($output in @($Child.Output, $Child.ErrorOutput)) {
+            $log = $output.GetAwaiter().GetResult()
+            if ($log) { Write-Host $log }
+        }
+    } finally {
+        $Child.Process.Dispose()
+    }
+}
+
+function Wait-V2Port($Server, [string] $Path, [int] $TimeoutMs, [string] $WithheldPath = '') {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while (!(Test-Path -LiteralPath $Path)) {
+        if ($Server.Process.HasExited) {
+            Assert-V2ChildExit $Server
+            throw "$($Server.Name) exited before publishing a UDP port"
+        }
+        if ($timer.ElapsedMilliseconds -ge $TimeoutMs) {
+            if ($WithheldPath -and (Test-Path -LiteralPath $WithheldPath)) {
+                Write-Host "$($Server.Name) is listening with its ready file withheld"
+            }
+            throw "$($Server.Name) timed out waiting for UDP port"
+        }
+        Start-Sleep -Milliseconds 20
+    }
+    $port = [int](Get-Content -LiteralPath $Path -Raw).Trim()
+    if ($port -lt 1 -or $port -gt 65535) { throw "$($Server.Name) published invalid UDP port $port" }
+    return $port
+}
+
+function Invoke-Trial([int] $Trial, [string] $Address, [string] $RunDir,
+                      [string] $Certs, [bool] $Native,
+                      [string] $GuestRunDir, [string] $GuestCerts) {
     $ready = Join-Path $RunDir "trial-$Trial.port"
-    $serverArgs = $wsl + @('timeout', '--kill-after=5s', '70s',
-        "$WslBuildDir/core/bin/test_zlink_quic_v2_server", "$Trial",
-        "$WslCerts/server.crt", "$WslCerts/server.key", "$WslRunDir/trial-$Trial.port")
-    $server = Start-Job -ScriptBlock {
-        $PSNativeCommandUseErrorActionPreference = $false
-        & wsl.exe @args
-        if ($LASTEXITCODE -ne 0) { throw "S1 fixture exit code $LASTEXITCODE" }
-    } -ArgumentList $serverArgs
+    $publish = $ready
+    if ($InteropCase -eq 'ReadyTimeout') { $ready = "$publish.withheld" }
+    $sessions = 1
+    $serverArgs = @("$Trial", "$Certs/server.crt", "$Certs/server.key", $publish)
+    $executable = $NativeServer
+    if (!$Native) {
+        $executable = 'wsl.exe'
+        $serverArgs = $wsl + @('timeout', '--kill-after=5s', '70s',
+            "$WslBuildDir/core/bin/test_zlink_quic_v2_server", "$Trial",
+            "$guestCerts/server.crt", "$guestCerts/server.key", "$guestRunDir/trial-$Trial.port")
+    } elseif ($InteropCase -eq 'Success') {
+        $serverArgs += '--reconnect'
+        $sessions = 2
+    }
+
+    $server = $null
     $client = $null
     $failure = $null
     try {
-        $deadline = [Diagnostics.Stopwatch]::StartNew()
-        while (!(Test-Path -LiteralPath $ready) -and $server.State -in @('NotStarted', 'Running') -and
-               $deadline.Elapsed.TotalSeconds -lt 15) {
-            Start-Sleep -Milliseconds 50
+        $serverTimer = [Diagnostics.Stopwatch]::StartNew()
+        $server = Start-V2Child $executable $serverArgs "Trial $Trial S1 fixture"
+        if ($InteropCase -eq 'ReadyTimeout') {
+            $null = Wait-V2Port $server $publish 15000
+            $port = Wait-V2Port $server $ready 3000 $publish
+        } else {
+            $port = Wait-V2Port $server $ready 15000
         }
-        if (!(Test-Path -LiteralPath $ready)) { throw "Trial $Trial did not publish a UDP port" }
-        $port = [int](Get-Content -LiteralPath $ready -Raw).Trim()
-        if ($port -lt 1 -or $port -gt 65535) { throw "Trial ${Trial}: invalid UDP port $port" }
 
-        $info = [Diagnostics.ProcessStartInfo]::new()
-        $info.FileName = Join-Path $ClientBuildDir 'test_zlink_quic_v2_client.exe'
-        $info.UseShellExecute = $false
-        $info.RedirectStandardOutput = $true
-        $info.RedirectStandardError = $true
-        foreach ($argument in @("$Trial", $Address, "$port", $Ca)) {
-            $info.ArgumentList.Add($argument)
+        $clientTrial = $Trial
+        if ($InteropCase -eq 'WrongToken') { ++$clientTrial }
+        $ca = if ($InteropCase -eq 'WrongCA') { "$Certs/server.crt" } else { "$Certs/ca.crt" }
+        $clientArgs = @("$clientTrial", $Address, "$port", $ca)
+        if ($InteropCase -eq 'WrongSAN') { $clientArgs += 'wrong.example' }
+        for ($session = 0; $session -lt $sessions; ++$session) {
+            if ($session -gt 0 -and (Wait-V2Port $server "$ready.reconnect" 15000) -ne $port) {
+                throw "$($server.Name) changed its UDP port before reconnect"
+            }
+            $clientTimer = [Diagnostics.Stopwatch]::StartNew()
+            $client = Start-V2Child (Join-Path $ClientBuildDir 'test_zlink_quic_v2_client.exe') `
+                $clientArgs "Trial $Trial native client"
+            while (!$client.Process.WaitForExit(20)) {
+                if ($server.Process.HasExited) { Assert-V2ChildExit $server }
+                if ($clientTimer.Elapsed.TotalSeconds -ge 60) { throw "$($client.Name) timed out" }
+                if ($serverTimer.Elapsed.TotalSeconds -ge 70) { throw "$($server.Name) timed out" }
+            }
+            Assert-V2ChildExit $client
+            try { Close-V2Child $client $false } finally { $client = $null }
         }
-        $client = [Diagnostics.Process]::Start($info)
-        $clientOut = $client.StandardOutput.ReadToEndAsync()
-        $clientErr = $client.StandardError.ReadToEndAsync()
-        if (!$client.WaitForExit(60000)) { throw "Trial $Trial native client timed out" }
-        Write-Host ($clientOut.GetAwaiter().GetResult())
-        $stderr = $clientErr.GetAwaiter().GetResult()
-        if ($stderr) { Write-Host $stderr }
-        if ($client.ExitCode -ne 0) { throw "Trial $Trial native client exit code $($client.ExitCode)" }
+        if (!$server.Process.WaitForExit([Math]::Max(0, 70000 - $serverTimer.ElapsedMilliseconds))) {
+            throw "$($server.Name) timed out"
+        }
+        Assert-V2ChildExit $server
     } catch {
         $failure = $_
         Write-Host "Trial $Trial failed: $($_.Exception.Message)"
     } finally {
         if ($client) {
-            Invoke-Cleanup "Trial $Trial native client stop" ([ref] $failure) {
-                if (!$client.HasExited) {
-                    $client.Kill($true)
-                    $client.WaitForExit()
-                }
-            }
-            Invoke-Cleanup "Trial $Trial native client disposal" ([ref] $failure) {
-                $client.Dispose()
+            Invoke-Cleanup "Trial $Trial client cleanup" ([ref] $failure) {
+                Close-V2Child $client $false
             }
         }
-        Invoke-Cleanup "Trial $Trial S1 fixture result" ([ref] $failure) {
-            # The guest timeout owns the listener and bounds cleanup after client failure.
-            if (!(Wait-Job $server -Timeout 80)) { throw "Trial $Trial S1 fixture did not exit" }
-            Receive-Job $server -ErrorAction Continue -ErrorVariable fixtureErrors
-            if ($server.State -ne 'Completed') {
-                if ($fixtureErrors) { throw $fixtureErrors[0] }
-                throw "Trial $Trial S1 fixture failed"
+        if ($server) {
+            Invoke-Cleanup "Trial $Trial S1 fixture cleanup" ([ref] $failure) {
+                Close-V2Child $server (!$Native)
             }
-        }
-        Invoke-Cleanup "Trial $Trial S1 job cleanup" ([ref] $failure) {
-            Remove-Job $server -Force
         }
     }
     if ($failure) { throw $failure }
@@ -148,24 +219,38 @@ try {
                           "QUIC_OPENSSL_URL=$env:QUIC_OPENSSL_URL")
             wsl.exe @wsl env @guestEnv bash "$source/core/quic-client/build-v2-s1.sh" @buildArgs
         }
-        Interop {
-            $addrLine = & wsl.exe @wsl ip -4 -o addr show dev eth0 scope global
-            if ("$addrLine" -notmatch '\binet (\d+\.\d+\.\d+\.\d+)/') {
-                throw "No WSL guest IPv4 address on eth0: $addrLine"
+        { $_ -in @('Interop', 'NativeInterop') } {
+            $native = $_ -eq 'NativeInterop'
+            $address = '127.0.0.1'
+            if ($native) {
+                if (!$NativeServer) { throw 'NativeInterop requires -NativeServer' }
+                $NativeServer = (Resolve-Path -LiteralPath $NativeServer).Path
+            } else {
+                if ($InteropCase -ne 'Success') { throw 'Failure controls require NativeInterop' }
+                $addrLine = & wsl.exe @wsl ip -4 -o addr show dev eth0 scope global
+                if ("$addrLine" -notmatch '\binet (\d+\.\d+\.\d+\.\d+)/') {
+                    throw "No WSL guest IPv4 address on eth0: $addrLine"
+                }
+                $address = $Matches[1]
             }
-            $address = $Matches[1]
             $certs = "$repo/core/tests/certs/gen"
-            $wslCerts = ConvertTo-WslPath $certs
             $runDir = (New-Item -ItemType Directory -Path (
                 Join-Path $env:RUNNER_TEMP "quic-v2-$([guid]::NewGuid())")).FullName
             $failure = $null
+            $trials = if ($InteropCase -eq 'Success') { 10 } else { 1 }
             try {
-                $wslRunDir = ConvertTo-WslPath $runDir
-                Write-Host "WSL guest IPv4 $address; TLS server name localhost"
-                foreach ($trial in 1..10) {
+                $guestRunDir = $null
+                $guestCerts = $null
+                if (!$native) {
+                    $guestRunDir = ConvertTo-WslPath $runDir
+                    $guestCerts = ConvertTo-WslPath $certs
+                }
+                Write-Host "$Step against $address ($InteropCase)"
+                foreach ($trial in 1..$trials) {
                     $trialTimer = [Diagnostics.Stopwatch]::StartNew()
-                    Invoke-Trial $trial $address $runDir $wslRunDir $wslCerts "$certs/ca.crt"
-                    Write-Host ('PASS V2 trial {0}/10 ({1:F2} s)' -f $trial, $trialTimer.Elapsed.TotalSeconds)
+                    Invoke-Trial $trial $address $runDir $certs $native $guestRunDir $guestCerts
+                    if ($InteropCase -ne 'Success') { throw "Unexpected V2 success for $InteropCase" }
+                    Write-Host ('PASS V2 trial {0}/{1} ({2:F2} s)' -f $trial, $trials, $trialTimer.Elapsed.TotalSeconds)
                 }
             } catch {
                 $failure = $_
@@ -177,7 +262,7 @@ try {
                 }
             }
             if ($failure) { throw $failure }
-            Write-Host 'PASS Windows V2 10/10'
+            Write-Host "PASS $Step $trials/$trials"
         }
     }
 } finally {
