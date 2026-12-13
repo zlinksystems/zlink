@@ -106,6 +106,13 @@ if(WIN32)
   add_test(NAME zlink_quic_client_abi COMMAND "${CMAKE_COMMAND}"
     "-Ddumpbin=${ZLINK_QUIC_DUMPBIN}" "-Dlibrary=$<TARGET_FILE:zlink_quic_client_native>"
     "-Dsymbols=${abi_symbols}" -P "${CMAKE_CURRENT_SOURCE_DIR}/check-symbols-win.cmake")
+
+  # The remote S1 fixture and its port are managed by the V2 runner.
+  set(unity_dir "${CMAKE_CURRENT_SOURCE_DIR}/../external/unity")
+  add_executable(test_zlink_quic_v2_client test_zlink_quic_v2_client.c "${unity_dir}/unity.c")
+  target_include_directories(test_zlink_quic_v2_client PRIVATE "${unity_dir}")
+  target_compile_features(test_zlink_quic_v2_client PRIVATE c_std_11)
+  target_link_libraries(test_zlink_quic_v2_client PRIVATE zlink_quic_client_native)
 endif()
 add_test(NAME zlink_quic_client_lifecycle COMMAND zlink_quic_client_test)
 set_tests_properties(zlink_quic_client_lifecycle PROPERTIES TIMEOUT 15)
