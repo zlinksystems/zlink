@@ -9743,10 +9743,8 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var current = Assert.IsType<ZLinkStoreReadResult.Found>(
             await fixture.Provider.ReadAsync(changedKey)
         );
-        var inventoryBefore = new Dictionary<
-            ZLinkStoreKey,
-            (byte[] Bytes, ZLinkStoreVersion Version)
-        >();
+        var inventoryBefore =
+            new Dictionary<ZLinkStoreKey, (byte[] Bytes, ZLinkStoreVersion Version)>();
         foreach (var name in await ScanKeysAsync(fixture.Provider, prefix))
         {
             var key = new ZLinkStoreKey(name);
