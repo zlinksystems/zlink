@@ -1,6 +1,13 @@
 import { createHash } from 'node:crypto';
 import type { ServiceRelocationMembership } from '../foundation/service-relocation-runtime';
-import type { ZLinkLocationStore, ZLinkStoreKey, ZLinkStoreScanCursor } from '../../contracts';
+import {
+  ZLinkFrameworkErrorKind,
+  ZLinkFrameworkException,
+  type ZLinkLocationStore,
+  type ZLinkStoreKey,
+  type ZLinkStoreScanCursor,
+  type ZLinkStoreValue
+} from '../../contracts';
 import { decodeAuthorityKey } from './authority-key-codec';
 import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
 import { aggregateKey } from './legacy-aggregate-record';
@@ -139,13 +146,15 @@ export class ZLinkAggregateInventoryStore {
     const recordKey = this.localAggregateState === undefined ? aggregateKey(fence) : undefined;
     const recordRead =
       recordKey === undefined ? undefined : await this.provider.read(recordKey, signal);
-    const recordState =
+    const record =
       recordRead?.kind === 'found'
-        ? (JSON.parse(Buffer.from(recordRead.value.bytes).toString('utf8')) as { state?: string })
-            .state
+        ? (JSON.parse(Buffer.from(recordRead.value.bytes).toString('utf8')) as {
+            state?: string;
+            inventoryDigestSha256?: string;
+            participantCount?: number;
+          })
         : undefined;
-    const localState = this.localAggregateState?.(fence);
-    const state = localState ?? recordState;
+    const state = this.localAggregateState?.(fence) ?? record?.state;
     const terminalCleanupState = state === 'committed' || state === 'aborted' ? state : undefined;
     if (state !== undefined && terminalCleanupState === undefined) return;
     const conditions =
@@ -158,24 +167,58 @@ export class ZLinkAggregateInventoryStore {
             : [];
     const prefix = aggregatePrefix(fence);
     const rootKeyValue = rootKey(fence).value;
-    const children: VersionedStoreItem[] = [];
-    let root: VersionedStoreItem | undefined;
+    const rows = new Map<string, { key: ZLinkStoreKey; value: ZLinkStoreValue }>();
     let cursor: ZLinkStoreScanCursor | undefined;
     for (;;) {
       const page = await this.provider.scan({ prefix, cursor, limit: 256 }, signal);
       if (page.kind === 'expired') {
-        children.length = 0;
-        root = undefined;
+        rows.clear();
         cursor = undefined;
         continue;
       }
-      for (const { key, value } of page.value.items) {
-        const item = { key, value: { version: value.version } };
-        if (key.value === rootKeyValue) root = item;
-        else children.push(item);
-      }
+      for (const row of page.value.items) rows.set(row.key.value, row);
       cursor = page.value.nextCursor;
       if (cursor === undefined) break;
+    }
+
+    const root = rows.get(rootKeyValue);
+    const children: VersionedStoreItem[] = [];
+    if (root !== undefined) {
+      try {
+        if (record !== undefined && !isSha256(record.inventoryDigestSha256)) {
+          throw dataLost(fence, 'sealed inventory checksum is invalid');
+        }
+        // Validate the exact versions that the conditional deletes will use.
+        const entries = await this.readInventory(
+          fence,
+          async (key) => {
+            signal?.throwIfAborted();
+            const row = rows.get(key.value);
+            if (row === undefined) throw missingInventoryValue(fence, key);
+            rows.delete(key.value);
+            if (key.value !== rootKeyValue) {
+              children.push({ key, value: { version: row.value.version } });
+            }
+            return row.value.bytes;
+          },
+          record?.inventoryDigestSha256
+        );
+        if (record !== undefined && entries.length !== record.participantCount) {
+          throw dataLost(fence, 'root count differs from the sealed inventory');
+        }
+        if (rows.size !== 0) {
+          throw dataLost(fence, 'contains records outside the sealed inventory');
+        }
+      } catch (error) {
+        if (!(error instanceof ZLinkAggregateInventoryError)) throw error;
+        throw new ZLinkFrameworkException(ZLinkFrameworkErrorKind.DataLost, error.message, error);
+      }
+    } else if (terminalCleanupState === undefined) {
+      // An interrupted seal can leave provisional children before it publishes the root.
+      for (const { key, value } of rows.values()) {
+        children.push({ key, value: { version: value.version } });
+      }
+      rows.clear();
     }
     for (const records of [children, root === undefined ? [] : [root]]) {
       for (let offset = 0; offset < records.length; offset += 128) {
@@ -265,7 +308,19 @@ export class ZLinkAggregateInventoryStore {
     signal?: AbortSignal
   ): Promise<readonly StoredAggregateInventoryEntry[]> {
     validateFence(fence);
-    const rootBytes = await this.requireFound(fence, rootKey(fence), signal);
+    return this.readInventory(
+      fence,
+      (key) => this.requireFound(fence, key, signal),
+      expectedDigest === undefined ? undefined : Buffer.from(expectedDigest).toString('hex')
+    );
+  }
+
+  private async readInventory(
+    fence: ZLinkAggregateFence,
+    readBytes: (key: ZLinkStoreKey) => Promise<Uint8Array>,
+    expectedDigest?: string
+  ): Promise<readonly StoredAggregateInventoryEntry[]> {
+    const rootBytes = await readBytes(rootKey(fence));
     if (rootBytes.byteLength > MAX_PAGE_BYTES) throw dataLost(fence, 'root size is invalid');
     const root = decode<InventoryRoot>(rootBytes, fence);
     if (
@@ -279,10 +334,7 @@ export class ZLinkAggregateInventoryStore {
     ) {
       throw dataLost(fence, 'root fields are invalid');
     }
-    if (
-      expectedDigest !== undefined &&
-      root.digestSha256 !== Buffer.from(expectedDigest).toString('hex')
-    ) {
+    if (expectedDigest !== undefined && root.digestSha256 !== expectedDigest) {
       throw dataLost(fence, 'root checksum differs from the sealed inventory');
     }
 
@@ -302,7 +354,7 @@ export class ZLinkAggregateInventoryStore {
         throw dataLost(fence, 'page reference is invalid or out of order');
       }
       nextPageIndex[level] = reference.index + 1;
-      const bytes = await this.requireFound(fence, pageKey(fence, reference), signal);
+      const bytes = await readBytes(pageKey(fence, reference));
       if (bytes.byteLength > MAX_PAGE_BYTES || sha256(bytes) !== reference.sha256) {
         throw dataLost(fence, 'page checksum or size is invalid');
       }
@@ -344,13 +396,19 @@ export class ZLinkAggregateInventoryStore {
     const participants: StoredAggregateInventoryEntry[] = [];
     await parallelForEach(entries, async (entry) => {
       const [authorityPayload, membershipMutation] = await Promise.all([
-        this.readAuthorityPayload(fence, entry.index, entry.authorityPayloadSha256, signal),
+        this.readParticipantBytes(
+          fence,
+          entry.index,
+          'authorityPayload',
+          entry.authorityPayloadSha256,
+          readBytes
+        ),
         this.readParticipantBytes(
           fence,
           entry.index,
           'membershipMutation',
           entry.membershipMutationSha256,
-          signal
+          readBytes
         )
       ]);
       if (!validMembershipMutationLength(membershipMutation)) {
@@ -367,7 +425,9 @@ export class ZLinkAggregateInventoryStore {
     hash: string,
     signal?: AbortSignal
   ) {
-    return this.readParticipantBytes(fence, index, 'authorityPayload', hash, signal);
+    return this.readParticipantBytes(fence, index, 'authorityPayload', hash, (key) =>
+      this.requireFound(fence, key, signal)
+    );
   }
 
   private async readParticipantBytes(
@@ -375,9 +435,9 @@ export class ZLinkAggregateInventoryStore {
     index: number,
     kind: 'authorityPayload' | 'membershipMutation',
     hash: string,
-    signal?: AbortSignal
+    readBytes: (key: ZLinkStoreKey) => Promise<Uint8Array>
   ): Promise<Uint8Array> {
-    const bytes = await this.requireFound(fence, participantKey(fence, index, kind), signal);
+    const bytes = await readBytes(participantKey(fence, index, kind));
     if (sha256(bytes) !== hash) throw dataLost(fence, 'participant checksum is invalid');
     return bytes;
   }
@@ -407,7 +467,7 @@ export class ZLinkAggregateInventoryStore {
     signal?: AbortSignal
   ): Promise<Uint8Array> {
     const result = await this.provider.read(key, signal);
-    if (result.kind !== 'found') throw dataLost(fence, `value is missing at '${key.value}'`);
+    if (result.kind !== 'found') throw missingInventoryValue(fence, key);
     return result.value.bytes;
   }
 }
@@ -613,6 +673,10 @@ function sha256(bytes: Uint8Array): string {
 
 function isSha256(value: unknown): value is string {
   return typeof value === 'string' && /^[0-9a-f]{64}$/.test(value);
+}
+
+function missingInventoryValue(fence: ZLinkAggregateFence, key: ZLinkStoreKey) {
+  return dataLost(fence, `value is missing at '${key.value}'`);
 }
 
 function dataLost(fence: ZLinkAggregateFence, reason: string): ZLinkAggregateInventoryError {
