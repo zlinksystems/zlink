@@ -5,6 +5,7 @@
 #include "../support/actor_gateway_fixture.hpp"
 #include "../support/actor_gateway_task_result.hpp"
 #include "../support/cpp_source_root.hpp"
+#include "../support/frozen_record_fixture.hpp"
 #include "../support/runtime_failure_fixture.hpp"
 #include "../support/scope_exit.hpp"
 #include "runtime/actors/actor_gateway_runtime.hpp"
@@ -636,6 +637,17 @@ bool expect_handoff_codec_bytes (const detail::handoff_packet_t &packet,
     original.metadata.insert_or_assign ("app", "opaque");
     auto parts =
       encode_actor_packet (original, zlink::message_t::from (packet.payload)).take_items ();
+    std::vector<std::uint8_t> expected_payload;
+    const auto append_size = [&expected_payload] (std::size_t size) {
+        for (int shift : {24, 16, 8, 0})
+            expected_payload.push_back (static_cast<std::uint8_t> (size >> shift));
+    };
+    append_size (parts.size ());
+    for (const auto &part : parts) {
+        const auto bytes = part.to_bytes ();
+        append_size (bytes.size ());
+        expected_payload.insert (expected_payload.end (), bytes.begin (), bytes.end ());
+    }
     protocol::actor_message_header_t transport;
     transport.operation = {41, 43};
     transport.correlation = 47;
@@ -646,10 +658,38 @@ bool expect_handoff_codec_bytes (const detail::handoff_packet_t &packet,
     serial.payload ()->application_record = runtime::stateful::accepted_actor_record (
       transport, {"owner", 1, zlink::routing_id_t::from ("upstream-node").to_bytes (), 1},
       protocol::application_payload_t::from_parts (std::move (parts)), true);
-    const bool journal_matches = expect_handoff_bytes (
-      "serial-journal",
-      {protocol::encode_frozen_application_record (*serial.payload ()->application_record)
-         .canonical_bytes});
+    ::zlink::framework::service::v1::FrozenRecord expected_record;
+    auto &source = *expected_record.mutable_source ()->mutable_case_1 ();
+    source.set_source_node_rid ("upstream-node");
+    source.set_source_node_generation (1);
+    source.set_source_owner_id ("owner");
+    source.set_source_owner_lease_generation (1);
+    expected_record.set_operation_kind (
+      ::zlink::framework::service::v1::MESH_OPERATION_KIND_ACTOR_REQUEST);
+    expected_record.mutable_operation_id ()->set_high (41);
+    expected_record.mutable_operation_id ()->set_low (43);
+    expected_record.mutable_reply_route ()->mutable_case_4 ()->set_reply_route_id (47);
+    auto &body = *expected_record.mutable_body ()->mutable_case_10 ();
+    auto &target = *body.mutable_target_actor ();
+    target.set_actor_id (source_fence.actor_id);
+    target.set_actor_object_generation (source_fence.object_generation);
+    target.set_target_node_rid (source_fence.target_node_routing_id.data (),
+                                source_fence.target_node_routing_id.size ());
+    target.set_target_node_generation (source_fence.target_node_generation);
+    target.set_expected_authority_owner_generation (source_fence.authority_owner_generation);
+    target.set_expected_owner_lease_generation (source_fence.owner_lease_generation);
+    body.mutable_payload_descriptor ()->set_packet_name ("ZLinkFrameworkMultipart");
+    body.mutable_payload_descriptor ()->set_content_type ("application/x-zlink-multipart");
+    const auto expected_journal = tests::frame_saved_turn (expected_record, expected_payload);
+    const auto actual_journal =
+      tests::encode_saved_turn_fixture (*serial.payload ()->application_record);
+    expected_record.mutable_operation_id ()->set_low (44);
+    const auto wrong_journal = tests::frame_saved_turn (expected_record, expected_payload);
+    const bool journal_matches =
+      actual_journal == expected_journal && actual_journal != wrong_journal;
+    if (!journal_matches)
+        std::cerr << "serial-journal expected_bytes=" << expected_journal.size ()
+                  << " actual_bytes=" << actual_journal.size () << '\n';
     return follow_matches && backlog_matches && terminal_matches && journal_matches;
 }
 } // namespace
