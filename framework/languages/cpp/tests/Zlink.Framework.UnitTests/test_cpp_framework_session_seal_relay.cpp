@@ -555,8 +555,8 @@ void verify_native_fallback_header (stream_metadata_t reserved_metadata = {})
     const auto send = [&] (std::uint64_t sequence, stream_metadata_t metadata) {
         metadata.with ("application.key", "value");
         stream_header_t header (stream_message_kind_t::request, stream_codec_t::json,
-                                stream_header_flags_t::has_request_seq, sequence,
-                                "SealWireRequest", std::move (metadata));
+                                stream_header_flags_t::has_request_seq, sequence, "SealWireRequest",
+                                std::move (metadata));
         header.with_flow ("0199a500-0000-7000-8000-000000000001", flow_origin_t::inbound);
         header.with_correlation_id ("seal-wire-correlation");
         peer.send (wire, header, R"("payload")");
@@ -591,7 +591,8 @@ TEST (FrameworkSessionSealRelay, stream_hides_client_handoff_metadata_from_handl
     constexpr auto max_id = std::numeric_limits<std::uint64_t>::max ();
     stream_metadata_t metadata;
     metadata
-      .with (actor_handoff_source_node_key, zlink::routing_id_t::from ("original-requester").to_hex ())
+      .with (actor_handoff_source_node_key,
+             zlink::routing_id_t::from ("original-requester").to_hex ())
       .with (std::string (actor_handoff_parking_node_key),
              zlink::routing_id_t::from ("original-parking").to_hex ())
       .with (std::string (actor_handoff_operation_high_key), std::to_string (max_id))

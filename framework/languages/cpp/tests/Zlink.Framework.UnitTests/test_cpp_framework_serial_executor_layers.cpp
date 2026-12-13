@@ -139,8 +139,8 @@ TEST (ZLinkFrameworkSerialExecutorLayers, SpotWideSerializesActorsAndActorQueueI
 // Spec §111-153: a single Actor queue preserves submission order in both modes.
 TEST (ZLinkFrameworkSerialExecutorLayers, SameActorPreservesSubmissionOrderInBothModes)
 {
-    for (const auto policy : {serial_lane_policy_t::per_actor_spot (),
-                               serial_lane_policy_t::spot_wide ()}) {
+    for (const auto policy :
+         {serial_lane_policy_t::per_actor_spot (), serial_lane_policy_t::spot_wide ()}) {
         fixture_t fixture (policy);
         std::promise<void> release, first_started, second_started;
         release_guard_t release_guard{release};
