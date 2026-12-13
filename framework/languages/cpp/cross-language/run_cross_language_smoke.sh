@@ -2080,10 +2080,8 @@ stage_cpp_source_java_target_user_spot_join() {
 # `protocol_error|Remote Actor creation target rejected the operation`.
 #
 # STATUS: all four remote Actor-create cells are part of the default `all`
-# run. All four implementations currently use the same creation-intent form,
-# `inline-v1:<base64url>`; none appends a CRC32C segment. The three C++
-# requester cells now pass after #763 removed requester-side duplicate
-# completion, and the .NET requester -> Java target control cell also passes.
+# run. The C++ requester cells exercise Actor creation intent stored as raw
+# bytes under the reservation's creation-request key (#19).
 assert_remote_actor_create() {
   local source_events="$1"
   local requester_rid="$2"

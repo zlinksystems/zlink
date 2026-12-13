@@ -273,7 +273,10 @@ class join_settlement_authority_t final : public fw::runtime::stateful::authorit
         return _inner.observe_relocation (value);
     }
     fw::runtime::stateful::source_relocation_settlement_t settle_source_relocation (
-      const fence &value, const std::vector<object> &participants, bool preserve) override
+      const fence &value,
+      const std::vector<object> &participants,
+      bool preserve,
+      zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
         _control->cleanup_started.complete (fw::result_t<void>::success ());
         fw::runtime::infrastructure_result ([control = _control] {
@@ -281,11 +284,13 @@ class join_settlement_authority_t final : public fw::runtime::stateful::authorit
         }).value ();
         if (preserve)
             _control->preserve_started.complete (fw::result_t<void>::success ());
-        return _inner.settle_source_relocation (value, participants, preserve);
+        return _inner.settle_source_relocation (value, participants, preserve, cancellation);
     }
-    std::optional<bool> owner_lease_live (const fw::location_owner_token_t &owner) override
+    std::optional<bool>
+    owner_lease_live (const fw::location_owner_token_t &owner,
+                      zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
-        return _inner.owner_lease_live (owner);
+        return _inner.owner_lease_live (owner, cancellation);
     }
     std::optional<std::vector<fw::runtime::stateful::relocation_participant_identity_t>>
     list_participant_identities () override

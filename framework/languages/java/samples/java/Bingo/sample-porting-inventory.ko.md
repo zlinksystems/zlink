@@ -76,7 +76,7 @@
 | common: 실행별 전용 Redis 사용 | `run_sample.sh`, `run_sample.ps1` | runner | done | runner가 pinned image로 전용 Docker Redis를 만들고 외부 endpoint를 재사용하지 않는다. |
 | common: Docker Redis는 runner 책임 | `run_sample.sh`, `run_sample.ps1` | runner | done | 애플리케이션은 runner가 만든 endpoint만 받고, runner는 자신이 만든 container id만 정리한다. |
 | common: Protobuf schema와 생성 message 사용 | `Shared/src/main/proto/bingo_messages.proto`, generated `Messages` | shared-contract | done | `Shared` project가 Protobuf plugin과 checked-in schema로 message class를 생성한다. |
-| common: stream/channel/actor/room Spot payload는 Protobuf codec 사용 | `Program.java`, role application classes, generated `Messages` payloads | codec | done | Client와 server role은 `ZLinkProtobufCodec.defaultCodec()`을 등록하고 generated Protobuf message type을 stream/channel/Spot payload로 사용한다. |
+| common: stream/channel/actor/room Spot payload는 Protobuf codec 사용 | `Program.java`, role application classes, generated `Messages` payloads | codec | done | Server는 generated Protobuf message type을 core에서 자동 처리하고, client는 connector `typedCodec` 옵션에 `ZLinkProtobufCodec.defaultCodec()`을 지정한다. |
 | common: connector wait API로 push 대기 | `BingoClientScenario.java` | validation | done | `waitFor(...).where(...).submit(...)`과 `await(...)`를 사용한다. |
 | common: pushed Notify가 client에 도착했음을 증명 | `BingoClientScenario.java` | validation | done | `PlayerJoinedNotify` push 수신 뒤 `stream-handler sample=Bingo client=player1 message=PlayerJoinedNotify`를 출력한다. |
 | common: client-side push 수신 증거 확인 | `run_sample.sh`, `run_sample.ps1` | runner | done | `stream-handler sample=Bingo client=player1 message=PlayerJoinedNotify` marker를 확인한다. |

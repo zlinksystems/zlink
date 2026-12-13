@@ -778,15 +778,20 @@ application_payload_t application_payload_t::from_parts (multipart_t &&parts)
 
 namespace
 {
-template <typename Prepare, typename Consume>
-void read_application_parts_bytes (std::span<const std::uint8_t> encoded,
+template <typename Prepare, typename Consume, typename Accept = std::true_type>
+bool read_application_parts_bytes (std::span<const std::uint8_t> encoded,
                                    Prepare prepare,
-                                   Consume consume)
+                                   Consume consume,
+                                   Accept accept = {})
 {
     if (encoded.size () < 4)
         throw service_wire_error_t ("framework multipart payload is truncated");
     std::size_t offset = 0;
     const auto count = read_u32 (encoded, offset);
+    if constexpr (!std::is_same_v<Accept, std::true_type>) {
+        if (!accept (count))
+            return false;
+    }
     if (count == 0 || count > (encoded.size () - offset) / sizeof (std::uint32_t))
         throw service_wire_error_t ("framework multipart part count is invalid");
     prepare (count);
@@ -801,6 +806,7 @@ void read_application_parts_bytes (std::span<const std::uint8_t> encoded,
     }
     if (offset != encoded.size ())
         throw service_wire_error_t ("framework multipart payload has trailing bytes");
+    return true;
 }
 
 template <typename CreatePart,
@@ -989,7 +995,7 @@ struct envelope_part_t
         }
     }
 };
-struct envelope_parts_t
+template <std::size_t Count> struct envelope_parts_t
 {
     std::array<envelope_part_t, 2> messages;
     const auto *parts () const noexcept { return &messages; }
@@ -1064,6 +1070,32 @@ auto decode_application_payload_bytes (std::span<const std::uint8_t> bytes,
     return retain_body (packet_name, content_type, body, flow_id, flow_origin);
 }
 } // namespace
+
+zlink::message_t encode_application_frame (const zlink::message_t &frame)
+{
+    const envelope_parts_t<1> payload{
+      {envelope_part_t{frame.size (), nullptr, frame.bytes ()}}, std::nullopt, std::nullopt};
+    return encode_application_payload_into<native_wire_writer_t> (payload).take ();
+}
+
+std::optional<std::span<const std::uint8_t>>
+decode_application_frame (std::span<const std::uint8_t> bytes)
+{
+    return decode_application_payload_bytes (
+      bytes, false,
+      [] (auto packet, auto content, auto body, auto,
+          auto) -> std::optional<std::span<const std::uint8_t>> {
+          if (!framework_multipart_profile (packet, content))
+              throw service_wire_error_t ("framework application payload profile is unsupported");
+          std::span<const std::uint8_t> frame;
+          const bool accepted = read_application_parts_bytes (
+            body, [] (auto) {}, [&] (auto part) { frame = part; },
+            [] (auto count) { return count == 1; });
+          if (!accepted)
+              return std::nullopt;
+          return frame;
+      });
+}
 
 application_payload_t decode_application_payload (std::span<const std::uint8_t> bytes,
                                                   bool capture_flow)

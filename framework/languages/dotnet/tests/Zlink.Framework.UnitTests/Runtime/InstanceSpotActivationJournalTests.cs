@@ -652,9 +652,7 @@ public sealed class InstanceSpotActivationJournalTests
                     ZLinkPlacementObjectKind.InstanceSpot,
                     key,
                     "sample",
-                    "activation-root",
-                    SHA256.HashData(envelope),
-                    envelope.Length,
+                    ReadOnlyMemory<byte>.Empty,
                     new ZLinkMeshNodeDescriptorKey("mesh", nodeRid),
                     3,
                     owner.Token,
@@ -669,6 +667,13 @@ public sealed class InstanceSpotActivationJournalTests
                         )
                     )
                 )
+                {
+                    ActivationRecovery = new(
+                        "activation-root",
+                        SHA256.HashData(envelope),
+                        envelope.Length
+                    ),
+                }
             )
         );
         return (store, reserved.Reservation, envelope);

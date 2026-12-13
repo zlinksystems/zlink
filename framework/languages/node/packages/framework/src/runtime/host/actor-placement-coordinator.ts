@@ -1,5 +1,9 @@
 import { awaitWithAbort } from '../abort';
-import { createObjectOperationDeadline } from './object-operation-deadline';
+import {
+  DEFAULT_CREATION_CLEANUP_TIMEOUT_MS,
+  createObjectOperationDeadline,
+  readCreationAuthority
+} from './object-operation-deadline';
 import type { ZLinkOwnerLeaseTracker } from '../locations/lease-tracker';
 import { waitForAuthorityChange } from '../locations/authority-observation';
 import { sameAuthorityIncarnation } from '../locations/lifecycle-runtime';
@@ -10,7 +14,6 @@ import {
   internalFrameworkErrorKindFromWireReply,
   wireReplyFailureException
 } from '../framework-errors-internal';
-import { createHash } from 'node:crypto';
 import { RequestResult } from '../backend/runtime-values';
 import type { ActorRef, RoutingId, ZLinkActorCreateResult } from '../../contracts';
 import { ZLinkSpotKind } from '../../contracts';
@@ -36,10 +39,7 @@ import {
   decodeActorAuthorityIdentity,
   encodeActorAuthorityIdentity
 } from '../actors/actor-authority-publication';
-import {
-  decodeLocationCreationContent,
-  encodeLocationCreationContent
-} from '../locations/creation-content-reference';
+import { readCreationRequest } from '../locations/creation-request-record';
 import {
   decodeCreationOperationTerminal,
   encodeCreationOperationTerminal
@@ -165,8 +165,6 @@ export class ZLinkActorPlacementCoordinator {
     const remainingMs = Math.max(0, deadlineUnixMs - Date.now());
     const deadline = createObjectOperationDeadline(remainingMs, 'Actor creation', signal);
     const deadlineMs = performance.now() + remainingMs;
-    const contentReference = encodeLocationCreationContent(requestPayload);
-    const requestSha256 = createHash('sha256').update(requestPayload).digest();
     const excludedHostRuns = new Map<string, bigint>();
     const operationId = randomOperationId();
     try {
@@ -229,12 +227,7 @@ export class ZLinkActorPlacementCoordinator {
         const reserved = await this.options.store.reserve(
           {
             key: { kind: 'actor', globalId: actorId },
-            intent: {
-              stableType,
-              requestContentReference: contentReference,
-              requestSha256,
-              requestEncodedSize: BigInt(requestPayload.byteLength)
-            },
+            intent: { stableType, requestBytes: requestPayload },
             target: reservationTarget(target),
             creatingPayload,
             capacity: { actors: 1, spots: 0 }
@@ -295,7 +288,10 @@ export class ZLinkActorPlacementCoordinator {
               if (result === undefined || !isCompletedActorCreate(result)) {
                 const retained = await this.options.store.readCreationTerminal(operation);
                 if (retained.kind === 'found') {
-                  result = remoteActorCreateResult(retained.terminalEnvelope, target);
+                  result = remoteActorCreateResult(
+                    retained.terminalEnvelope,
+                    String(target.nodeRid)
+                  );
                 }
               }
               if (result === undefined) throw transportFailure;
@@ -410,15 +406,24 @@ export class ZLinkActorPlacementCoordinator {
     signal: AbortSignal
   ): Promise<ServiceUserSpotOperationResult> {
     const key = { kind: 'actor' as const, globalId: record.actorId };
-    const current = await this.options.store.readAuthority(
+    const current = await readCreationAuthority(
+      this.options.store,
       encodeAuthorityKey('actor', record.actorId),
+      'Actor creation',
       signal
     );
-    requireExactReservation(current, record);
-    if (current.kind !== 'snapshot') {
+    if (current.kind !== 'snapshot' || !matchesReservation(current, record)) {
+      const retained = await this.options.store.readCreationTerminal(
+        terminalPublicationIdentity(record),
+        signal
+      );
+      if (retained.kind === 'found') {
+        return remoteActorCreateResult(retained.terminalEnvelope, record.reservation.targetNodeRid);
+      }
       throw createInternalFrameworkException(
-        ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
-        `Actor '${record.actorId}' reservation is missing.`
+        ZLinkFrameworkInternalErrorKind.ActorLocationStale,
+        `Actor '${record.actorId}' reservation fence is stale.`,
+        true
       );
     }
     if (current.allocation.state === 'active') {
@@ -432,15 +437,22 @@ export class ZLinkActorPlacementCoordinator {
       return actorResult('existing', identity.actor);
     }
     const pending = current.pendingCreation!;
-    const requestPayload = decodeLocationCreationContent(
-      pending.requestContentReference,
-      pending.requestSha256,
-      pending.requestEncodedSize
-    );
     let local: Awaited<ReturnType<typeof materialize>>;
     let completion: Awaited<ReturnType<ZLinkObjectCreationStore['completeCreation']>>;
     try {
-      local = await materialize(requestPayload, current, signal);
+      signal.throwIfAborted();
+      const requestPayload = await readCreationRequest(this.options.store, pending, signal);
+      local =
+        requestPayload === undefined
+          ? {
+              result: 'failed',
+              error: createInternalFrameworkException(
+                ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
+                'Actor creation request failed integrity validation.'
+              )
+            }
+          : await awaitWithAbort(materialize(requestPayload, current, signal), signal);
+      signal.throwIfAborted();
       if (local.result === 'failed') {
         completion = await this.options.store.completeCreation(
           {
@@ -495,7 +507,10 @@ export class ZLinkActorPlacementCoordinator {
         );
       }
     } catch (error) {
-      const cleanup = createObjectOperationDeadline(1_000, 'Actor creation');
+      const cleanup = createObjectOperationDeadline(
+        DEFAULT_CREATION_CLEANUP_TIMEOUT_MS,
+        'Actor creation'
+      );
       try {
         await this.options.store.abort(
           {
@@ -514,7 +529,14 @@ export class ZLinkActorPlacementCoordinator {
       } finally {
         cleanup.close();
       }
+      if (signal.aborted) throw signal.reason;
       throw error;
+    }
+    if (completion.kind === 'alreadyCompleted' && local.result !== 'created') {
+      return remoteActorCreateResult(
+        completion.terminal.terminalEnvelope,
+        record.reservation.targetNodeRid
+      );
     }
     if (local.result === 'failed') {
       if (completion.kind !== 'failed' && completion.kind !== 'alreadyCompleted') {
@@ -639,31 +661,23 @@ function reservationTarget(target: ZLinkActorPlacementTarget) {
   };
 }
 
-function requireExactReservation(
-  current: Awaited<ReturnType<ZLinkAuthorityStore['readAuthority']>>,
+function matchesReservation(
+  current: ZLinkAuthoritySnapshot,
   record: ServiceActorCreateRecord
-): void {
-  const pending = current.kind === 'snapshot' ? current.pendingCreation : undefined;
-  if (
-    current.kind !== 'snapshot' ||
-    current.allocation.objectKind !== 'actor' ||
-    current.allocation.stableType !== record.stableType ||
-    current.objectGeneration !== record.reservation.objectGeneration ||
-    current.authorityOwnerGeneration !== record.reservation.authorityOwnerGeneration ||
-    !routingIdsEqual(current.allocation.descriptor.rid, record.reservation.targetNodeRid) ||
-    current.allocation.descriptorLifecycleGeneration !== record.reservation.targetNodeGeneration ||
-    current.ownerId !== record.reservation.targetOwnerId ||
-    current.ownerLeaseGeneration !== record.reservation.targetOwnerLeaseGeneration ||
-    (current.allocation.state === 'reserved' &&
-      (current.storeVersion.value !== record.reservation.expectedStoreVersion ||
-        pending?.reservationId !== record.reservation.reservationId))
-  ) {
-    throw createInternalFrameworkException(
-      ZLinkFrameworkInternalErrorKind.ActorCreateFailed,
-      `Actor '${record.actorId}' reservation fence is stale.`,
-      true
-    );
-  }
+): boolean {
+  return (
+    current.allocation.state === 'reserved' &&
+    current.allocation.objectKind === 'actor' &&
+    current.allocation.stableType === record.stableType &&
+    current.objectGeneration === record.reservation.objectGeneration &&
+    current.authorityOwnerGeneration === record.reservation.authorityOwnerGeneration &&
+    routingIdsEqual(current.allocation.descriptor.rid, record.reservation.targetNodeRid) &&
+    current.allocation.descriptorLifecycleGeneration === record.reservation.targetNodeGeneration &&
+    current.ownerId === record.reservation.targetOwnerId &&
+    current.ownerLeaseGeneration === record.reservation.targetOwnerLeaseGeneration &&
+    current.storeVersion.value === record.reservation.expectedStoreVersion &&
+    current.pendingCreation?.reservationId === record.reservation.reservationId
+  );
 }
 
 function actorResult(
@@ -743,7 +757,7 @@ function encodeActorTerminal(terminal: ActorTerminal): Buffer {
 
 function remoteActorCreateResult(
   terminalEnvelope: Uint8Array,
-  target: ZLinkActorPlacementTarget
+  targetNodeRid: string
 ): ServiceUserSpotOperationResult {
   const { terminalResult, failureCode, creation, applicationPayload } =
     decodeCreationOperationTerminal(terminalEnvelope);
@@ -760,7 +774,7 @@ function remoteActorCreateResult(
             actor: {
               actorId: creation.actor.actorId,
               generation: creation.actor.objectGeneration,
-              nodeRid: String(target.nodeRid)
+              nodeRid: targetNodeRid
             }
           })
     },
@@ -768,13 +782,19 @@ function remoteActorCreateResult(
   };
 }
 
+function terminalPublicationIdentity(
+  record: ServiceActorCreateRecord
+): ZLinkCreationOperationIdentity {
+  return {
+    sourceNodeRid: record.sourceNodeRid as RoutingId,
+    sourceNodeGeneration: record.sourceNodeGeneration,
+    operationId: record.operation
+  };
+}
+
 function terminalPublication(record: ServiceActorCreateRecord, terminalEnvelope: Uint8Array) {
   return {
-    operation: {
-      sourceNodeRid: record.sourceNodeRid as RoutingId,
-      sourceNodeGeneration: record.sourceNodeGeneration,
-      operationId: record.operation
-    },
+    operation: terminalPublicationIdentity(record),
     terminalEnvelope,
     operationDeadline: new Date(Number(record.deadlineUnixMs))
   };

@@ -77,7 +77,8 @@ bool raw_mesh_node_owner_t::reply_infrastructure (service_mailbox_reply_view_t r
 bool raw_mesh_node_owner_t::reply_user_spot_create (
   service_mailbox_reply_view_t request,
   result_t<protocol::user_spot_create_reply_t> outcome,
-  std::optional<protocol::application_payload_t> application_reply)
+  std::optional<protocol::application_payload_t> application_reply,
+  std::exception_ptr local_cause)
 {
     if (!request.correlation
         || (outcome && outcome.value ().header.correlation != *request.correlation))
@@ -88,6 +89,10 @@ bool raw_mesh_node_owner_t::reply_user_spot_create (
         throw std::invalid_argument ("failed User Spot create reply cannot carry a payload");
     const auto local = _topology.local_descriptor ();
     const bool local_source = request.source_routing_id == local.node_routing_id;
+    if (local_source && local_cause)
+        return _operations->complete (
+          operation_id (local.lifecycle_generation, *request.correlation),
+          detail::result_access_t::failure<zlink::message_t> (std::move (local_cause)));
     if (local_source) {
         const auto id = operation_id (local.lifecycle_generation, *request.correlation);
         if (!outcome)

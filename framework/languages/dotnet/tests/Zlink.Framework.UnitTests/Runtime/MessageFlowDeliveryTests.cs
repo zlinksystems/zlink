@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using Microsoft.Extensions.DependencyInjection;
@@ -11,6 +12,118 @@ namespace Zlink.Framework.UnitTests;
 
 public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelper output)
 {
+    [Fact]
+    public async Task RuntimeErrorSinkDoesNotWaitForBlockedTraceListener()
+    {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(MessageFlowDeliveryTests),
+                nameof(RuntimeErrorSinkDoesNotWaitForBlockedTraceListener)
+            )
+        )
+            return;
+
+        var listener = new BlockingTraceListener();
+        Trace.Listeners.Add(listener);
+        try
+        {
+            using var sink = new ZLinkRuntimeErrorSink();
+            var report = Task.Run(() =>
+                sink.CaptureGenerationReporter()(new InvalidOperationException("blocked trace"))
+            );
+            await listener.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            try
+            {
+                await report.WaitAsync(TimeSpan.FromSeconds(5));
+            }
+            finally
+            {
+                listener.Release.Set();
+            }
+            WaitForDelivery();
+            Assert.Contains(listener.Messages, message => message.Contains("blocked trace"));
+        }
+        finally
+        {
+            listener.Release.Set();
+            Trace.Listeners.Remove(listener);
+            listener.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task Mesh_cutover_trace_does_not_wait_for_blocked_trace_listener()
+    {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(MessageFlowDeliveryTests),
+                nameof(Mesh_cutover_trace_does_not_wait_for_blocked_trace_listener)
+            )
+        )
+            return;
+
+        var listener = new BlockingTraceListener();
+        Trace.Listeners.Add(listener);
+        var failure = new InvalidOperationException("blocked mesh cutover");
+        try
+        {
+            var report = Task.Run(() =>
+                ZLinkMessageFlowDelivery.SubmitTraceError(
+                    "ZLink relocation cutover failed for object 'object-118' (kind actor, "
+                        + "relocation relocation-118, source node node-118): "
+                        + failure
+                )
+            );
+            await listener.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await report.WaitAsync(TimeSpan.FromSeconds(5));
+            listener.Release.Set();
+            WaitForDelivery();
+            Assert.Contains(
+                listener.Messages,
+                message =>
+                    message.Contains("object-118", StringComparison.Ordinal)
+                    && message.Contains("blocked mesh cutover", StringComparison.Ordinal)
+            );
+        }
+        finally
+        {
+            listener.Release.Set();
+            Trace.Listeners.Remove(listener);
+            listener.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task StderrWriteFailureDoesNotConsumeLoggerFailureRole()
+    {
+        if (
+            await IsolatedTestProcess.RunIsolatedAsync(
+                typeof(MessageFlowDeliveryTests),
+                nameof(StderrWriteFailureDoesNotConsumeLoggerFailureRole)
+            )
+        )
+            return;
+
+        var original = Console.Error;
+        Console.SetError(new FailingTextWriter());
+        ZLinkMessageFlowDelivery.SubmitStderr("stderr failure role");
+        Console.SetError(original);
+        WaitForDelivery();
+
+        Assert.Equal(
+            1,
+            ZLinkMessageFlowDelivery.Shared.FailureCount(ZLinkTelemetryProviderRole.Stderr)
+        );
+        Assert.Equal(
+            0,
+            ZLinkMessageFlowDelivery.Shared.FailureCount(ZLinkTelemetryProviderRole.Logger)
+        );
+        Assert.Equal(
+            0,
+            ZLinkMessageFlowDelivery.Shared.FailureCount(ZLinkTelemetryProviderRole.Fallback)
+        );
+    }
+
     [Fact]
     public async Task NoProviderDetailedSkipsCaptureAndBuildersWithoutAllocating()
     {
@@ -589,7 +702,8 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
             return;
 
         var previous = Console.Error;
-        using var stderr = new StringWriter();
+        var capturedStderr = new StringWriter();
+        using var stderr = TextWriter.Synchronized(capturedStderr);
         try
         {
             Console.SetError(stderr);
@@ -613,7 +727,7 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
 
         Assert.Equal(
             $"ZLink telemetry Logger provider failed: InvalidOperationException: first\\nsecond\\nthird{Environment.NewLine}",
-            stderr.ToString()
+            capturedStderr.ToString()
         );
     }
 
@@ -1003,6 +1117,29 @@ public sealed class MessageFlowDeliveryTests(Xunit.Abstractions.ITestOutputHelpe
             entered.Set();
             release.Wait();
         }
+    }
+
+    private sealed class BlockingTraceListener : TraceListener
+    {
+        internal TaskCompletionSource Entered { get; } = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        internal ManualResetEventSlim Release { get; } = new();
+        internal ConcurrentQueue<string> Messages { get; } = new();
+
+        public override void Write(string? message) { }
+
+        public override void WriteLine(string? message)
+        {
+            Messages.Enqueue(message ?? string.Empty);
+            Entered.TrySetResult();
+            Release.Wait();
+        }
+    }
+
+    private sealed class FailingTextWriter : StringWriter
+    {
+        public override void WriteLine(string? value) => throw new IOException("stderr failed");
     }
 }
 

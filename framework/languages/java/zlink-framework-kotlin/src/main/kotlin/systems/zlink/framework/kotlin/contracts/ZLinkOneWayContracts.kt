@@ -16,14 +16,20 @@ import systems.zlink.framework.streams.ZLinkSessionDispatchContext
 interface ZLinkKotlinMessageSendCall {
     fun metadata(key: String, value: String): ZLinkKotlinMessageSendCall
 
+    fun submit_sync()
+
     suspend fun await()
 }
 
 interface ZLinkKotlinSubmissionCall {
+    fun submit_sync()
+
     suspend fun await()
 }
 
 interface ZLinkKotlinRequestCall<TReply : Any> {
+    fun submit_sync(): TReply
+
     fun submit(): systems.zlink.framework.channels.ZLinkRequestStage<TReply>
 
     fun metadata(key: String, value: String): ZLinkKotlinRequestCall<TReply>
@@ -101,6 +107,8 @@ interface ZLinkKotlinActorClient {
 }
 
 interface ZLinkKotlinActorCreateCall {
+    fun submit_sync(): ZLinkActorCreateResult
+
     fun inMesh(meshName: String): ZLinkKotlinActorCreateCall
 
     fun request(request: Any): ZLinkKotlinActorCreateCall
@@ -151,6 +159,8 @@ interface ZLinkKotlinSpotRequestCall<TReply : Any> {
 }
 
 interface ZLinkKotlinSpotCreateCall {
+    fun submit_sync(): ZLinkSpotCreateResult
+
     fun inMesh(meshName: String): ZLinkKotlinSpotCreateCall
 
     fun request(request: Any): ZLinkKotlinSpotCreateCall
@@ -169,6 +179,8 @@ interface ZLinkKotlinSpotManager {
 }
 
 interface ZLinkKotlinSessionSendCall {
+    fun submit_sync()
+
     fun metadata(key: String, value: String): ZLinkKotlinSessionSendCall
 
     fun compress(): ZLinkKotlinSessionSendCall
@@ -177,6 +189,8 @@ interface ZLinkKotlinSessionSendCall {
 }
 
 interface ZLinkKotlinSessionReplyCall {
+    fun submit_sync()
+
     fun compress(): ZLinkKotlinSessionReplyCall
 
     suspend fun await()
@@ -202,6 +216,8 @@ interface ZLinkKotlinBoundSession {
 }
 
 interface ZLinkKotlinWorkerCall<T> {
+    fun submit_sync(): T
+
     suspend fun await(): T
 
     suspend fun yield(): T

@@ -364,3 +364,27 @@ internal interface IZLinkBackendBoundSessionBind
         CancellationToken cancellationToken
     );
 }
+
+internal interface IZLinkBackendBoundSessionSend
+{
+    void SetBoundSessionSendHandler(
+        Func<
+            RoutingId,
+            Pb.BoundSessionSend,
+            byte[],
+            ValueTask
+        > handler
+    );
+    SubmitResult SendBoundSession(
+        RoutingId sessionNodeRid,
+        Pb.BoundSessionSend record,
+        byte[] frame,
+        CancellationToken cancellationToken
+    );
+    ValueTask SendBoundSessionAsync(
+        RoutingId sessionNodeRid,
+        Pb.BoundSessionSend record,
+        byte[] frame,
+        CancellationToken cancellationToken
+    );
+}

@@ -40,10 +40,12 @@
         <Compile Include="GlobalUsings.cs"/>
         <Compile Include="Protocol/ErrorAndModeTests.cs"/>
         <Compile Include="Protocol/HeaderCodecTests.cs"/>
+        <Compile Include="Protocol/UnreliableHeaderCodecTests.cs"/>
         <Compile Include="Support/StreamConnectorTestSupport.cs"/>
         <Compile Include="Transport/ActorBindingTests.cs"/>
         <Compile Include="Transport/AdmissionTests.cs"/>
         <Compile Include="Transport/AdmissionQueueTests.cs"/>
+        <Compile Include="Transport/ByteStreamUnreliableTests.cs"/>
         <Compile Include="Transport/CloseAndWriteCompletionTests.cs"/>
         <Compile Include="Transport/ConnectionEndingTests.cs"/>
         <Compile Include="Transport/DirectConnectionTests.cs"/>

@@ -1190,6 +1190,7 @@ internal sealed partial class ZLinkProviderLocationRepository(
             ZLinkStoreReadResult result;
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 result = await provider.ReadAsync(key, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception error)
@@ -1208,6 +1209,7 @@ internal sealed partial class ZLinkProviderLocationRepository(
             ZLinkStoreWriteResult result;
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 result = await provider
                     .WriteAsync(request, cancellationToken)
                     .ConfigureAwait(false);
@@ -1232,6 +1234,7 @@ internal sealed partial class ZLinkProviderLocationRepository(
         {
             try
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 return await provider.ScanAsync(request, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception error)

@@ -10,7 +10,7 @@ owned by the specification; this page holds only the C++-specific values.
 |---|---|---|---|
 | `grpc-cpp` | `PrepareAsyncEcho` + `CompletionQueue` (unary) | `PrepareAsyncCommand`, `Empty` reply | vcpkg `gRPC::grpc++` |
 | `zlink-cpp` | raw ROUTER `request(peer).message(...).async()` | command-only raw ROUTER `send(peer).message(...).async()` | packaged `zlink::cpp` |
-| `zlink-framework-cpp` | `route_client_t::request_to_channel(...).async<BenchPayload>()` | `route_client_t::send_to_channel(...).async()` | repository `zlink::framework`, `zlink::framework_codec_protobuf` |
+| `zlink-framework-cpp` | `route_client_t::request_to_channel(...).async<BenchPayload>()` | `route_client_t::send_to_channel(...).async()` | repository `zlink::framework` (built-in Protobuf) |
 
 Every row uses the same `BenchPayload` protobuf DTO and the 29-byte header in front of the body
 (spec §6). Raw sends two parts (envelope and protobuf body) and separates the request and command

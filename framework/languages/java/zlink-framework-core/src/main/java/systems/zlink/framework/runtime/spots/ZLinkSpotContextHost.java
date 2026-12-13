@@ -121,7 +121,6 @@ abstract class ZLinkSpotContextHost {
     abstract CompletionStage<Void> enqueueActorDispatch(
             ZLinkActorDispatchTarget target,
             String actorId,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable release,
             CompletableFuture<Void> admission,

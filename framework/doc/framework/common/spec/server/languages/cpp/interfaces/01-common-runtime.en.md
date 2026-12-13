@@ -138,8 +138,11 @@ following rules apply.
 
 - A template header only has type check and public facade forwarding.
 - A public class's state only uses a public contract type.
-- An optional dependency type, such as JSON, MessagePack, or Protobuf,
- can appear only in that codec extension's public contract.
+- An optional dependency type, such as MessagePack, can appear only in
+ that codec extension's public contract. The protobuf runtime type the
+ built-in codec uses (`google::protobuf::MessageLite`) may appear in a
+ Framework public header, and the installed package exports that
+ dependency as a public one.
 - A contract test only includes an installed public header.
 - A public inline function doesn't manipulate transport state beyond
  public validation and forwarding.
@@ -348,8 +351,9 @@ callbacks remain alive until owner shutdown finishes.
 The Framework uses a typed JSON serializer as its default path. The
 handler and messaging API receive a payload type, and the application
 doesn't handle a registry, type-erased pointer, encoder callback, or
-raw dispatch table. A payload that can't be expressed as JSON selects a
-codec extension package through `options.codecs().use(...)`. The
+raw dispatch table. A protobuf-generated type goes through the built-in
+Protobuf codec. A payload that the built-in codecs can't express selects
+a codec extension package through `options.codecs().use(...)`. The
 extension package's registry wiring and payload conversion are a
 runtime-internal contract and aren't exposed in the application public
 header. Even when the Framework, connector, and HTTP client change
@@ -368,9 +372,7 @@ path does not transform another representation and instead completes it with
 
 ```cmake
 target_link_libraries(app PRIVATE zlink::cpp)
-
-# Add only when Protobuf is needed.
-target_link_libraries(app PRIVATE zlink::framework_codec_protobuf)
+# The JSON and Protobuf codecs are built in and need no separate link.
 ```
 
 ### 5.1 DTO and Enum Declarations for the Default Typed JSON
@@ -541,6 +543,7 @@ public:
  explicit worker_call_t(executor_t executor);
  worker_call_t &timeout (std::chrono::milliseconds value);
  task_t<TResult> async ();
+ TResult submit ();   // blocking; InvalidOperation in a runtime execution context (F2-a)
  task_t<TResult> yield ();
 };
 

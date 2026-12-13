@@ -732,9 +732,7 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                         ZLinkPlacementObjectKind.InstanceSpot,
                         key,
                         operation.Target.StableType,
-                        stored.Reference,
-                        envelopeHash,
-                        envelope.Length,
+                        ReadOnlyMemory<byte>.Empty,
                         new ZLinkMeshNodeDescriptorKey(
                             operation.Target.MeshName,
                             operation.Target.TargetNodeRid
@@ -751,7 +749,10 @@ internal sealed class ZLinkInstanceSpotActivationTarget(
                                 1
                             )
                         )
-                    ),
+                    )
+                    {
+                        ActivationRecovery = new(stored.Reference, envelopeHash, envelope.Length),
+                    },
                     cancellationToken
                 )
                 .ConfigureAwait(false);

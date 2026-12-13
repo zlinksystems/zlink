@@ -12,6 +12,8 @@ internal sealed class ZLinkStreamSendBuilder<TMessage>(
     private bool _compress;
     private int _executed;
 
+    public bool CompressionEnabled => _compress;
+
     private readonly string _messageName = MessageNameResolver.Resolve(typeof(TMessage));
     private ZlinkStreamMetadata _metadata = ZlinkStreamMetadata.Empty;
 

@@ -58,6 +58,27 @@ namespace service = zlink::framework::runtime::host;
 
 class actor_dispatch_admission_token_t;
 class spot_context_state_t;
+
+// Application-signaled readiness state of one Spot context. Only the node state lane
+// reads or changes it, and every transition happens in one lane turn, so the host poll,
+// the source capture and the completion owner decide from the same value.
+enum class relocation_ready_phase_t
+{
+    unregistered,      // no readiness registered
+    source_registered, // registered before the boundary; the barrier may carry the capture
+    completing,        // completion owned; the callback has not run yet
+    target_pending     // target Spot waits for its commit to complete readiness
+};
+
+struct relocation_ready_state_t
+{
+    relocation_ready_phase_t phase = relocation_ready_phase_t::unregistered;
+    // Set only in source_registered.
+    std::shared_ptr<deferred_barrier_t> barrier;
+    // The serial turn that registered the deferral; only that turn rejects
+    // later Framework operations (Spot model §5.1).
+    std::weak_ptr<serial_turn_t> turn;
+};
 class spot_node_builder_state_t;
 
 extern thread_local constinit const spot_context_state_t *current_callback_context;
@@ -139,6 +160,7 @@ class spot_node_builder_state_t
         std::string spot_name;
         std::shared_ptr<task_completion_source_t<void>> completion;
         std::uint64_t reservation = 0;
+        std::uint64_t object_generation = 0;
         // Queue resource only; the existing preparation operation owns application admission.
         std::weak_ptr<spot_context_state_t> context;
     };
@@ -969,6 +991,9 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
     void defer_relocation_ready ();
     void ensure_relocation_turn_open () const;
     void complete_relocation_ready (spot_relocation_ready_outcome_t outcome);
+    // Runs the completion that the caller owns (phase completing), outside the lane.
+    void run_relocation_ready_completion (std::shared_ptr<deferred_barrier_t> barrier,
+                                          spot_relocation_ready_outcome_t outcome);
     void drain_serial ();
     void cancel_timers () noexcept;
 
@@ -988,11 +1013,7 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
       spot_relocation_coordination_mode_t::framework_managed;
     spot_lifecycle_domain_t lifecycle_domain = spot_lifecycle_domain_t::user ();
     bool relocation_boundary_active = false;
-    bool relocation_ready_deferred = false;
-    std::shared_ptr<deferred_barrier_t> relocation_ready_barrier;
-    // The serial turn that registered the deferral; only that turn rejects
-    // later Framework operations (Spot model §5.1).
-    std::weak_ptr<serial_turn_t> relocation_ready_turn;
+    relocation_ready_state_t relocation_ready;
     std::vector<spot_packet_descriptor_t> packets;
     std::vector<spot_handler_descriptor_t> handlers;
     std::vector<spot_handler_registry_t::invoker_t> handler_invokers;
@@ -1075,6 +1096,15 @@ class spot_context_state_t : public std::enable_shared_from_this<spot_context_st
             return false;
         merged_close_results.push_back (done);
         return true;
+    }
+
+    // Spots whose capture waits for the application's readiness registration.
+    bool uses_application_readiness () const noexcept
+    {
+        return !is_entry_spot () && !is_instance_spot ()
+               && execution_mode == user_spot_execution_mode_t::spot_wide
+               && relocation_coordination_mode
+                    == spot_relocation_coordination_mode_t::application_signaled;
     }
 
     bool is_entry_spot () const noexcept { return lifecycle_domain.is_entry (); }
@@ -1660,6 +1690,7 @@ class spot_node_runtime_t
                                    std::function<void ()> seal = {}) const;
     task_t<result_t<void>> open_local_actor_handoff (actor_ref_t actor_ref,
                                                      std::string expected_source_transfer = {});
+    task_t<void> track_reserved_actor (actor_ref_t actor);
     void cancel_local_actor_handoff (const actor_ref_t &actor_ref);
     // In-flight handoff (spot-actor §10): drains the packets preserved while the
     // actor was moving, in arrival order. The commit path calls this once to fill
@@ -1818,7 +1849,8 @@ class spot_node_runtime_t
       std::shared_ptr<actor_dispatch_admission_token_t> admission_token = {},
       std::shared_ptr<runtime::serial_application_record_t> application_record = {},
       spot_handler_registry_t::actor_queue_dispatch_t actor_queue_dispatch =
-        spot_handler_registry_t::actor_queue_dispatch_t::acquire);
+        spot_handler_registry_t::actor_queue_dispatch_t::acquire,
+      std::optional<handoff_identity_t> accepted_handoff = std::nullopt);
     task_t<zlink::message_t> notify_actor_disconnected_erased (void *instance,
                                                                std::type_index actor_type,
                                                                actor_gateway_runtime_t gateway,
@@ -1905,11 +1937,11 @@ class spot_node_runtime_t
         return std::string (actor_type) + ":" + std::string (actor_id);
     }
 
-    /* `refuse_destroyed` re-checks the destroy tombstone in the same lane turn
-     * that installs, so a destroy landing inside the factory window cannot be
-     * resurrected by a late install; the caller then reports the actor as
-     * destroyed. Join paths pass false: a join legitimately recreates a
-     * destroyed actor in a new generation and clears the tombstone on commit. */
+    /* `refuse_destroyed` checks the generation and destroy tombstone in the
+     * install turn. A cancelled initial Entry join cannot publish its late
+     * factory result after the pending Actor was discarded. Relocation may
+     * recreate an Actor for an accepted transfer and clears its tombstone
+     * when the membership is committed. */
     std::shared_ptr<void> install_actor_instance (const actor_ref_t &actor_ref,
                                                   const std::string &key,
                                                   std::shared_ptr<void> instance,

@@ -1,4 +1,6 @@
 import { ServiceWireFrameworkErrorCode as code } from '../../packages/framework/src/runtime/foundation/service-wire-constants';
+import { creationPreparationError } from '../../packages/framework/src/runtime/creation-preparation-error';
+import { createHash } from 'node:crypto';
 import {
   createActive,
   reserveRequest,
@@ -57,7 +59,7 @@ import {
 import { publishInitialActorAuthority } from '../../packages/framework/src/runtime/actors/actor-authority-publication';
 import { encodeActorAuthorityPayload } from '../../packages/framework/src/runtime/actors/actor-authority-payload-codec';
 import { DefaultZLinkActorManager } from '../../packages/framework/src/runtime/actors';
-import { decodeFrameworkCreationPayload } from '../../packages/framework/src/runtime/messaging/creation-payload-codec';
+import { readFrameworkCreationPayload } from '../../packages/framework/src/runtime/messaging/creation-payload-codec';
 import {
   internalFrameworkErrorKind,
   internalFrameworkWireReply,
@@ -83,6 +85,15 @@ const detachedTaskRunner = new ZLinkRuntimeTaskRunner(
   new ZLinkRuntimeTaskErrorSink(),
   new AbortController().signal
 );
+
+function instanceReservationIntent(spotId: string) {
+  return {
+    stableType: 'room',
+    requestContentReference: `request:${spotId}`,
+    requestSha256: Buffer.alloc(32, 1),
+    requestEncodedSize: 10n
+  };
+}
 
 for (const backend of ['provider', 'memory'] as const) {
   for (const kind of ['user_spot', 'instance_spot'] as const) {
@@ -164,23 +175,25 @@ for (const backend of ['provider', 'memory'] as const) {
           );
         };
         await configure(old);
-        const baseRequest = reserveRequest(`ended-${kind}-${scenario}`, target('node-a', 'owner-a'));
+        const spotId = `ended-${kind}-${scenario}`;
+        const base = reserveRequest(spotId, target('node-a', 'owner-a'));
         const request = {
-          ...baseRequest,
-          key: { ...baseRequest.key, kind },
+          ...base,
+          key: { kind, globalId: spotId },
+          intent: kind === 'instance_spot' ? instanceReservationIntent(spotId) : base.intent,
           creatingPayload:
             kind === 'instance_spot'
               ? encodeServiceInstanceAuthorityPayload({
                   state: 'coldActivating',
                   stableType: 'room',
-                  spotId: baseRequest.key.globalId,
+                  spotId,
                   ownerId: old.ownerId,
                   ownerLeaseGeneration: old.leaseGeneration,
                   ownerMeshName: old.meshName,
                   ownerNodeRid: old.rid,
                   ownerNodeGeneration: old.lifecycleGeneration
                 })
-              : baseRequest.creatingPayload,
+              : base.creatingPayload,
           capacity: {
             actors: 0,
             spots: 1,
@@ -232,9 +245,7 @@ for (const backend of ['provider', 'memory'] as const) {
             key: { kind: 'actor' as const, globalId: actorId },
             intent: {
               stableType: 'player',
-              requestContentReference: 'inline-v1:' + Buffer.from(`request:${actorId}`).toString('base64url'),
-              requestSha256: Buffer.alloc(32, 2),
-              requestEncodedSize: 10n
+              requestBytes: Buffer.alloc(10, 2)
             },
             target: request.target,
             creatingPayload: actorAuthorityPayload(actorId, request.target, 'creating'),
@@ -334,7 +345,8 @@ for (const backend of ['provider', 'memory'] as const) {
                   key: {
                     ...next.key,
                     kind: kind === 'user_spot' ? ('instance_spot' as const) : ('user_spot' as const)
-                  }
+                  },
+                  intent: kind === 'user_spot' ? instanceReservationIntent(spotId) : base.intent
                 };
           assert.equal((await store.reserve(mismatched)).kind, 'typeMismatch');
           assert.deepEqual(
@@ -686,9 +698,7 @@ for (const backend of ['provider', 'memory'] as const) {
           key: { kind: 'actor' as const, globalId: actorId },
           intent: {
             stableType: 'player',
-            requestContentReference: 'inline-v1:' + Buffer.from(`request:${actorId}`).toString('base64url'),
-            requestSha256: Buffer.alloc(32, 2),
-            requestEncodedSize: 10n
+            requestBytes: Buffer.alloc(10, 2)
           },
           target: placement(descriptor),
           creatingPayload: memberPayload(actorId, descriptor, 'creating'),
@@ -824,9 +834,7 @@ for (const backend of ['provider', 'memory'] as const) {
             key: { kind: 'actor', globalId: 'member-a' },
             intent: {
               stableType: 'player',
-              requestContentReference: 'inline-v1:' + Buffer.from('request:member-a-before-spot-release').toString('base64url'),
-              requestSha256: Buffer.alloc(32, 4),
-              requestEncodedSize: 10n
+              requestBytes: Buffer.alloc(10, 4)
             },
             target: placement(live),
             creatingPayload: actorAuthorityPayload('member-a', placement(live), 'creating'),
@@ -842,9 +850,7 @@ for (const backend of ['provider', 'memory'] as const) {
             key: { kind: 'actor', globalId: 'member-a' },
             intent: {
               stableType: 'player',
-              requestContentReference: 'inline-v1:' + Buffer.from('request:member-a-reclaimed').toString('base64url'),
-              requestSha256: Buffer.alloc(32, 3),
-              requestEncodedSize: 10n
+              requestBytes: Buffer.alloc(10, 3)
             },
             target: placement(live),
             creatingPayload: actorAuthorityPayload('member-a', placement(live), 'creating'),
@@ -964,9 +970,7 @@ for (const backend of ['provider', 'memory'] as const) {
               key: { kind: 'actor', globalId: 'member-a' },
               intent: {
                 stableType: 'player',
-                requestContentReference: 'inline-v1:' + Buffer.from('request:member-a-reclaimed').toString('base64url'),
-                requestSha256: Buffer.alloc(32, 3),
-                requestEncodedSize: 10n
+                requestBytes: Buffer.alloc(10, 3)
               },
               target: placement(live),
               creatingPayload: actorAuthorityPayload('member-a', placement(live), 'creating'),
@@ -1022,9 +1026,7 @@ for (const backend of ['provider', 'memory'] as const) {
           key: { kind: 'actor', globalId: 'member-a' },
           intent: {
             stableType: 'player',
-            requestContentReference: 'inline-v1:' + Buffer.from('request:member-a-again').toString('base64url'),
-            requestSha256: Buffer.alloc(32, 3),
-            requestEncodedSize: 10n
+            requestBytes: Buffer.alloc(10, 3)
           },
           target: placement(live),
           creatingPayload: actorAuthorityPayload('member-a', placement(live), 'creating'),
@@ -2003,7 +2005,7 @@ test('a late Commit wins against reservation release only by winning the Store b
   assert.equal(committed, true);
 });
 
-test('startup releases previous lifecycle Creating and capacity before deleting its root', async () => {
+async function seedStaleInstanceActivation() {
   const provider = new ZLinkInMemoryProviderLocationStore(() => new Date(100));
   const store = new ZLinkLocationStoreRepository(provider, () => new Date(100));
   const initial = await writeTargetDescriptor(store, 'owner-a', 'node-a', 60_000);
@@ -2027,6 +2029,7 @@ test('startup releases previous lifecycle Creating and capacity before deleting 
   const request = {
     ...reserveRequest('startup-root', target('node-a', 'owner-a')),
     key: { kind: 'instance_spot' as const, globalId: 'startup-root' },
+    intent: instanceReservationIntent('startup-root'),
     capacity: {
       actors: 0,
       spots: 1,
@@ -2049,7 +2052,6 @@ test('startup releases previous lifecycle Creating and capacity before deleting 
     { ...descriptor, lifecycleGeneration: 2n },
     ZLinkLocationWriteIntent.NewClaim
   );
-  let rootExists = true;
   const sink = {
     status: () => ({ routingId: 'node-a', lifecycleGeneration: 2n, descriptorRevision: 1n }),
     rememberSpotRoute() {},
@@ -2066,6 +2068,12 @@ test('startup releases previous lifecycle Creating and capacity before deleting 
       throw new Error('old creation was completed');
     }
   };
+  return { provider, store, sink };
+}
+
+test('startup releases previous lifecycle Creating and capacity before deleting its root', async () => {
+  const { provider, store, sink } = await seedStaleInstanceActivation();
+  let rootExists = true;
   const runtime = new ZLinkStatefulAuthorityRouteRuntime({
     store,
     creationStore: store,
@@ -2089,6 +2097,24 @@ test('startup releases previous lifecycle Creating and capacity before deleting 
   });
   await runtime.start();
   assert.equal(rootExists, false);
+});
+
+test('startup without a Relocation Store skips Instance activation recovery', async () => {
+  const { store, sink } = await seedStaleInstanceActivation();
+  const runtime = new ZLinkStatefulAuthorityRouteRuntime({
+    store,
+    creationStore: store,
+    meshNodes: new Map([['mesh', sink as never]]),
+    pageSize: 100,
+    reportError(error) {
+      throw error;
+    }
+  });
+  await runtime.start();
+  assert.equal(
+    (await store.readAuthority(encodeAuthorityKey('instance_spot', 'startup-root'))).kind,
+    'snapshot'
+  );
 });
 
 test('provider reclaims Reserved after descriptor lifecycle replacement with a live lease', async () => {
@@ -2294,8 +2320,8 @@ test('generic reservation is the only Missing to Pending to Active path', async 
   assert.equal(reserved.creating.ownerId, 'owner-a');
   assert.deepEqual(reserved.creating.pendingCreation, {
     reservationId: reserved.reservationId,
-    requestContentReference: 'inline-v1:' + Buffer.from('request:room').toString('base64url'),
-    requestSha256: Buffer.alloc(32, 1),
+    requestContentReference: 'record-v1',
+    requestSha256: createHash('sha256').update(Buffer.alloc(10, 1)).digest(),
     requestEncodedSize: 10n
   });
 
@@ -2563,9 +2589,14 @@ test('creation terminal codec round-trips taxonomy failures and rejects malforme
 test('initial Actor authority publication stores a schema creation terminal', async () => {
   const store = authority(new Set(['mesh:node-a:1:owner-a:1']));
   const completeCreation = store.completeCreation.bind(store);
+  const requestBytes = Buffer.from([0x00, 0xff]);
   let terminalEnvelope: Uint8Array | undefined;
   let terminalOperation: ZLinkCreationOperationIdentity | undefined;
   store.completeCreation = async (request, signal) => {
+    assert.deepEqual(
+      Buffer.from((await store.readCreationRequest(request.reservationId))!),
+      requestBytes
+    );
     terminalEnvelope = request.completion.terminal.terminalEnvelope;
     terminalOperation = request.completion.terminal.operation;
     return await completeCreation(request, signal);
@@ -2584,7 +2615,8 @@ test('initial Actor authority publication stores a schema creation terminal', as
     owner: owner('owner-a', 1n),
     spotId: 'entry-node-a',
     spotGeneration: 1n,
-    spotKind: ZLinkSpotKind.Entry
+    spotKind: ZLinkSpotKind.Entry,
+    requestBytes
   });
 
   if (terminalEnvelope === undefined) throw new Error('Publication omitted creation terminal.');
@@ -2628,7 +2660,8 @@ test('initial Actor authority publication does not hide abort transport failure'
         owner: owner('owner-a', 1n),
         spotId: 'entry-node-a',
         spotGeneration: 1n,
-        spotKind: ZLinkSpotKind.Entry
+        spotKind: ZLinkSpotKind.Entry,
+        requestBytes: Buffer.from('creation request')
       }),
     abortFailure
   );
@@ -2939,7 +2972,7 @@ test('Actor payload decode failure aborts without recording a terminal', async (
       return await targetCoordinator.handleRemoteCreate(
         { kind: 'actorCreate', correlation: 1n, ...request },
         async (requestPayload) => {
-          decodeFrameworkCreationPayload(requestPayload);
+          readFrameworkCreationPayload(requestPayload);
           throw new Error('invalid payload must not reach the application callback');
         },
         AbortSignal.timeout(1_000)
@@ -3166,6 +3199,7 @@ test('User Spot rejection is terminal and aborts the Location reservation withou
   const coordinator = new ZLinkUserSpotCreationCoordinator({
     leaseTracker: creationLeaseTracker(store),
     store,
+    encodeRemoteReply: (reply) => Buffer.from(JSON.stringify(reply)),
     target: async () => ({
       meshName: 'mesh',
       nodeRid: 'node-a',
@@ -3257,7 +3291,7 @@ test('User Spot reconciliation and abort cleanup stop at their bounded cleanup d
           timeoutMs: 1_000
         },
         async () => {
-          throw new Error('factory failed');
+          throw creationPreparationError(new Error('target retired before the factory'));
         }
       ),
     AggregateError
@@ -3479,7 +3513,13 @@ test('User Spot creation reserves at the source and materializes exact Pending c
     }),
     remoteCreate: async (_meshName, _targetNodeRid, record) => {
       const coordinated = await targetCoordinator.handleRemoteCreate(
-        { kind: 'userSpotCreate', correlation: 1n, operation: { high: 1n, low: 1n }, ...record },
+        {
+          kind: 'userSpotCreate',
+          meshName: _meshName,
+          correlation: 1n,
+          operation: { high: 1n, low: 1n },
+          ...record
+        },
         async (requestPayload) => {
           materializations++;
           assert.deepEqual(requestPayload, Buffer.from('create'));
@@ -3538,7 +3578,7 @@ test('User Spot creation reserves at the source and materializes exact Pending c
   if (ready.kind === 'snapshot') assert.equal(ready.allocation.state, 'active');
 });
 
-test('remote User Spot target aborts the exact reservation when materialization fails', async () => {
+test('remote User Spot target records Failed and releases the exact reservation when materialization fails', async () => {
   const store = authority(new Set(['mesh:node-b:2:owner-b:2']));
   const targetCoordinator = new ZLinkUserSpotCreationCoordinator({
     leaseTracker: creationLeaseTracker(store),
@@ -3556,22 +3596,35 @@ test('remote User Spot target aborts the exact reservation when materialization 
       isLocal: false
     }),
     remoteCreate: async (_meshName, _targetNodeRid, record) => {
+      const operation = {
+        sourceNodeRid: 'source-node',
+        sourceNodeGeneration: 1n,
+        operationId: { high: 1n, low: 1n }
+      };
       await assert.rejects(
         () =>
           targetCoordinator.handleRemoteCreate(
             {
               kind: 'userSpotCreate',
+              meshName: _meshName,
               correlation: 1n,
-              operation: { high: 1n, low: 1n },
-              ...record
+              ...record,
+              operation: operation.operationId,
+              sourceNodeRid: operation.sourceNodeRid,
+              sourceNodeGeneration: operation.sourceNodeGeneration
             },
             async () => {
               throw new Error('factory failed');
             }
           ),
-        /factory failed/
+        (error) =>
+          error instanceof ZLinkFrameworkException &&
+          /factory failed/.test(error.message) &&
+          internalFrameworkErrorKind(error) === ZLinkFrameworkInternalErrorKind.SpotCreateFailed
       );
       assert.equal((await store.readAuthority(authorityKey(record.spotId))).kind, 'missing');
+      assert.equal((await store.readCreationTerminal(operation)).kind, 'found');
+      assert.equal(await store.readCreationRequest(record.reservation.reservationId), undefined);
       throw new Error('remote target rejected creation');
     }
   });
@@ -4561,9 +4614,7 @@ async function createReadyMember(
     key: { kind: 'actor' as const, globalId: actorId },
     intent: {
       stableType: 'player',
-      requestContentReference: 'inline-v1:' + Buffer.from(`request:${actorId}`).toString('base64url'),
-      requestSha256: Buffer.alloc(32, 2),
-      requestEncodedSize: 10n
+      requestBytes: Buffer.alloc(10, 2)
     },
     target: placement,
     creatingPayload: actorAuthorityPayload(actorId, placement, 'creating'),

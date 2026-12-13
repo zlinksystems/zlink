@@ -1,3 +1,5 @@
+import { resolveRequestCallArguments } from '../messaging/request-call-arguments';
+import type { Type } from '../../contracts/Common/CoreTypes';
 import type { ZLinkRuntimeAdmissionGate } from '../admission';
 import type { PendingOperation, OperationObserver } from '../foundation/operation-registry';
 import {
@@ -185,7 +187,8 @@ export class DefaultZLinkSpotOutbound implements ZLinkSpotOutbound {
   }
 }
 
-export interface ZLinkSpotAddressCallOptions {
+export interface ZLinkSpotAddressCallOptions<TReply = unknown> {
+  readonly replyType?: Type<TReply>;
   readonly onAdmitted?: () => void;
   readonly metadata?: ReadonlyMap<string, string>;
   readonly instanceSpot: boolean;
@@ -210,7 +213,7 @@ export interface ZLinkSpotAddressTransport {
   requestToSpotAddress<TReply = unknown>(
     spotId: RoutingId,
     request: unknown,
-    options: ZLinkSpotAddressCallOptions
+    options: ZLinkSpotAddressCallOptions<TReply>
   ): Promise<TReply>;
 }
 
@@ -229,14 +232,14 @@ export interface ZLinkSpotRoutedTransport {
   requestToSpot<TReply = unknown>(
     spotRouteTarget: ZLinkSpotRouteTarget,
     request: unknown,
-    options: ZLinkSpotRoutedRequestOptions,
+    options: ZLinkSpotRoutedRequestOptions<TReply>,
     destination?: OperationObserver<unknown, unknown>
   ): ZLinkRequestResult<TReply>;
   requestFromSpotToSpot?<TReply = unknown>(
     sourceSpot: ZLinkBackendSpot,
     spotRouteTarget: ZLinkSpotRouteTarget,
     request: unknown,
-    options: ZLinkSpotRoutedRequestOptions,
+    options: ZLinkSpotRoutedRequestOptions<TReply>,
     destination?: OperationObserver<unknown, unknown>
   ): ZLinkRequestResult<TReply>;
 }
@@ -247,7 +250,10 @@ export interface ZLinkSpotRoutedSendOptions {
   readonly metadata?: ReadonlyMap<string, string>;
 }
 
-export interface ZLinkSpotRoutedRequestOptions extends ZLinkSpotRoutedSendOptions {
+export interface ZLinkSpotRoutedRequestOptions<
+  TReply = unknown
+> extends ZLinkSpotRoutedSendOptions {
+  readonly replyType?: Type<TReply>;
   readonly deadlineMs?: number;
   readonly onAdmitted?: () => void;
   readonly timeoutMs?: number;
@@ -329,14 +335,23 @@ function createAddressedSpotRequestCall(
   admission?: ZLinkRuntimeAdmissionGate
 ): ZLinkSpotRequestCall {
   const options = newAddressCallOptions();
-  const begin = <TReply>(signal?: AbortSignal, onAdmitted?: () => void) => {
+  const begin = <TReply>(
+    replyType: Type<TReply> | undefined,
+    signal?: AbortSignal,
+    onAdmitted?: () => void
+  ) => {
     return startRequestOnSerial<TReply>(serial, () => ({
-      pending: transport.requestToSpotAddress<TReply>(spotId, request, {
-        ...freezeAddressCallOptions(options, sourceSpotProvider?.()),
-        timeoutMs: options.timeoutMs,
-        signal,
-        onAdmitted
-      })
+      pending: transport.requestToSpotAddress(
+        spotId,
+        request,
+        {
+          ...freezeAddressCallOptions(options, sourceSpotProvider?.()),
+          timeoutMs: options.timeoutMs,
+          signal,
+          onAdmitted,
+          replyType
+        }
+      )
     }));
   };
   return {
@@ -375,21 +390,26 @@ function createAddressedSpotRequestCall(
       options.timeoutMs = timeoutMs;
       return this;
     },
-    submit<TReply>(signal?: AbortSignal) {
+    submit<TReply>(replyTypeOrSignal?: Type<TReply> | AbortSignal, abortSignal?: AbortSignal) {
+      const { replyType, signal } = resolveRequestCallArguments(replyTypeOrSignal, abortSignal);
       rejectSameSpotAsyncRequest(serial, spotId, 'async');
       return createZLinkRequest(
         (onAdmitted) => {
           markSubmitted(options, admission);
-          return prepareZLinkRequestReply(begin<TReply>(signal, onAdmitted), identityRequestReply);
+          return prepareZLinkRequestReply(
+            begin(replyType, signal, onAdmitted),
+            identityRequestReply
+          );
         },
         (pending) => (serial.isCurrentTurn ? pending : deliverOnSerial(serial, pending))
       );
     },
-    yield<TReply>(signal?: AbortSignal) {
+    yield<TReply>(replyTypeOrSignal?: Type<TReply> | AbortSignal, abortSignal?: AbortSignal) {
+      const { replyType, signal } = resolveRequestCallArguments(replyTypeOrSignal, abortSignal);
       const turn = requireZLinkYieldTurn();
       markSubmitted(options, admission);
       rejectSameSpotAsyncRequest(serial, spotId, 'yield');
-      const pending = begin<TReply>(signal);
+      const pending = begin(replyType, signal);
       return turn.yieldFrameworkPromise(pending);
     }
   };
@@ -511,9 +531,14 @@ function wrapRequestCall(
   serial: ZLinkSpotSerialTurnExecutor,
   inner: ZLinkChannelRequestCall
 ): ZLinkChannelRequestCall {
-  const begin = <TReply>(signal?: AbortSignal, onAdmitted?: () => void) =>
+  const begin = <TReply>(
+    replyType: Type<TReply> | undefined,
+    signal?: AbortSignal,
+    onAdmitted?: () => void
+  ) =>
     startRequestOnSerial(serial, () => {
-      const pending = inner.submit<TReply>(signal);
+      const pending =
+        replyType === undefined ? inner.submit<TReply>(signal) : inner.submit(replyType, signal);
       if (onAdmitted !== undefined) void pending.admitted.then(onAdmitted, () => undefined);
       return { pending };
     });
@@ -527,16 +552,18 @@ function wrapRequestCall(
       inner.timeout(timeoutMs);
       return this;
     },
-    submit<TReply>(signal?: AbortSignal) {
+    submit<TReply>(replyTypeOrSignal?: Type<TReply> | AbortSignal, abortSignal?: AbortSignal) {
+      const { replyType, signal } = resolveRequestCallArguments(replyTypeOrSignal, abortSignal);
       return createZLinkRequest(
         (onAdmitted) =>
-          prepareZLinkRequestReply(begin<TReply>(signal, onAdmitted), identityRequestReply),
+          prepareZLinkRequestReply(begin(replyType, signal, onAdmitted), identityRequestReply),
         (pending) => (serial.isCurrentTurn ? pending : deliverOnSerial(serial, pending))
       );
     },
-    yield<TReply>(signal?: AbortSignal) {
+    yield<TReply>(replyTypeOrSignal?: Type<TReply> | AbortSignal, abortSignal?: AbortSignal) {
+      const { replyType, signal } = resolveRequestCallArguments(replyTypeOrSignal, abortSignal);
       const turn = requireZLinkYieldTurn();
-      const pending = begin<TReply>(signal);
+      const pending = begin(replyType, signal);
       return turn.yieldFrameworkPromise(pending);
     }
   };
@@ -614,19 +641,29 @@ function wrapRoutedSpotRequestCall(
 ): ZLinkRequestCall & Pick<ZLinkChannelRequestCall, 'yield'> {
   let selectedTimeoutMs: number | undefined;
   const metadata = new Map<string, string>();
-  const begin = <TReply>(signal?: AbortSignal, onAdmitted?: () => void) => {
+  const begin = <TReply>(
+    replyType: Type<TReply> | undefined,
+    signal?: AbortSignal,
+    onAdmitted?: () => void
+  ) => {
     // A request to the current Spot would wait behind the handler that owns
     // the same Spot claim. Reject it before resolving a route or submitting
     // transport work; one-way self-send remains a valid FIFO admission.
     return startRequestOnSerial<TReply>(serial, () => ({
-      pending: requestToSpotHandle<TReply>(transport, spot, request, {
-        timeoutMs: selectedTimeoutMs,
-        signal,
-        onAdmitted,
-        metadata,
-        spotRouterChannelIdForMesh,
-        sourceSpot: sourceSpotProvider?.()
-      })
+      pending: requestToSpotHandle(
+        transport,
+        spot,
+        request,
+        {
+          replyType,
+          timeoutMs: selectedTimeoutMs,
+          signal,
+          onAdmitted,
+          metadata,
+          spotRouterChannelIdForMesh,
+          sourceSpot: sourceSpotProvider?.()
+        }
+      )
     }));
   };
   return {
@@ -644,18 +681,20 @@ function wrapRoutedSpotRequestCall(
       selectedTimeoutMs = timeoutMs;
       return this;
     },
-    submit<TReply>(signal?: AbortSignal) {
+    submit<TReply>(replyTypeOrSignal?: Type<TReply> | AbortSignal, abortSignal?: AbortSignal) {
+      const { replyType, signal } = resolveRequestCallArguments(replyTypeOrSignal, abortSignal);
       rejectSameSpotAsyncRequest(serial, spot.spotId, 'async');
       return createZLinkRequest(
         (onAdmitted) =>
-          prepareZLinkRequestReply(begin<TReply>(signal, onAdmitted), identityRequestReply),
+          prepareZLinkRequestReply(begin(replyType, signal, onAdmitted), identityRequestReply),
         (pending) => (serial.isCurrentTurn ? pending : deliverOnSerial(serial, pending))
       );
     },
-    yield<TReply>(signal?: AbortSignal) {
+    yield<TReply>(replyTypeOrSignal?: Type<TReply> | AbortSignal, abortSignal?: AbortSignal) {
+      const { replyType, signal } = resolveRequestCallArguments(replyTypeOrSignal, abortSignal);
       const turn = requireZLinkYieldTurn();
       rejectSameSpotAsyncRequest(serial, spot.spotId, 'yield');
-      const pending = begin<TReply>(signal);
+      const pending = begin(replyType, signal);
       return turn.yieldFrameworkPromise(pending);
     }
   };
@@ -675,7 +714,8 @@ function rejectSameSpotAsyncRequest(
   );
 }
 
-export interface ZLinkSpotHandleCallOptions {
+export interface ZLinkSpotHandleCallOptions<TReply = unknown> {
+  readonly replyType?: Type<TReply>;
   readonly onAdmitted?: () => void;
   readonly metadata?: ReadonlyMap<string, string>;
   readonly timeoutMs?: number;
@@ -713,13 +753,14 @@ export async function requestToSpotHandle<TReply = unknown>(
   transport: ZLinkSpotRoutedTransport,
   spot: SpotHandle,
   request: unknown,
-  options: ZLinkSpotHandleCallOptions = {}
+  options: ZLinkSpotHandleCallOptions<TReply> = {}
 ): Promise<TReply> {
   const packetName = resolveFrameworkPacketName(request, undefined, 'SPOT');
   const requestResolved = (resolved: ResolvedSpotHandle): ZLinkRequestResult<TReply> => {
     const target = spotRefToSpotRouteTarget(resolved, options.spotRouterChannelIdForMesh);
     const transportOptions = {
       packetName,
+      replyType: options.replyType,
       timeoutMs: options.timeoutMs,
       signal: options.signal,
       onAdmitted: options.onAdmitted,

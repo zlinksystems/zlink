@@ -599,7 +599,11 @@ int zlink::socket_base_t::process_commands (int timeout_,
             // Publish readiness only after the command owner applied every
             // state transition in this batch.
             if (processed_command) {
-                mailbox->signal_pollers (primary_poller_drain_);
+                // At the batch limit, the active command pipe can still hold
+                // work and need another turn after the primary was ACKed.
+                mailbox->signal_pollers (
+                  primary_poller_drain_
+                  && command_count < static_cast<size_t> (inbound_poll_rate));
                 flush_deferred_peer_controls ();
                 if (submit_progress_tracked) {
                     scoped_lock_t progress_lock (submit_progress.sync);

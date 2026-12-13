@@ -317,9 +317,8 @@ class socket_base_t : public own_t,
                                     uint64_t connection_id_ = 0);
     int get_events_internal (int events_,
                              uint32_t *out_,
-                             bool consume_primary_signaler_ = true,
-                             bool transport_output_ = false,
-                             bool drain_primary_signaler_ = false);
+                             bool primary_poller_drain_ = false,
+                             bool transport_output_ = false);
     void set_all_pipes_nodelay ();
     int bind (const char *endpoint_uri_);
     int connect (const char *endpoint_uri_);
@@ -877,6 +876,7 @@ class socket_base_t : public own_t,
     virtual void xattach_pipe (zlink::pipe_t *pipe_,
                                bool subscribe_to_all_ = false,
                                bool locally_initiated_ = false) = 0;
+    virtual bool xreports_pipe_ready () const;
 
     //  A paired Router may learn the peer routing ID before the Completion
     //    lane makes the transport pair ready. Concrete routing sockets can
@@ -1130,7 +1130,7 @@ class socket_base_t : public own_t,
 
     int get_events_for_poller (int events_, uint32_t *out_,
                                bool transport_output_,
-                               bool consume_primary_signaler_);
+                               bool primary_poller_drain_);
     void notify_send_writable_completion ();
     void publish_send_writable_target (
       const zlink_routing_id_t *target_rid_or_null_,

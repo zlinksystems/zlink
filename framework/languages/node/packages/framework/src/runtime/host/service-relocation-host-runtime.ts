@@ -205,7 +205,7 @@ import {
   compareInventoryAuthorityKeys,
   encodeMembershipMutation,
   standaloneActorInventoryDigest,
-  ZLinkAggregateInventoryError,
+  isAggregateInventoryFailure,
   type StoredAggregateInventoryEntry
 } from '../locations/aggregate-inventory-store';
 import { decodeAuthorityKey, encodeAuthorityKey } from '../locations/authority-key-codec';
@@ -5706,7 +5706,7 @@ export class ZLinkHostServiceRelocationRuntime implements ZLinkActorJoinRelocati
           signal
         );
       } catch (error) {
-        if (!(error instanceof ZLinkAggregateInventoryError)) throw error;
+        if (!isAggregateInventoryFailure(error)) throw error;
         throw new ServiceRelocationDataLostError(error.message);
       }
     }

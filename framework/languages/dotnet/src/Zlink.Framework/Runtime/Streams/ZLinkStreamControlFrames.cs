@@ -207,7 +207,16 @@ internal static class ZLinkStreamControlFrames
 
 internal static class ZLinkStreamActorFrames
 {
-    internal static byte[] WithActorSlot(byte[] frame, ushort slot)
+    /// <summary>
+    ///     Re-encodes an actor's frame for one bound session: sets the session's actor slot and,
+    ///     for an unreliable send, builds the header for that session's route in the same encode
+    ///     (<see cref="ZLinkManagedStream.UnreliableHeader" />).
+    /// </summary>
+    internal static byte[] WithActorSlot(
+        byte[] frame,
+        ushort slot,
+        (ZLinkManagedStream Stream, byte Channel, ushort BindingGeneration)? unreliable = null
+    )
     {
         if (!ZLinkStreamFrameCodec.TryDecode(frame, out var headerBytes, out var payload))
             throw new InvalidOperationException("Actor STREAM frame is invalid.");
@@ -215,9 +224,20 @@ internal static class ZLinkStreamActorFrames
         {
             ActorSlot = slot,
         };
-        return ZLinkStreamFrameCodec.Encode(
-            ZLinkStreamProtocolDefaults.EncodeHeader(header).Span,
-            payload
-        );
+        if (unreliable is { } route)
+            header = route.Stream.UnreliableHeader(header, route.Channel, route.BindingGeneration);
+        ReadOnlyMemory<byte> encoded;
+        try
+        {
+            encoded = ZLinkStreamProtocolDefaults.EncodeHeader(header);
+        }
+        catch (ZlinkStreamException error)
+            when (unreliable is not null
+                && error.Error.Code == ZlinkStreamErrorCode.ValidationFailed
+            )
+        {
+            throw ZLinkManagedStream.InvalidUnreliable(error);
+        }
+        return ZLinkStreamFrameCodec.Encode(encoded.Span, payload);
     }
 }

@@ -1163,14 +1163,18 @@ void test_stream_tcp_ready_count_returns_to_zero ()
     zlink_routing_id_t target = {};
     target.size = sizeof routing_id;
     memcpy (target.data, routing_id, target.size);
+    //  #6860: a TCP STREAM route queues unreliable sends up to the shared
+    //  890-byte body limit and rejects a larger body exactly like UDP does.
     const uint8_t header = 1;
-    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_NOT_SUPPORTED, zlink_stream_send_unreliable (
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, zlink_stream_send_unreliable (
       server, &target, 0, 0, 1, &header, sizeof header));
-    TEST_ASSERT_EQUAL_INT (ENOTSUP, zlink_errno ());
+    const uint8_t at_udp_limit[890] = {1};
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_OK, zlink_stream_send_unreliable (
+      server, &target, 1, 0, 1, at_udp_limit, sizeof at_udp_limit));
     const uint8_t above_udp_limit[891] = {1};
-    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_NOT_SUPPORTED, zlink_stream_send_unreliable (
+    TEST_ASSERT_EQUAL_INT (ZLINK_SUBMIT_INVALID_ARGUMENT, zlink_stream_send_unreliable (
       server, &target, 0, 0, 1, above_udp_limit, sizeof above_udp_limit));
-    TEST_ASSERT_EQUAL_INT (ENOTSUP, zlink_errno ());
+    TEST_ASSERT_EQUAL_INT (EMSGSIZE, zlink_errno ());
     close_raw_fd (client);
 
     bool saw_disconnected = false;

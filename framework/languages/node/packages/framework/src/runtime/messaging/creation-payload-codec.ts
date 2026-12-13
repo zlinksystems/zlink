@@ -3,15 +3,15 @@ import {
   createInternalFrameworkException
 } from '../framework-errors-internal';
 import { ZLinkBufferMessage as RuntimeMessage } from '../backend/runtime-message';
-import type { ZLinkMessageSerializer } from '../../contracts';
+import type { ZLinkMessage, ZLinkMessageSerializer } from '../../contracts';
 import {
   decodeApplicationPayloadView,
   encodeOwnedApplicationPayload
 } from '../foundation/service-wire-m6a-codec';
 import {
-  decodeFrameworkPayloadMessage,
   encodeFrameworkPayloadMessage,
   frameworkPayloadContentType,
+  wrapFrameworkPayloadMessage,
   type ZLinkSerializerRegistryLike
 } from './payload-codec';
 
@@ -33,27 +33,20 @@ export function encodeFrameworkCreationPayload(
   }
 }
 
-export function decodeFrameworkCreationPayload<T>(
+export function readFrameworkCreationPayload(
   payload: Uint8Array,
   registry?: ZLinkSerializerRegistryLike | ReadonlyMap<string, ZLinkMessageSerializer>
-): T {
+): ZLinkMessage {
   try {
     const application = decodeApplicationPayloadView(payload);
     if (application.packetName !== CREATION_PACKET_NAME) {
       throw new RangeError('Creation payload has an unexpected packet name.');
     }
-    // Creation frames use owned storage and stay alive through synchronous decode.
-    const message = RuntimeMessage.fromOwned(application.payload as Buffer);
-    try {
-      return decodeFrameworkPayloadMessage<T>(
-        message,
-        registry,
-        undefined,
-        application.contentType
-      );
-    } finally {
-      message.close();
-    }
+    return wrapFrameworkPayloadMessage(
+      RuntimeMessage.fromOwned(application.payload as Buffer),
+      registry,
+      application.contentType
+    );
   } catch (error) {
     throw createInternalFrameworkException(
       ZLinkFrameworkInternalErrorKind.PayloadDecodeFailed,

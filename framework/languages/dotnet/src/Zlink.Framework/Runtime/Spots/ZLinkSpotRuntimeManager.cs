@@ -191,11 +191,7 @@ internal sealed class ZLinkSpotRuntimeManager(
                 encoded.ContentType,
                 encoded.Payload.Bytes.Span
             );
-            var creationIntentReference = ZLinkInlineCreationIntentCodec.Encode(applicationPayload);
             var key = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey(requestedSpotId);
-            var applicationPayloadHash = System.Security.Cryptography.SHA256.HashData(
-                applicationPayload
-            );
             var resolver =
                 services.GetService<ZLinkStoreLocationResolvers>()
                 ?? throw new ZLinkConfigurationException(
@@ -277,9 +273,7 @@ internal sealed class ZLinkSpotRuntimeManager(
                             ZLinkPlacementObjectKind.UserSpot,
                             key,
                             stableType,
-                            creationIntentReference,
-                            applicationPayloadHash,
-                            applicationPayload.Length,
+                            applicationPayload,
                             new ZLinkMeshNodeDescriptorKey(meshName, target.Rid),
                             target.LifecycleGeneration,
                             owner,

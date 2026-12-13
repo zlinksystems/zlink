@@ -327,7 +327,7 @@ public sealed class test_routed_async_admission
         Assert.Equal((nuint)41, events[0].Slot);
         Assert.NotEqual(PollEventFlags.None,
             events[0].Revents & PollEventFlags.PollOut);
-        Assert.Equal(PollEventFlags.None,
+        Assert.NotEqual(PollEventFlags.None,
             events[0].Revents & PollEventFlags.PollCompletion);
 
         // Poller.Wait pulls the WRITABLE completion, matches its token,
@@ -344,7 +344,7 @@ public sealed class test_routed_async_admission
     }
 
     [Fact]
-    public async Task filtered_writable_wake_keeps_waiting_for_request_completion()
+    public async Task writable_only_drain_reports_poll_completion_then_request_completes()
     {
         if (!CoreTestSupport.IsNativeAvailable())
             return;
@@ -366,8 +366,10 @@ public sealed class test_routed_async_admission
         using (Received handshake = Received.Create())
             Assert.True(router.Recv(handshake));
 
-        // POLLCOMPLETION owns the queue but does not expose a WRITABLE-only
-        // wake. Wait must keep its original deadline after making that progress.
+        // POLLCOMPLETION reports every drain that consumed a record, including
+        // the WRITABLE-only one that admits the pending send
+        // (async-execution-model.ko.md:92-95); the request completes on a
+        // later drain.
         using var poller = Zlink.CreatePoller();
         poller.Add(dealer, PollEventFlags.PollCompletion, 43);
 
@@ -401,10 +403,15 @@ public sealed class test_routed_async_admission
         Task responder = ReplyAfterSendRetry(pendingSend, router, source,
             replyToken);
         var events = new PollEvent[1];
-        Assert.Equal(1, poller.Wait(events, TimeSpan.FromSeconds(5)));
-        Assert.Equal((nuint)43, events[0].Slot);
-        Assert.NotEqual(PollEventFlags.None,
-            events[0].Revents & PollEventFlags.PollCompletion);
+        for (var attempt = 0; attempt < 32 && !replyTask.IsCompleted;
+             attempt++)
+        {
+            Assert.Equal(1, poller.Wait(events, TimeSpan.FromSeconds(5)));
+            Assert.Equal((nuint)43, events[0].Slot);
+            Assert.NotEqual(PollEventFlags.None,
+                events[0].Revents & PollEventFlags.PollCompletion);
+        }
+        Assert.True(replyTask.IsCompleted);
 
         IReadOnlyList<Message> reply = await replyTask.WaitAsync(
             TimeSpan.FromSeconds(2));

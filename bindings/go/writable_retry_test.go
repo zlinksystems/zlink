@@ -12,6 +12,15 @@ import (
 )
 
 func TestPublicSendRetriesExactPacketAfterWritable(t *testing.T) {
+	testPublicSendRetryAfterWritable(t, zlink.PollOut|zlink.PollCompletion)
+}
+
+func TestPollCompletionReportsWritableOnlyDrainProgress(t *testing.T) {
+	testPublicSendRetryAfterWritable(t, zlink.PollCompletion)
+}
+
+func testPublicSendRetryAfterWritable(t *testing.T, interest zlink.PollEventFlag) {
+	t.Helper()
 	ctx := newContext(t)
 	defer ctx.Close()
 	if err := ctx.Options().SetAutoHwmEnabled(false); err != nil {
@@ -86,8 +95,8 @@ func TestPublicSendRetriesExactPacketAfterWritable(t *testing.T) {
 	}
 	defer poller.Close()
 	const pollSlot = uintptr(91)
-	if err := poller.AddSocket(router, zlink.PollOut|zlink.PollCompletion, pollSlot); err != nil {
-		t.Fatalf("AddSocket(PollOut|PollCompletion) error = %v", err)
+	if err := poller.AddSocket(router, interest, pollSlot); err != nil {
+		t.Fatalf("AddSocket(%#x) error = %v", interest, err)
 	}
 
 	retryPayload := bytes.Repeat([]byte{'r'}, 64)
@@ -110,15 +119,12 @@ func TestPublicSendRetriesExactPacketAfterWritable(t *testing.T) {
 	}
 
 	assertReceivedPayload(t, dealer, filler)
-	n, err := poller.Wait(events, 5*time.Second)
+	n, err := poller.Wait(events, routeWaitLimit)
 	if err != nil {
 		t.Fatalf("Wait() after peer drain error = %v", err)
 	}
-	if n != 1 || events[0].Slot != pollSlot || events[0].Revents&zlink.PollOut == 0 {
-		t.Fatalf("Wait() after peer drain = (%d, %+v), want one POLLOUT event", n, events[0])
-	}
-	if events[0].Revents&zlink.PollCompletion != 0 {
-		t.Fatalf("WRITABLE retry leaked as a successful-SEND completion: %+v", events[0])
+	if n != 1 || events[0].Slot != pollSlot || events[0].Revents&interest != interest {
+		t.Fatalf("Wait() after peer drain = (%d, %+v), want one event for slot %d with flags %#x", n, events[0], pollSlot, interest)
 	}
 
 	if err := retrySubmission.Admitted(context.Background()); err != nil {

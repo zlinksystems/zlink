@@ -1,6 +1,5 @@
 using LegacyPhase = Systems.Zlink.Framework.Runtime.Protocol.ServiceWireCodec.RelocationPhase;
 using System.Diagnostics;
-using System.Security.Cryptography;
 using Microsoft.Extensions.DependencyInjection;
 using Zlink.Framework.AspNetCore;
 using Zlink.Framework.LocationProvider;
@@ -38,9 +37,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
                     ZLinkPlacementObjectKind.Actor,
                     key,
                     "Game.Actor",
-                    $"intent:{actorId}",
-                    SHA256.HashData("intent"u8),
-                    6,
+                    "intent"u8.ToArray(),
                     new ZLinkMeshNodeDescriptorKey("mesh", source.Rid),
                     source.LifecycleGeneration,
                     sourceOwner,
@@ -112,9 +109,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
                     ZLinkPlacementObjectKind.Actor,
                     key,
                     "Game.Actor",
-                    $"intent:{actorId}",
-                    SHA256.HashData("intent"u8),
-                    6,
+                    "intent"u8.ToArray(),
                     new ZLinkMeshNodeDescriptorKey("mesh", source.Rid),
                     source.LifecycleGeneration,
                     sourceOwner,
@@ -325,9 +320,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
                     ZLinkPlacementObjectKind.Actor,
                     key,
                     "Game.Actor",
-                    $"intent:{actorId}",
-                    SHA256.HashData("intent"u8),
-                    6,
+                    "intent"u8.ToArray(),
                     new ZLinkMeshNodeDescriptorKey("mesh", source.Rid),
                     source.LifecycleGeneration,
                     sourceOwner,
@@ -442,9 +435,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
                     ZLinkPlacementObjectKind.Actor,
                     key,
                     "Game.Actor",
-                    $"intent:{actorId}",
-                    SHA256.HashData("intent"u8),
-                    6,
+                    "intent"u8.ToArray(),
                     new ZLinkMeshNodeDescriptorKey("mesh", source.Rid),
                     source.LifecycleGeneration,
                     sourceOwner,
@@ -1502,7 +1493,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     }
 
     private static async Task<CapturedSource> PrepareCapturedSourceAsync(
-        ZLinkInMemoryLocationStore store
+        IZLinkLocationRepository store
     )
     {
         var foreign = await PrepareForeignCutoverAsync(store);
@@ -1594,7 +1585,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
     }
 
     private static async Task<ForeignCutover> PrepareForeignCutoverAsync(
-        ZLinkInMemoryLocationStore store
+        IZLinkLocationRepository store
     )
     {
         var suffix = Guid.NewGuid().ToString("N");
@@ -1620,9 +1611,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
                     ZLinkPlacementObjectKind.Actor,
                     key,
                     "Game.Actor",
-                    $"intent:{actorId}",
-                    SHA256.HashData("intent"u8),
-                    6,
+                    "intent"u8.ToArray(),
                     new ZLinkMeshNodeDescriptorKey("mesh", source.Rid),
                     source.LifecycleGeneration,
                     sourceOwner,
@@ -1694,9 +1683,7 @@ public sealed partial class StandaloneActorRelocationPrecommitTests
                     ZLinkPlacementObjectKind.Actor,
                     key,
                     "Game.Actor",
-                    $"intent:{actorId}",
-                    SHA256.HashData("intent"u8),
-                    6,
+                    "intent"u8.ToArray(),
                     new ZLinkMeshNodeDescriptorKey("mesh", source.Rid),
                     source.LifecycleGeneration,
                     sourceOwner,

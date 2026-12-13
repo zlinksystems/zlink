@@ -13,6 +13,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -28,6 +29,10 @@ MULTI_SIZES = [64, 256, 1024, 4096, 16384, 65536]
 MULTI_STREAM_SIZES = [64, 256, 1024, 65536]
 MULTI_TRANSPORTS = ['tcp', 'tls', 'ws', 'wss']
 DEFAULT_LANGS = ['cpp', 'java', 'node', 'dotnet', 'python', 'go', 'rust']
+# Shared Multi STREAM client (doc/perf/PERF_POLICY.md §3). base_cmd hands these runners the client in the
+# campaign's C build via PERF_STREAM_CLIENT; every other runner reads the standard bindings/c/build path.
+ENV_STREAM_CLIENT_LANGS = frozenset(('cpp', 'rust'))
+STREAM_CLIENT_PATH = Path('perf/perf_stream_client')
 PERF_PATH = re.compile(r'(^|/)bindings/[^/]+/perf/')
 # Compiler/linker/build tools that must not run next to a measurement (doc/perf/PERF_POLICY.md, machine conditions).
 BUILD_COMMANDS = {'cc1plus', 'cc1', 'rustc', 'ninja', 'javac', 'csc', 'tsc', 'collect2', 'ld', 'lld', 'mold'}
@@ -127,8 +132,8 @@ def base_cmd(args, lang, role, pattern, transport, size):
     if target == 'rust' and (rust_target/'release'/rust_binary).is_file():
         argv += ['--reuse-build']
     runner = root/f'bindings/{target}/perf/run_benchmarks{suite}.sh'
-    if args.suite == 'multi' and target in ('cpp', 'rust') and pattern == 'STREAM':
-        return ['env', f'PERF_STREAM_CLIENT={c_build}/perf/perf_stream_client', str(runner), *argv]
+    if args.suite == 'multi' and target in ENV_STREAM_CLIENT_LANGS and pattern == 'STREAM':
+        return ['env', f'PERF_STREAM_CLIENT={c_build / STREAM_CLIENT_PATH}', str(runner), *argv]
     return [str(runner), *argv]
 
 
@@ -584,6 +589,16 @@ def main():
                 cmd = base_cmd(args, lang, role, pat, tr, size)
                 print(f'CELL {lang} {pat} {tr} {size} role={role} cwd={args.worktree}\n  {" ".join(cmd)}')
         return
+    if (args.suite == 'multi' and 'STREAM' in args.patterns
+            and set(args.langs) - ENV_STREAM_CLIENT_LANGS):
+        stream_client = args.worktree / 'bindings/c/build' / STREAM_CLIENT_PATH
+        if not stream_client.is_file() or not os.access(stream_client, os.X_OK):
+            print(
+                f'{stream_client}: missing or not executable; see doc/perf/PERF_POLICY.md §3 작업 폴더 표준 경로; '
+                'link bindings/c/build to the C build dir',
+                file=sys.stderr,
+            )
+            raise SystemExit(2)
     args.out.mkdir(parents=True, exist_ok=True)
     write_toolchain(args)
     if args.preflight:

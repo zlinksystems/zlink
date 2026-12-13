@@ -136,21 +136,6 @@ public final class ZLinkRequestFailureMapping {
         return outgoing(kind, FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
     }
 
-    /** Maps the cause before Actor creation writes or replies with a failed terminal. */
-    public static int[] actorCreation(Throwable failure) {
-        Throwable cause = unwrap(failure);
-        if (!(cause instanceof ZLinkFrameworkException framework)) {
-            return outgoing(INTERNAL_FAILURE, FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED_VALUE);
-        }
-        ZLinkFrameworkErrorKind kind = framework.kind();
-        int code = causeCode(framework);
-        if (kind == UNAVAILABLE && code == FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE) {
-            // RouteNotConnected explicitly asks creation placement to exclude this target.
-            code = FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE;
-        }
-        return outgoing(kind, code);
-    }
-
     private static Throwable unwrap(Throwable failure) {
         while ((failure instanceof CompletionException || failure instanceof ExecutionException)
                 && failure.getCause() != null) {

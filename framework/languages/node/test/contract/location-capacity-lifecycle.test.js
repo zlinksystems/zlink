@@ -11,9 +11,6 @@ const {
   encodeAuthorityKey
 } = require('../../packages/framework/dist/runtime/locations/authority-key-codec');
 const {
-  SHA256_DIGEST_BYTES
-} = require('../../packages/framework/dist/runtime/foundation/actor-join-recovery-codec');
-const {
   aggregateDescriptor,
   actorAuthorityPayload,
   userSpotReserveRequest
@@ -53,9 +50,7 @@ for (const [backend, createStore] of [
             key: { kind: 'actor', globalId },
             intent: {
               stableType: 'worker',
-              requestContentReference: 'inline-v1:' + Buffer.from(globalId).toString('base64url'),
-              requestSha256: Buffer.alloc(SHA256_DIGEST_BYTES),
-              requestEncodedSize: 1n
+              requestBytes: Buffer.alloc(1, 0)
             },
             target,
             creatingPayload: actorAuthorityPayload(globalId, target, 'creating', 'worker'),

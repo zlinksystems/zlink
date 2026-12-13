@@ -482,8 +482,9 @@ public final class ZLinkJavaRequestCompletionCostTest {
             assertEquals(REQUESTS, terminals);
             assertEquals(REQUESTS, results);
             assertEquals(backpressured ? REQUESTS : 0, admissions);
-            // One binding reply observer, plus the admission observer only when required.
-            assertEquals((backpressured ? 2L : 1L) * REQUESTS, futures);
+            // Reply observation and cancellation linkage, plus admission when required.
+            // +1 future per request is the cleanup barrier stage (observeReply).
+            assertEquals((backpressured ? 3L : 2L) * REQUESTS, futures);
             assertEquals(0, timers);
         } finally {
             Files.deleteIfExists(recordingPath);

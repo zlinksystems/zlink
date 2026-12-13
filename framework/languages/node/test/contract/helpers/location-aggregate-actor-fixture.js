@@ -50,9 +50,7 @@ async function createReadyActor(
     key,
     intent: {
       stableType,
-      requestContentReference: 'inline-v1:' + Buffer.from(actorId).toString('base64url'),
-      requestSha256: Buffer.alloc(32, 1),
-      requestEncodedSize: 1n
+      requestBytes: Buffer.alloc(1, 1)
     },
     target,
     creatingPayload: actorAuthorityPayload(actorId, target, 'creating', stableType),

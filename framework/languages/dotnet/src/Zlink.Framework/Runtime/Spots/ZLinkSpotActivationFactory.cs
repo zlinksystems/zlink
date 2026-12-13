@@ -18,7 +18,8 @@ internal sealed class ZLinkSpotActivationFactory(
         IZLinkBackendSpot nativeSpot,
         string spotId,
         ZLinkMessage request,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool durableCreation = false
     ) =>
         await CreateUserSpotAsync(
                 spotType,
@@ -26,7 +27,8 @@ internal sealed class ZLinkSpotActivationFactory(
                 spotId,
                 request,
                 invokeCreate: true,
-                cancellationToken
+                cancellationToken,
+                durableCreation: durableCreation
             )
             .ConfigureAwait(false);
 
@@ -57,7 +59,8 @@ internal sealed class ZLinkSpotActivationFactory(
         ZLinkMessage request,
         bool invokeCreate,
         CancellationToken cancellationToken,
-        IReadOnlyList<ZLinkRelocationLogicalTimer>? logicalTimers = null
+        IReadOnlyList<ZLinkRelocationLogicalTimer>? logicalTimers = null,
+        bool durableCreation = false
     )
     {
         AsyncServiceScope spotScope = default;
@@ -85,8 +88,21 @@ internal sealed class ZLinkSpotActivationFactory(
                 timerScheduler: timerScheduler
             );
 
-            var spot = (IZLinkSpot)
-                ActivatorUtilities.CreateInstance(spotScope.ServiceProvider, spotType, activation);
+            IZLinkSpot spot;
+            try
+            {
+                spot = (IZLinkSpot)
+                    ActivatorUtilities.CreateInstance(
+                        spotScope.ServiceProvider,
+                        spotType,
+                        activation
+                    );
+            }
+            catch (Exception cause)
+                when (durableCreation && !cancellationToken.IsCancellationRequested)
+            {
+                throw new ZLinkCreationApplicationException(cause);
+            }
 
             activation.AttachSpot(spot);
 
@@ -103,7 +119,9 @@ internal sealed class ZLinkSpotActivationFactory(
                     .ConfigureAwait(false);
                 await activation.BindDescriptorsAsync(ct).ConfigureAwait(false);
                 response = invokeCreate
-                    ? await activation.InitializeAsync(request, ct).ConfigureAwait(false)
+                    ? await activation
+                        .InitializeAsync(request, ct, durableCreation)
+                        .ConfigureAwait(false)
                     : ZLinkSpotCreateResponse.Accept();
             }
             if (invokeCreate)

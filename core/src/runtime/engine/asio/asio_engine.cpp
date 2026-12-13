@@ -238,10 +238,6 @@ zlink::asio_engine_t::~asio_engine_t ()
     LIBZLINK_DELETE (_encoder);
     LIBZLINK_DELETE (_decoder);
 
-    //  Clear pending buffers (True Proactor Pattern)
-    _pipeline.pending_rx_chunks.clear ();
-    _pipeline.total_pending_bytes = 0;
-
     //  Smart pointers will automatically clean up ASIO objects
     //  (_transport_adapter.timer, _socket_handle/_stream_descriptor)
 }
@@ -377,10 +373,6 @@ void zlink::asio_engine_t::unplug ()
     if (_transport_adapter.timer)
         _transport_adapter.timer->cancel ();
 
-    //  Clear pending buffers (True Proactor Pattern)
-    _pipeline.pending_rx_chunks.clear ();
-    _pipeline.total_pending_bytes = 0;
-
     //  The decoder may still hold a frame reservation for a partially
     //  received message. That reservation lives inside the session and is
     //  released through a session back-pointer. This engine is deleted later,
@@ -457,45 +449,25 @@ size_t zlink::asio_engine_t::select_handshake_read_buffer ()
 
 void zlink::asio_engine_t::start_async_read ()
 {
-    //  For non-stream sockets keep classic flow-control semantics:
-    //  once input is stopped, do not arm new reads until restart_input().
-    //  Stream sockets keep proactor-style buffering under backpressure.
-    const bool message_transport =
-      _transport_adapter.transport
-      && _transport_adapter.transport->has_message_boundaries ();
+    //  Once input is stopped (the session pipe refused a write, i.e. RCVHWM is
+    //  full), do not arm a new read until restart_input(). The kernel and
+    //  transport buffers then fill and the peer's window closes, which is how
+    //  the backpressure reaches the sender (core/doc/spec/core/socket/
+    //  08-stream.ko.md:294).
     if (_pipeline.read_pending || _pipeline.io_error || _deferred_terminal_error
-        || (_input_stop_reason != input_running
-            && (_options.type != ZLINK_CORE_SOCKET_STREAM || message_transport)))
+        || _input_stop_reason != input_running)
         return;
 
     ENGINE_DBG ("start_async_read: insize=%zu", _insize);
 
     _pipeline.read_pending = true;
-    _pipeline.read_from_pending_pool = false;
     _pipeline.last_read_bytes = 0;
     _pipeline.last_read_request_size = 0;
 
     //  Get buffer from decoder if available
     size_t read_size;
 
-    if (_decoder && _input_stop_reason != input_running
-        && _options.type == ZLINK_CORE_SOCKET_STREAM) {
-        read_size = _pipeline.stream_decoder_read_target_size;
-        if (read_size == 0) {
-            read_size = _options.in_batch_size;
-        }
-        if (read_size == 0)
-            read_size = read_buffer_size;
-
-        if (!_pipeline.pending_rx_chunk_pool.empty ()) {
-            asio_rx_chunk_t chunk = ZLINK_MOVE (_pipeline.pending_rx_chunk_pool.back ());
-            _pipeline.pending_rx_chunk_pool.pop_back ();
-            _pipeline.pending_read_buffer = ZLINK_MOVE (chunk.data);
-        }
-        _pipeline.pending_read_buffer.resize (read_size);
-        _pipeline.read_buffer_ptr = _pipeline.pending_read_buffer.data ();
-        _pipeline.read_from_pending_pool = true;
-    } else if (_decoder) {
+    if (_decoder) {
         prime_stream_decoder_read_target ();
         _decoder->get_buffer (&_pipeline.read_buffer_ptr, &read_size);
 
@@ -609,12 +581,6 @@ bool zlink::asio_engine_t::speculative_read ()
 
     _pipeline.last_read_bytes = bytes;
 
-    //  Mirror async path behavior for backpressure buffering.
-    if (_input_stop_reason != input_running) {
-        (void) buffer_stream_backpressure_read (bytes);
-        return true;
-    }
-
     maybe_grow_stream_decoder_read_target (bytes);
 
     if (_decoder && _insize > 0) {
@@ -634,37 +600,6 @@ bool zlink::asio_engine_t::speculative_read ()
         return true;
     }
 
-    return true;
-}
-
-bool zlink::asio_engine_t::buffer_stream_backpressure_read (size_t bytes_transferred_)
-{
-    const size_t total_pending = _pipeline.total_pending_bytes + _insize;
-    if (total_pending + bytes_transferred_ > max_pending_buffer_size) {
-        _pipeline.read_from_pending_pool = false;
-        ENGINE_DBG ("buffer_stream_backpressure_read: pending buffer overflow (%zu + %zu > %zu)",
-                    total_pending, bytes_transferred_, max_pending_buffer_size);
-        error (connection_error);
-        return false;
-    }
-
-    asio_rx_chunk_t chunk;
-    if (_pipeline.read_from_pending_pool) {
-        _pipeline.pending_read_buffer.resize (bytes_transferred_);
-        chunk.data.swap (_pipeline.pending_read_buffer);
-        _pipeline.read_from_pending_pool = false;
-    } else {
-        if (!_pipeline.pending_rx_chunk_pool.empty ()) {
-            chunk = ZLINK_MOVE (_pipeline.pending_rx_chunk_pool.back ());
-            _pipeline.pending_rx_chunk_pool.pop_back ();
-            chunk.offset = 0;
-        }
-        chunk.data.resize (bytes_transferred_);
-        std::memcpy (chunk.data.data (), _pipeline.read_buffer_ptr, bytes_transferred_);
-    }
-    _pipeline.pending_rx_chunks.push_back (ZLINK_MOVE (chunk));
-
-    _pipeline.total_pending_bytes += bytes_transferred_;
     return true;
 }
 
@@ -995,46 +930,18 @@ void zlink::asio_engine_t::on_read_complete (const boost::system::error_code &ec
 
     _pipeline.last_read_bytes = bytes_transferred;
 
-    //  During backpressure, STREAM keeps proactor-style buffering, while
-    //  non-stream keeps bytes in decoder buffer and waits for restart_input().
+    //  Input was stopped while this read was in flight. Keep the bytes in the
+    //  decoder buffer (at most this one read) and wait for restart_input();
+    //  no further read is armed meanwhile (see start_async_read).
     if (_input_stop_reason != input_running) {
-        const bool message_transport =
-          _transport_adapter.transport
-          && _transport_adapter.transport->has_message_boundaries ();
-        if (_options.type != ZLINK_CORE_SOCKET_STREAM
-            || message_transport) {
-            if (_decoder && _insize > 0) {
-                const size_t partial_size = _insize;
-                _insize = partial_size + bytes_transferred;
-            } else {
-                _inpos = _pipeline.read_buffer_ptr;
-                _insize = bytes_transferred;
-            }
-            _input_in_decoder_buffer = (_decoder != NULL);
-            return;
+        if (_decoder && _insize > 0) {
+            const size_t partial_size = _insize;
+            _insize = partial_size + bytes_transferred;
+        } else {
+            _inpos = _pipeline.read_buffer_ptr;
+            _insize = bytes_transferred;
         }
-
-        if (_pipeline.read_from_pending_pool) {
-            if (!buffer_stream_backpressure_read (bytes_transferred))
-                return;
-
-            ENGINE_DBG ("on_read_complete: buffered %zu bytes (total pending: %zu)",
-                        bytes_transferred, _pipeline.total_pending_bytes);
-
-            start_async_read ();
-            return;
-        }
-
-        if (!buffer_stream_backpressure_read (bytes_transferred))
-            return;
-
-        ENGINE_DBG ("on_read_complete: buffered %zu bytes (total pending: %zu)", bytes_transferred,
-                    _pipeline.total_pending_bytes);
-
-        //  CRITICAL: Continue async read even during backpressure.
-        //  This is the key to True Proactor pattern - we always have a
-        //  pending read, so when data arrives it's immediately buffered.
-        start_async_read ();
+        _input_in_decoder_buffer = (_decoder != NULL);
         return;
     }
 
@@ -1740,84 +1647,17 @@ zlink::asio_engine_t::drain_result_t zlink::asio_engine_t::drain_current_input (
     return classify_input_result (rc);
 }
 
-//  Drain the reads that were buffered while input was stopped. Every queued
-//  read is an asio_rx_chunk_t whatever the socket type, so there is one loop
-//  and one accounting rule: bytes the decoder consumed move the chunk offset
-//  and leave total_pending_bytes by the same amount.
-zlink::asio_engine_t::drain_result_t zlink::asio_engine_t::drain_pending_chunks ()
-{
-    while (!_pipeline.pending_rx_chunks.empty ()) {
-        asio_rx_chunk_t &chunk = _pipeline.pending_rx_chunks.front ();
-        size_t chunk_pos = 0;
-        size_t chunk_remaining = chunk.size ();
-        int rc = 0;
-
-        ENGINE_DBG ("restart_input: processing pending chunk of %zu bytes", chunk_remaining);
-
-        while (chunk_remaining > 0) {
-            unsigned char *decode_buf = NULL;
-            size_t decode_size = 0;
-            size_t processed = 0;
-
-            _decoder->get_buffer (&decode_buf, &decode_size);
-            const size_t to_copy = std::min (chunk_remaining, decode_size);
-            memcpy (decode_buf, chunk.data.data () + chunk.offset + chunk_pos, to_copy);
-            _decoder->resize_buffer (to_copy);
-
-            rc = _decoder->decode (decode_buf, to_copy, processed);
-            chunk_pos += processed;
-            chunk_remaining -= processed;
-
-            if (rc == 0 || rc == -1)
-                break;
-
-            rc = (this->*_process_msg) (_decoder->msg ());
-            if (rc == -1)
-                break;
-        }
-
-        if (chunk_pos > 0) {
-            chunk.offset += chunk_pos;
-            _pipeline.total_pending_bytes -= chunk_pos;
-        }
-
-        const drain_result_t result = classify_input_result (rc);
-        if (result != drain_done)
-            return result;
-
-        if (chunk_remaining > 0) {
-            //  rc == 0: the decoder wants more bytes than this chunk holds.
-            //  Keep the remainder until the next read arrives.
-            ENGINE_DBG ("restart_input: decoder needs more data, %zu bytes remaining",
-                        chunk.size ());
-            break;
-        }
-
-        if (_pipeline.pending_rx_chunk_pool.size () < pending_buffer_pool_max) {
-            chunk.data.clear ();
-            chunk.offset = 0;
-            _pipeline.pending_rx_chunk_pool.push_back (ZLINK_MOVE (chunk));
-        }
-        _pipeline.pending_rx_chunks.pop_front ();
-    }
-
-    return drain_done;
-}
-
 bool zlink::asio_engine_t::restart_input_internal ()
 {
     zlink_assert (_input_stop_reason != input_running);
     zlink_assert (_connection_facade.session != NULL);
     zlink_assert (_decoder != NULL);
 
-    ENGINE_DBG ("restart_input: pending_chunks=%zu, insize=%zu",
-                _pipeline.pending_rx_chunks.size (), _insize);
+    ENGINE_DBG ("restart_input: insize=%zu", _insize);
 
     drain_result_t result = retry_stopped_message ();
     if (result == drain_done)
         result = drain_current_input ();
-    if (result == drain_done)
-        result = drain_pending_chunks ();
     if (result != drain_done)
         return result == drain_stopped;
 
@@ -1827,27 +1667,14 @@ bool zlink::asio_engine_t::restart_input_internal ()
 
     ENGINE_DBG ("restart_input: completed, input resumed");
 
-    //  CRITICAL FIX: Double-check for race condition AFTER flush()
-    //  Race scenario (discovered by Gemini):
-    //  - We cleared _input_stopped = false above
-    //  - _connection_facade.session->flush() may trigger pipe events that lead to on_read_complete()
-    //  - on_read_complete() sees _input_stopped = false, so it processes data directly
-    //  - BUT if it hits backpressure, it won't buffer (since _input_stopped = false)
-    //  Solution: Check if any buffers accumulated and re-enter stopped mode
-    if (!_pipeline.pending_rx_chunks.empty ()) {
-        ENGINE_DBG ("restart_input: race detected AFTER flush, %zu buffers accumulated, "
-                    "re-entering stopped mode",
-                    _pipeline.pending_rx_chunks.size ());
-        //  Re-enter stopped mode and recursively drain.
-        //  Call restart_input_internal() directly to keep state local.
-        _input_stop_reason = input_decoded_message_backpressure;
-        return restart_input_internal ();
-    }
-
     //  Speculative read (libzlink pattern): drain immediately available data
     //  before re-arming async read. This avoids missed wakeups on IPC.
-    if (_options.type == ZLINK_CORE_SOCKET_STREAM && speculative_read ())
+    //  No read is armed while input is stopped, so after a speculative read
+    //  the same continuation as a completed read re-arms the next one.
+    if (_options.type == ZLINK_CORE_SOCKET_STREAM && speculative_read ()) {
+        maybe_drain_stream_reads ();
         return true;
+    }
 
     start_async_read ();
     return true;

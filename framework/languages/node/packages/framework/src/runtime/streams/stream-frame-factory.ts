@@ -1,15 +1,24 @@
-import type { ZLinkStreamCompressionCodec, ZLinkStreamCompressionOptions } from '../../contracts';
-import { lz4PickledLength } from '@zlink-systems/stream-wire';
+import type {
+  ZLinkMessageSerializer,
+  ZLinkStreamCompressionCodec,
+  ZLinkStreamCompressionOptions
+} from '../../contracts';
+import { findStreamCodecForContentType, lz4PickledLength } from '@zlink-systems/stream-wire';
 import type { Message } from '../../contracts/Common/Message';
+import { isZLinkMessage, readZLinkMessageDeclaredType } from '../../contracts/Common/ZLinkMessage';
+import { borrowEncodedPayload } from '../../contracts/Common/encoded-payload-storage';
 import { ZLinkBufferMessage as ZLinkBindingMessage } from '../backend/runtime-message';
 import { currentOrCreateFlow } from '../diagnostics/flow-context';
 import { stringifyFrameworkJsonV1 } from '../messaging/framework-json-v1';
+import { selectSerializerWithContentType } from '../messaging/payload-codec';
 import { readZLinkPacketJsonContract } from '../../contracts/Handlers/Attributes';
 import {
   createStreamReplyHeader,
   encodeStreamFrame,
   lz4Pickle,
   lz4Unpickle,
+  streamWireHeader,
+  type ZLinkUnencodedStreamFrame,
   utf8Decode,
   utf8Encode,
   ZLinkStreamCodec,
@@ -37,6 +46,7 @@ export interface ZLinkStreamFramePayloadCodec {
 
 export interface ZLinkStreamFrameMessageFactoryOptions {
   readonly messageFactory?: ZLinkStreamFrameMessageFactorySource;
+  readonly messageSerializers?: ReadonlyMap<string, ZLinkMessageSerializer>;
   readonly streamPayloadCodec?: ZLinkStreamFramePayloadCodec;
   readonly streamCompression?: ZLinkStreamCompressionOptions;
   readonly flowCreationEnabled?: () => boolean;
@@ -76,10 +86,7 @@ export class ZLinkStreamFrameMessageFactory {
     correlationId?: string,
     actorSlot?: number
   ): Message {
-    const flow =
-      (this.options.flowCreationEnabled?.() ?? true)
-        ? currentOrCreateFlow('Application')
-        : undefined;
+    const flow = this.outboundFlow();
     return this.createJsonFrameMessageWithHeader(
       payload,
       compressed,
@@ -101,6 +108,33 @@ export class ZLinkStreamFrameMessageFactory {
         actorSlot
       })
     );
+  }
+
+  createJsonSendFrame(
+    packetName: string,
+    metadata: ReadonlyMap<string, string>,
+    payload: unknown
+  ): ZLinkUnencodedStreamFrame {
+    const flow = this.outboundFlow();
+    const encoded = this.encodePayload(payload, packetName, 'Send');
+    return {
+      header: streamWireHeader({
+        kind: ZLinkStreamMessageKind.Send,
+        codec: encoded.codec,
+        flags: ZLinkStreamHeaderFlags.None,
+        name: packetName,
+        metadata,
+        flowId: flow?.flowId,
+        flowOrigin: flow?.flowOrigin
+      }),
+      payload: encoded.payload
+    };
+  }
+
+  private outboundFlow(): ReturnType<typeof currentOrCreateFlow> | undefined {
+    return (this.options.flowCreationEnabled?.() ?? true)
+      ? currentOrCreateFlow('Application')
+      : undefined;
   }
 
   createJsonReplyFrameMessage(
@@ -168,11 +202,25 @@ export class ZLinkStreamFrameMessageFactory {
     packetName: string,
     direction: 'Request' | 'Response' | 'Error' | 'Send'
   ): { codec: ZLinkStreamCodec; payload: Uint8Array } {
-    const codec = this.options.streamPayloadCodec;
-    if (codec !== undefined) {
-      if (direction !== 'Error') {
-        return codec.encode(payload, { packetName, direction });
+    if (direction === 'Response' || direction === 'Send') {
+      const typedMessage = isZLinkMessage(payload) && !payload.isEncoded() ? payload : undefined;
+      const value = typedMessage === undefined ? payload : typedMessage.decode();
+      const selected = selectSerializerWithContentType(
+        value,
+        this.options.messageSerializers,
+        typedMessage === undefined ? undefined : readZLinkMessageDeclaredType(typedMessage)
+      );
+      if (selected !== undefined) {
+        const codec = findStreamCodecForContentType(selected.contentType);
+        if (codec !== undefined) {
+          const encoded = selected.serializer.serialize(value);
+          return { codec, payload: borrowEncodedPayload(encoded) ?? encoded.data() };
+        }
       }
+    }
+    const streamCodec = this.options.streamPayloadCodec;
+    if (direction !== 'Error' && streamCodec !== undefined) {
+      return streamCodec.encode(payload, { packetName, direction });
     }
     return {
       codec: ZLinkStreamCodec.Json,

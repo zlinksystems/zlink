@@ -12,6 +12,14 @@ Libraries` workflow for a `core/vX.Y.Z` tag embeds that version's section.
 
 ## [Unreleased]
 
+### Changed
+
+- Sending no longer calls `getpid()` on every send. A process-wide fork generation counter, advanced by a `pthread_atfork` child handler, tells a forked child that inherited sockets apart from the parent instead. A child created without the `pthread_atfork` handlers (a raw `clone` or `fork` system call) is not detected (#25; #205).
+
+### Fixed
+
+- A STREAM socket reports one `CONNECTION_READY` edge per INPROC peer, with the peer's packet routing ID and `value=1`. It used to report an extra edge with the pipe routing ID first (`value` counted 2 for one peer), and after the peer closed it published a count snapshot of 1 instead of 0. TCP and IPC were already correct (#30; #220).
+
 ## [1.30.0]
 
 ### Added

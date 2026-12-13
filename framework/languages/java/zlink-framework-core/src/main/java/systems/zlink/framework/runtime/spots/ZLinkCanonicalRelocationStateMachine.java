@@ -640,8 +640,8 @@ final class ZLinkCanonicalRelocationStateMachine
     /**
      * Records the host stop deadline. A unit still unsettled at that instant ends with {@code
      * Unavailable} for its Join caller, and the Store is not called or retried again for it (host
-     * relocation flow §14, stop deadline paragraph). An already submitted Store call is not
-     * cancelled.
+     * relocation flow §14, stop deadline paragraph). The Store signal remains cooperative for calls
+     * admitted before the deadline.
      */
     void stopAt(Instant deadline) {
         stopDeadline = Objects.requireNonNull(deadline, "deadline");
@@ -651,9 +651,10 @@ final class ZLinkCanonicalRelocationStateMachine
 
     private void armStop(SettleRun run, Instant deadline) {
         if (run.result.isDone() || !run.stopArmed.compareAndSet(false, true)) return;
-        Duration remaining = Duration.between(Instant.now(), deadline);
-        delayScheduler.schedule(
-                remaining.isNegative() ? Duration.ZERO : remaining,
+        ZLinkExecutionSubmission.scheduleAt(
+                deadline,
+                sourceClock,
+                delayScheduler::schedule,
                 () -> run.stop(new ZLinkAuthorityUnsettledAtStopException()));
     }
 
@@ -689,7 +690,7 @@ final class ZLinkCanonicalRelocationStateMachine
 
     private boolean stopDeadlineReached() {
         Instant deadline = stopDeadline;
-        return deadline != null && !Instant.now().isBefore(deadline);
+        return deadline != null && !sourceClock.instant().isBefore(deadline);
     }
 
     private boolean settlementStopped(SettleRun run) {
@@ -700,10 +701,12 @@ final class ZLinkCanonicalRelocationStateMachine
         return run.result.isCompletedExceptionally();
     }
 
-    private static final class SettleRun {
+    private final class SettleRun {
         final CompletableFuture<AuthoritySettlement> result = new CompletableFuture<>();
         final CompletableFuture<AuthoritySettlement> terminal;
         final AtomicBoolean stopArmed = new AtomicBoolean();
+        final ZLinkStoreCancellation.Admission storeSignal =
+                () -> stopDeadlineReached() || result.isCompletedExceptionally();
         final Instant restoreDeadline;
         final ZLinkActorJoinCanonicalAdapter.SourceLeaveReceipt receipt;
 
@@ -737,13 +740,12 @@ final class ZLinkCanonicalRelocationStateMachine
         var prepare = attempt.prepare();
         String key = primary(attempt.request().participants()).authorityKey();
         // Host relocation §14 starts Preserve when shutdown seals admission.
-        // Settlement Store requests keep their independent cancellation scope.
         boolean fence =
                 shutdownAdmissionSealed.getAsBoolean()
                         || !sourceClock.instant().isBefore(run.restoreDeadline);
         CompletionStage<Optional<AuthoritySettlement>> step =
                 locations
-                        .read(key, OPEN)
+                        .read(key, run.storeSignal)
                         .thenCompose(
                                 read ->
                                         sourceSettlementOf(read, attempt, run)
@@ -758,6 +760,7 @@ final class ZLinkCanonicalRelocationStateMachine
                                                         }));
         step.whenComplete(
                 (settled, failure) -> {
+                    if (result.isDone() || settlementStopped(run)) return;
                     if (failure == null && settled.isPresent()) {
                         if (settled.get().outcome() == Settlement.SOURCE_PRESERVED) {
                             //  Release the target's pending aggregate reservation; the fence
@@ -767,13 +770,12 @@ final class ZLinkCanonicalRelocationStateMachine
                                             attempt.sourceAuthority(),
                                             attempt.request().participants().size(),
                                             ZLinkAggregateFence.markerlessRelocation(prepare.id()),
-                                            OPEN)
+                                            run.storeSignal)
                                     .exceptionally(ignored -> null);
                         }
                         result.complete(settled.get());
                         return;
                     }
-                    if (result.isDone() || settlementStopped(run)) return;
                     // Relocation §4.4: compare against the route used by any retained
                     // boundary record, including a cutover with no relay records.
                     var route = node.observePeerRoute(attempt.targetNodeRid());
@@ -804,7 +806,7 @@ final class ZLinkCanonicalRelocationStateMachine
             SettleRun run) {
         if (settlementStopped(run)) return failed(new CancellationException());
         var owner = attempt.prepare().coordinator();
-        return leaseLive(owner.ownerId(), owner.ownerLeaseGeneration())
+        return leaseLive(owner.ownerId(), owner.ownerLeaseGeneration(), run.storeSignal)
                 .thenCompose(
                         live -> {
                             if (!live) {
@@ -858,7 +860,7 @@ final class ZLinkCanonicalRelocationStateMachine
                         new ZLinkAuthorityExpectFound(expected),
                         ZLinkAuthorityPut.relocation(
                                 current.payload(), relocation.phase("aborted")),
-                        OPEN)
+                        run.storeSignal)
                 .thenCompose(
                         written -> {
                             if (written instanceof ZLinkAuthorityStored) {
@@ -897,7 +899,7 @@ final class ZLinkCanonicalRelocationStateMachine
             return CompletableFuture.completedFuture(Optional.empty());
         }
         // An observed abort needs a live source lease.
-        return leaseLive(snapshot.ownerId(), snapshot.ownerLeaseGeneration())
+        return leaseLive(snapshot.ownerId(), snapshot.ownerLeaseGeneration(), run.storeSignal)
                 .thenApply(
                         live ->
                                 Optional.of(
@@ -2171,8 +2173,13 @@ final class ZLinkCanonicalRelocationStateMachine
     }
 
     private CompletionStage<Boolean> leaseLive(String ownerId, long leaseGeneration) {
+        return leaseLive(ownerId, leaseGeneration, OPEN);
+    }
+
+    private CompletionStage<Boolean> leaseLive(
+            String ownerId, long leaseGeneration, ZLinkStoreCancellation cancellation) {
         return locations
-                .readOwnerLease(ownerId)
+                .readOwnerLease(ownerId, cancellation)
                 .thenApply(
                         read ->
                                 read instanceof ZLinkOwnerLeaseFound found

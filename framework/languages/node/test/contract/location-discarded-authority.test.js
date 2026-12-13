@@ -463,7 +463,8 @@ async function cleanupFixture(
       owner: originalOwner,
       spotId: String(rid),
       spotGeneration: 1n,
-      spotKind: internal.ZLinkSpotKind.Entry
+      spotKind: internal.ZLinkSpotKind.Entry,
+      requestBytes: Buffer.from('creation request')
     });
   } else {
     const spotId = id;
@@ -475,7 +476,29 @@ async function cleanupFixture(
       nodeLifecycleGeneration: 1n,
       owner: originalOwner
     };
-    const authorityPayload = (state) => (kind === 'user_spot'
+    const reserved = await store.reserve({
+      key: { kind, globalId: id },
+      intent: {
+        stableType: 'game',
+        ...(kind === 'instance_spot'
+          ? {
+              requestContentReference: 'recovery-test',
+              requestSha256: Buffer.alloc(32, 1),
+              requestEncodedSize: 1n
+            }
+          : { requestBytes: Buffer.alloc(1, 1) })
+      },
+      target,
+      capacity: { actors: 0, spots: 1 },
+      creatingPayload: Buffer.from([1])
+    });
+    assert.equal(reserved.kind, 'reserved');
+    const committed = await store.commit({
+      key: { kind, globalId: id },
+      reservationId: reserved.reservationId,
+      expectedStoreVersion: reserved.creating.storeVersion.value,
+      target,
+      readyPayload: (kind === 'user_spot'
         ? encodeServiceUserSpotAuthorityPayload
         : encodeServiceInstanceAuthorityPayload)({
         state,
@@ -579,7 +602,8 @@ async function cleanupFixture(
         owner: runtime.currentOwnerToken,
         spotId: String(rid),
         spotGeneration: 1n,
-        spotKind: internal.ZLinkSpotKind.Entry
+        spotKind: internal.ZLinkSpotKind.Entry,
+        requestBytes: Buffer.from('creation request')
       });
       const actorKey = encodeAuthorityKey('actor', actorId);
       lifecycle.confirmAuthority?.(actorKey, snapshot);
@@ -759,7 +783,8 @@ test('discarded User Spot retains another node member and does not treat failed 
     owner: remoteLease.token,
     spotId: 'recovery-spot',
     spotGeneration: s.authority.objectGeneration,
-    spotKind: internal.ZLinkSpotKind.User
+    spotKind: internal.ZLinkSpotKind.User,
+    requestBytes: Buffer.from('creation request')
   });
   s.runtime.discardExecution(s.execution);
   await s.runtime.reclaimOwnerAuthorities();
@@ -852,8 +877,24 @@ for (const pendingKind of ['local', 'target-admission'])
       owner: s.originalOwner
     };
     const key = encodeAuthorityKey('user_spot', String(created.spotId));
-    const authorityPayload = (state) => encodeServiceUserSpotAuthorityPayload({
-        state,
+    const reserved = await s.store.reserve({
+      key: { kind: 'user_spot', globalId: String(created.spotId) },
+      intent: {
+        stableType: 'room',
+        requestBytes: Buffer.alloc(1, 1)
+      },
+      target,
+      capacity: { actors: 0, spots: 1 },
+      creatingPayload: Buffer.from([1])
+    });
+    assert.equal(reserved.kind, 'reserved');
+    const committed = await s.store.commit({
+      key: { kind: 'user_spot', globalId: String(created.spotId) },
+      reservationId: reserved.reservationId,
+      expectedStoreVersion: reserved.creating.storeVersion.value,
+      target,
+      readyPayload: encodeServiceUserSpotAuthorityPayload({
+        state: 'ready',
         stableType: 'room',
         spotId: String(created.spotId),
         ownerId: s.originalOwner.ownerId,
@@ -1101,8 +1142,24 @@ for (const pendingPhase of ['local', 'store'])
       nodeLifecycleGeneration: 1n,
       owner: s.originalOwner
     };
-    const authorityPayload = (state) => encodeServiceUserSpotAuthorityPayload({
-        state,
+    const reserved = await s.store.reserve({
+      key: { kind: 'user_spot', globalId: otherId },
+      intent: {
+        stableType: 'game',
+        requestBytes: Buffer.alloc(1, 1)
+      },
+      target,
+      capacity: { actors: 0, spots: 1 },
+      creatingPayload: Buffer.from([1])
+    });
+    assert.equal(reserved.kind, 'reserved');
+    const committed = await s.store.commit({
+      key: { kind: 'user_spot', globalId: otherId },
+      reservationId: reserved.reservationId,
+      expectedStoreVersion: reserved.creating.storeVersion.value,
+      target,
+      readyPayload: encodeServiceUserSpotAuthorityPayload({
+        state: 'ready',
         stableType: 'game',
         spotId: otherId,
         ownerId: s.originalOwner.ownerId,

@@ -935,6 +935,7 @@ public:
 
     spot_create_call_t &timeout(std::chrono::milliseconds timeout);
     task_t<spot_create_result_t> async();
+    spot_create_result_t submit();   // blocking; InvalidOperation in a runtime execution context (F2-a)
     task_t<spot_create_result_t> yield();
 };
 

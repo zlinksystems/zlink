@@ -146,9 +146,7 @@ final class ZLinkUserSpotCreateCollisionTest {
                                                                 ZLinkPlacementObjectKind.USER_SPOT,
                                                                 key,
                                                                 "room",
-                                                                "inline-v1:test",
-                                                                new byte[32],
-                                                                4,
+                                                                new byte[4],
                                                                 new ZLinkMeshNodeDescriptorKey(
                                                                         target.meshName(),
                                                                         target.rid()),

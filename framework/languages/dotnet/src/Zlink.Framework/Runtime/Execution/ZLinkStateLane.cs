@@ -72,11 +72,48 @@ internal sealed class ZLinkStateLane : IAsyncDisposable
     /// </remarks>
     private static readonly AsyncLocal<ZLinkStateLane?> CurrentLane = new();
 
-    /// <summary>The lane whose turn the calling code is running on, if any.</summary>
-    internal static ZLinkStateLane? Current => CurrentLane.Value;
+    [ThreadStatic]
+    private static (ZLinkStateLane? Lane, ZLinkStateLane? FlowedLane) _synchronousTurn;
 
-    /// <summary>Whether the calling code is already executing on this lane.</summary>
-    internal bool IsOnLane => ReferenceEquals(CurrentLane.Value, this);
+    [ThreadStatic]
+    private static Stack<(
+        ZLinkStateLane? Lane,
+        ZLinkStateLane? FlowedLane
+    )>? _outerSynchronousTurns;
+
+    /// <summary>The lane whose turn the calling code is running on, if any.</summary>
+    internal static ZLinkStateLane? Current
+    {
+        get
+        {
+            var flowedLane = CurrentLane.Value;
+            var turn = _synchronousTurn;
+            // A new flowed lane means an inline async turn entered after the synchronous turn.
+            return turn.Lane is not null && ReferenceEquals(turn.FlowedLane, flowedLane)
+                ? turn.Lane
+                : flowedLane;
+        }
+    }
+
+    /// <summary>Whether this lane owns a turn in the current execution.</summary>
+    internal bool IsOnLane
+    {
+        get
+        {
+            if (
+                ReferenceEquals(CurrentLane.Value, this)
+                || ReferenceEquals(_synchronousTurn.Lane, this)
+            )
+                return true;
+
+            if (_outerSynchronousTurns is { Count: > 0 } outerTurns)
+                foreach (var turn in outerTurns)
+                    if (ReferenceEquals(turn.Lane, this))
+                        return true;
+
+            return false;
+        }
+    }
 
     /// <summary>Runs <paramref name="work"/> on the lane and returns its result.</summary>
     /// <exception cref="InvalidOperationException">
@@ -103,6 +140,58 @@ internal sealed class ZLinkStateLane : IAsyncDisposable
             throw new ObjectDisposedException(nameof(ZLinkStateLane));
 
         return RunSynchronous(work, null, state);
+    }
+
+    /// <summary>
+    /// Runs a turn on the caller when the lane has no predecessor, without entering the async
+    /// inline wrapper. Returns false when another turn owns the lane or queued work is ahead.
+    /// </summary>
+    /// <remarks>
+    /// The ownership marker for this turn is thread-static, so it does not flow through
+    /// <see cref="ExecutionContext"/>. Any callback or continuation that runs inline on this thread
+    /// while <paramref name="work"/> runs (a <see cref="CancellationToken.Register(Action)"/> on an
+    /// already cancelled token, or a <see cref="TaskCompletionSource"/> completed without
+    /// <see cref="TaskCreationOptions.RunContinuationsAsynchronously"/>) observes this lane as owned.
+    /// <paramref name="work"/> must therefore be a lane state operation that does not run external
+    /// continuations inline; completion signals belong after the turn (spec 06 §5).
+    /// </remarks>
+    internal bool TryRunSynchronously<TState, T>(Func<TState, T> work, TState state, out T result)
+    {
+        ArgumentNullException.ThrowIfNull(work);
+        ObserveEntry();
+        ThrowIfReentrant();
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _closed) != 0, this);
+        if (!TryClaimInlineTurn(out var ownsDrain))
+        {
+            if (ownsDrain && ReleaseDrain())
+                _ = DrainAsync();
+            result = default!;
+            return false;
+        }
+
+        try
+        {
+            if (_synchronousTurn.Lane is not null)
+                (_outerSynchronousTurns ??= new()).Push(_synchronousTurn);
+            _synchronousTurn = (this, CurrentLane.Value);
+            try
+            {
+                ObjectDisposedException.ThrowIf(Volatile.Read(ref _closed) != 0, this);
+                result = work(state);
+                return true;
+            }
+            finally
+            {
+                _synchronousTurn = _outerSynchronousTurns is { Count: > 0 } outerTurns
+                    ? outerTurns.Pop()
+                    : default;
+            }
+        }
+        finally
+        {
+            if (ReleaseDrain())
+                _ = DrainAsync();
+        }
     }
 
     // Orders input captured by producers with insertion into the same FIFO.
@@ -132,28 +221,26 @@ internal sealed class ZLinkStateLane : IAsyncDisposable
         TState state
     )
     {
-        if (!TryClaimDrain())
-        {
-            var completion = Enqueue(work, post, state);
-            if (TryClaimDrain())
-                _ = DrainAsync();
-            return completion;
-        }
+        if (TryClaimInlineTurn(out var ownsDrain))
+            return InvokeInlineAsync(work, post, state).GetAwaiter().GetResult();
 
-        if (HasQueuedWork)
-        {
-            var queued = Enqueue(work, post, state);
+        var completion = Enqueue(work, post, state);
+        if (ownsDrain || TryClaimDrain())
             _ = DrainAsync();
-            return queued;
-        }
+        return completion;
+    }
 
-        return InvokeInlineAsync(work, post, state).GetAwaiter().GetResult().Result;
+    // A caller that found queued work still owns the claim and must arrange its drain.
+    private bool TryClaimInlineTurn(out bool ownsDrain)
+    {
+        ownsDrain = TryClaimDrain();
+        return ownsDrain && !HasQueuedWork;
     }
 
     // The async builder restores the caller context even with suppressed flow.
     // The inner result keeps work failures faulted, as queued ResultWork does.
 #pragma warning disable CS1998
-    private async ValueTask<(bool Ran, ValueTask<T> Result)> InvokeInlineAsync<TState, T>(
+    private async ValueTask<ValueTask<T>> InvokeInlineAsync<TState, T>(
         Func<TState, T>? work,
         Action<TState>? post,
         TState state
@@ -168,16 +255,16 @@ internal sealed class ZLinkStateLane : IAsyncDisposable
             if (post is not null)
             {
                 post(state);
-                return (true, default);
+                return default;
             }
-            return (true, ValueTask.FromResult(work!(state)));
+            return ValueTask.FromResult(work!(state));
         }
         catch (Exception error)
         {
             if (post is null)
-                return (true, ValueTask.FromException<T>(error));
+                return ValueTask.FromException<T>(error);
             _ = Task.FromException(error);
-            return (true, default);
+            return default;
         }
         finally
         {
@@ -333,6 +420,14 @@ internal sealed class ZLinkStateLane : IAsyncDisposable
         return false;
     }
 
+    // The producer must serialize this with admission. A turn already claimed by
+    // the drainer keeps its completion; a turn removed here never runs.
+    internal void FailPending(Exception failure)
+    {
+        while (_mailbox is { } mailbox && mailbox.TryDequeue(out var work))
+            work.Fail(failure);
+    }
+
     // One queued item per turn. The item owns the result signal of its turn, so a
     // queued turn allocates no wrapper closure around the caller's work.
     private abstract class LaneWork
@@ -358,6 +453,8 @@ internal sealed class ZLinkStateLane : IAsyncDisposable
 #endif
 
         internal abstract ValueTask RunAsync();
+
+        internal abstract void Fail(Exception failure);
     }
 
     private sealed class ResultWork<TState, T>(Func<TState, T> work, TState state) : LaneWork
@@ -367,6 +464,8 @@ internal sealed class ZLinkStateLane : IAsyncDisposable
         );
 
         internal Task<T> Task => _completion.Task;
+
+        internal override void Fail(Exception failure) => _completion.TrySetException(failure);
 
         internal override ValueTask RunAsync()
         {
@@ -390,6 +489,8 @@ internal sealed class ZLinkStateLane : IAsyncDisposable
 
         internal Task Task => _completion.Task;
 
+        internal override void Fail(Exception failure) => _completion.TrySetException(failure);
+
         internal override async ValueTask RunAsync()
         {
             try
@@ -406,6 +507,9 @@ internal sealed class ZLinkStateLane : IAsyncDisposable
 
     private sealed class PostWork<TState>(Action<TState> work, TState state) : LaneWork
     {
+        // A posted turn has no completion to fail.
+        internal override void Fail(Exception failure) { }
+
         internal override ValueTask RunAsync()
         {
             try

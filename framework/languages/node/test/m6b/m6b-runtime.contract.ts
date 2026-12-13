@@ -1,5 +1,6 @@
 import { ServiceWireFrameworkErrorCode as code } from '../../packages/framework/src/runtime/foundation/service-wire-constants';
 import { admittedRouteMesh } from '../helpers/admitted-route-mesh';
+import { ZLinkStreamBindingRuntime } from '../../packages/framework/src/runtime/streams';
 import { goldenPath } from '../../scripts/wire-paths';
 import { ZLinkHostServiceRelocationRuntime } from '../../packages/framework/src/runtime/host/service-relocation-host-runtime';
 import { inspectRuntime } from '../../packages/framework/src/runtime/internal-observation';
@@ -458,14 +459,7 @@ test('routed bound-session sends use infrastructure node routing after native bi
   let infrastructureSubmits = 0;
   let spotRoute: unknown;
   const session = new ZLinkNativeFallbackBoundSession({
-    runtime: {
-      async submitLocalBoundSession() {
-        return { status: ZLinkSubmitStatus.TargetNotFound };
-      },
-      async sendNativeBoundSession() {
-        return { status: ZLinkSubmitStatus.TargetNotFound };
-      }
-    } as never,
+    runtime: new ZLinkStreamBindingRuntime(),
     routedTransport: {
       async submit() {
         directSubmits += 1;
@@ -6613,7 +6607,10 @@ test('production Instance authority adapter writes schema ColdActivating then Re
   let recordedRequestReference: string | undefined;
   const reserve = store.reserve.bind(store);
   store.reserve = async (request, signal) => {
-    recordedRequestReference = request.intent.requestContentReference;
+    recordedRequestReference =
+      'requestContentReference' in request.intent
+        ? request.intent.requestContentReference
+        : undefined;
     return await reserve(request, signal);
   };
   let storedRequest: Uint8Array | undefined;

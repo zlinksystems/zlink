@@ -12,9 +12,11 @@ using Zlink.Framework.LocationProvider;
 using Zlink.Framework.Runtime.Actors;
 using Zlink.Framework.Runtime.Backend.Contracts;
 using Zlink.Framework.Runtime.Backend.DotNet;
+using Zlink.Framework.Runtime.Backend.DotNet.Wrappers;
 using Zlink.Framework.Runtime.Configuration;
 using Zlink.Framework.Runtime.Diagnostics;
 using Zlink.Framework.Runtime.Dispatch;
+using Zlink.Framework.Runtime.Execution;
 using Zlink.Framework.Runtime.Identifiers;
 using Zlink.Framework.Runtime.Locations;
 using Zlink.Framework.Runtime.Service;
@@ -73,6 +75,187 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
         Assert.Equal(token, (await table.GetBindingAsync("actor-a", token))!.BindingToken);
         Assert.Null(await table.GetBindingAsync("actor-a", "invalid"));
+    }
+
+    [Theory]
+    [InlineData(true, ZLinkFrameworkErrorKind.Unavailable)]
+    [InlineData(false, ZLinkFrameworkErrorKind.InvalidOperation)]
+    public async Task Native_reliable_push_distinguishes_stale_and_missing_binding(
+        bool replaced,
+        ZLinkFrameworkErrorKind expected
+    )
+    {
+        var nodeRid = RoutingId.From("native-binding-fence");
+        await using var host = await HostedReplacementFixture.CreateAsync(
+            nodeRid,
+            "tcp://127.0.0.1:0",
+            ReplacementCallbackBehavior.Success
+        );
+        await using var context = Systems.Zlink.Zlink.CreateContext();
+        await using var socket = context.CreateStreamSocket();
+        var mesh = Assert.IsType<ZLinkBackendSpotNodeWrapper>(host.Node).NativeNode;
+        await using var sessions = mesh.CreateStreamSessionService(socket);
+        sessions.Start();
+        var actor = mesh.CreateActor("binding-fence-actor");
+        var sessionRid = host.SessionRid;
+        Assert.Equal(SubmitResult.Ok, sessions.BindActor(sessionRid, actor, out _));
+        var initial = Assert.Single(sessions.Bindings(sessionRid));
+        var nodeGeneration = mesh.Status().LifecycleGeneration;
+        var bindingToken = ZLinkActorBoundSessionBindingToken.Native(sessionRid);
+        host.Runtime.GetOrCreateActorState(actor.ActorId)
+            .BindNativeActorRef(
+                new ZLinkBackendActorRef(actor.NodeRid, actor.ActorId, actor.ObjectGeneration)
+            );
+        host.Runtime.BindActorSession(
+            actor.ActorId,
+            nodeRid,
+            sessionRid,
+            bindingToken,
+            bindingGeneration: initial.BindingGeneration,
+            objectGeneration: actor.ObjectGeneration,
+            authorityOwnerGeneration: 1,
+            meshName: "actors",
+            targetNodeGeneration: nodeGeneration,
+            ownerLeaseGeneration: 1,
+            sessionOwnerNodeGeneration: nodeGeneration
+        );
+
+        if (replaced)
+        {
+            var replacementRid = RoutingId.From("native-binding-replacement");
+            Assert.Equal(SubmitResult.Ok, sessions.BindActor(replacementRid, actor, out _));
+            Assert.NotEqual(
+                initial.BindingGeneration,
+                Assert.Single(sessions.Bindings(replacementRid)).BindingGeneration
+            );
+        }
+        else
+        {
+            Assert.Equal(
+                SubmitResult.Ok,
+                sessions.UnbindActor(sessionRid, actor, initial.BindingGeneration, out _)
+            );
+            Assert.Empty(sessions.Bindings(sessionRid));
+        }
+
+        Assert.Null(await host.Runtime.GetSessionActorBindingAsync(actor.ActorId, bindingToken));
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            new ZLinkBoundSessionService(host.Runtime)
+                .Create(actor.ActorId)
+                .Send("native-binding-fence")
+                .Async()
+                .AsTask()
+        );
+        Assert.Equal(expected, failure.Kind);
+    }
+
+    [Fact]
+    public async Task Pending_remote_bound_push_is_unavailable_when_mesh_peer_intent_retires()
+    {
+        const string actorId = "actor-a";
+        var suffix = Guid.NewGuid().ToString("N")[..8];
+        await using var target = await HostedReplacementFixture.CreateAsync(
+            RoutingId.From("push-target-" + suffix),
+            "tcp://127.0.0.1:0",
+            ReplacementCallbackBehavior.Success
+        );
+        await using var source = await HostedReplacementFixture.CreateAsync(
+            RoutingId.From("push-source-" + suffix),
+            "tcp://127.0.0.1:0",
+            ReplacementCallbackBehavior.Success
+        );
+        var mesh = Assert.IsType<ZLinkBackendSpotNodeWrapper>(source.Node).NativeNode;
+        var intent = mesh.ConnectPeer(target.Endpoint, target.Node.RoutingId);
+        await WaitUntilAsync(() =>
+            mesh.Status().AdmittedPeerCount == 1 && target.Node.MeshStatus().AdmittedPeerCount == 1
+        );
+        target.BindRetiredSessionActor(actorId);
+        source.Runtime.BindActorSession(
+            actorId,
+            target.Node.RoutingId,
+            target.SessionRid,
+            ZLinkActorBoundSessionBindingToken.Canonical(
+                target.Node.RoutingId,
+                target.SessionOwnerNodeGeneration,
+                target.SessionOwnerId,
+                target.SessionOwnerLeaseGeneration,
+                target.SessionRid,
+                target.BindingGeneration
+            ),
+            bindingGeneration: target.BindingGeneration,
+            objectGeneration: 1,
+            authorityOwnerGeneration: 3,
+            meshName: "actors",
+            targetNodeGeneration: mesh.Status().LifecycleGeneration,
+            ownerLeaseGeneration: 5,
+            sessionOwnerNodeGeneration: target.SessionOwnerNodeGeneration
+        );
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var release = new ManualResetEventSlim();
+        var timeout = TimeSpan.FromSeconds(5);
+        var blocker = Task.Factory.StartNew(
+            () =>
+            {
+                entered.SetResult();
+                Assert.True(release.Wait(timeout));
+            },
+            CancellationToken.None,
+            TaskCreationOptions.None,
+            mesh._routedSubmitScheduler.ExclusiveScheduler
+        );
+        Task push;
+        var writes = target.Socket.SendCount;
+        try
+        {
+            await entered.Task.WaitAsync(timeout);
+#if DEBUG
+            var queued = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            );
+            ZLinkStateLane.WorkObserver.Value = (stage, _) =>
+            {
+                if (stage == "bound-session-send-queued")
+                    queued.TrySetResult();
+            };
+            try
+            {
+                push = SendPush();
+            }
+            finally
+            {
+                ZLinkStateLane.WorkObserver.Value = null;
+            }
+            await queued.Task.WaitAsync(timeout);
+#else
+            // A nested send on this remote canonical route reaches the routed
+            // scheduler inline. Its first suspension waits for that submission.
+            using var operation = (await source.Runtime.AdmitOperationAsync()).Enter();
+            push = SendPush();
+#endif
+            Assert.False(push.IsCompleted);
+            mesh.RemovePeerConnection(intent);
+            Assert.Equal(0U, mesh.Status().AdmittedPeerCount);
+        }
+        finally
+        {
+            release.Set();
+            await blocker;
+        }
+
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(() =>
+            push.WaitAsync(timeout)
+        );
+        Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, failure.Kind);
+        Assert.True(source.Runtime.IsStarted);
+        Assert.Equal(writes, target.Socket.SendCount);
+
+        Task SendPush() =>
+            new ZLinkBoundSessionService(source.Runtime)
+                .Create(actorId)
+                .Send("pending-remote-push")
+                .Unreliable(7)
+                .Async()
+                .AsTask();
     }
 
     [Theory]
@@ -182,7 +365,7 @@ public sealed partial class BoundSessionReplacementLifecycleTests
             );
             Assert.Equal(
                 ZLinkSerialPostAdmission.Accepted,
-                fixture.Session.EnqueueConnected("local", "remote")
+                fixture.Session.EnqueueConnected("tcp://local", "remote")
             );
             fixture.BindRetiredSessionActor("actor-a");
 
@@ -206,7 +389,7 @@ public sealed partial class BoundSessionReplacementLifecycleTests
         );
         Assert.Equal(
             ZLinkSerialPostAdmission.Accepted,
-            fixture.Session.EnqueueConnected("local", "remote")
+            fixture.Session.EnqueueConnected("tcp://local", "remote")
         );
         fixture.BindRetiredSessionActor("actor-a");
 

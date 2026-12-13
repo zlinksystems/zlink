@@ -2,6 +2,7 @@
 
 #include "utils/precompiled.hpp"
 #include "core/mailbox.hpp"
+#include "core/poller_test_hook.hpp"
 #include "utils/err.hpp"
 #include "core/signaler.hpp"
 #include "utils/clock.hpp"
@@ -72,6 +73,9 @@ void zlink::mailbox_t::send (const command_t &cmd_) noexcept
     scoped_lock_t lock (_sync);
     _cpipe.write (cmd_, false);
     const bool ok = _cpipe.flush ();
+#if defined ZLINK_BUILD_TESTS && defined ZLINK_HAVE_EVENTFD
+    test_poller_phase (poller_test_phase_t::mailbox_flushed, _signaler.get_fd ());
+#endif
     //  A command can join an already-active receiver without producing a
     //  primary signal. Preserve that edge only while a slow-path owner is
     //  observing the drain/wait handoff; ordinary commands pay no epoch work.

@@ -5,6 +5,7 @@ import com.google.protobuf.MessageLite;
 import systems.zlink.stream.connector.ZLinkStreamCodec;
 import systems.zlink.stream.connector.ZLinkStreamEncodedPayload;
 import systems.zlink.stream.connector.ZLinkStreamTypedCodec;
+import systems.zlink.framework.runtime.internal.codecs.ZLinkProtobufMessageSerializer;
 
 import java.util.Map;
 

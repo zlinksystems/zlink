@@ -75,6 +75,61 @@ public sealed class test_submit_result_terminal_contract
         await VerifyBackpressuredRequest(repetition);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task poll_completion_only_reports_send_admission_progress(
+        int repetition)
+    {
+        if (!CoreTestSupport.IsNativeAvailable())
+            return;
+
+        using var context = Zlink.CreateContext();
+        context.Options.AutoHwmEnabled = false;
+        using var server = context.CreateRouterSocket();
+        using var client = context.CreateDealerSocket();
+        using var poller = Zlink.CreatePoller();
+        ConfigureSmallHwm(server, client);
+        ConnectReady(server, client, $"poll-completion-only-hwm-{repetition}");
+        poller.Add(client, PollEventFlags.PollCompletion, 1);
+
+        SendSubmission waiting = default;
+        var acceptedCount = 0;
+        for (var sequence = 0; sequence < MaxFillRecords; sequence++)
+        {
+            using Message payload = Message.From(Payload(sequence));
+            SendSubmission submission = client.Send().Message(payload).Async();
+            if (submission.Result == SubmitResult.Backpressured)
+            {
+                waiting = submission;
+                break;
+            }
+            Assert.Equal(SubmitResult.Ok, submission.Result);
+            acceptedCount++;
+        }
+
+        Assert.True(acceptedCount > 0);
+        Assert.Equal(SubmitResult.Backpressured, waiting.Result);
+        Assert.False(waiting.Admitted.IsCompleted);
+
+        for (var sequence = 0; sequence < acceptedCount; sequence++)
+            AssertReceived(server, Payload(sequence));
+
+        var events = new PollEvent[1];
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        int ready = poller.Wait(events, TimeSpan.FromSeconds(5));
+        watch.Stop();
+
+        Assert.Equal(1, ready);
+        Assert.Equal((nuint)1, events[0].Slot);
+        Assert.True((events[0].Revents & PollEventFlags.PollCompletion) != 0);
+        Assert.True(waiting.Admitted.IsCompletedSuccessfully);
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(2));
+        await waiting.Admitted.WaitAsync(TimeSpan.FromSeconds(5));
+        AssertReceived(server, Payload(acceptedCount));
+    }
+
     private static async Task VerifyBackpressuredSend(int repetition)
     {
         using var context = Zlink.CreateContext();

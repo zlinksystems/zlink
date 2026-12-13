@@ -1973,20 +1973,10 @@ task_t<bool> raw_mesh_node_owner_t::request_user_spot_create (
       deadline, std::move (callback), target_generation);
 }
 
-task_t<bool> raw_mesh_node_owner_t::send_bound_session (
-  const std::vector<std::uint8_t> &session_owner_routing_id,
-  const protocol::bound_session_send_t &record,
-  protocol::application_payload_t application_payload)
-{
-    co_return co_await send_bound_session_result (session_owner_routing_id, record,
-                                                  std::move (application_payload))
-      == zlink::submit_result_t::ok;
-}
-
 task_t<zlink::submit_result_t> raw_mesh_node_owner_t::send_bound_session_result (
   const std::vector<std::uint8_t> &session_owner_routing_id,
-  const protocol::bound_session_send_t &record,
-  protocol::application_payload_t application_payload,
+  protocol::bound_session_send_t record,
+  std::variant<protocol::application_payload_t, zlink::message_t> application_payload,
   detail::backend::raw_send_stage_trace_t trace)
 {
     const auto local = _topology.local_descriptor ();

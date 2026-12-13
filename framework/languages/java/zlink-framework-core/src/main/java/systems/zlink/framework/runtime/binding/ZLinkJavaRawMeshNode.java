@@ -495,7 +495,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 nanoTime,
                 livenessProbeInterval,
                 livenessPeerTimeout,
-                createPort(context, nanoTime, receivePollerFactory),
+                createPort(context, nanoTime, receivePollerFactory, telemetryHost),
                 ZLinkProcessExecutionLanes.applicationLane(telemetryHost),
                 null,
                 null,
@@ -509,7 +509,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
     private static ZLinkJavaRawServicePort createPort(
             Context context,
             LongSupplier nanoTime,
-            BiFunction<RouterSocket, Boolean, ZLinkJavaSocketReceivePoller> receivePollerFactory) {
+            BiFunction<RouterSocket, Boolean, ZLinkJavaSocketReceivePoller> receivePollerFactory,
+            ZLinkTelemetryOwner.Host telemetryHost) {
         var lane = new ZLinkStateLane();
         var operations =
                 new ZLinkServiceOperationRegistry(
@@ -519,7 +520,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 requestFailure(
                                         new java.util.concurrent.TimeoutException(
                                                 "service operation timed out")),
-                        nanoTime);
+                        nanoTime,
+                        telemetryHost);
         return new ZLinkJavaRawServicePort(context, lane, operations, receivePollerFactory);
     }
 
@@ -5339,27 +5341,43 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
 
     CompletionStage<Void> sendBoundSession(
             ZLinkJavaRawSpotNode.ActorSessionBinding binding, List<Message> parts, int channel) {
-        if (!sessionOwnerRouteReady(
-                binding.sessionOwnerNodeRid(), binding.sessionOwnerNodeGeneration())) {
+        RoutingId sessionOwner = binding.sessionOwnerNodeRid();
+        long sessionOwnerGeneration = binding.sessionOwnerNodeGeneration();
+        boolean localSessionOwner = routingId.equals(sessionOwner);
+        if (!localSessionOwner && !sessionOwnerRouteReady(sessionOwner, sessionOwnerGeneration)) {
             return CompletableFuture.failedFuture(
                     new ZlinkSubmitException(SubmitResult.NOT_CONNECTED));
         }
-        List<byte[]> frames =
-                ZLinkRouteMeshApplicationWire.bytes(
-                        ZLinkRouteMeshApplicationWire.boundSession(
-                                new ZLinkServiceM6BWireCodec.ActorRouteFence(
-                                        binding.actor(),
-                                        binding.targetNodeGeneration(),
-                                        binding.authorityOwnerGeneration(),
-                                        binding.actorOwnerLeaseGeneration()),
-                                binding.bindingGeneration(), channel),
-                        parts);
-        return sendApplication(binding.sessionOwnerNodeRid(), frames);
+        var command = ZLinkRouteMeshApplicationWire.boundSession(
+                new ZLinkServiceM6BWireCodec.ActorRouteFence(
+                        binding.actor(), binding.targetNodeGeneration(),
+                        binding.authorityOwnerGeneration(), binding.actorOwnerLeaseGeneration()),
+                binding.bindingGeneration(), channel);
+        if (localSessionOwner) {
+            var local = localDescriptor;
+            var handler = boundSessionSendHandler;
+            if (local == null || local.lifecycleGeneration() != sessionOwnerGeneration
+                    || handler == null) {
+                return CompletableFuture.failedFuture(
+                        new ZlinkSubmitException(SubmitResult.NOT_CONNECTED));
+            }
+            return handler.handle(
+                    sessionOwner, sessionOwnerGeneration,
+                    ZLinkRouteMeshApplicationWire.boundSession(command.getBoundSessionSend()),
+                    ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(parts))
+                    .thenAccept(accepted -> {
+                        if (!accepted) {
+                            throw new ZlinkSubmitException(SubmitResult.NOT_CONNECTED);
+                        }
+                    });
+        }
+        return sendApplication(
+                sessionOwner, ZLinkRouteMeshApplicationWire.bytes(command, parts));
     }
 
     /**
-     * The one ready condition for a route to a Session owner: the push submits on it, and a
-     * relocation target waits for it before relay-ready (relocation §4.3).
+     * A push to a remote Session owner and the relocation target's relay-ready check share this
+     * route admission condition (relocation §4.3).
      */
     private boolean sessionOwnerRouteReady(RoutingId sessionOwner, long sessionOwnerGeneration) {
         ZLinkServiceTopologyRegistry currentTopology = topology;
@@ -7573,9 +7591,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                 || !command.reservation().targetNodeRid().equals(routingId)
                 || command.reservation().targetNodeGeneration()
                         != localDescriptor.lifecycleGeneration()) {
-            replyUserSpotCreateFailure(inbound, command,
-                    RequestResult.CONFLICT.value(),
-                    FRAMEWORK_ERROR_CODE_SPOT_GENERATION_STALE_VALUE);
+            var pair =
+                    ZLinkRequestFailureMapping.outgoing(
+                            ZLinkFrameworkErrorKind.UNAVAILABLE,
+                            FRAMEWORK_ERROR_CODE_SPOT_MOVING_VALUE);
+            replyUserSpotCreateFailure(inbound, command, pair[0], pair[1]);
             return;
         }
         UserSpotOperationKey operationKey =
@@ -7599,7 +7619,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                                 command.stableType(),
                                                 command.reservation(),
                                                 command.deadlineUnixMs()))),
-                        command.deadlineUnixMs());
+                        command.deadlineUnixMs(),
+                        true);
         if (admission.fingerprintMismatch()) {
             replyUserSpotCreateFailure(inbound, command, RequestResult.INVALID_ARGUMENT.value(), FRAMEWORK_ERROR_CODE_UNSPECIFIED_VALUE);
             return;
@@ -7699,9 +7720,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             replyActorCreateFailure(
                     inbound,
                     command,
-                    new ZLinkFrameworkException(
+                    ZLinkRequestFailureMapping.receivedFailure(
                             ZLinkFrameworkErrorKind.UNAVAILABLE,
-                            "Actor create target or source lifecycle is unavailable"));
+                            "Actor create target or source lifecycle is unavailable",
+                            FRAMEWORK_ERROR_CODE_ACTOR_LOCATION_STALE_VALUE,
+                            Map.of()));
             return;
         }
         CompletionStage<ZLinkInternalMeshNode.ActorCreateResponse> completion;
@@ -7904,18 +7927,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
             return new UserSpotTerminalReply(
                     typed.terminalResult(), typed.failureCode(), null, null, null);
         }
-        if (current instanceof ZLinkFrameworkException typed) {
-            int[] terminal =
-                    ZLinkRequestFailureMapping.outgoing(
-                            typed.kind(), ZLinkRequestFailureMapping.causeCode(typed));
-            return new UserSpotTerminalReply(terminal[0], terminal[1], null, null, null);
-        }
-        return new UserSpotTerminalReply(
-                RequestResult.INTERNAL_ERROR.value(),
-                FRAMEWORK_ERROR_CODE_REQUEST_FAILED_VALUE,
-                null,
-                null,
-                null);
+        int[] terminal = ZLinkRequestFailureMapping.outgoing(current);
+        return new UserSpotTerminalReply(terminal[0], terminal[1], null, null, null);
     }
 
     private void sendUserSpotCreateTerminal(
@@ -9627,6 +9640,11 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
 
     UserSpotTerminalAdmission admitUserSpotOperation(
             UserSpotOperationKey key, byte[] fingerprint, long deadlineUnixMs) {
+        return admitUserSpotOperation(key, fingerprint, deadlineUnixMs, false);
+    }
+
+    private UserSpotTerminalAdmission admitUserSpotOperation(
+            UserSpotOperationKey key, byte[] fingerprint, long deadlineUnixMs, boolean creation) {
         return inUserSpotTerminalStateLane(
                 () -> {
                     long now = currentTimeMillis.getAsLong();
@@ -9646,7 +9664,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                                 ? new UserSpotTerminalAdmission(existing, false, false, false)
                                 : new UserSpotTerminalAdmission(null, false, true, false);
                     }
-                    if (deadlineUnixMs < now) {
+                    // Creation must consult the durable outcome or abort its exact reservation.
+                    if (!creation && deadlineUnixMs < now) {
                         return new UserSpotTerminalAdmission(null, false, false, true);
                     }
                     UserSpotTerminalSlot created =

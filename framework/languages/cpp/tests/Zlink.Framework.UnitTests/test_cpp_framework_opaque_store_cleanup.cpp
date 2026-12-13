@@ -79,9 +79,7 @@ void expect_cleanup3462_capacity_returned (bool active)
                      .status);
         object_reserve_request_t request{
           .key = {placement_object_kind_t::actor, token.owner_id},
-          .intent = {.stable_type = "player",
-                     .request_content_reference = "root",
-                     .request_encoded_size = 4},
+          .intent = {.stable_type = "player"},
           .target = {.mesh_name = "cleanup",
                      .node_rid = node_rid_t::from_string (token.owner_id),
                      .node_lifecycle_generation = 1,

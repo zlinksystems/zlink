@@ -5,8 +5,16 @@ import type {
   ZlinkStreamMetadata
 } from '../Contracts';
 import { ZlinkStreamErrorCode, ZlinkStreamException, ZlinkStreamMessageKind } from '../Contracts';
+import { ZLINK_STREAM_FRAME_PREFIX_BYTES } from '@zlink-systems/stream-wire';
 import type { ZlinkStreamFrameProtocol } from './Protocol/ZlinkStreamFrameProtocol';
 import { connectorError, throwIfAborted } from './ZlinkStreamSupport';
+
+/**
+ * Largest header plus payload of one unreliable message (zlink core/doc/spec/core/socket/08-stream.en.md
+ * §4.1, ZLINK_STREAM_OPT_UDP_MAX_UNRELIABLE_BODY). The connector has no Core under WS, so it keeps
+ * Core's check itself (stream-connector spec §4.7, §5.1); a test pins this to Core's value.
+ */
+export const ZLINK_STREAM_MAX_UNRELIABLE_BODY = 890;
 
 export interface ZlinkStreamWriteOptions {
   readonly signal?: AbortSignal;
@@ -22,11 +30,16 @@ interface QueuedWrite {
   readonly fail: (error: unknown) => void;
 }
 
+function ignoreUnreliableCompletion(): void {}
+
 /**
  * The frame write queue of one connection writes accepted frames in order.
  */
-class ZlinkStreamConnectionWriteQueue {
+export class ZlinkStreamConnectionWriteQueue {
   private readonly queue = new Set<QueuedWrite>();
+  // Only the latest unreliable frame per channel waits here; a newer one replaces it.
+  private readonly latestByChannel = new Map<number, QueuedWrite>();
+  private unreliableTurn = false;
   private active: QueuedWrite | undefined;
 
   /**
@@ -44,6 +57,11 @@ class ZlinkStreamConnectionWriteQueue {
     this.advance();
   }
 
+  enqueueUnreliable(channel: number, operation: QueuedWrite): void {
+    this.latestByChannel.set(channel, operation);
+    this.advance();
+  }
+
   cancel(operation: QueuedWrite, error: unknown): void {
     if (this.queue.delete(operation) || this.active === operation) operation.fail(error);
   }
@@ -57,14 +75,16 @@ class ZlinkStreamConnectionWriteQueue {
     const operations = Array.from(this.queue);
     if (this.active !== undefined) operations.unshift(this.active);
     this.queue.clear();
+    this.latestByChannel.clear();
     this.active = undefined;
     for (const operation of operations) operation.fail(error);
   }
 
   private advance(): void {
-    if (this.active !== undefined) return;
-    for (const next of this.queue) {
-      this.queue.delete(next);
+    // Reliable and unreliable frames take turns when both are waiting.
+    while (this.active === undefined) {
+      const next = this.takeNext();
+      if (next === undefined) return;
       try {
         next.beforeWrite?.();
       } catch (error) {
@@ -72,8 +92,31 @@ class ZlinkStreamConnectionWriteQueue {
         continue;
       }
       this.start(next);
-      return;
     }
+  }
+
+  private takeNext(): QueuedWrite | undefined {
+    if (this.unreliableTurn) {
+      const turn = this.takeUnreliable();
+      if (turn !== undefined) {
+        this.unreliableTurn = false;
+        return turn;
+      }
+    }
+    for (const next of this.queue) {
+      this.queue.delete(next);
+      this.unreliableTurn = true;
+      return next;
+    }
+    return this.takeUnreliable();
+  }
+
+  private takeUnreliable(): QueuedWrite | undefined {
+    for (const [channel, operation] of this.latestByChannel) {
+      this.latestByChannel.delete(channel);
+      return operation;
+    }
+    return undefined;
   }
 
   private start(next: QueuedWrite): void {
@@ -148,6 +191,48 @@ export class ZlinkStreamFrameSender {
       ),
       options
     );
+  }
+
+  /**
+   * Accepts one `Unreliable` (kind 6) message into the connection's latest-per-channel queue.
+   * Header plus payload over {@link ZLINK_STREAM_MAX_UNRELIABLE_BODY} fails before any write. The
+   * call completes on acceptance; nobody waits for the write and a replaced message is dropped.
+   */
+  sendUnreliable(
+    connection: ZlinkStreamConnection,
+    name: string,
+    payload: ZlinkStreamEncodedPayload,
+    metadata: ZlinkStreamMetadata,
+    actorSlot: number | undefined,
+    channel: number,
+    bindingGeneration: number
+  ): void {
+    const frame = this.protocol.encode(
+      ZlinkStreamMessageKind.Unreliable,
+      name,
+      payload,
+      metadata,
+      false,
+      undefined,
+      undefined,
+      actorSlot,
+      { channel, bindingGeneration }
+    );
+    const queue = this.queues.get(connection);
+    if (queue === undefined) {
+      throw connectorError(ZlinkStreamErrorCode.Disconnected, 'Connector is not connected.');
+    }
+    if (frame.length - ZLINK_STREAM_FRAME_PREFIX_BYTES > ZLINK_STREAM_MAX_UNRELIABLE_BODY) {
+      throw connectorError(
+        ZlinkStreamErrorCode.ValidationFailed,
+        `An unreliable message exceeds ${ZLINK_STREAM_MAX_UNRELIABLE_BODY} bytes of header and payload.`
+      );
+    }
+    queue.enqueueUnreliable(channel, {
+      frame,
+      complete: ignoreUnreliableCompletion,
+      fail: ignoreUnreliableCompletion
+    });
   }
 
   createRequestSender(

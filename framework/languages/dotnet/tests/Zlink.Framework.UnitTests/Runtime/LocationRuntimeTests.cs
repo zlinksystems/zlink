@@ -54,8 +54,6 @@ public sealed partial class LocationRuntimeTests
                 await turn.YieldFrameworkCallAsync(_ => new ValueTask(completeIo.Task), ct);
                 resumed = true;
             },
-            0,
-            0,
             false,
             out var item,
             executionState: new OutageExecutionRecord(actor)
@@ -1471,9 +1469,10 @@ public sealed partial class LocationRuntimeTests
     )
     {
         var time = new ControllableTimeProvider();
+        var storeTime = new ControllableTimeProvider();
         IZLinkLocationRepository store = providerStore
-            ? new ZLinkProviderLocationRepository(new ZLinkInMemoryProviderLocationStore(time))
-            : new ZLinkInMemoryLocationStore(time);
+            ? new ZLinkProviderLocationRepository(new ZLinkInMemoryProviderLocationStore(storeTime))
+            : new ZLinkInMemoryLocationStore(storeTime);
         var flaky = new OutageLeaseStore(store);
         var probe = new OutageExecutionProbe();
         var services = new ServiceCollection().AddSingleton(probe);
@@ -1520,6 +1519,12 @@ public sealed partial class LocationRuntimeTests
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var renewal = new OwnerLeaseRenewalProbe(locations);
+        var shutdownCloseStarted = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var releaseShutdownClose = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         try
         {
             await servicesProvider
@@ -1538,10 +1543,11 @@ public sealed partial class LocationRuntimeTests
             var spotInstance = spot.Spot;
             var factoryCalls = probe.FactoryCalls;
             var originalOwner = locations.OwnerToken;
+            var spotKey = ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey("steady");
             var keys = new[]
             {
                 ZLinkActorAuthorityPayloadCodec.AuthorityKey("steady-actor"),
-                ZLinkUserSpotAuthorityPayloadCodec.AuthorityKey("steady"),
+                spotKey,
             };
             var authorities = new List<ZLinkAuthoritySnapshot>();
             foreach (var key in keys)
@@ -1575,17 +1581,21 @@ public sealed partial class LocationRuntimeTests
                 )
                 .AsTask();
             flaky.OriginalLease = originalOwner.LeaseGeneration;
-            time.Advance(TimeSpan.FromSeconds(1));
             flaky.Fail = true;
-            Assert.False(await locations.RenewOwnerLeaseOnceAsync());
+            renewal.Arm();
+            AdvanceClocks(options.OwnerLeaseRenewInterval);
+            await renewal.SettledAsync();
+            Assert.False(renewal.Renewed);
             var episode = locations.GetHealthSnapshot().StoreOutage!;
             await episode.CaptureCompleted.Task.WaitAsync(TimeSpan.FromSeconds(5));
             flaky.Fail = false;
-            time.Advance(
+            var claims = flaky.Claims;
+            renewal.Arm();
+            AdvanceClocks(
                 TimeSpan.FromSeconds(31) - time.GetElapsedTime(episode.LeaseOperationStartedAt)
             );
-            var claims = flaky.Claims;
-            Assert.False(await locations.RenewOwnerLeaseOnceAsync());
+            await renewal.SettledAsync();
+            Assert.False(renewal.Renewed);
             Assert.False(locations.GetHealthSnapshot().StoreOutage!.Discarded);
             Assert.Equal(0, discarded);
             Assert.False(locations.IsOwnerAdmissionOpen);
@@ -1604,7 +1614,7 @@ public sealed partial class LocationRuntimeTests
             flaky.HoldRecoveryCas = true;
             flaky.HoldRecoveryDescriptor = true;
             renewal.Arm();
-            time.Advance(
+            AdvanceClocks(
                 TimeSpan.FromSeconds(35) - time.GetElapsedTime(episode.LeaseOperationStartedAt)
             );
             await flaky.RecoveryCasHeld.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -1671,15 +1681,53 @@ public sealed partial class LocationRuntimeTests
             Assert.Equal(ZLinkObjectExecutionStatus.Allowed, spot.ExecutionStatus);
             Assert.Null(locations.GetHealthSnapshot().StoreOutage);
             Assert.Equal(0, discarded);
+
+            var recoveredSpot = Assert
+                .IsType<ZLinkAuthorityReadResult.Found>(await store.ReadAuthorityAsync(spotKey))
+                .Snapshot;
+            runtime.GetSpotNodeRuntime("outage-execution").Catalog.BeforeShutdownCloseForTest =
+                activation =>
+                {
+                    if (!ReferenceEquals(activation, spot))
+                        return ValueTask.CompletedTask;
+                    shutdownCloseStarted.TrySetResult();
+                    return new ValueTask(releaseShutdownClose.Task);
+                };
+            var stop = runtime.ForceStopAsync(CancellationToken.None).AsTask();
+            await shutdownCloseStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            // Expire the recovered lease at the Store while the runtime is paused in close.
+            storeTime.Advance(options.OwnerLeaseTtl);
+            Assert.IsType<ZLinkOwnerLeaseReadResult.Missing>(
+                await store.ReadOwnerLeaseAsync(recoveredSpot.OwnerId)
+            );
+            releaseShutdownClose.TrySetResult();
+            await stop.WaitAsync(TimeSpan.FromSeconds(5));
+            var remainingSpot = Assert
+                .IsType<ZLinkAuthorityReadResult.Found>(await store.ReadAuthorityAsync(spotKey))
+                .Snapshot;
+            Assert.Equal(recoveredSpot.StoreVersion, remainingSpot.StoreVersion);
         }
         finally
         {
             release.TrySetResult();
             flaky.ReleaseRecoveryCas.TrySetResult();
             flaky.ReleaseRecoveryDescriptor.TrySetResult();
+            releaseShutdownClose.TrySetResult();
             flaky.Fail = false;
-            await runtime.ForceStopAsync(CancellationToken.None);
-            await locations.StopAsync();
+            try
+            {
+                await runtime.ForceStopAsync(CancellationToken.None);
+            }
+            finally
+            {
+                await locations.StopAsync();
+            }
+        }
+
+        void AdvanceClocks(TimeSpan delta)
+        {
+            storeTime.Advance(delta);
+            time.Advance(delta);
         }
     }
 
@@ -2913,8 +2961,6 @@ public sealed partial class LocationRuntimeTests
                     handlers++;
                     return ValueTask.CompletedTask;
                 },
-                0,
-                0,
                 false,
                 out var item,
                 executionState: useRecord ? record : null
@@ -3553,6 +3599,11 @@ public sealed partial class LocationRuntimeTests
             CancellationToken cancellationToken = default
         ) => inner.ListAuthoritiesAsync(prefix, cursor, limit, cancellationToken);
 
+        public override ValueTask<ReadOnlyMemory<byte>?> ReadCreationRequestAsync(
+            string reservationId,
+            CancellationToken cancellationToken = default
+        ) => inner.ReadCreationRequestAsync(reservationId, cancellationToken);
+
         public override ValueTask<ZLinkObjectReserveResult> ReserveAsync(
             ZLinkObjectReservationRequest request,
             CancellationToken cancellationToken = default
@@ -3867,10 +3918,7 @@ public sealed partial class LocationRuntimeTests
         );
         var requestB = requestA with
         {
-            CreationIntentReference = "intent:actor:play:actor-1:b",
-            CreationIntentHash = SHA256.HashData(
-                System.Text.Encoding.UTF8.GetBytes("intent:actor:play:actor-1:b")
-            ),
+            CreationRequest = "intent:actor:play:actor-1:b"u8.ToArray(),
             TargetOwner = runtimeB.OwnerToken,
         };
 
@@ -4419,9 +4467,7 @@ public sealed partial class LocationRuntimeTests
             kind,
             new ZLinkAuthorityKey(key),
             stableType,
-            $"intent:{key}",
-            SHA256.HashData(encoded),
-            encoded.Length,
+            kind == ZLinkPlacementObjectKind.InstanceSpot ? ReadOnlyMemory<byte>.Empty : encoded,
             new ZLinkMeshNodeDescriptorKey("play", RoutingId.From("node-1")),
             1,
             runtime.OwnerToken,
@@ -4429,7 +4475,13 @@ public sealed partial class LocationRuntimeTests
             kind == ZLinkPlacementObjectKind.Actor
                 ? new ZLinkCapacityVector(1, 0, null)
                 : new ZLinkCapacityVector(0, 1, new ZLinkSpotTypeCapacityDelta(kind, stableType, 1))
-        );
+        )
+        {
+            ActivationRecovery =
+                kind == ZLinkPlacementObjectKind.InstanceSpot
+                    ? new($"intent:{key}", SHA256.HashData(encoded), encoded.Length)
+                    : null,
+        };
     }
 
     private static async ValueTask CommitAuthorityAsync(
@@ -4842,6 +4894,11 @@ public sealed partial class LocationRuntimeTests
             int limit,
             CancellationToken cancellationToken = default
         ) => inner.ListAuthoritiesAsync(prefix, cursor, limit, cancellationToken);
+
+        public override ValueTask<ReadOnlyMemory<byte>?> ReadCreationRequestAsync(
+            string reservationId,
+            CancellationToken cancellationToken = default
+        ) => inner.ReadCreationRequestAsync(reservationId, cancellationToken);
 
         public override ValueTask<ZLinkObjectReserveResult> ReserveAsync(
             ZLinkObjectReservationRequest request,

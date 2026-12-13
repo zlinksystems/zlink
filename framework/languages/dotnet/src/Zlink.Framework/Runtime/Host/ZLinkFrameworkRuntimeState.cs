@@ -74,6 +74,8 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
 
     internal CancellationTokenSource ForceStopTokenSource { get; } = new();
 
+    internal CancellationTokenSource BoundSessionStopTokenSource { get; } = new();
+
     public ZLinkTimerScheduler TimerScheduler { get; }
 
     public ZLinkRuntimeTaskRunner TaskRunner { get; }
@@ -265,6 +267,7 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
         // before the stop signal does.
         foreach (var bundle in resources.ClientServerServerBundles)
             bundle.SetListenerCloseDeadline(listenerCloseDeadline, Registration.TimeProvider);
+        Capture(BoundSessionStopTokenSource.Cancel);
         Capture(StopTokenSource.Cancel);
         await WaitForDeferredActorJoinsAsync().ConfigureAwait(false);
         Capture(ApplicationJobQueue.Dispose);
@@ -320,6 +323,7 @@ internal sealed class ZLinkFrameworkComponentState : IAsyncDisposable
                     ErrorSink.Dispose();
                     ForceStopTokenSource.Dispose();
                     StopTokenSource.Dispose();
+                    BoundSessionStopTokenSource.Dispose();
                 })
                 .ConfigureAwait(false);
 

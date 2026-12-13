@@ -11,6 +11,7 @@ using System.Text.Json.Serialization;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Systems.Zlink.Framework.Runtime.Protocol;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Systems.Zlink.Stream.Connector.Runtime.Protocol;
 using Zlink.Framework.Contracts.Messaging;
@@ -1004,9 +1005,10 @@ public sealed partial class EntrySpotActorDispatchTests
             () => CancellationToken.None
         )
         {
-            RemotePushRelayAsync = (_, session, frame, _, _) =>
+            RemoteBoundSessionPushAsync = (_, session, frame, channel, _) =>
             {
                 Assert.Equal("join-notify", System.Text.Encoding.UTF8.GetString(frame));
+                Assert.Equal(unreliableChannel, channel);
                 relays++;
                 selected = session;
                 return ValueTask.FromResult(
@@ -1032,6 +1034,52 @@ public sealed partial class EntrySpotActorDispatchTests
         Assert.Equal((ulong)12, route.AuthorityOwnerGeneration);
         Assert.Equal((ulong)5, route.TargetNodeGeneration);
         Assert.Equal((ulong)9, route.OwnerLeaseGeneration);
+    }
+
+    [Fact]
+    public async Task NativeBoundSession_UnreliableSendWithoutLocalSession_IsRejected()
+    {
+        var node = new CapturingSpotNode();
+        node.SetRoutingId(RoutingId.From("native-bound-send-node"));
+        var state = new ZLinkActorRuntimeState("native-bound-send-actor");
+        var bindingToken = ZLinkActorBoundSessionBindingToken.Native(
+            RoutingId.From("native-bound-send-session")
+        );
+        state.BindSession(
+            node.RoutingId,
+            RoutingId.From("native-bound-send-session"),
+            bindingToken,
+            objectGeneration: 1,
+            authorityOwnerGeneration: 1,
+            meshName: ZLinkMeshName.FromBoundary("test", "mesh"),
+            ownerLeaseGeneration: 1
+        );
+        state.BindNativeActorRef(new ZLinkBackendActorRef(node.RoutingId, state.ActorId, 1));
+        var coordinator = new ZLinkActorBoundSessionCoordinator(
+            _ => state,
+            () => node,
+            _ => node,
+            new ZLinkFrameworkRegistration(),
+            () => CancellationToken.None
+        );
+        using var frame = Message.From("unreliable-payload");
+
+        var failure = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
+            await coordinator.SendIfBoundToAsync(
+                state.ActorId,
+                bindingToken,
+                [frame],
+                CancellationToken.None,
+                unreliableChannel: 3
+            )
+        );
+
+        Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, failure.Kind);
+        Assert.Equal(
+            "A native Actor bound-session send does not support unreliable delivery.",
+            failure.Message
+        );
+        Assert.Equal(0, node.BoundSessionSendAttempts);
     }
 
     [Fact]
@@ -1245,7 +1293,7 @@ public sealed partial class EntrySpotActorDispatchTests
             var spotError = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
                 await userSpotIngress!
             );
-            Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, spotError.Kind);
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, spotError.Kind);
             Assert.Equal("NODE", await nodeReply.Task.WaitAsync(TimeSpan.FromSeconds(5)));
             Assert.Equal("CHANNEL", await channelReply.Task.WaitAsync(TimeSpan.FromSeconds(5)));
         }
@@ -12616,15 +12664,25 @@ public sealed partial class EntrySpotActorDispatchTests
                 objectKind,
                 key,
                 stableType,
-                $"inline:{key.Value}",
-                System.Security.Cryptography.SHA256.HashData(intent),
-                intent.Length,
+                objectKind == ZLinkPlacementObjectKind.InstanceSpot
+                    ? ReadOnlyMemory<byte>.Empty
+                    : intent,
                 new ZLinkMeshNodeDescriptorKey("entry", nodeRid),
                 1,
                 owner,
                 payload,
                 capacity
             )
+            {
+                ActivationRecovery =
+                    objectKind == ZLinkPlacementObjectKind.InstanceSpot
+                        ? new(
+                            $"inline:{key.Value}",
+                            System.Security.Cryptography.SHA256.HashData(intent),
+                            intent.Length
+                        )
+                        : null,
+            }
         );
         if (reserve is not ZLinkObjectReserveResult.Reserved reserved)
         {
@@ -14596,6 +14654,11 @@ public sealed partial class EntrySpotActorDispatchTests
             CancellationToken cancellationToken = default
         ) => inner.ListAuthoritiesAsync(prefix, cursor, limit, cancellationToken);
 
+        public override ValueTask<ReadOnlyMemory<byte>?> ReadCreationRequestAsync(
+            string reservationId,
+            CancellationToken cancellationToken = default
+        ) => inner.ReadCreationRequestAsync(reservationId, cancellationToken);
+
         public override ValueTask<ZLinkObjectReserveResult> ReserveAsync(
             ZLinkObjectReservationRequest request,
             CancellationToken cancellationToken = default
@@ -15038,8 +15101,9 @@ public sealed partial class EntrySpotActorDispatchTests
         )
         {
             _ = request;
-            _ = cancellationToken;
             probe.Started.TrySetResult();
+            if (probe.Create is { } create)
+                return await create(cancellationToken).ConfigureAwait(false);
             await probe.Release.Task.ConfigureAwait(false);
             return ZLinkSpotCreateResponse.Accept();
         }
@@ -15047,6 +15111,8 @@ public sealed partial class EntrySpotActorDispatchTests
 
     private sealed class BlockingSpotCreateProbe
     {
+        public Func<CancellationToken, ValueTask<ZLinkSpotCreateResponse>>? Create { get; init; }
+
         public TaskCompletionSource Started { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -15963,8 +16029,23 @@ public sealed partial class EntrySpotActorDispatchTests
     private sealed class CountingStreamSocket : IZLinkBackendStreamSocket
     {
         private int _sendCount;
+        private int _unreliableSendCount;
 
         internal int SendCount => Volatile.Read(ref _sendCount);
+
+        internal int UnreliableSendCount => Volatile.Read(ref _unreliableSendCount);
+
+        public bool TrySendUnreliable(
+            RoutingId routingId,
+            byte channel,
+            ushort bindingGeneration,
+            ushort headerLength,
+            ReadOnlySpan<byte> body
+        )
+        {
+            Interlocked.Increment(ref _unreliableSendCount);
+            return true;
+        }
 
         public void Bind(string endpoint) { }
 
@@ -16162,8 +16243,51 @@ public sealed partial class EntrySpotActorDispatchTests
             IZLinkBackendAuthorityObserver,
             IZLinkBackendRequestSourceFenceObserver,
             IZLinkBackendLocalActorAuthorityReader,
+            IZLinkBackendBoundSessionSend,
             IZLinkBackendBoundSessionBind
     {
+        public List<(
+            RoutingId SessionNodeRid,
+            Pb.BoundSessionSend Record,
+            byte[] Frame
+        )> BoundSessionPushes { get; } = [];
+
+        // The handler the Spot node runtime registers: the production wiring of record 36.
+        public Func<
+            RoutingId,
+            Pb.BoundSessionSend,
+            byte[],
+            ValueTask
+        >? BoundSessionSendHandler { get; private set; }
+
+        public void SetBoundSessionSendHandler(
+            Func<RoutingId, Pb.BoundSessionSend, byte[], ValueTask> handler
+        ) => BoundSessionSendHandler = handler;
+
+        public SubmitResult SendBoundSession(
+            RoutingId sessionNodeRid,
+            Pb.BoundSessionSend record,
+            byte[] frame,
+            CancellationToken cancellationToken
+        )
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return SubmitResult.Terminated;
+            BoundSessionPushes.Add((sessionNodeRid, record, frame));
+            return SubmitResult.Ok;
+        }
+
+        public ValueTask SendBoundSessionAsync(
+            RoutingId sessionNodeRid,
+            Pb.BoundSessionSend record,
+            byte[] frame,
+            CancellationToken cancellationToken
+        )
+        {
+            BoundSessionPushes.Add((sessionNodeRid, record, frame));
+            return ValueTask.CompletedTask;
+        }
+
         private IContext? actorRequestContext;
         private ZLinkBackendSpotNodeWrapper? actorRequestRegistryBackend;
         public ZLinkManagedMeshNode RequestOperations
@@ -16322,6 +16446,10 @@ public sealed partial class EntrySpotActorDispatchTests
         public bool BoundSessionSendAccepted { get; set; } = true;
 
         public int BoundSessionSendAttempts { get; private set; }
+
+        public ZlinkSubmitException.ErrorCode? BoundSessionSubmitFailure { get; set; }
+
+        public Func<ValueTask>? BoundSessionSendBeforeResult { get; set; }
 
         public ulong LastBoundSessionBindingGeneration { get; private set; }
 
@@ -16562,6 +16690,8 @@ public sealed partial class EntrySpotActorDispatchTests
         public List<RoutingId> CreatedActorEntryRids { get; } = [];
 
         public Action<ZLinkBackendActorRef>? BeforeDestroy { get; set; }
+
+        public Action? BeforeCreateReservedActor { get; set; }
 
         public Action<ZLinkBackendActorRef>? BeforeNoBindReply { get; set; }
 
@@ -16970,6 +17100,7 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             _ = authorityOwnerGeneration;
             _ = createRequest;
+            BeforeCreateReservedActor?.Invoke();
             var actor = new ZLinkBackendActorRef(RoutingId, actorId, objectGeneration);
             lock (_createdActorsGate)
             {
@@ -17285,6 +17416,10 @@ public sealed partial class EntrySpotActorDispatchTests
         {
             BoundSessionSendAttempts++;
             LastBoundSessionBindingGeneration = expectedBindingGeneration;
+            if (BoundSessionSendBeforeResult is { } beforeResult)
+                await beforeResult().ConfigureAwait(false);
+            if (BoundSessionSubmitFailure is { } failure)
+                throw new ZlinkSubmitException(failure);
             if (!BoundSessionSendAccepted)
             {
                 var admission = new TaskCompletionSource(

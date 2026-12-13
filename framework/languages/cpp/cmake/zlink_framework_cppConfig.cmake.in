@@ -18,22 +18,15 @@ endif()
 find_dependency(zlink_cpp @ZLINK_FRAMEWORK_CPP_ZLINK_CPP_VERSION@ EXACT CONFIG)
 find_dependency(Threads)
 find_dependency(nlohmann_json CONFIG)
+# The public serializer contract includes MessageLite and the exported
+# framework target carries protobuf::libprotobuf as a public dependency.
+find_package(protobuf CONFIG QUIET)
+if(NOT protobuf_FOUND)
+  find_dependency(Protobuf MODULE)
+endif()
 @ZLINK_FRAMEWORK_CPP_CONFIG_IMPLEMENTATION_DEPENDENCIES@
 
 include("${CMAKE_CURRENT_LIST_DIR}/zlink_framework_cppTargets.cmake")
-if(@ZLINK_FRAMEWORK_CPP_SHARED@)
-  find_package(protobuf CONFIG QUIET)
-  if(NOT TARGET protobuf::libprotobuf)
-    find_package(Protobuf MODULE QUIET)
-  endif()
-  if(TARGET protobuf::libprotobuf)
-    include("${CMAKE_CURRENT_LIST_DIR}/zlink_framework_cppCodecProtobufTargets.cmake")
-  else()
-    message(STATUS
-      "zlink_framework_cpp: codec_protobuf is unavailable; install libprotobuf-dev or add its prefix to CMAKE_PREFIX_PATH.")
-  endif()
-else()
-  include("${CMAKE_CURRENT_LIST_DIR}/zlink_framework_cppCodecProtobufTargets.cmake")
-endif()
+include("${CMAKE_CURRENT_LIST_DIR}/zlink_framework_cppCodecProtobufTargets.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/zlink_framework_cppLocationsRedisTargets.cmake")
 @ZLINK_FRAMEWORK_ETCD_EXPORT_DEPENDENCIES@

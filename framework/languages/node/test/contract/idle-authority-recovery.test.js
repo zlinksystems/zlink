@@ -135,9 +135,13 @@ for (const count of [0, 32, 2048]) {
         key,
         intent: {
           stableType,
-          requestContentReference: 'inline-v1:' + Buffer.from(`request-${index}`).toString('base64url'),
-          requestSha256: Buffer.alloc(32, 1),
-          requestEncodedSize: 1n
+          ...(kind === 'instance_spot'
+            ? {
+                requestContentReference: `request-${index}`,
+                requestSha256: Buffer.alloc(32, 1),
+                requestEncodedSize: 1n
+              }
+            : { requestBytes: Buffer.alloc(1, 1) })
         },
         target,
         creatingPayload: payload(false),

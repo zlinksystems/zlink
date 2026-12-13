@@ -36,7 +36,7 @@ public sealed class SerialExecutorTests
         {
             Assert.Equal(
                 ZLinkSerialPostAdmission.Accepted,
-                serial.TryPostApplicationWithAdmission(callback, 0, 0, true, out _)
+                serial.TryPostApplicationWithAdmission(callback, true, out _)
             );
         }
         try
@@ -195,8 +195,6 @@ public sealed class SerialExecutorTests
                     Interlocked.Increment(ref calls);
                     return ValueTask.CompletedTask;
                 },
-                0,
-                0,
                 false,
                 out var item,
                 ready: () => Volatile.Read(ref ready),
@@ -243,8 +241,6 @@ public sealed class SerialExecutorTests
             ZLinkSerialPostAdmission.Accepted,
             queue.TryPostApplicationWithAdmission(
                 _ => throw new InvalidOperationException("Stopped work must not start."),
-                0,
-                0,
                 false,
                 out var item,
                 ready: () => Volatile.Read(ref ready),
@@ -339,8 +335,6 @@ public sealed class SerialExecutorTests
                     entered.TrySetResult();
                     await release.Task.ConfigureAwait(false);
                 },
-                0,
-                0,
                 false,
                 out var first,
                 ready: () => Volatile.Read(ref ready)
@@ -1438,8 +1432,6 @@ public sealed class SerialExecutorTests
                     order.Enqueue("head");
                     return ValueTask.CompletedTask;
                 },
-                0,
-                0,
                 false,
                 CancellationToken.None,
                 ready: () =>
@@ -2569,8 +2561,6 @@ public sealed class SerialExecutorTests
             ZLinkSerialPostAdmission.Accepted,
             queue.TryPostApplicationWithAdmission(
                 async _ => await releaseFirst.Task.ConfigureAwait(false),
-                payloadBytes: 128,
-                metadataBytes: 32,
                 transferred: false,
                 out var first
             )
@@ -2580,8 +2570,6 @@ public sealed class SerialExecutorTests
             ZLinkSerialPostAdmission.Accepted,
             queue.TryPostApplicationWithAdmission(
                 static _ => ValueTask.CompletedTask,
-                payloadBytes: 0,
-                metadataBytes: 0,
                 transferred: false,
                 out var queued
             )
@@ -2718,7 +2706,7 @@ public sealed class SerialExecutorTests
     }
 
     [Fact]
-    public async Task SerialExecutionQueue_ByteMetadataDoesNotCreateAnAdmissionLimit()
+    public async Task SerialExecutionQueue_PendingApplicationWorkHasNoAdmissionLimit()
     {
         var policy = new ZLinkExecutionLanePolicy(1, TimeSpan.FromSeconds(1));
         await using var queue = new ZLinkSerialExecutionQueue(
@@ -2733,8 +2721,6 @@ public sealed class SerialExecutorTests
             ZLinkSerialPostAdmission.Accepted,
             queue.TryPostApplicationWithAdmission(
                 async _ => await release.Task.ConfigureAwait(false),
-                payloadBytes: 100,
-                metadataBytes: 20,
                 transferred: false,
                 out var accepted
             )
@@ -2743,8 +2729,6 @@ public sealed class SerialExecutorTests
             ZLinkSerialPostAdmission.Accepted,
             queue.TryPostApplicationWithAdmission(
                 static _ => ValueTask.CompletedTask,
-                payloadBytes: 8,
-                metadataBytes: 0,
                 transferred: false,
                 out var second
             )
@@ -2754,8 +2738,6 @@ public sealed class SerialExecutorTests
             ZLinkSerialPostAdmission.Accepted,
             queue.TryPostApplicationWithAdmission(
                 static _ => ValueTask.CompletedTask,
-                payloadBytes: long.MaxValue,
-                metadataBytes: 1,
                 transferred: false,
                 out var overflow
             )
@@ -2769,8 +2751,6 @@ public sealed class SerialExecutorTests
             ZLinkSerialPostAdmission.Accepted,
             queue.TryPostApplicationWithAdmission(
                 static _ => ValueTask.CompletedTask,
-                payloadBytes: 8,
-                metadataBytes: 0,
                 transferred: false,
                 out var next
             )

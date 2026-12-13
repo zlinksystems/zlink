@@ -1,4 +1,5 @@
 import { ZLINK_REMOTE_ACTOR_SESSION_DISCONNECTED_PACKET } from './actor-packet-relay-wire';
+import { resolveRequestCallArguments } from '../messaging/request-call-arguments';
 import type { ZLinkRuntimeAdmissionGate } from '../admission';
 import { RequestRuntime } from '../foundation/request-runtime';
 import type { PendingOperation, OperationObserver } from '../foundation/operation-registry';
@@ -21,6 +22,7 @@ import {
 import type { ZLinkRequest } from '../../contracts/Handlers/Attributes';
 import {
   type ActorRef,
+  type Type,
   type ZLinkActorClient,
   type ZLinkActorRequestCall,
   type ZLinkActorSendCall,
@@ -133,19 +135,20 @@ export class DefaultZLinkActorClient implements ZLinkActorClient {
   requestToActor(actorId: string, request: unknown): ZLinkActorRequestCall {
     requireActorId(actorId);
     return new DefaultZLinkActorRequestCall(
-      (packetName, timeoutMs, metadata, signal, onAdmitted) =>
+      (replyType, packetName, timeoutMs, metadata, signal, onAdmitted) =>
         this.request(
           actorId,
           packetName,
           request,
+          replyType,
           timeoutMs,
           metadata,
           signal,
           'async',
           onAdmitted
         ),
-      (packetName, timeoutMs, metadata, signal) =>
-        this.request(actorId, packetName, request, timeoutMs, metadata, signal, 'yield'),
+      (replyType, packetName, timeoutMs, metadata, signal) =>
+        this.request(actorId, packetName, request, replyType, timeoutMs, metadata, signal, 'yield'),
       actorId,
       request,
       this.options.defaultRequestTimeoutMs
@@ -204,6 +207,7 @@ export class DefaultZLinkActorClient implements ZLinkActorClient {
     actorId: string,
     explicitPacketName: string | undefined,
     request: unknown,
+    replyType: Type<TReply> | undefined,
     timeoutMs: number | undefined,
     metadata: ReadonlyMap<string, string>,
     signal?: AbortSignal,
@@ -288,6 +292,7 @@ export class DefaultZLinkActorClient implements ZLinkActorClient {
               meshName,
               toBackendActorRef(actor),
               parts,
+              replyType,
               remainingActorRequestTimeout(actorId, deadlineMs),
               signal,
               route,
@@ -456,6 +461,7 @@ export class DefaultZLinkActorClient implements ZLinkActorClient {
     meshName: string,
     actor: ZLinkBackendActorRef,
     parts: readonly Message[],
+    replyType: Type<TReply> | undefined,
     timeoutMs: number | undefined,
     signal: AbortSignal | undefined,
     route: ZLinkResolvedActorRoute,
@@ -491,7 +497,10 @@ export class DefaultZLinkActorClient implements ZLinkActorClient {
           receiver
         ),
       (raw) => decodeActorCompletion<TReply>(
-        raw as import('../backend').ZLinkMeshCompletion, this.options.messageSerializers, packetName
+        raw as import('../backend').ZLinkMeshCompletion,
+        this.options.messageSerializers,
+        packetName,
+        replyType
       ),
       identityRequestReply,
       destination
@@ -651,6 +660,7 @@ class DefaultZLinkActorRequestCall implements ZLinkActorRequestCall {
 
   constructor(
     private readonly asyncSubmitter: <TReply>(
+      replyType: Type<TReply> | undefined,
       packetName: string | undefined,
       timeoutMs: number | undefined,
       metadata: ReadonlyMap<string, string>,
@@ -658,6 +668,7 @@ class DefaultZLinkActorRequestCall implements ZLinkActorRequestCall {
       onAdmitted?: () => void
     ) => ZLinkRequestResult<TReply>,
     private readonly yieldSubmitter: <TReply>(
+      replyType: Type<TReply> | undefined,
       packetName: string | undefined,
       timeoutMs: number | undefined,
       metadata: ReadonlyMap<string, string>,
@@ -683,20 +694,33 @@ class DefaultZLinkActorRequestCall implements ZLinkActorRequestCall {
     return this;
   }
 
-  submit<TReply>(signal?: AbortSignal): ZLinkRequest<TReply> {
+  submit<TReply>(signal?: AbortSignal): ZLinkRequest<TReply>;
+  submit<TReply>(replyType: Type<TReply>, signal?: AbortSignal): ZLinkRequest<TReply>;
+  submit<TReply>(
+    replyTypeOrSignal?: Type<TReply> | AbortSignal,
+    abortSignal?: AbortSignal
+  ): ZLinkRequest<TReply> {
+    const { replyType, signal } = resolveRequestCallArguments(replyTypeOrSignal, abortSignal);
     this.rejectSelfActorRequest();
-    return createZLinkRequest((onAdmitted) => this.execute<TReply>('async', signal, onAdmitted));
+    return createZLinkRequest((onAdmitted) => this.execute('async', replyType, signal, onAdmitted));
   }
 
-  yield<TReply>(signal?: AbortSignal): Promise<TReply> {
+  yield<TReply>(signal?: AbortSignal): Promise<TReply>;
+  yield<TReply>(replyType: Type<TReply>, signal?: AbortSignal): Promise<TReply>;
+  yield<TReply>(
+    replyTypeOrSignal?: Type<TReply> | AbortSignal,
+    abortSignal?: AbortSignal
+  ): Promise<TReply> {
+    const { replyType, signal } = resolveRequestCallArguments(replyTypeOrSignal, abortSignal);
     this.rejectSelfActorRequest();
     const turn = requireZLinkYieldTurn(this.turn);
-    const pending = mapZLinkRequestReply(this.execute<TReply>('yield', signal));
+    const pending = mapZLinkRequestReply(this.execute('yield', replyType, signal));
     return turn.yieldFrameworkPromise(pending);
   }
 
   private execute<TReply>(
     waitPolicy: 'async' | 'yield',
+    replyType: Type<TReply> | undefined,
     signal?: AbortSignal,
     onAdmitted?: () => void
   ): ZLinkRequestResult<TReply> {
@@ -705,6 +729,7 @@ class DefaultZLinkActorRequestCall implements ZLinkActorRequestCall {
     throwIfAborted(signal);
     const submitter = waitPolicy === 'async' ? this.asyncSubmitter : this.yieldSubmitter;
     return submitter<TReply>(
+      replyType,
       this.packet ?? resolveFrameworkPacketName(this.request, undefined, 'Actor'),
       this.timeoutMs ?? this.defaultRequestTimeoutMs,
       this.selectedMetadata,
@@ -731,17 +756,19 @@ function sameSpotRoute(sourceSpotId: unknown, route: ZLinkResolvedActorRoute): b
 export function decodeActorCompletion<TReply>(
   completion: import('../backend').ZLinkMeshCompletion,
   serializers?: ReadonlyMap<string, ZLinkMessageSerializer>,
-  packetName?: string
+  packetName?: string,
+  replyType?: Type<TReply>
 ): TReply {
   if (completion.terminalResult !== RequestResult.Ok) {
     closeMeshCompletion(completion);
     throw mapRequestResult(completion.terminalResult, completion.failureCode, 'Actor request');
   }
-  return decodeActorReply<TReply>(completion.parts, serializers, packetName);
+  return decodeActorReply<TReply>(completion.parts, replyType, serializers, packetName);
 }
 
 function decodeActorReply<TReply>(
   reply: readonly Message[],
+  replyType: Type<TReply> | undefined,
   serializers?: ReadonlyMap<string, ZLinkMessageSerializer>,
   packetName?: string
 ): TReply {
@@ -762,6 +789,7 @@ function decodeActorReply<TReply>(
             header.kind,
             header.codec,
             payload,
+            replyType,
             serializers,
             packetName
           );
@@ -787,6 +815,7 @@ function decodeActorReplyPayload<TReply>(
   kind: ZLinkStreamMessageKind,
   codec: ZLinkStreamCodec,
   payload: Message,
+  replyType: Type<TReply> | undefined,
   serializers?: ReadonlyMap<string, ZLinkMessageSerializer>,
   packetName?: string
 ): TReply {
@@ -819,13 +848,14 @@ function decodeActorReplyPayload<TReply>(
     }
     throw new ZLinkFrameworkException(kind, wire.message);
   }
-  return decodeFrameworkPayloadMessage<TReply>(
+  return decodeFrameworkPayloadMessage(
     payload,
     serializers,
-    undefined,
+    replyType,
     streamCodecContentType(codec),
     packetName,
-    'reply'
+    'reply',
+    'actor'
   );
 }
 

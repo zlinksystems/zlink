@@ -1022,11 +1022,11 @@ internal sealed class ZLinkSpotNodeCatalog(
         if (existingPrepared is not null)
             return existingPrepared;
 
-        IZLinkBackendSpot? nativeSpot = null;
+        IZLinkBackendSpot? unclaimedSpot = null;
         ZLinkSpotActivation? activation = null;
         try
         {
-            nativeSpot = node.GetOrCreateReservedSpot(
+            unclaimedSpot = node.GetOrCreateReservedSpot(
                 requestedSpotId,
                 objectGeneration,
                 authorityOwnerGeneration,
@@ -1037,11 +1037,21 @@ internal sealed class ZLinkSpotNodeCatalog(
                     ZLinkFrameworkErrorKind.Unavailable,
                     $"SPOT '{requestedSpotId}' is already materialized."
                 );
+            // The activation factory owns the native Spot once preparation starts.
+            var nativeSpot = unclaimedSpot;
+            unclaimedSpot = null;
             ZLinkSpotCreateResponse? response;
             if (invokeCreate)
             {
                 var creation = await _activationFactory
-                    .CreateAsync(spotType, nativeSpot, requestedSpotId, request, cancellationToken)
+                    .CreateAsync(
+                        spotType,
+                        nativeSpot,
+                        requestedSpotId,
+                        request,
+                        cancellationToken,
+                        durableCreation: true
+                    )
                     .ConfigureAwait(false);
                 activation = creation.Activation;
                 response = creation.Response;
@@ -1081,8 +1091,8 @@ internal sealed class ZLinkSpotNodeCatalog(
                 .ConfigureAwait(false);
             if (activation is not null)
                 await activation.DisposeAsync().ConfigureAwait(false);
-            else if (nativeSpot is not null)
-                await nativeSpot.DisposeAsync().ConfigureAwait(false);
+            else if (unclaimedSpot is not null)
+                await unclaimedSpot.DisposeAsync().ConfigureAwait(false);
             admission!.Release();
             await EndCreationAsync().ConfigureAwait(false);
             throw;
@@ -1879,13 +1889,14 @@ internal sealed class ZLinkSpotNodeCatalog(
         );
     }
 
-    private async ValueTask ReleaseSpotLocationAsync(ZLinkSpotId spotId)
+    private async ValueTask ReleaseSpotLocationAsync(ZLinkSpotId spotId, bool hostShutdown = false)
     {
         if (lifecycle is not null)
             await lifecycle
                 .SpotLocations.ReleaseAsync(
                     ZLinkMeshName.FromBoundary(_spotChannelName.Value, nameof(_spotChannelName)),
-                    spotId
+                    spotId,
+                    hostShutdown: hostShutdown
                 )
                 .ConfigureAwait(false);
     }
@@ -1938,7 +1949,10 @@ internal sealed class ZLinkSpotNodeCatalog(
             await activation.DisposeAsync().ConfigureAwait(false);
             await RemoveActivationAsync(activation).ConfigureAwait(false);
             if (releaseLocation)
-                await ReleaseSpotLocationAsync(ZLinkSpotId.FromBoundary(spotId, nameof(spotId)))
+                await ReleaseSpotLocationAsync(
+                        ZLinkSpotId.FromBoundary(spotId, nameof(spotId)),
+                        hostShutdown: reason == ZLinkSpotCloseReason.HostShutdown
+                    )
                     .ConfigureAwait(false);
         }
         catch (Exception exception)
@@ -2659,7 +2673,9 @@ internal sealed class ZLinkSpotNodeCatalog(
         await failures.CaptureAsync(activation.DisposeAsync).ConfigureAwait(false);
         await RemoveActivationAsync(activation).ConfigureAwait(false);
         await failures
-            .CaptureAsync(() => ReleaseSpotLocationAsync(activation.RuntimeSpotId))
+            .CaptureAsync(() =>
+                ReleaseSpotLocationAsync(activation.RuntimeSpotId, hostShutdown: true)
+            )
             .ConfigureAwait(false);
         ZLinkRuntimeMetrics.RecordSpotClosed(registration.SpotNodeName, activation.KindName);
         failures.ThrowIfAny();

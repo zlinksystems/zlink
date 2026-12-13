@@ -25,6 +25,7 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         IZLinkBackendMessageFollowNotifications,
         IZLinkBackendBoundSessionReplacementNotifications,
         IZLinkBackendBoundSessionClose,
+        IZLinkBackendBoundSessionSend,
         IZLinkBackendBoundSessionBind
 {
     private readonly ZLinkManagedMeshNode _node;
@@ -85,6 +86,24 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         TimeSpan timeout,
         CancellationToken cancellationToken
     ) => _node.CloseBoundSessionAsync(request, timeout, cancellationToken);
+
+    public void SetBoundSessionSendHandler(
+        Func<RoutingId, Pb.BoundSessionSend, byte[], ValueTask> handler
+    ) => _node.SetBoundSessionSendHandler(handler);
+
+    public SubmitResult SendBoundSession(
+        RoutingId sessionNodeRid,
+        Pb.BoundSessionSend record,
+        byte[] frame,
+        CancellationToken cancellationToken
+    ) => _node.SendBoundSession(sessionNodeRid, record, frame, cancellationToken);
+
+    public ValueTask SendBoundSessionAsync(
+        RoutingId sessionNodeRid,
+        Pb.BoundSessionSend record,
+        byte[] frame,
+        CancellationToken cancellationToken
+    ) => _node.SendBoundSessionDirectAsync(sessionNodeRid, record, frame, cancellationToken);
 
     internal ZLinkManagedMeshNode NativeNode => _node;
     public ZLinkManagedMeshNode RequestOperations => _node;
@@ -1530,9 +1549,6 @@ internal sealed class ZLinkBackendSpotNodeWrapper
         RoutingId target, ulong generation, IReadOnlyList<ReadOnlyMemory<byte>> wire,
         CancellationToken cancellationToken
     ) => _node.SendBoundSessionToNodeAsync(target, generation, wire, cancellationToken);
-
-    public void OnBoundSessionSend(Func<Pb.BoundSessionSend, byte[], ValueTask> handler) =>
-        _node.SetBoundSessionSendHandler(handler);
 
     public ValueTask DisposeAsync() =>
         new(

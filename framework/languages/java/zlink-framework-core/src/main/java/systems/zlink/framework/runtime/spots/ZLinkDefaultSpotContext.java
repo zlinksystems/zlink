@@ -261,21 +261,13 @@ final class DefaultEntrySpotContext implements ZLinkEntrySpotContext, SpotDispat
 
     @Override
     public CompletionStage<Void> enqueueDispatch(Supplier<CompletionStage<Void>> operation) {
-        return enqueueDispatch(0, operation);
-    }
-
-    @Override
-    public CompletionStage<Void> enqueueDispatch(
-            long payloadBytes, Supplier<CompletionStage<Void>> operation) {
-        return enqueueDispatch(payloadBytes, operation, null);
+        return enqueueDispatch(operation, null);
     }
 
     CompletionStage<Void> enqueueDispatch(
-            long payloadBytes,
-            Supplier<CompletionStage<Void>> operation,
-            CompletableFuture<Void> admission) {
-        return dispatchQueue.enqueueWithPayloadBytes(
-                payloadBytes,
+            Supplier<CompletionStage<Void>> operation, CompletableFuture<Void> admission) {
+        return ZLinkSpotCloseCallAccess.enqueueApplication(
+                dispatchQueue,
                 () ->
                         runApplicationExecution(
                                 null, false, () -> host.runEntryDispatch(this, operation)),
@@ -295,14 +287,13 @@ final class DefaultEntrySpotContext implements ZLinkEntrySpotContext, SpotDispat
     public CompletionStage<Void> enqueueInfrastructureDispatch(
             Supplier<CompletionStage<Void>> operation) {
         Objects.requireNonNull(operation, "operation");
-        return infrastructureQueue.enqueueWithPayloadBytes(
-                0, () -> host.runEntryDispatch(this, operation), null);
+        return ZLinkSpotCloseCallAccess.enqueueApplication(
+                infrastructureQueue, () -> host.runEntryDispatch(this, operation), null);
     }
 
     @Override
     public CompletionStage<Void> enqueueActorDispatch(
             String actorId,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable release,
             CompletableFuture<Void> admission,
@@ -312,7 +303,6 @@ final class DefaultEntrySpotContext implements ZLinkEntrySpotContext, SpotDispat
         return host.enqueueActorDispatch(
                 serials,
                 actorId,
-                payloadBytes,
                 () -> runApplicationExecution(actorId, false, operation),
                 release,
                 admission,
@@ -839,14 +829,7 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
 
     @Override
     public CompletionStage<Void> enqueueDispatch(Supplier<CompletionStage<Void>> operation) {
-        return enqueueDispatch(0, operation);
-    }
-
-    @Override
-    public CompletionStage<Void> enqueueDispatch(
-            long payloadBytes, Supplier<CompletionStage<Void>> operation) {
         return serials.executeSpot(
-                payloadBytes,
                 () -> {
                     CompletionStage<Void> stage =
                             runApplicationExecution(
@@ -865,7 +848,6 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
     @Override
     public CompletionStage<Void> enqueueActorDispatch(
             String actorId,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable release,
             CompletableFuture<Void> admission,
@@ -875,7 +857,6 @@ final class DefaultSpotContext implements ZLinkSpotContext, SpotDispatchLine {
         return host.enqueueActorDispatch(
                 serials,
                 actorId,
-                payloadBytes,
                 () -> runActorApplication(actorId, serials.usesSharedExecutionGate(), operation),
                 release,
                 admission,

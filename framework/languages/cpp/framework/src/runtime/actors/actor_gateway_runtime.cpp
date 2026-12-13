@@ -39,70 +39,116 @@ using namespace actor_gateway_detail;
 namespace
 {
 
-bool drain_bound_session_sends (
+result_t<void> drain_bound_session_sends (
   const std::shared_ptr<detail::actor_gateway_state_t> &state,
   const detail::actor_gateway_state_t::bound_session_send_queue_key_t &queue_key)
 {
     using pending_t = detail::actor_gateway_state_t::pending_bound_session_send_t;
-    using work_t = std::function<task_t<result_t<void>> ()>;
+    using work_t = pending_t::dispatch_t;
     using selection_t = std::pair<std::shared_ptr<pending_t>, std::shared_ptr<work_t>>;
-    auto [pending, work] = state->sync ([&] () -> selection_t {
-        const auto found = state->pending_bound_session_sends.find (queue_key);
-        if (found == state->pending_bound_session_sends.end ())
-            return {};
-        for (const auto &entry : found->second) {
-            if (!entry->dispatch) {
-                // A sink invocation must return before the next invocation starts.
-                if (entry->barrier || !entry->running)
+    // Own the drain through inline completions, including callbacks that submit
+    // to this FIFO. A retiring binding can remove the queue while work runs.
+    const char turn{};
+    bool owns_queue = false;
+    auto admission = result_t<void>::success ();
+    const auto release = [&] (auto found) {
+        found->second.drainer = nullptr;
+        if (found->second.entries.empty ())
+            state->pending_bound_session_sends.erase (found);
+    };
+    try {
+        for (;;) {
+            const bool first = !owns_queue;
+            auto [pending, work] = state->sync ([&] () -> selection_t {
+                const auto found = state->pending_bound_session_sends.find (queue_key);
+                if (found == state->pending_bound_session_sends.end ())
                     return {};
-                continue;
-            }
-            if (entry->barrier && entry != found->second.front ())
+                auto &queue = found->second;
+                if (queue.drainer != (first ? nullptr : &turn))
+                    return {};
+                if (queue.suspended_by == 0) {
+                    for (const auto &entry : queue.entries) {
+                        if (!entry->dispatch) {
+                            // A sink invocation must return before the next invocation starts.
+                            if (entry->barrier || !entry->running)
+                                break;
+                            continue;
+                        }
+                        if (entry->barrier && entry != queue.entries.front ())
+                            break;
+                        auto work = std::make_shared<work_t> ();
+                        work->swap (entry->dispatch);
+                        queue.drainer = &turn;
+                        owns_queue = true;
+                        return {entry, std::move (work)};
+                    }
+                }
+                release (found);
                 return {};
-            return {entry, std::make_shared<work_t> (std::move (entry->dispatch))};
-        }
-        return {};
-    });
-    if (!pending)
-        return true;
-    auto complete = [state, queue_key, pending] (result_t<void> terminal) {
-        state->sync ([&] {
-            const auto found = state->pending_bound_session_sends.find (queue_key);
-            if (found != state->pending_bound_session_sends.end ()) {
-                std::erase (found->second, pending);
-                if (found->second.empty ())
-                    state->pending_bound_session_sends.erase (found);
+            });
+            if (!pending)
+                return admission;
+
+            auto complete = [state, queue_key, pending] (result_t<void> terminal) {
+                const bool resume = state->sync ([&] {
+                    const auto found = state->pending_bound_session_sends.find (queue_key);
+                    if (found == state->pending_bound_session_sends.end ())
+                        return false;
+                    auto &queue = found->second;
+                    const bool removed = std::erase (queue.entries, pending) != 0;
+                    if (queue.drainer)
+                        return false;
+                    if (queue.entries.empty ()) {
+                        state->pending_bound_session_sends.erase (found);
+                        return false;
+                    }
+                    return removed;
+                });
+                if (pending->completion)
+                    pending->completion (std::move (terminal));
+                if (resume)
+                    (void) drain_bound_session_sends (state, queue_key);
+            };
+            auto invoke = [state, pending, work, complete] () mutable {
+                try {
+                    // The observer retains the work until its coroutine settles.
+                    auto running = std::make_shared<task_t<result_t<void>>> ((*work) (state));
+                    state->sync ([&] { pending->running = running; });
+                    detail::observe_task_terminal (
+                      *running,
+                      [running, work, complete] (const result_t<result_t<void>> &terminal) {
+                          complete (terminal ? terminal.value ()
+                                             : detail::result_access_t::failure<void> (
+                                                 terminal.exception ()));
+                      });
+                }
+                catch (...) {
+                    complete (detail::current_exception_result<void> ());
+                }
+            };
+            if (!pending->barrier) {
+                invoke ();
+            } else if (!detail::submit_blocking_call (std::move (invoke))) {
+                auto terminal =
+                  result_t<void>::failure (framework_error_kind_t::shutting_down,
+                                           "bound Session egress executor is stopping");
+                if (first)
+                    admission = terminal;
+                complete (std::move (terminal));
             }
-        });
-        if (pending->completion)
-            pending->completion (std::move (terminal));
-        (void) drain_bound_session_sends (state, queue_key);
-    };
-    auto invoke = [state, queue_key, pending, work, complete] () mutable {
-        try {
-            auto running = std::make_shared<task_t<result_t<void>>> ((*work) ());
-            state->sync ([&] { pending->running = running; });
-            detail::observe_task_terminal (
-              *running, [running, work, complete] (const result_t<result_t<void>> &terminal) {
-                  complete (terminal
-                              ? terminal.value ()
-                              : detail::result_access_t::failure<void> (terminal.exception ()));
-              });
-            (void) drain_bound_session_sends (state, queue_key);
         }
-        catch (...) {
-            complete (detail::current_exception_result<void> ());
-        }
-    };
-    if (!pending->barrier) {
-        invoke ();
-        return true;
     }
-    if (detail::submit_blocking_call (std::move (invoke)))
-        return true;
-    complete (result_t<void>::failure (framework_error_kind_t::shutting_down,
-                                       "bound Session egress executor is stopping"));
-    return false;
+    catch (...) {
+        if (owns_queue) {
+            state->sync ([&] {
+                const auto found = state->pending_bound_session_sends.find (queue_key);
+                if (found != state->pending_bound_session_sends.end ()
+                    && found->second.drainer == &turn)
+                    release (found);
+            });
+        }
+        throw;
+    }
 }
 
 result_t<void> enqueue_bound_session_send (
@@ -111,13 +157,22 @@ result_t<void> enqueue_bound_session_send (
   const std::string &actor_id,
   detail::actor_gateway_state_t::pending_bound_session_send_t pending,
   std::optional<std::uint64_t> stream_binding_token,
-  const std::shared_ptr<detail::bound_session_sink_t> &expected_sink = {})
+  const std::shared_ptr<detail::bound_session_sink_t> &expected_sink = {},
+  const detail::actor_bound_session_route_t *expected_route = nullptr)
 {
     const auto admission = state->sync ([&] () -> result_t<void> {
-        if (stream_binding_token || expected_sink) {
+        if (state->bound_session_sends_stopped)
+            return result_t<void>::failure (framework_error_kind_t::shutting_down,
+                                            "bound Session egress is stopping");
+        if (stream_binding_token || expected_sink || expected_route) {
             const auto current = state->actors_by_id.find (actor_id);
             const auto current_sink = state->bound_session_sinks.find (actor_id);
             if (current == state->actors_by_id.end () || !current->second.bound
+                || current->second.disconnected
+                || (expected_route
+                    && (!current->second.bound_session_route
+                        || !current->second.bound_session_route->is_same_session_binding (
+                          *expected_route)))
                 || (stream_binding_token && current->second.binding_token != *stream_binding_token)
                 || (expected_sink
                     && (current_sink == state->bound_session_sinks.end ()
@@ -125,7 +180,7 @@ result_t<void> enqueue_bound_session_send (
                 return detail::boundary_failure<void> (detail::boundary_error_t::disconnected,
                                                        "actor session is disconnected");
         }
-        state->pending_bound_session_sends[queue_key].push_back (
+        state->pending_bound_session_sends[queue_key].entries.push_back (
           std::make_shared<detail::actor_gateway_state_t::pending_bound_session_send_t> (
             std::move (pending)));
         return result_t<void>::success ();
@@ -136,11 +191,7 @@ result_t<void> enqueue_bound_session_send (
             pending.completion (failure);
         return failure;
     }
-    if (drain_bound_session_sends (state, queue_key))
-        return result_t<void>::success ();
-    return detail::boundary_failure<void> (
-      detail::boundary_error_t::timed_out,
-      "bound Session detached send queue did not accept the push");
+    return drain_bound_session_sends (state, queue_key);
 }
 
 detail::actor_gateway_state_t::bound_session_send_queue_key_t
@@ -167,8 +218,29 @@ bound_session_send_queue_key (const std::string &actor_id, const detail::actor_r
               ? std::optional<std::string> (record.source_session_rid->to_hex ())
               : std::nullopt,
             record.source_binding_generation,
-            0,
+            record.binding_token,
             true};
+}
+
+enum class bound_session_push_path_t
+{
+    reliable_only,
+    unreliable,
+    route_not_ready
+};
+
+bound_session_push_path_t bound_session_push_path (const detail::actor_record_t &record,
+                                                   const detail::bound_session_sink_t *sink)
+{
+    using path_t = bound_session_push_path_t;
+    if (record.bound_session_stream_sink)
+        return path_t::unreliable;
+    if (sink && !sink->is_native ())
+        return path_t::reliable_only;
+    const auto &route = record.bound_session_route;
+    if (route && (!route->session_rid || route->binding_generation == 0))
+        return path_t::route_not_ready;
+    return sink || route ? path_t::unreliable : path_t::reliable_only;
 }
 
 void drain_session_relay (const std::shared_ptr<detail::actor_gateway_state_t> &state,
@@ -376,10 +448,11 @@ void trace_detached_bound_session_send_failure (
   const std::string *session_rid_hex)
 {
     detail::message_flow_tracer_t (state->dispatch).trace (message_flow_outcome_t::dropped, [&] {
-        auto event = message_flow_event_t{
-          message_flow_outcome_t::dropped, dispatch_error_surface_t::stream_session,
-          dispatch_message_kind_t::send, std::string ("bound_session_push")};
+        auto event = message_flow_event_t{message_flow_outcome_t::dropped,
+                                          dispatch_error_surface_t::stream_session,
+                                          dispatch_message_kind_t::send};
         event.actor_id = actor_id;
+        event.error_action = dispatch_error_action_t::drop;
         if (session_rid)
             event.stream_session_id = session_rid->to_hex ();
         else if (session_rid_hex)
@@ -840,7 +913,7 @@ task_t<void> bound_session_t::disconnect ()
                                                std::function<void (result_t<void>)> complete) {
                       const auto accepted = enqueue_bound_session_send (
                         state, queue_key, queue_key.actor_id,
-                        {[submit = std::move (submit)] () mutable -> task_t<result_t<void>> {
+                        {[submit = std::move (submit)] (auto) mutable -> task_t<result_t<void>> {
                              if (co_await submit ())
                                  co_return result_t<void>::success ();
                              co_return result_t<void>::failure (framework_error_kind_t::unavailable,
@@ -852,6 +925,82 @@ task_t<void> bound_session_t::disconnect ()
                   });
 }
 
+void detail::actor_gateway_state_t::settle_bound_session_replacement (
+  const std::shared_ptr<actor_gateway_state_t> &state,
+  session_actor_binding_context_t &context,
+  const std::string &actor_id,
+  const std::string &session_id,
+  std::uint64_t binding_token,
+  bool committed)
+{
+    bound_session_send_queues_t cancelled;
+    std::vector<bound_session_send_queue_key_t> resumed;
+    state->sync ([&] {
+        auto &bindings = state->provisional_session_bindings;
+        const auto attempt = bindings.find (binding_token);
+        if (attempt == bindings.end ())
+            return;
+        auto &binding = attempt->second;
+        const bool context_live =
+          context.settle_binding_on_lane (*state, actor_id, binding_token, binding, committed);
+        const auto predecessor = [&] (const provisional_session_binding_t &entry) {
+            return entry.previous && entry.previous->record
+                     ? bindings.find (entry.previous->record->binding_token)
+                     : bindings.end ();
+        };
+        const auto previous = predecessor (binding);
+        const auto next = bindings.find (binding.successor);
+        bool restored = false;
+        std::uint64_t transfer_to = 0;
+        std::vector<std::uint64_t> superseded;
+        if (committed) {
+            // Committing this binding also makes every older provisional fallback obsolete.
+            auto child = binding_token;
+            for (auto parent = previous;
+                 parent != bindings.end () && parent->second.successor == child;
+                 parent = predecessor (parent->second)) {
+                child = parent->first;
+                superseded.push_back (child);
+            }
+        } else if (next != bindings.end ()) {
+            // The successor can still roll back. Pass it both the snapshot and its FIFO.
+            next->second.previous = std::move (binding.previous);
+            transfer_to = next->first;
+        } else if (context_live && binding.previous) {
+            restored = restore_session_stream_on_lane (state, actor_id, session_id, binding_token,
+                                                       std::move (*binding.previous));
+        }
+        if (previous != bindings.end () && previous->second.successor == binding_token)
+            previous->second.successor = transfer_to;
+        bindings.erase (attempt);
+
+        auto &pending = state->pending_bound_session_sends;
+        auto it = pending.lower_bound ({actor_id, {}, {}});
+        while (it != pending.end () && it->first.actor_id == actor_id) {
+            auto queue = it++;
+            auto &owner = queue->second.suspended_by;
+            if (!committed && queue->first.binding_token == binding_token) {
+                cancelled.insert (pending.extract (queue));
+            } else if (owner == binding_token) {
+                if (transfer_to != 0) {
+                    owner = transfer_to;
+                } else if (restored) {
+                    resumed.push_back (queue->first);
+                    owner = 0;
+                } else {
+                    cancelled.insert (pending.extract (queue));
+                }
+            } else if (std::find (superseded.begin (), superseded.end (), owner)
+                       != superseded.end ()) {
+                cancelled.insert (pending.extract (queue));
+            }
+        }
+    });
+    finish_bound_session_sends (cancelled);
+    for (const auto &key : resumed)
+        (void) drain_bound_session_sends (state, key);
+}
+
 bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                                                         stream_codec_t codec,
                                                         const zlink::message_t &payload)
@@ -861,13 +1010,15 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
           framework_error_kind_t::not_configured, "bound session does not reference an actor")));
     }
     std::shared_ptr<detail::bound_session_sink_t> sink;
+    std::shared_ptr<runtime::stateful::stream_session_registry_t> session_registry;
     std::optional<std::uint64_t> stream_binding_token;
     bool local_submission = false;
-    bool udp_submission = false;
+    bool supports_unreliable = false;
     std::shared_ptr<detail::bound_session_delivery_fence_t> completion_fence;
     detail::actor_gateway_state_t::bound_session_sender_t remote_sender;
+    std::optional<detail::actor_bound_session_route_t> remote_route;
     stream_header_t header;
-    const auto actor_id = std::string (_actor_ref->actor_id ().value ());
+    auto actor_id = std::string (_actor_ref->actor_id ().value ());
     detail::actor_gateway_state_t::bound_session_send_queue_key_t queue_key;
     const auto admission = _state->sync ([&] () -> std::optional<result_t<void>> {
         const auto found = _state->actors_by_id.find (actor_id);
@@ -877,21 +1028,9 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
             completion_fence = fence->second.lock ();
         }
         remote_sender = _state->bound_session_sender;
-        if (found != _state->actors_by_id.end () && found->second.disconnected) {
-            return detail::boundary_failure<void> (detail::boundary_error_t::disconnected,
-                                                   "actor session is disconnected");
-        }
+        // The gateway lane removes the current binding when it marks the Actor
+        // disconnected. The retained disconnect terminal is for callbacks (§12).
         if (found == _state->actors_by_id.end () || !found->second.bound) {
-            /* No record means no binding anywhere: a local bind and a remote
-             * bound-session route both create one before a send can reach here
-             * (record_bound_session_route_transition). Relaying such a send
-             * completed the call and dropped the frame, while the other four
-             * languages failed. Spec 04-actor-model §8.1 makes an operation
-             * needing a bound session with no valid binding InvalidOperation. */
-            if (!remote_sender) {
-                return result_t<void>::failure (framework_error_kind_t::not_configured,
-                                                "actor session is not bound");
-            }
             return result_t<void>::failure (framework_error_kind_t::invalid_operation,
                                             "actor has no bound session");
         } else if (!actor_types_compatible (found->second.ref, *_actor_ref)) {
@@ -908,40 +1047,58 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
             found->second.ref = merge_actor_type (found->second.ref, *_actor_ref);
             header = stream_header_t (stream_message_kind_t::send, codec,
                                       stream_header_flags_t::none, std::nullopt, packet_name);
-            _state->bound_session_pushes.push_back (
-              detail::relayed_frame_t{found->second.ref, header, payload});
             const auto found_sink = _state->bound_session_sinks.find (actor_id);
             if (found_sink != _state->bound_session_sinks.end ())
                 sink = found_sink->second;
+            if (!sink && remote_sender)
+                remote_route = found->second.bound_session_route;
+            const auto path = bound_session_push_path (found->second, sink.get ());
+            if (path == bound_session_push_path_t::route_not_ready) {
+                return result_t<void>::failure (framework_error_kind_t::unavailable,
+                                                "actor bound Session route is not ready");
+            }
             local_submission =
               found->second.bound_session_stream_sink || !found->second.bound_session_route;
             queue_key = bound_session_send_queue_key (actor_id, found->second);
+            supports_unreliable = path == bound_session_push_path_t::unreliable;
             if (found->second.bound_session_stream_sink) {
                 stream_binding_token = found->second.binding_token;
-                udp_submission =
-                  found->second.bound_stream && found->second.bound_stream->_state->udp;
+                if (found->second.bound_stream)
+                    session_registry = found->second.bound_stream->_state->session_registry.lock ();
             }
         }
         return std::nullopt;
     });
     if (admission)
         return bound_session_send_call_t (send_call_t (std::move (*admission)));
-    if (!sink && !remote_sender) {
-        return bound_session_send_call_t (send_call_t (result_t<void>::failure (
-          framework_error_kind_t::not_configured, "actor bound session has no send sink")));
-    }
     if (queue_key.actor_id.empty ()) {
         queue_key = {actor_id, {}, std::nullopt, _expected_binding_generation, 0, true};
     }
     return bound_session_send_call_t (send_call_t (
       std::move (packet_name),
-      [state = _state, queue_key = std::move (queue_key), actor_id, sink = std::move (sink),
-       remote_sender = std::move (remote_sender), actor_ref = *_actor_ref,
-       expected_binding_generation = _expected_binding_generation, header = std::move (header),
-       payload, codec, stream_binding_token, local_submission, udp_submission,
-       completion_fence = std::move (completion_fence)] (
+      [state = _state, queue_key = std::move (queue_key), actor_id = std::move (actor_id),
+       sink = std::move (sink), session_registry = std::move (session_registry),
+       remote_sender = std::move (remote_sender), remote_route = std::move (remote_route),
+       actor_ref = *_actor_ref, expected_binding_generation = _expected_binding_generation,
+       header = std::move (header), payload, codec, stream_binding_token, local_submission,
+       supports_unreliable, completion_fence = std::move (completion_fence)] (
         const std::string &name, const send_call_t::metadata_map_t &,
         std::optional<std::uint8_t> channel) mutable -> task_t<void> {
+          if ((!sink && !remote_sender) || (channel && !supports_unreliable)) {
+              // 02-session-actor-binding.ko.md:276: no unreliable route at submit.
+              return task_t<void> (result_t<void>::failure (
+                channel ? framework_error_kind_t::invalid_operation
+                        : framework_error_kind_t::not_configured,
+                channel ? "actor bound Session has no unreliable push route"
+                        : "actor bound session has no send sink"));
+          }
+          if (!sink
+              && (!remote_route
+                  || (expected_binding_generation != 0
+                      && expected_binding_generation != remote_route->binding_generation))) {
+              return task_t<void> (result_t<void>::failure (framework_error_kind_t::unavailable,
+                                                            "actor bound Session route is stale"));
+          }
           if (completion_fence && !completion_fence->try_add ())
               completion_fence.reset ();
           std::function<void (result_t<void>)> complete;
@@ -949,17 +1106,23 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
               complete = [completion_fence] (result_t<void> terminal) {
                   completion_fence->complete (std::move (terminal));
               };
-          if (detail::message_flow_tracer_t (state->dispatch).capture_enabled ()) {
-              complete = [state, actor_id, session_rid = queue_key.session_rid,
+          const bool native_session = static_cast<bool> (session_registry);
+          const detail::message_flow_tracer_t tracer (state->dispatch);
+          if (native_session ? tracer.enabled (message_flow_log_mode_t::detailed)
+                             : tracer.capture_enabled ()) {
+              complete = [weak_state = std::weak_ptr (state), actor_id,
+                          session_rid = queue_key.session_rid, native_session, channel,
                           after = std::move (complete)] (result_t<void> terminal) {
-                  if (detail::message_flow_tracer_t (state->dispatch)
-                        .enabled (message_flow_log_mode_t::detailed)) {
+                  const auto state = weak_state.lock ();
+                  if (state && (terminal || !native_session || channel)
+                      && detail::message_flow_tracer_t (state->dispatch)
+                           .enabled (message_flow_log_mode_t::detailed)) {
                       detail::trace_detached_bound_session_send_stage (
                         state, actor_id, "detached_delivery_complete",
                         [&] { return terminal ? "ok" : "failed"; }, nullptr,
                         session_rid ? &*session_rid : nullptr);
                   }
-                  if (!terminal)
+                  if (state && !terminal && !native_session && !channel)
                       trace_detached_bound_session_send_failure (
                         state, actor_id, "delivery_failed", message_flow_reason_t::target_closed,
                         nullptr, session_rid ? &*session_rid : nullptr);
@@ -967,10 +1130,12 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                       after (std::move (terminal));
               };
           }
-          std::function<void ()> before_dispatch;
+          std::function<void (const std::shared_ptr<detail::actor_gateway_state_t> &)>
+            before_dispatch;
           if (detail::message_flow_tracer_t (state->dispatch)
                 .enabled (message_flow_log_mode_t::detailed)) {
-              before_dispatch = [state, actor_id, session_rid = queue_key.session_rid] {
+              before_dispatch = [actor_id,
+                                 session_rid = queue_key.session_rid] (const auto &state) {
                   if (detail::message_flow_tracer_t (state->dispatch)
                         .enabled (message_flow_log_mode_t::detailed)) {
                       detail::trace_detached_bound_session_send_stage (
@@ -979,35 +1144,50 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                   }
               };
           }
-          std::optional<task_t<void>> udp_accepted;
-          if (udp_submission && channel) {
-              auto accepted = std::make_shared<task_completion_source_t<void>> ();
-              udp_accepted.emplace (accepted->task ());
-              complete = [accepted = std::move (accepted),
-                          after = std::move (complete)] (result_t<void> terminal) mutable {
-                  accepted->complete (terminal);
+          std::optional<task_t<void>> unreliable_completion;
+          if (channel) {
+              auto completion = std::make_shared<task_completion_source_t<void>> ();
+              unreliable_completion.emplace (completion->task ());
+              complete = [completion = std::move (completion),
+                          after = std::move (complete)] (result_t<void> terminal) {
+                  completion->complete (terminal);
                   if (after)
                       after (std::move (terminal));
               };
           }
+          const auto legacy_sink = native_session ? nullptr : sink;
           const auto submitted = enqueue_bound_session_send (
-            state, queue_key, actor_id,
-            {[before_dispatch = std::move (before_dispatch), sink, remote_sender, actor_ref,
-              expected_binding_generation, header, payload, codec, name,
-              channel] () mutable -> task_t<result_t<void>> {
+            state, queue_key, queue_key.actor_id,
+            {[before_dispatch = std::move (before_dispatch), sink = std::move (sink),
+              remote_sender = std::move (remote_sender), actor_ref = std::move (actor_ref),
+              session_registry = std::move (session_registry), actor_id = std::move (actor_id),
+              binding_generation = expected_binding_generation != 0 ? expected_binding_generation
+                                                                    : queue_key.binding_generation,
+              remote_route, header = std::move (header), payload = std::move (payload), codec, name,
+              channel] (auto gateway_state) mutable -> task_t<result_t<void>> {
                  if (before_dispatch)
-                     before_dispatch ();
+                     before_dispatch (gateway_state);
                  try {
+                     if (session_registry) {
+                         co_return co_await session_registry->submit_outbound (
+                           actor_id, actor_ref.object_generation (), binding_generation,
+                           gateway_state->dispatch,
+                           [&] (const runtime::stateful::stream_binding_t &binding, auto *reason) {
+                               return detail::actor_gateway_runtime_t (gateway_state)
+                                 .submit_session_owner_push (binding, std::move (name), codec,
+                                                             payload, channel, reason);
+                           },
+                           !channel);
+                     }
                      if (sink) {
-                         co_await (*sink) (name, codec, payload, channel);
+                         co_await (*sink) (name, codec, payload, channel, nullptr);
                          co_return result_t<void>::success ();
                      }
-                     co_return co_await remote_sender (actor_ref, expected_binding_generation,
-                                                       header, payload);
+                     co_return co_await remote_sender (actor_ref, *remote_route, header, payload,
+                                                       channel);
                  }
                  catch (const framework_exception_t &) {
-                     // Keep the thrown object: a Core submit failure rides on it as the nested cause.
-                     co_return detail::result_access_t::failure<void> (std::current_exception ());
+                     co_return detail::current_exception_result<void> ();
                  }
                  catch (const std::exception &error) {
                      co_return result_t<void>::failure (framework_error_kind_t::internal_failure,
@@ -1015,18 +1195,17 @@ bound_session_send_call_t bound_session_t::send_erased (std::string packet_name,
                  }
              },
              std::move (complete), !local_submission},
-            stream_binding_token, sink);
-          if (!submitted)
-              return task_t<void> (submitted);
-          if (detail::message_flow_tracer_t (state->dispatch)
-                .enabled (message_flow_log_mode_t::detailed)) {
+            stream_binding_token, legacy_sink, remote_route ? &*remote_route : nullptr);
+          if (submitted
+              && detail::message_flow_tracer_t (state->dispatch)
+                   .enabled (message_flow_log_mode_t::detailed)) {
               detail::trace_detached_bound_session_send_stage (
-                state, actor_id, "fifo_accepted", [] { return "accepted"; }, nullptr,
+                state, queue_key.actor_id, "fifo_accepted", [] { return "accepted"; }, nullptr,
                 queue_key.session_rid ? &*queue_key.session_rid : nullptr);
           }
-          if (udp_accepted)
-              return std::move (*udp_accepted);
-          return task_t<void> (result_t<void>::success ());
+          if (unreliable_completion)
+              return std::move (*unreliable_completion);
+          return task_t<void> (submitted);
       }));
 }
 

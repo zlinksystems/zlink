@@ -1,3 +1,4 @@
+import type { Type } from '../../contracts/Common/CoreTypes';
 import { UINT64_MAX } from '@zlink-systems/stream-wire';
 import { createAbortError, NORMAL_COMPLETION } from '../abort';
 export interface OperationClock {
@@ -57,6 +58,7 @@ export interface OperationHandle<T> extends NodeRequestProgress {
 
 export interface PendingOperation<T> extends OperationHandle<T> {
   readonly promise: Promise<T>;
+  replyType?: Type<unknown>;
 }
 
 /**
@@ -71,6 +73,7 @@ export interface OperationObserver<T, Context> {
 
 class RegistryOperation<T, Context> implements OperationHandle<T>, OperationObserver<T, Context> {
   declare deadlinePosition?: number;
+  declare replyType?: Type<unknown>;
   declare nodeRequestStartedMs?: number;
   declare routeSelectedMs?: number;
   declare routeGeneration?: bigint;

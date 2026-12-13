@@ -11,6 +11,7 @@ data class ClientOptions(
     val scenarios: String,
     val streamTrace: Boolean,
     val faultArmFile: String,
+    val testD1SourceLeaveFile: String,
 ) {
     companion object {
         fun load(args: Array<String>): ClientOptions {
@@ -27,6 +28,7 @@ data class ClientOptions(
                 scenarios = properties.getProperty("sample.scenarios", "all"),
                 streamTrace = properties.getProperty("sample.stream-trace", "false").toBoolean(),
                 faultArmFile = properties.getProperty("sample.fault-arm-file", ""),
+                testD1SourceLeaveFile = properties.getProperty("sample.test-d1-source-leave-file", ""),
             )
         }
 

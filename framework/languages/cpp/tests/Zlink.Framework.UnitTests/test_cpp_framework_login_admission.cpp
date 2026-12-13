@@ -638,7 +638,7 @@ class fixture_driver_t
                  "fixture reused a server session");
         _runtime.attach_transport_writer (
           current.stream,
-          [&current] (const auto &header, const auto &payload, const auto &submission) {
+          [&current] (const auto &header, const auto &payload, const auto &submission, auto *) {
               current.record_frame (header, payload, submission);
               if (submission)
                   return current.reply_write.task ();

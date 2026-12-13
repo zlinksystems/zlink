@@ -402,7 +402,6 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
             actorBackend.actorRuntime.submitActorDispatch(
                     null,
                     actorId,
-                    0,
                     () -> {
                         handled.complete(null);
                         return terminal;
@@ -529,7 +528,6 @@ final class ZLinkUserSpotRetireTargetEndpointTest {
             if (!stagedLate)
                 backend.actorRuntime.submitActorDispatch(
                         "actor-a",
-                        0,
                         () -> {
                             order.add("late");
                             return CompletableFuture.completedFuture(null);

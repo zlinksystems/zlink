@@ -51,7 +51,8 @@ class fixed_reconcile_authority_store_t final
     zlink::framework::runtime::stateful::source_relocation_settlement_t settle_source_relocation (
       const zlink::framework::runtime::stateful::relocation_authority_fence_t &fence,
       const std::vector<zlink::framework::runtime::stateful::object_ref_t> &participants,
-      bool preserve) override
+      bool preserve,
+      zlink::framework::location_store_cancellation_t = {}) override
     {
         namespace sf = zlink::framework::runtime::stateful;
         (void) preserve;
@@ -359,11 +360,21 @@ int reconcile_deadline_fast_fails_without_target_commit (
         {},
         std::chrono::steady_clock::now () + std::chrono::seconds (30)});
     (void) node->actor_transfer_coordinator->try_append_backlog (
-      key,
-      handoff_packet_t{"FastFailProbe", {}, "application/octet-stream", terminal_metadata, true});
+      key, handoff_packet_t{"FastFailProbe",
+                            {},
+                            "application/octet-stream",
+                            terminal_metadata,
+                            true,
+                            {},
+                            read_handoff_identity (terminal_metadata)});
     (void) node->actor_transfer_coordinator->try_append_backlog (
-      key,
-      handoff_packet_t{"FastFailProbe", {}, "application/octet-stream", second_metadata, true});
+      key, handoff_packet_t{"FastFailProbe",
+                            {},
+                            "application/octet-stream",
+                            second_metadata,
+                            true,
+                            {},
+                            read_handoff_identity (second_metadata)});
 
     service_collection_t services;
     auto provider = services.build_provider ();

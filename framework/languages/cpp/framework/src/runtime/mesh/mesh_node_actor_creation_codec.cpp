@@ -9,7 +9,6 @@
 
 namespace zlink::framework::runtime::mesh_node_host_service_detail
 {
-
 namespace wire = protocol::service_wire;
 namespace proto = wire::pb;
 
@@ -93,6 +92,98 @@ actor_create_result_t actor_result_from_terminal (
     if (creation.has_case_2 ())
         return actor_create_created_t{actor_from (creation.case_2 ()), std::move (reply)};
     return actor_create_rejected_t{std::move (reply)};
+}
+
+std::vector<std::byte> creation_failed_envelope (placement_object_kind_t kind)
+{
+    const auto code = kind == placement_object_kind_t::user_spot
+                        ? proto::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED
+                        : proto::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED;
+    return actor_terminal_envelope (proto::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR, code,
+                                    std::nullopt, std::nullopt, std::nullopt);
+}
+
+namespace
+{
+std::optional<proto::CreationOperationTerminalV2>
+decode_creation_terminal (const std::vector<std::byte> &envelope)
+{
+    proto::CreationOperationTerminalV2 decoded;
+    if (envelope.size () > wire::BOUNDS.creationTerminalEnvelopeBytes
+        || !decoded.ParseFromArray (envelope.data (), static_cast<int> (envelope.size ()))
+        || wire::validate (decoded))
+        return std::nullopt;
+    return decoded;
+}
+
+std::optional<protocol::application_payload_t>
+decode_terminal_reply (const proto::CreationOperationTerminalV2 &decoded)
+{
+    if (!decoded.has_payload ())
+        return std::nullopt;
+    const auto &payload = decoded.payload ();
+    return protocol::application_payload_t{
+      decoded.payload_descriptor ().packet_name (), decoded.payload_descriptor ().content_type (),
+      std::vector<std::uint8_t> (payload.begin (), payload.end ())};
+}
+} // namespace
+
+std::optional<host::actor_create_operation_result_t>
+decode_actor_creation_terminal_reply (const std::vector<std::byte> &envelope,
+                                      const protocol::actor_create_header_t &request)
+{
+    const auto decoded = decode_creation_terminal (envelope);
+    if (!decoded)
+        return std::nullopt;
+    host::actor_create_operation_result_t result;
+    result.reply.header = {request.correlation, static_cast<std::uint32_t> (decoded->terminal_result ()),
+                           decoded->has_failure_code ()
+                             ? static_cast<std::uint32_t> (decoded->failure_code ()) : 0};
+    if (decoded->terminal_result () == proto::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR
+        && decoded->failure_code () == proto::FRAMEWORK_ERROR_CODE_ACTOR_CREATE_FAILED
+        && !decoded->has_creation ())
+        return result;
+    if (decoded->terminal_result () != proto::REQUEST_TERMINAL_RESULT_OK
+        || !decoded->has_creation ())
+        return std::nullopt;
+    const auto &creation = decoded->creation ();
+    if (creation.has_case_1 ()) {
+        result.reply.result = protocol::actor_create_result_t::existing;
+        result.reply.node_routing_id = request.reservation.target_node_routing_id;
+        result.reply.actor_id = creation.case_1 ().actor_id ();
+        result.reply.object_generation = creation.case_1 ().actor_object_generation ();
+    } else if (creation.has_case_2 ()) {
+        result.reply.result = protocol::actor_create_result_t::created;
+        result.reply.node_routing_id = request.reservation.target_node_routing_id;
+        result.reply.actor_id = creation.case_2 ().actor_id ();
+        result.reply.object_generation = creation.case_2 ().actor_object_generation ();
+    }
+    result.application_reply = decode_terminal_reply (*decoded);
+    return result;
+}
+
+std::optional<user_spot_creation_terminal_t>
+decode_user_spot_creation_terminal (const std::vector<std::byte> &envelope,
+                                    const protocol::user_spot_create_header_t &request)
+{
+    const auto decoded = decode_creation_terminal (envelope);
+    if (!decoded)
+        return std::nullopt;
+    user_spot_creation_terminal_t result;
+    result.reply.header = {request.correlation, static_cast<std::uint32_t> (decoded->terminal_result ()),
+                           decoded->has_failure_code ()
+                             ? static_cast<std::uint32_t> (decoded->failure_code ()) : 0};
+    if (decoded->terminal_result () == proto::REQUEST_TERMINAL_RESULT_INTERNAL_ERROR
+        && decoded->failure_code () == proto::FRAMEWORK_ERROR_CODE_SPOT_CREATE_FAILED
+        && !decoded->has_creation ())
+        return result;
+    if (decoded->terminal_result () != proto::REQUEST_TERMINAL_RESULT_OK
+        || !decoded->creation ().has_case_3 ())
+        return std::nullopt;
+    result.reply.spot_id = request.spot_id;
+    result.reply.object_generation = request.reservation.object_generation;
+    result.application_reply = decode_terminal_reply (*decoded);
+    return result;
 }
 
 } // namespace zlink::framework::runtime::mesh_node_host_service_detail

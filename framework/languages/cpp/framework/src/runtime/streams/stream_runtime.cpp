@@ -226,6 +226,10 @@ class stream_write_call_state_t
                                          "STREAM write call is not bound to a stream");
         }
 
+        if (_compressed && _header->unreliable)
+            throw framework_exception_t (framework_error_kind_t::invalid_operation,
+                                         "STREAM unreliable sends cannot request compression");
+
         auto metadata = _header->metadata ().values ();
         for (const auto &[key, value] : _metadata) {
             metadata[key] = value;
@@ -607,6 +611,7 @@ task_t<void> dispatch_packet_session (
         }
         context.actor = std::make_shared<session_actor_t> (std::move (*actor));
     }
+    context.metadata = detail::application_metadata_snapshot (header.metadata ().values ());
     if (flow_tracer.enabled_for (message_flow_outcome_t::dispatched)) {
         flow_tracer.trace (message_flow_outcome_t::dispatched, [&] {
             return stream_packet_flow_event (message_flow_outcome_t::dispatched, header);
@@ -994,50 +999,78 @@ static void check_stream_shutdown (const stream_state_t &state)
                                      "STREAM session Host is shutting down");
 }
 
-std::function<task_t<void> (const stream_header_t &, const zlink::message_t &)>
-stream_runtime_t::stream_submitter (std::shared_ptr<stream_state_t> state,
-                                    std::shared_ptr<stream_reply_submission_t> admission_reply)
+task_t<void> stream_runtime_t::submit_stream_write (
+  const stream_t &stream,
+  const stream_header_t &submitted_header,
+  const zlink::message_t &submitted_payload,
+  const std::shared_ptr<stream_reply_submission_t> &admission_reply,
+  std::optional<message_flow_reason_t> *drop_reason)
 {
-    return [state = std::move (state), admission_reply = std::move (admission_reply)] (
-             const stream_header_t &submitted_header,
-             const zlink::message_t &submitted_payload) -> task_t<void> {
+    const auto &state = stream._state;
+    check_stream_shutdown (*state);
+    if (state->closed.stop_requested ()) {
+        throw framework_exception_t (framework_error_kind_t::unavailable,
+                                     "STREAM session is disconnected");
+    }
+    std::shared_ptr<stream_state_t::transport_writer_t> writer;
+    {
+        const std::lock_guard<std::mutex> lock (state->transport_writer_mutex);
         check_stream_shutdown (*state);
         if (state->closed.stop_requested ()) {
             throw framework_exception_t (framework_error_kind_t::unavailable,
                                          "STREAM session is disconnected");
         }
-        std::shared_ptr<stream_state_t::transport_writer_t> writer;
-        {
-            const std::lock_guard<std::mutex> lock (state->transport_writer_mutex);
-            check_stream_shutdown (*state);
-            if (state->closed.stop_requested ()) {
-                throw framework_exception_t (framework_error_kind_t::unavailable,
-                                             "STREAM session is disconnected");
-            }
-            writer = state->transport_writer;
-        }
-        const auto submit = [&] (const stream_header_t &header, const zlink::message_t &payload) {
-            if (writer && *writer) {
-                auto submitted = (*writer) (header, payload, admission_reply);
+        writer = state->transport_writer;
+    }
+    const auto write = [&] (const stream_header_t &header, const zlink::message_t &payload) {
+        if (writer && *writer) {
+            auto submitted = (*writer) (header, payload, admission_reply, drop_reason);
+            if (!submitted.await_ready ())
                 detail::observe_task_completion (submitted, [writer] (const result_t<void> &) {});
-                return submitted;
-            }
-            if (state->closed.stop_requested ()) {
-                throw framework_exception_t (framework_error_kind_t::unavailable,
-                                             "STREAM session is disconnected");
-            }
-            {
-                const std::lock_guard<std::mutex> lock (state->state_mutex);
-                state->written_headers.push_back (header);
-                state->written_payloads.push_back (payload);
-            }
-            if (admission_reply)
-                admission_reply->complete ();
-            return task_t<void> (result_t<void>::success ());
-        };
-        return detail::session_actor_manager_access_t::submit_terminal (
-          stream_t (state), submitted_header, submitted_payload, submit);
+            return submitted;
+        }
+        if (state->closed.stop_requested ()) {
+            throw framework_exception_t (framework_error_kind_t::unavailable,
+                                         "STREAM session is disconnected");
+        }
+        {
+            const std::lock_guard<std::mutex> lock (state->state_mutex);
+            state->written_headers.push_back (header);
+            state->written_payloads.push_back (payload);
+        }
+        if (admission_reply)
+            admission_reply->complete ();
+        return task_t<void> (result_t<void>::success ());
     };
+    // One captured reference keeps the std::function in its small buffer: no allocation per push.
+    const auto submit = [&write] (const stream_header_t &header, const zlink::message_t &payload) {
+        return write (header, payload);
+    };
+    return session_actor_manager_access_t::submit_terminal (stream, submitted_header,
+                                                            submitted_payload, submit);
+}
+
+std::function<task_t<void> (const stream_header_t &, const zlink::message_t &)>
+stream_runtime_t::stream_submitter (std::shared_ptr<stream_state_t> state,
+                                    std::shared_ptr<stream_reply_submission_t> admission_reply)
+{
+    return [state = std::move (state), admission_reply = std::move (admission_reply)] (
+             const stream_header_t &header, const zlink::message_t &payload) {
+        return submit_stream_write (stream_t (state), header, payload, admission_reply, nullptr);
+    };
+}
+
+task_t<void>
+stream_runtime_t::submit_bound_session_push (const stream_t &stream,
+                                             stream_header_t header,
+                                             const zlink::message_t &payload,
+                                             std::optional<message_flow_reason_t> *drop_reason)
+try {
+    propagate_flow (header);
+    return submit_stream_write (stream, header, payload, {}, drop_reason);
+}
+catch (...) {
+    return task_t<void> (current_exception_result<void> ());
 }
 
 } // namespace detail
@@ -1531,6 +1564,12 @@ result_t<stream_header_layout_t> measure_header (const stream_header_view_t &hea
         flags = flags | stream_header_flags_t::has_flow_id;
     if (header.actor_slot)
         flags = flags | stream_header_flags_t::has_actor_slot;
+    if (header.unreliable
+        && (header.kind != stream_message_kind_t::send
+            || !zlink::detail::stream_wire::valid_unreliable_fields (
+              *header.unreliable, static_cast<std::uint8_t> (flags))))
+        return layout_result_t::failure (framework_error_kind_t::protocol_error,
+                                         "Invalid unreliable STREAM header");
     std::size_t metadata_size = 0;
     if (!header.metadata.empty ()) {
         if (header.metadata.size () > std::numeric_limits<std::uint8_t>::max ())
@@ -1553,6 +1592,7 @@ result_t<stream_header_layout_t> measure_header (const stream_header_view_t &hea
     const auto size =
       sizeof (runtime::flow_id_t::format_marker) + sizeof (header.kind) + sizeof (header.codec)
       + sizeof (header.flags) + sizeof (std::uint8_t)
+      + (header.unreliable ? zlink::detail::stream_wire::unreliable_fields_size : 0)
       + (header.request_seq ? sizeof (std::uint64_t) : 0) + header.packet_name.size ()
       + (metadata_size ? sizeof (std::uint16_t) + metadata_size : 0)
       + (header.correlation_id ? sizeof (std::uint8_t) + header.correlation_id->size () : 0)
@@ -1583,9 +1623,13 @@ void write_header (const stream_header_view_t &header,
         offset += value.size ();
     };
     byte (runtime::flow_id_t::format_marker);
-    byte (static_cast<std::uint8_t> (header.kind));
+    namespace wire = zlink::detail::stream_wire;
+    byte (header.unreliable ? wire::unreliable_kind : static_cast<std::uint8_t> (header.kind));
     byte (static_cast<std::uint8_t> (header.codec));
     byte (static_cast<std::uint8_t> (layout.flags));
+    if (header.unreliable)
+        for (const auto field : wire::encode_unreliable_fields (*header.unreliable))
+            byte (field);
     if (header.request_seq)
         integer (*header.request_seq, sizeof (std::uint64_t));
     byte (static_cast<std::uint8_t> (header.packet_name.size ()));
@@ -1615,9 +1659,12 @@ void write_header (const stream_header_view_t &header,
 } // namespace
 
 result_t<std::vector<std::uint8_t>>
-stream_runtime_t::encode_header (const stream_header_t &header) const
+stream_runtime_t::encode_header (const stream_header_t &header, bool byte_stream_unreliable) const
 {
-    const auto view = borrow_header (header);
+    auto view = borrow_header (header);
+    if (byte_stream_unreliable && header.unreliable)
+        view.unreliable = zlink::detail::stream_wire::unreliable_fields_t{
+          header.unreliable->channel, header.unreliable->binding_generation};
     const auto layout = measure_header (view);
     if (!layout)
         return result_t<std::vector<std::uint8_t>>::failure (layout.error_kind (),
@@ -1655,41 +1702,59 @@ result_t<void> stream_runtime_t::validate_frame_representation (std::size_t head
     return result_t<void>::success ();
 }
 
-result_t<std::vector<std::uint8_t>>
-stream_runtime_t::encode_frame (const stream_header_t &header,
-                                const zlink::message_t &payload) const
+namespace
 {
-    auto encoded_header = encode_header (header);
-    if (!encoded_header) {
-        return result_t<std::vector<std::uint8_t>>::failure (
-          encoded_header.error_kind (), encoded_header.error () ? encoded_header.error ()->what ()
-                                                                : "STREAM header encode failed");
-    }
+template <typename Frame>
+result_t<Frame> encode_stream_frame (const stream_header_t &header,
+                                     const zlink::message_t &payload,
+                                     bool byte_stream_unreliable = false)
+{
+    auto view = borrow_header (header);
+    if (byte_stream_unreliable && header.unreliable)
+        view.unreliable = zlink::detail::stream_wire::unreliable_fields_t{
+          header.unreliable->channel, header.unreliable->binding_generation};
+    const auto layout = measure_header (view);
+    if (!layout)
+        return result_t<Frame>::failure (layout.error_kind (), layout.error ()->what ());
 
+    const auto header_size = layout.value ().size;
     const auto payload_size = payload.size ();
     const auto representable =
-      validate_frame_representation (encoded_header.value ().size (), payload_size);
-    if (!representable) {
-        return result_t<std::vector<std::uint8_t>>::failure (
-          representable.error_kind (), representable.error ()
-                                         ? representable.error ()->what ()
-                                         : "STREAM frame cannot be represented on the wire");
-    }
+      stream_runtime_t::validate_frame_representation (header_size, payload_size);
+    if (!representable)
+        return result_t<Frame>::failure (representable.error_kind (),
+                                         representable.error ()->what ());
 
-    auto payload_bytes = payload.to_bytes ();
-    auto header_bytes = std::move (encoded_header.value ());
-    const auto header_size = header_bytes.size ();
-    std::vector<std::uint8_t> frame;
-    frame.reserve (frame_prefix_size + header_size + payload_size);
-    frame.push_back (static_cast<std::uint8_t> ((header_size >> 8) & 0xff));
-    frame.push_back (static_cast<std::uint8_t> (header_size & 0xff));
-    frame.push_back (static_cast<std::uint8_t> ((payload_size >> 24) & 0xff));
-    frame.push_back (static_cast<std::uint8_t> ((payload_size >> 16) & 0xff));
-    frame.push_back (static_cast<std::uint8_t> ((payload_size >> 8) & 0xff));
-    frame.push_back (static_cast<std::uint8_t> (payload_size & 0xff));
-    frame.insert (frame.end (), header_bytes.begin (), header_bytes.end ());
-    frame.insert (frame.end (), payload_bytes.begin (), payload_bytes.end ());
-    return result_t<std::vector<std::uint8_t>>::success (std::move (frame));
+    constexpr auto prefix_size = stream_runtime_t::frame_prefix_size;
+    const auto size = prefix_size + header_size + payload_size;
+    Frame frame (size);
+    if constexpr (std::is_same_v<Frame, zlink::message_t>) {
+        if (!frame.valid ())
+            throw std::bad_alloc ();
+    }
+    const std::span<std::byte> bytes (reinterpret_cast<std::byte *> (frame.data ()), size);
+    bytes[0] = static_cast<std::byte> ((header_size >> 8) & 0xff);
+    bytes[1] = static_cast<std::byte> (header_size & 0xff);
+    bytes[2] = static_cast<std::byte> ((payload_size >> 24) & 0xff);
+    bytes[3] = static_cast<std::byte> ((payload_size >> 16) & 0xff);
+    bytes[4] = static_cast<std::byte> ((payload_size >> 8) & 0xff);
+    bytes[5] = static_cast<std::byte> (payload_size & 0xff);
+    write_header (view, layout.value (), bytes.subspan (prefix_size, header_size));
+    std::ranges::copy (payload.bytes (), bytes.begin () + prefix_size + header_size);
+    return result_t<Frame>::success (std::move (frame));
+}
+} // namespace
+
+result_t<std::vector<std::uint8_t>> stream_runtime_t::encode_frame (
+  const stream_header_t &header, const zlink::message_t &payload, bool byte_stream_unreliable) const
+{
+    return encode_stream_frame<std::vector<std::uint8_t>> (header, payload, byte_stream_unreliable);
+}
+
+result_t<zlink::message_t> stream_runtime_t::encode_frame_message (const stream_header_t &header,
+                                                                   const zlink::message_t &payload)
+{
+    return encode_stream_frame<zlink::message_t> (header, payload);
 }
 
 std::uint16_t stream_runtime_t::frame_header_length (std::span<const std::uint8_t> frame) noexcept
@@ -1709,7 +1774,22 @@ stream_runtime_t::decode_frame (const std::vector<zlink::message_t> &parts, bool
     if (parts.size () != 1)
         throw framework_exception_t (framework_error_kind_t::protocol_error,
                                      "STREAM frame must contain one part");
-    const auto bytes = parts.front ().to_bytes ();
+    const auto frame = parts.front ().bytes ();
+    return decode_frame (
+      std::span (reinterpret_cast<const std::uint8_t *> (frame.data ()), frame.size ()),
+      capture_flow);
+}
+
+std::pair<stream_header_t, zlink::message_t>
+stream_runtime_t::decode_frame (std::span<const std::uint8_t> bytes, bool capture_flow)
+{
+    auto [header, payload] = decode_frame_view (bytes, capture_flow);
+    return {std::move (header), zlink::message_t::from (payload)};
+}
+
+std::pair<stream_header_t, std::span<const std::uint8_t>>
+stream_runtime_t::decode_frame_view (std::span<const std::uint8_t> bytes, bool capture_flow)
+{
     if (bytes.size () < frame_prefix_size)
         throw framework_exception_t (framework_error_kind_t::protocol_error,
                                      "STREAM frame prefix is incomplete");
@@ -1721,15 +1801,12 @@ stream_runtime_t::decode_frame (const std::vector<zlink::message_t> &parts, bool
         || payload_size != bytes.size () - frame_prefix_size - header_size)
         throw framework_exception_t (framework_error_kind_t::protocol_error,
                                      "STREAM frame size does not match its prefix");
-    const auto header_begin = bytes.begin () + frame_prefix_size;
-    std::vector<std::uint8_t> header_bytes (header_begin, header_begin + header_size);
-    const auto header = decode_header (header_bytes, capture_flow);
+    auto header = decode_header (bytes.subspan (frame_prefix_size, header_size), capture_flow);
     if (!header)
         throw framework_exception_t (header.error_kind (), header.error ()
                                                              ? header.error ()->what ()
                                                              : "STREAM header decode failed");
-    return {header.value (), zlink::message_t::from (std::vector<std::uint8_t> (
-                               header_begin + header_size, bytes.end ()))};
+    return {std::move (header.value ()), bytes.subspan (frame_prefix_size + header_size)};
 }
 
 stream_header_t stream_runtime_t::make_terminal_header (stream_message_kind_t kind,
@@ -1749,20 +1826,31 @@ stream_header_t stream_runtime_t::make_terminal_header (stream_message_kind_t ki
     return header;
 }
 
-result_t<stream_header_t>
-stream_runtime_t::decode_header (const std::vector<std::uint8_t> &bytes) const
+result_t<stream_header_t> stream_runtime_t::decode_header (const std::vector<std::uint8_t> &bytes,
+                                                           bool *forbidden_datagram_kind) const
 {
-    return decode_header (bytes, message_flow_tracer_t (_state->dispatch).flow_tracing ());
+    return decode_header (bytes, message_flow_tracer_t (_state->dispatch).flow_tracing (),
+                          forbidden_datagram_kind);
 }
 
 result_t<stream_header_fields_t> decode_stream_header_view (
   std::span<const std::byte> input,
   bool capture_flow,
-  const std::function<void (std::string_view, std::string_view)> &on_metadata)
+  const std::function<void (std::string_view, std::string_view)> &on_metadata,
+  bool *forbidden_datagram_kind)
 {
     using header_result_t = result_t<stream_header_fields_t>;
     const std::span<const std::uint8_t> bytes (
       reinterpret_cast<const std::uint8_t *> (input.data ()), input.size ());
+    namespace wire = zlink::detail::stream_wire;
+    if (forbidden_datagram_kind) {
+        *forbidden_datagram_kind = bytes.size () >= 2
+                                   && bytes[0] == runtime::flow_id_t::format_marker
+                                   && bytes[1] == wire::unreliable_kind;
+        if (*forbidden_datagram_kind)
+            return header_result_t::failure (framework_error_kind_t::protocol_error,
+                                             "Unreliable kind on a datagram connection");
+    }
     if (bytes.size () < 5) {
         return header_result_t::failure (framework_error_kind_t::protocol_error,
                                          "STREAM header is too short");
@@ -1777,9 +1865,21 @@ result_t<stream_header_fields_t> decode_stream_header_view (
         return header_result_t::failure (framework_error_kind_t::protocol_error,
                                          "STREAM format marker is invalid");
     }
-    const auto kind = static_cast<stream_message_kind_t> (bytes[offset++]);
+    const auto wire_kind = bytes[offset++];
+    const auto kind = wire_kind == wire::unreliable_kind
+                        ? stream_message_kind_t::send
+                        : static_cast<stream_message_kind_t> (wire_kind);
     const auto codec = static_cast<stream_codec_t> (bytes[offset++]);
     const auto flags = static_cast<stream_header_flags_t> (bytes[offset++]);
+    std::optional<wire::unreliable_fields_t> unreliable;
+    if (wire_kind == wire::unreliable_kind) {
+        unreliable = wire::decode_unreliable_fields (bytes.subspan (offset),
+                                                     static_cast<std::uint8_t> (flags));
+        if (!unreliable)
+            return header_result_t::failure (framework_error_kind_t::protocol_error,
+                                             "Invalid unreliable STREAM header");
+        offset += wire::unreliable_fields_size;
+    }
     std::optional<std::uint64_t> request_seq;
     if (has_flag (flags, stream_header_flags_t::has_request_seq)) {
         if (bytes.size () - offset < 8) {
@@ -1888,27 +1988,31 @@ result_t<stream_header_fields_t> decode_stream_header_view (
     }
 
     stream_header_fields_t header{kind,        codec,   flags,       request_seq, name,
-                                  correlation, flow_id, flow_origin, actor_slot};
+                                  correlation, flow_id, flow_origin, actor_slot,  unreliable};
     if (auto valid = validate_stream_header (header, has_metadata); !valid) {
         return result_access_t::failure<stream_header_fields_t> (valid.exception ());
     }
     return header_result_t::success (header);
 }
 
-result_t<stream_header_t> stream_runtime_t::decode_header (const std::vector<std::uint8_t> &bytes,
-                                                           bool capture_flow)
+result_t<stream_header_t> stream_runtime_t::decode_header (std::span<const std::uint8_t> bytes,
+                                                           bool capture_flow,
+                                                           bool *forbidden_datagram_kind)
 {
     stream_metadata_t metadata;
     auto add_metadata = [&] (std::string_view key, std::string_view value) {
         metadata.with (std::string (key), std::string (value));
     };
-    const auto decoded = decode_stream_header_view (std::as_bytes (std::span (bytes)), capture_flow,
-                                                    std::ref (add_metadata));
+    const auto decoded = decode_stream_header_view (
+      std::as_bytes (bytes), capture_flow, std::ref (add_metadata), forbidden_datagram_kind);
     if (!decoded)
         return result_access_t::failure<stream_header_t> (decoded.exception ());
     const auto &wire = decoded.value ();
     stream_header_t header (wire.kind, wire.codec, wire.flags, wire.request_seq,
                             std::string (wire.packet_name), std::move (metadata));
+    if (wire.unreliable)
+        header.unreliable =
+          stream_unreliable_t{wire.unreliable->channel, wire.unreliable->binding_generation};
     if (wire.correlation_id)
         header.with_correlation_id (std::string (*wire.correlation_id));
     if (wire.flow_id && wire.flow_origin)
@@ -2129,6 +2233,13 @@ void stream_runtime_t::set_session_identity (stream_t &stream,
                                              std::optional<std::string> remote_address) const
 {
     stream._state->routing_id = std::move (routing_id);
+    set_session_addresses (stream, std::move (local_address), std::move (remote_address));
+}
+
+void stream_runtime_t::set_session_addresses (stream_t &stream,
+                                              std::optional<std::string> local_address,
+                                              std::optional<std::string> remote_address) const
+{
     stream._state->local_address = std::move (local_address);
     stream._state->remote_address = std::move (remote_address);
 }
@@ -2226,6 +2337,30 @@ result_t<message_t> stream_runtime_t::decode_compressed_packet (const zlink::mes
       message_t::from_raw (std::move (decoded.value ()), state.serializers));
 }
 
+runtime::flow_context_t::scope_t
+stream_runtime_t::receive_packet (const stream_header_t &header,
+                                  const std::optional<zlink::routing_id_t> &rid) const
+{
+    const detail::message_flow_tracer_t flow_tracer (_state->dispatch);
+    const auto flow_mode = flow_tracer.mode ();
+    std::optional<std::string> inbound_flow_id;
+    if (runtime::flow_context_t::tracing (flow_mode)) {
+        if (auto id = header.flow_id ())
+            inbound_flow_id = std::string (*id);
+    }
+    auto flow_scope = runtime::flow_context_t::enter (
+      std::move (inbound_flow_id), header.flow_origin (), flow_mode, flow_origin_t::inbound,
+      runtime::flow_context_t::tracing (flow_mode) && rid
+        ? std::optional<std::string> (rid->to_hex ())
+        : std::nullopt);
+    if (flow_tracer.enabled_for (message_flow_outcome_t::received)) {
+        flow_tracer.trace (message_flow_outcome_t::received, [&] {
+            return stream_packet_flow_event (message_flow_outcome_t::received, header);
+        });
+    }
+    return flow_scope;
+}
+
 result_t<void> stream_runtime_t::dispatch_packet (packet_stream_session_t &session,
                                                   stream_t &stream,
                                                   const stream_header_t &header,
@@ -2244,23 +2379,8 @@ result_t<void> stream_runtime_t::dispatch_packet (packet_stream_session_t &sessi
     }
     if (!header.unreliable)
         stream._state->application_codec.store (header.codec (), std::memory_order_release);
+    const auto flow_scope = receive_packet (header, stream.routing_id ());
     const detail::message_flow_tracer_t flow_tracer (_state->dispatch);
-    const auto flow_mode = flow_tracer.mode ();
-    std::optional<std::string> inbound_flow_id;
-    if (runtime::flow_context_t::tracing (flow_mode)) {
-        if (auto id = header.flow_id ())
-            inbound_flow_id = std::string (*id);
-    }
-    auto flow_scope = runtime::flow_context_t::enter (
-      std::move (inbound_flow_id), header.flow_origin (), flow_mode, flow_origin_t::inbound,
-      !runtime::flow_context_t::tracing (flow_mode) || !stream.routing_id ()
-        ? std::nullopt
-        : std::optional<std::string> (stream.routing_id ()->to_hex ()));
-    if (flow_tracer.enabled_for (message_flow_outcome_t::received)) {
-        flow_tracer.trace (message_flow_outcome_t::received, [&] {
-            return stream_packet_flow_event (message_flow_outcome_t::received, header);
-        });
-    }
     auto current_flow = runtime::flow_context_t::current ();
     auto dispatch_stream = stream;
     dispatch_stream._reply_header = header;
@@ -2270,7 +2390,6 @@ result_t<void> stream_runtime_t::dispatch_packet (packet_stream_session_t &sessi
     auto packet = std::make_shared<packet_dispatch_state_t> (header);
     packet->reply_submission = dispatch_stream._reply_submission;
     packet->context.packet_name = std::string (header.packet_name ());
-    packet->context.metadata = message_metadata_t (header.metadata ().values ());
     packet->context.can_reply = header.request_seq ().has_value ();
     if (compressed && header.unreliable)
         packet->deferred_compressed_payload.emplace (std::move (handler_payload));
@@ -2300,14 +2419,34 @@ result_t<void> stream_runtime_t::dispatch_packet_async (packet_stream_session_t 
                                                         async_dispatch_started_t ticket_used,
                                                         bool authentication) const
 {
+    if (auto valid = validate_header (header); !valid) {
+        return valid;
+    }
+    const auto flow_scope = receive_packet (header, stream.routing_id ());
+    return dispatch_packet_async (
+      runtime::flow_context_t::current (), session, stream, header, payload, std::move (completion),
+      std::move (started), std::move (cancelled), std::move (admission_lease),
+      std::move (global_permit), std::move (ticket_used), authentication);
+}
+
+result_t<void> stream_runtime_t::dispatch_packet_async (std::optional<runtime::flow_value_t> flow,
+                                                        packet_stream_session_t &session,
+                                                        stream_t &stream,
+                                                        const stream_header_t &header,
+                                                        const zlink::message_t &payload,
+                                                        async_dispatch_completion_t completion,
+                                                        async_dispatch_started_t started,
+                                                        async_dispatch_cancel_t cancelled,
+                                                        std::shared_ptr<void> admission_lease,
+                                                        std::shared_ptr<void> global_permit,
+                                                        async_dispatch_started_t ticket_used,
+                                                        bool authentication) const
+{
     std::shared_ptr<packet_dispatch_state_t> packet;
     if (admission_lease) {
         packet = std::make_shared<packet_dispatch_state_t> (header);
         packet->reply_submission = std::make_shared<stream_reply_submission_t> (
           std::move (admission_lease), stream._state->closed.get_token ());
-    }
-    if (auto valid = validate_header (header); !valid) {
-        return valid;
     }
     const bool compressed = has_flag (header.flags (), stream_header_flags_t::payload_compressed);
     auto handler_payload = payload;
@@ -2320,23 +2459,6 @@ result_t<void> stream_runtime_t::dispatch_packet_async (packet_stream_session_t 
     if (!header.unreliable)
         stream._state->application_codec.store (header.codec (), std::memory_order_release);
     const detail::message_flow_tracer_t flow_tracer (_state->dispatch);
-    const auto flow_mode = flow_tracer.mode ();
-    std::optional<std::string> inbound_flow_id;
-    if (runtime::flow_context_t::tracing (flow_mode)) {
-        if (auto id = header.flow_id ())
-            inbound_flow_id = std::string (*id);
-    }
-    auto flow_scope = runtime::flow_context_t::enter (
-      std::move (inbound_flow_id), header.flow_origin (), flow_mode, flow_origin_t::inbound,
-      !runtime::flow_context_t::tracing (flow_mode) || !stream.routing_id ()
-        ? std::nullopt
-        : std::optional<std::string> (stream.routing_id ()->to_hex ()));
-    if (flow_tracer.enabled_for (message_flow_outcome_t::received)) {
-        flow_tracer.trace (message_flow_outcome_t::received, [&] {
-            return stream_packet_flow_event (message_flow_outcome_t::received, header);
-        });
-    }
-    auto current_flow = runtime::flow_context_t::current ();
     auto dispatch_stream = stream;
     dispatch_stream._reply_header = header;
     if (!packet) {
@@ -2348,7 +2470,6 @@ result_t<void> stream_runtime_t::dispatch_packet_async (packet_stream_session_t 
     packet->ticket_used = std::move (ticket_used);
     dispatch_stream._reply_submission = packet->reply_submission;
     packet->context.packet_name = std::string (header.packet_name ());
-    packet->context.metadata = message_metadata_t (header.metadata ().values ());
     packet->context.can_reply = header.request_seq ().has_value ();
     if (compressed && header.unreliable)
         packet->deferred_compressed_payload.emplace (std::move (handler_payload));
@@ -2357,14 +2478,14 @@ result_t<void> stream_runtime_t::dispatch_packet_async (packet_stream_session_t 
     return dispatch_application_async (
       stream,
       [session = &session, dispatch_stream = std::move (dispatch_stream),
-       packet = std::move (packet), current_flow = std::move (current_flow), flow_tracer,
+       packet = std::move (packet), flow = std::move (flow), flow_tracer,
        authentication] () mutable {
           if (packet->reply_submission && packet->reply_submission->admission_limited ()
               && dispatch_stream._state->closed.stop_requested ()) {
               return task_t<void> (result_t<void>::failure (framework_error_kind_t::shutting_down,
                                                             "STREAM session is disconnected"));
           }
-          runtime::flow_context_t::scope_t callback_flow (std::move (current_flow));
+          runtime::flow_context_t::scope_t callback_flow (std::move (flow));
           auto *actors = dispatch_stream._state->actors.load (std::memory_order_acquire);
           std::shared_ptr<connect_token_authentication_t> verification;
           if (authentication && dispatch_stream._state->connect_tokens) {
@@ -2452,8 +2573,8 @@ result_t<void> stream_runtime_t::dispatch_error_async (packet_stream_session_t &
       std::move (completion));
 }
 
-void stream_runtime_t::attach_udp_transport (stream_t &stream,
-                                             std::function<void ()> count_stale) const
+void stream_runtime_t::attach_unreliable_receive (stream_t &stream,
+                                                  std::function<void ()> count_stale) const
 {
     stream._state->udp = true;
     stream._state->count_stale_unreliable = std::move (count_stale);
@@ -2466,7 +2587,7 @@ void stream_runtime_t::attach_transport_writer (
     if (writer) {
         attach_transport_writer (
           stream, [writer = std::move (writer)] (const auto &header, const auto &payload,
-                                                 const auto &admission_reply) {
+                                                 const auto &admission_reply, auto *) {
               auto submitted = writer (header, payload);
               if (admission_reply) {
                   detail::observe_task_terminal (submitted, [admission_reply] (const auto &result) {

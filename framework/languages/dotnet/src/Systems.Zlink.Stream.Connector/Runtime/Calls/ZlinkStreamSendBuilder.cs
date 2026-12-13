@@ -55,6 +55,20 @@ internal sealed class ZlinkStreamSendBuilder : IZlinkStreamSendCall
     {
         _state.EnsureNotExecuted();
         var name = _state.ResolveMessageName();
+        if (_unreliableChannel is { } channel)
+        {
+            _connector.SubmitUnreliable(
+                name,
+                _body,
+                _state.Metadata,
+                _state.Compress,
+                _actor,
+                channel,
+                cancellationToken
+            );
+            return default;
+        }
+
         var actorSlot = _actor?.CurrentSlot();
         var frame = _connector.BuildSendFrame(
             ZlinkStreamMessageKind.Send,
@@ -65,6 +79,6 @@ internal sealed class ZlinkStreamSendBuilder : IZlinkStreamSendCall
             actorSlot
         );
 
-        return _connector.SubmitFrameAsync(frame, _unreliableChannel, _actor, cancellationToken);
+        return _connector.SubmitFrameAsync(frame, cancellationToken);
     }
 }

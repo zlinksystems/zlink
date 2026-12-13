@@ -245,6 +245,12 @@ internal readonly record struct ZLinkSessionOutboundTenure(
     RoutingId? SessionRid
 );
 
+internal readonly record struct ZLinkSessionPushIdentity(
+    string ActorId,
+    ulong ObjectGeneration,
+    ulong ExpectedBindingGeneration
+);
+
 internal enum ZLinkSessionOutboundAdmissionKind
 {
     Immediate,
@@ -258,9 +264,15 @@ internal enum ZLinkSessionOutboundDelivery
     Backpressured,
 }
 
+// SessionRid is the session of the entry the push matched, so it is only set when the
+// binding identity matched (spec 06-observability/03-message-flow-tracing.en.md:198:
+// the session the push went to); a push that matched nothing has none. Failure is set
+// only for a push that asked for failures as data (record 36), never for a local push.
 internal readonly record struct ZLinkSessionOutboundAdmission(
     ZLinkSessionOutboundAdmissionKind Kind,
-    ZLinkSessionOutboundDelivery? Delivery = null
+    ZLinkSessionOutboundDelivery? Delivery = null,
+    RoutingId? SessionRid = null,
+    Exception? Failure = null
 );
 
 internal static class ZLinkSessionOutboundSubmission
@@ -289,7 +301,7 @@ internal readonly record struct ZLinkSessionBindingTombstone(
 internal sealed class ZLinkSessionActorBindingTable
 {
     // docs#92 fixes the wire binding generation at 1 because slots are never reused within a session.
-    private const ushort FixedWireBindingGeneration = 1;
+    internal const ushort FixedWireBindingGeneration = 1;
 
     private static readonly (EventId Id, string Message) LateSessionRouteUpdate = (
         new EventId(28002, "late_session_route_update"),
@@ -492,7 +504,11 @@ internal sealed class ZLinkSessionActorBindingTable
                                 sessionEntry.BindingToken
                             );
                             CancelCanonicalSealTimeout(sessionKey);
-                            RemoveEntry(sessionKey, sessionEntry);
+                            RemoveEntry(
+                                sessionKey,
+                                sessionEntry,
+                                ZLinkMessageFlowReason.StaleTarget
+                            );
                             DropHeldRelays(sessionKey, ZLinkMessageFlowReason.TargetClosed);
                             timedOut.Add(sessionEntry);
                         }
@@ -558,11 +574,53 @@ internal sealed class ZLinkSessionActorBindingTable
         left.ActorRef.SessionRid == right.ActorRef.SessionRid
         && left.SessionOwnerNodeGeneration == right.SessionOwnerNodeGeneration;
 
-    private void RemoveEntry(ZLinkSessionBindingKey key, ZLinkSessionBindingEntry entry)
+    internal ValueTask FailPendingEgressAsync() =>
+        _lane.RunAsync(() =>
+        {
+            foreach (var entry in Entries)
+                FailPendingBindingEgress(entry, ZLinkMessageFlowReason.Shutdown);
+        });
+
+    internal void StopSessionEgress(ZLinkSessionContext context)
+    {
+        // The session lane publishes its terminal state before posting this turn.
+        _lane.TryPost(() =>
+        {
+            foreach (var entry in Entries)
+                if (ReferenceEquals(entry.Context, context))
+                    FailPendingBindingEgress(entry, ZLinkMessageFlowReason.StaleTarget);
+        });
+    }
+
+    private static ZLinkMessageFlowReason? EgressStopReason(
+        ZLinkSessionBindingEntry entry,
+        ZLinkMessageFlowReason? reason = null
+    ) =>
+        reason == ZLinkMessageFlowReason.Shutdown
+        || entry.Context.Runtime.IsBoundSessionShutdownRequested
+            ? ZLinkMessageFlowReason.Shutdown
+            : entry.Context.SessionRuntime?.EgressStopReason ?? reason;
+
+    private static ZLinkFrameworkException BindingEgressFailure(ZLinkMessageFlowReason reason) =>
+        reason == ZLinkMessageFlowReason.Shutdown
+            ? new(ZLinkFrameworkErrorKind.ShuttingDown, "Bound Session egress is closed.")
+            : new(ZLinkFrameworkErrorKind.Unavailable, "The bound Session is no longer current.");
+
+    private void FailPendingBindingEgress(
+        ZLinkSessionBindingEntry entry,
+        ZLinkMessageFlowReason reason
+    ) => entry.EgressLane.FailPending(BindingEgressFailure(EgressStopReason(entry, reason)!.Value));
+
+    private void RemoveEntry(
+        ZLinkSessionBindingKey key,
+        ZLinkSessionBindingEntry entry,
+        ZLinkMessageFlowReason reason
+    )
     {
         RemoveCanonicalSealResult(entry);
         if (!_entries.TryGetValue(key.ActorId, out var bindings))
             return;
+        FailPendingBindingEgress(entry, reason);
         if (bindings.Current is { } current && SamePhysicalBinding(current, entry))
         {
             current.Context.RetireActorSlot(current);
@@ -614,10 +672,44 @@ internal sealed class ZLinkSessionActorBindingTable
         await (queuedSubmission ?? unboundSubmission!()).ConfigureAwait(false);
     }
 
-    internal async ValueTask<ZLinkSessionOutboundAdmission> AdmitOutboundAsync(
+    internal ValueTask<ZLinkSessionOutboundAdmission> AdmitOutboundAsync(
         ZLinkSessionOutboundTenure tenure,
         byte[] frame,
         byte? unreliableChannel = null
+    ) =>
+        AdmitAsync(tenure, byPhysicalSession: true, frame, unreliableChannel, failureAsData: false);
+
+    // 04-session/02-session-actor-binding §5 and §8.1: a boundSessionSend(36) names the
+    // binding only by ActorId, ObjectGeneration and expected binding generation; the
+    // Session owner resolves the physical session from its own entry. A failing
+    // submission comes back as data (Failure) so the caller records it once.
+    internal ValueTask<ZLinkSessionOutboundAdmission> AdmitBoundSessionPushAsync(
+        ZLinkSessionPushIdentity push,
+        byte[] frame,
+        byte? unreliableChannel
+    ) =>
+        AdmitAsync(
+            new ZLinkSessionOutboundTenure(
+                push.ActorId,
+                push.ObjectGeneration,
+                push.ExpectedBindingGeneration,
+                0,
+                default
+            ),
+            byPhysicalSession: false,
+            frame,
+            unreliableChannel,
+            failureAsData: true
+        );
+
+    // One decision for both entries; the only difference is whether the physical
+    // session (owner generation and session rid) is part of what must match.
+    private async ValueTask<ZLinkSessionOutboundAdmission> AdmitAsync(
+        ZLinkSessionOutboundTenure tenure,
+        bool byPhysicalSession,
+        byte[] frame,
+        byte? unreliableChannel,
+        bool failureAsData
     )
     {
         ArgumentNullException.ThrowIfNull(frame);
@@ -634,7 +726,12 @@ internal sealed class ZLinkSessionActorBindingTable
                     );
                     return;
                 }
-                if (!MatchesOutboundTenure(entry, tenure))
+                if (
+                    byPhysicalSession
+                        ? !MatchesOutboundTenure(entry, tenure)
+                        : entry.ObjectGeneration != tenure.ObjectGeneration
+                            || entry.BindingGeneration != tenure.BindingGeneration
+                )
                 {
                     result = new ZLinkSessionOutboundAdmission(
                         ZLinkSessionOutboundAdmissionKind.WrongSession
@@ -644,7 +741,15 @@ internal sealed class ZLinkSessionActorBindingTable
 
                 var frameWithActorSlot = ZLinkStreamActorFrames.WithActorSlot(
                     frame,
-                    entry.ActorRef.Slot
+                    entry.ActorRef.Slot,
+                    unreliableChannel is { } channel
+                    && entry.Context.ManagedStream is { } managedStream
+                        ? (managedStream, channel, entry.WireBindingGeneration)
+                        : null
+                );
+                result = new ZLinkSessionOutboundAdmission(
+                    ZLinkSessionOutboundAdmissionKind.Immediate,
+                    SessionRid: entry.Context.RoutingId
                 );
                 queuedSubmission = QueueBindingEgress(
                     entry,
@@ -658,16 +763,21 @@ internal sealed class ZLinkSessionActorBindingTable
                                 entry.WireBindingGeneration
                             )
                             .ConfigureAwait(false);
-                        result = new ZLinkSessionOutboundAdmission(
-                            ZLinkSessionOutboundAdmissionKind.Immediate,
-                            delivery
-                        );
+                        result = result with { Delivery = delivery };
                     }
                 );
             })
             .ConfigureAwait(false);
+
         if (queuedSubmission is not null)
-            await queuedSubmission.ConfigureAwait(false);
+            try
+            {
+                await queuedSubmission.ConfigureAwait(false);
+            }
+            catch (Exception failure) when (failureAsData)
+            {
+                result = result with { Failure = failure };
+            }
         return result;
     }
 
@@ -729,12 +839,28 @@ internal sealed class ZLinkSessionActorBindingTable
             })
             .ConfigureAwait(false);
         if (queuedSubmission is not null)
-            await queuedSubmission.ConfigureAwait(false);
+            try
+            {
+                await queuedSubmission.ConfigureAwait(false);
+            }
+            catch (ZLinkFrameworkException failure)
+                when (failure.Kind
+                        is ZLinkFrameworkErrorKind.Unavailable
+                            or ZLinkFrameworkErrorKind.ShuttingDown
+                )
+            {
+                // A claimed reply cannot retry against a different binding.
+                return new ZLinkSessionOutboundAdmission(
+                    ZLinkSessionOutboundAdmissionKind.WrongSession
+                );
+            }
         return result;
     }
 
-    private static Task QueueBindingEgress(ZLinkSessionBindingEntry entry, Func<ValueTask> work) =>
-        entry.EgressLane.RunAsync(work).AsTask();
+    private Task QueueBindingEgress(ZLinkSessionBindingEntry entry, Func<ValueTask> work) =>
+        EgressStopReason(entry) is { } reason
+            ? Task.FromException(BindingEgressFailure(reason))
+            : entry.EgressLane.RunAsync(work).AsTask();
 
     private static bool MatchesOutboundTenure(
         ZLinkSessionBindingEntry entry,
@@ -801,9 +927,12 @@ internal sealed class ZLinkSessionActorBindingTable
                 RemoveCanonicalSealResult(entry);
                 CancelCanonicalSealTimeout(replacedKey);
                 if (ReferenceEquals(entry.Context, context))
-                    RemoveEntry(replacedKey, entry);
+                    RemoveEntry(replacedKey, entry, ZLinkMessageFlowReason.StaleTarget);
                 else
+                {
+                    FailPendingBindingEgress(entry, ZLinkMessageFlowReason.StaleTarget);
                     entry.Context.RetireActorSlot(entry);
+                }
                 DropHeldRelays(replacedKey, ZLinkMessageFlowReason.StaleTarget);
                 entry.DrainSignal?.TrySetResult();
                 entry.RouteAvailableSignal?.TrySetResult();
@@ -905,7 +1034,7 @@ internal sealed class ZLinkSessionActorBindingTable
             if (current is not null)
             {
                 CancelCanonicalSealTimeout(key);
-                RemoveEntry(key, current);
+                RemoveEntry(key, current, ZLinkMessageFlowReason.StaleTarget);
                 DropHeldRelays(key, ZLinkMessageFlowReason.StaleTarget);
                 current.DrainSignal?.TrySetResult();
                 current.RouteAvailableSignal?.TrySetResult();
@@ -1870,7 +1999,7 @@ internal sealed class ZLinkSessionActorBindingTable
             )
             {
                 CancelCanonicalSealTimeout(key);
-                RemoveEntry(key, existing);
+                RemoveEntry(key, existing, ZLinkMessageFlowReason.StaleTarget);
                 DropHeldRelays(key, ZLinkMessageFlowReason.StaleTarget);
                 existing.DrainSignal?.TrySetResult();
                 existing.RouteAvailableSignal?.TrySetResult();
@@ -2079,6 +2208,7 @@ internal sealed class ZLinkSessionActorBindingTable
             _canonicalSealResults.Clear();
             foreach (var entry in Entries)
             {
+                FailPendingBindingEgress(entry, ZLinkMessageFlowReason.Shutdown);
                 entry.Context.RetireActorSlot(entry);
                 entry.DrainSignal?.TrySetResult();
                 entry.RouteAvailableSignal?.TrySetResult();

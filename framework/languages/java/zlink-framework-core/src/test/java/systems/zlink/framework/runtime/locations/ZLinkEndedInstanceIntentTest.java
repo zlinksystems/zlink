@@ -245,9 +245,18 @@ final class ZLinkEndedInstanceIntentTest {
                                                         kind,
                                                         key,
                                                         "room",
-                                                        "intent",
-                                                        new byte[32],
-                                                        1,
+                                                        kind
+                                                                        == ZLinkPlacementObjectKind
+                                                                                .INSTANCE_SPOT
+                                                                ? new byte[0]
+                                                                : new byte[1],
+                                                        kind
+                                                                        == ZLinkPlacementObjectKind
+                                                                                .INSTANCE_SPOT
+                                                                ? new ZLinkObjectReservationRequest
+                                                                        .InstanceActivationContent(
+                                                                        "intent", new byte[32], 1)
+                                                                : null,
                                                         new ZLinkMeshNodeDescriptorKey(
                                                                 MESH_NAME, rid),
                                                         1,

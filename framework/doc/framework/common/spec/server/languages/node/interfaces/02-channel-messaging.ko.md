@@ -290,6 +290,7 @@ export interface ZLinkRequestCall {
  metadata(metadata: ZLinkMessageMetadata): this;
  timeout(timeoutMs: number): this;
  submit<TReply>(signal?: AbortSignal): ZLinkRequest<TReply>;
+ submit<TReply>(replyType: Type<TReply>, signal?: AbortSignal): ZLinkRequest<TReply>;
 }
 
 export interface ZLinkChannelRequestCall {
@@ -297,7 +298,9 @@ export interface ZLinkChannelRequestCall {
  metadata(metadata: ZLinkMessageMetadata): this;
  timeout(timeoutMs: number): this;
  submit<TReply>(signal?: AbortSignal): ZLinkRequest<TReply>;
+ submit<TReply>(replyType: Type<TReply>, signal?: AbortSignal): ZLinkRequest<TReply>;
  yield<TReply>(signal?: AbortSignal): Promise<TReply>;
+ yield<TReply>(replyType: Type<TReply>, signal?: AbortSignal): Promise<TReply>;
 }
 
 export interface ZLinkRequestHandler<TRequest, TResponse> {
@@ -331,6 +334,11 @@ export interface ZLinkMeshChannelRuntimeOptions {
  weight: number;
 }
 ```
+
+Request의 reply 타입은 TypeScript 제네릭(`submit<TReply>()`)으로 적거나 reply class를 첫 인자로 넘긴다(`submit(CreateGameReply)`).
+제네릭은 실행 중에 사라지므로 JSON reply는 class 없이 읽지만, protobuf reply는 field 이름이 bytes에 없어 class가 있어야 decode한다.
+class 없이(또는 protobuf message class가 아닌 것으로) protobuf reply를 받으면 `TypeMismatch`로 끝난다
+([Framework 오류 모델 §2](../../../00-foundation/07-framework-error-model.ko.md#2-공통-errorkind)). 첫 인자가 `AbortSignal`이면 signal이다.
 
 다음 예제에서 `client`는 구성이나 dependency injection으로 얻은 `ZLinkRouteClient`다. [ChannelName](../../../00-foundation/02-glossary.ko.md#channelname)으로
 요청을 시작하며, `submit(...)`이 반환한 Promise는 terminal reply까지 기다린다.

@@ -345,19 +345,11 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
 
     @Override
     public CompletionStage<Void> enqueueDispatch(Supplier<CompletionStage<Void>> operation) {
-        return enqueueDispatch(0, operation);
-    }
-
-    @Override
-    public CompletionStage<Void> enqueueDispatch(
-            long payloadBytes, Supplier<CompletionStage<Void>> operation) {
-        return enqueueDispatch(payloadBytes, operation, null);
+        return enqueueDispatch(operation, null);
     }
 
     CompletionStage<Void> enqueueDispatch(
-            long payloadBytes,
-            Supplier<CompletionStage<Void>> operation,
-            CompletableFuture<Void> admission) {
+            Supplier<CompletionStage<Void>> operation, CompletableFuture<Void> admission) {
         return dispatchQueue.enqueue(() -> runLifecycleExecution(operation), admission);
     }
 
@@ -404,10 +396,6 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
                 received,
                 DefaultInstanceSpotContext::hasInstanceIntent,
                 acceptedRecord,
-                systems.zlink.framework.runtime.internal.dispatch.ZLinkReceiveBatchBudget.bytesOf(
-                        received.parts(),
-                        received.applicationMetadataSize(),
-                        received.acceptedJournalRecordSize()),
                 operation,
                 received::close,
                 admission);
@@ -427,7 +415,6 @@ final class DefaultInstanceSpotContext implements ZLinkInstanceSpotContext, Spot
     @Override
     public CompletionStage<Void> enqueueActorDispatch(
             String actorId,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable release,
             CompletableFuture<Void> admission,

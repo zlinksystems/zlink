@@ -32,7 +32,7 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
     private bool _stopSourceDisposed;
     private ZLinkActorOperationTarget? _actorOperationTarget;
     private ZLinkInstanceSpotActivationTarget? _instanceSpotActivationTarget;
-    private IUserSpotOperationTarget? _userSpotOperationTarget;
+    private ZLinkUserSpotOperationTarget? _userSpotOperationTarget;
     private IRelocationReplyRelayTarget? _relocationReplyRelayTarget;
     private ZLinkCanonicalRelocationTargetOwner? _canonicalRelocationTargetOwner;
     private ZLinkSessionRelocationBarrierOwner? _sessionRelocationBarrierOwner;
@@ -127,6 +127,11 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                         reply,
                         cancellationToken
                     )
+            );
+        if (node is IZLinkBackendBoundSessionSend boundSessionSend)
+            boundSessionSend.SetBoundSessionSendHandler(
+                (sourceNodeRid, record, frame) =>
+                    runtime.AdmitBoundSessionSendAsync(sourceNodeRid, record, frame)
             );
         if (node is IZLinkBackendBoundSessionClose boundSessionClose)
             boundSessionClose.SetBoundSessionCloseHandler(
@@ -424,7 +429,8 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
                     reservation,
                     deadlineUnixMs
                 ),
-                deadline.Token
+                deadline.Token,
+                preserveApplicationException: true
             )
             .ConfigureAwait(false);
         if (
@@ -1496,7 +1502,6 @@ internal sealed class ZLinkSpotNodeRuntime : IAsyncDisposable
         );
         if (_nodeRouteDispatcher is not null)
             Node.OnNodeRoute(_nodeRouteDispatcher.DispatchBatchAsync, _taskRunner);
-        Node.OnBoundSessionSend(_runtime.ReceiveRemoteSessionPushAsync);
     }
 
     private bool ShouldAttachActorDispatchPump()

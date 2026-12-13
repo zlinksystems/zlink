@@ -615,9 +615,7 @@ public sealed class SpotRouteRecreateTests(Xunit.Abstractions.ITestOutputHelper 
                         previous.Allocation.ObjectKind,
                         key,
                         payload.StableType,
-                        ZLinkInlineCreationIntentCodec.Encode(content),
-                        System.Security.Cryptography.SHA256.HashData(content),
-                        content.Length,
+                        content,
                         previous.Allocation.Descriptor,
                         previous.Allocation.DescriptorLifecycleGeneration,
                         new ZLinkLocationOwnerToken(

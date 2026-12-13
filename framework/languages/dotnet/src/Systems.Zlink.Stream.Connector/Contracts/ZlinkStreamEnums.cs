@@ -36,6 +36,12 @@ public enum ZlinkStreamMessageKind : byte
     Response = 3,
     Error = 4,
     Control = 5,
+
+    /// <summary>
+    ///     A one-way packet of which only the latest per channel is kept, carried on
+    ///     TCP, TLS and WS connections (stream-connector spec §4.2, §5.1).
+    /// </summary>
+    Unreliable = 6,
 }
 
 public enum ZlinkStreamErrorCode

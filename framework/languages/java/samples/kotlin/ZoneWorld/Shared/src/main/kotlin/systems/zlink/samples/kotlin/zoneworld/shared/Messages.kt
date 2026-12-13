@@ -170,7 +170,7 @@ object Messages {
 
     data class DeliverZoneChangedMsg(val playerId: String, val zoneId: String)
 
-    data class DeliverWorldAnnounceMsg(val announcementId: String, val text: String)
+    data class DeliverWorldAnnounceMsg(val announcementId: String, val text: String, val zoneId: String)
 
     data class MessageFollowProbeReq(
         val actorId: String,

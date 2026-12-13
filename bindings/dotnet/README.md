@@ -22,14 +22,17 @@ the completion queue, and retries that packet only after the matching
 `WRITABLE` token, context, and routing id arrive. `POLLCOMPLETION` remains the
 request-completion signal; it is not a successful-SEND notification.
 
-Use `Send().Message(...).TrySubmit()` for a synchronous DONTWAIT attempt. It
-returns `false` on `BACKPRESSURED`/`EAGAIN` and leaves every message with the
-caller; other failures throw `ZlinkSubmitException`.
+Send terminals are `Send().Message(...).Submit()`, which blocks until Core
+admits the record locally, and `Async()`, the awaitable form described above.
+There is no synchronous try-send; the only `bool` terminal is
+`TryPublish(topic).Message(...).Submit()`, which returns `false` on immediate publish
+backpressure.
 
 An external poll loop driving awaitable SEND retries registers both `POLLOUT`
 and `POLLCOMPLETION`: the former reports credit and the latter transfers sole
-completion-queue drain ownership to that poller. The binding filters a
-WRITABLE-only wake from the caller-visible `POLLCOMPLETION` result.
+completion-queue drain ownership to that poller. `POLLCOMPLETION` is reported
+whenever that drain takes at least one record, including a WRITABLE record
+that only resumes a send; the queue may already be empty when it returns.
 
 Awaitable REQUEST uses the same pre-admission token flow. Immediate admission
 returns a nonzero REQUEST completion ID and starts the reply timeout. On

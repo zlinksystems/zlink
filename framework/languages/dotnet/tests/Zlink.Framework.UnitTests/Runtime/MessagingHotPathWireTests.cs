@@ -1,7 +1,7 @@
 using WireCommand = Zlink.Framework.Runtime.Protocol.ServiceWireV1.ServiceRecord.CommandOneofCase;
 using System.Buffers.Binary;
 using System.Text;
-using Zlink.Framework.Codecs.Protobuf;
+using Zlink.Framework.Codecs;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Service;
@@ -500,7 +500,6 @@ public sealed class MessagingHotPathWireTests
     public void Protobuf_serializer_keeps_fixed_content_type_header_and_body_bytes()
     {
         var codecs = new ZLinkCodecRegistryBuilder();
-        codecs.Use(ZLinkProtobufCodec.Default);
 
         var parts = ZLinkEnvelopeCodec.EncodeParts(
             Header(ZLinkMessageKind.Request, "corr-fixed"),

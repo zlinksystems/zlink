@@ -35,6 +35,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreWriteConflict;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteCorrupt;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteResult;
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 import systems.zlink.framework.runtime.locations.ZLinkStoreRetention;
 
 import java.io.IOException;
@@ -81,7 +82,6 @@ import java.util.concurrent.CompletionStage;
 final class ZLinkRedisOpaqueLocationStore implements ZLinkLocationStore {
     private static final int MAXIMUM_KEY_BYTES = 1024;
     private static final int MAXIMUM_VERSION_BYTES = 4096;
-    private static final int MAXIMUM_VALUE_BYTES = 1024 * 1024;
 
     private static final int MAXIMUM_ENCODED_PAGE_BYTES = 4 * 1024 * 1024;
     private static final long VERSION_CLEANUP_GRACE_MILLIS = 60_000;
@@ -769,7 +769,7 @@ final class ZLinkRedisOpaqueLocationStore implements ZLinkLocationStore {
                 encodedBytes += validateVersion(version.expected());
             } else if (condition instanceof ZLinkStoreValueCondition value) {
                 byte[] expected = value.expected();
-                if (expected.length > MAXIMUM_VALUE_BYTES) {
+                if (expected.length > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES) {
                     throw new IllegalArgumentException(
                             "A Location Store value can contain at most 1 MiB.");
                 }
@@ -790,7 +790,7 @@ final class ZLinkRedisOpaqueLocationStore implements ZLinkLocationStore {
             var key = mutation.key();
             if (mutation instanceof ZLinkStorePut put) {
                 byte[] bytes = put.bytes();
-                if (bytes.length > MAXIMUM_VALUE_BYTES) {
+                if (bytes.length > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES) {
                     throw new IllegalArgumentException(
                             "A Location Store value can contain at most 1 MiB.");
                 }

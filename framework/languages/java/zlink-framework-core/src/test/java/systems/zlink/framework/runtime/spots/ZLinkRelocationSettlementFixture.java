@@ -30,6 +30,7 @@ import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocati
 import systems.zlink.framework.runtime.internal.locations.ZLinkAggregateRelocationCoordinatorTestAccess;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityExpectation;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityPut;
+import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityReadResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthoritySnapshot;
 import systems.zlink.framework.runtime.internal.locations.ZLinkAuthorityWriteResult;
 import systems.zlink.framework.runtime.internal.locations.ZLinkLocationOwnerToken;
@@ -51,6 +52,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.InstantSource;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -85,6 +87,8 @@ final class ZLinkRelocationSettlementFixture {
 
         /** While set, authority reads of the unit stay pending until it completes. */
         volatile CompletableFuture<Void> heldReads;
+
+        Function<ZLinkStoreCancellation, CompletionStage<ZLinkAuthorityReadResult>> readAuthority;
 
         /** While set, authority reads of the unit fail. */
         final AtomicBoolean failReads = new AtomicBoolean();
@@ -151,6 +155,13 @@ final class ZLinkRelocationSettlementFixture {
         }
 
         Fixture(boolean manualManagement, ZLinkDispatchErrorReporter dispatchErrors) {
+            this(manualManagement, dispatchErrors, InstantSource.system());
+        }
+
+        Fixture(
+                boolean manualManagement,
+                ZLinkDispatchErrorReporter dispatchErrors,
+                InstantSource sourceClock) {
             String actorId = "actor-settlement";
             authorityKey = ZLinkAuthorityKeyCodec.actor(actorId);
             sourceOwner = owner("source-owner");
@@ -190,9 +201,7 @@ final class ZLinkRelocationSettlementFixture {
                                                             ZLinkPlacementObjectKind.ACTOR,
                                                             authorityKey,
                                                             "actor-type",
-                                                            "creation-root",
                                                             new byte[32],
-                                                            32,
                                                             new ZLinkMeshNodeDescriptorKey(
                                                                     "mesh", sourceRid),
                                                             11,
@@ -217,6 +226,12 @@ final class ZLinkRelocationSettlementFixture {
                                     new Class<?>[] {ZLinkLocationRepository.class},
                                     (proxy, method, args) -> {
                                         storeCalls.incrementAndGet();
+                                        if (method.getName().equals("read")
+                                                && readAuthority != null
+                                                && authorityKey.equals(args[0])) {
+                                            return readAuthority.apply(
+                                                    (ZLinkStoreCancellation) args[1]);
+                                        }
                                         if (method.getName().equals("read")
                                                 && heldReads != null
                                                 && authorityKey.equals(args[0]))
@@ -399,7 +414,10 @@ final class ZLinkRelocationSettlementFixture {
                                     CompletableFuture.delayedExecutor(
                                                     delay.toMillis(), TimeUnit.MILLISECONDS)
                                             .execute(task);
-                            });
+                            },
+                            () -> false,
+                            null,
+                            sourceClock);
             target =
                     new ZLinkCanonicalRelocationStateMachine(
                             node(targetRid, 12, sourceRef, false),

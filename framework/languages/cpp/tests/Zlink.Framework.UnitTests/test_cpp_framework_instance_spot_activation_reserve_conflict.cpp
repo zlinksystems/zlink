@@ -49,7 +49,8 @@ class reserve_loser_repository_t final
 {
   public:
     zlink::framework::task_t<zlink::framework::authority_read_result_t>
-    read_authority_core (zlink::framework::authority_key_t, std::stop_token = {}) override
+    read_authority_core (zlink::framework::authority_key_t,
+                         zlink::framework::location_store_cancellation_t = {}) override
     {
         ++reads;
         co_return zlink::framework::authority_missing_t{std::chrono::system_clock::now ()};

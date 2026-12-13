@@ -1122,8 +1122,9 @@ test('ZLinkModule.forRoot rejects duplicate grouped packet handlers for one chan
   );
 });
 
-test('ZLinkModule.forRoot maps explicit RouteMesh send handlers from NestJS DI', async () => {
+test('ZLinkModule.forRoot preserves explicit RouteMesh handler payload types from NestJS DI', async () => {
   const routeEndpoint = ANY_LOOPBACK_PORT;
+  class Notice {}
   class NoticeHandler {
     constructor() {
       this.notices = NoticeHandler.events;
@@ -1134,6 +1135,14 @@ test('ZLinkModule.forRoot maps explicit RouteMesh send handlers from NestJS DI',
     }
   }
   NoticeHandler.events = [];
+  NoticeHandler.messageType = Notice;
+  class RequestHandler {
+    static messageType = () => Notice;
+
+    async handle(message) {
+      return message;
+    }
+  }
   class HandlerModule {}
   Module({
     imports: [nestjs.ZLinkModule.forRoot(nestjs.zlinkFramework()
@@ -1141,20 +1150,27 @@ test('ZLinkModule.forRoot maps explicit RouteMesh send handlers from NestJS DI',
         .listen(routeEndpoint)
         .routingId('node-a')
         .addSendHandler('RouteNotice', NoticeHandler)
+        .addRequestHandler('RouteRequest', RequestHandler)
       .build())],
-    providers: [NoticeHandler]
+    providers: [NoticeHandler, RequestHandler]
   })(HandlerModule);
 
   const app = await NestFactory.createApplicationContext(HandlerModule, { logger: false, abortOnError: false });
   const routeMesh = app.get(nestjs.ZLINK_FRAMEWORK_REGISTRATION).spotNodes.get('route');
   const noticeHandler = app.get(NoticeHandler, { strict: false });
 
-  assert.equal(routeMesh.routeSendHandlers.length, 1);
-  assert.equal(routeMesh.routeSendHandlers[0].packetName, 'RouteNotice');
-  assert.equal(routeMesh.routeSendHandlers[0].handlerType, NoticeHandler);
-  assert.deepEqual(noticeHandler.notices, []);
-
-  await app.close();
+  try {
+    assert.equal(routeMesh.routeSendHandlers.length, 1);
+    assert.equal(routeMesh.routeSendHandlers[0].packetName, 'RouteNotice');
+    assert.equal(routeMesh.routeSendHandlers[0].handlerType, NoticeHandler);
+    assert.equal(routeMesh.routeSendHandlers[0].messageType?.type, Notice);
+    assert.equal(routeMesh.routeRequestHandlers.length, 1);
+    assert.equal(routeMesh.routeRequestHandlers[0].handlerType, RequestHandler);
+    assert.equal(routeMesh.routeRequestHandlers[0].messageType?.type, Notice);
+    assert.deepEqual(noticeHandler.notices, []);
+  } finally {
+    await app.close();
+  }
 });
 
 test('ZLinkModule.forRoot maps manual client-server send handlers from NestJS DI', async () => {

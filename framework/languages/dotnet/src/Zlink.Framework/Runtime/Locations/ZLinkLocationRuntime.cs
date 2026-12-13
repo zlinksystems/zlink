@@ -162,6 +162,9 @@ internal sealed partial class ZLinkLocationRuntime : IAsyncDisposable
     internal ValueTask<ZLinkLocationOwnerToken> GetOwnerTokenAsync() =>
         _lane.RunAsync(RequireOwnerTokenOnLane);
 
+    internal ValueTask<ZLinkLocationOwnerToken?> GetOwnerTokenForCleanupAsync() =>
+        _lane.RunAsync(() => _ownerToken);
+
     internal ZLinkLocationOwnerToken AdmissionOwnerToken
     {
         get

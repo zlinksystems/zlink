@@ -5,7 +5,7 @@ using System.Text.Json;
 using MessagePack;
 using Systems.Zlink.Stream.Connector.Contracts;
 using Zlink.Framework.Codecs.MessagePack;
-using Zlink.Framework.Codecs.Protobuf;
+using Zlink.Framework.Codecs;
 using Zlink.Framework.Contracts.Messaging;
 using Zlink.Framework.Runtime.Codecs;
 using Zlink.Framework.Runtime.Messaging;
@@ -199,10 +199,9 @@ public sealed class CustomSerializerEnvelopeTests
     }
 
     [Fact]
-    public void Protobuf_Extension_RoundTrips_Protobuf_Payload()
+    public void Protobuf_BuiltIn_RoundTrips_Protobuf_Payload()
     {
         var codecs = new ZLinkCodecRegistryBuilder();
-        codecs.Use(ZLinkProtobufCodec.Default);
         var value = new StringValue { Value = "hello" };
 
         var parts = ZLinkEnvelopeCodec.EncodeParts(
@@ -255,7 +254,6 @@ public sealed class CustomSerializerEnvelopeTests
     public void SpotCreate_Protobuf_RoundTrips_Request_And_Reply_Through_Framework_Message()
     {
         var codecs = new ZLinkCodecRegistryBuilder();
-        codecs.Use(ZLinkProtobufCodec.Default);
 
         AssertEnvelopeRequestAndReplyRoundTrip(
             codecs,
@@ -309,7 +307,6 @@ public sealed class CustomSerializerEnvelopeTests
     public void Session_Protobuf_RoundTrips_Through_Framework_Message()
     {
         var codecs = new ZLinkCodecRegistryBuilder();
-        codecs.Use(ZLinkProtobufCodec.Default);
 
         AssertStreamRoundTrip(
             codecs,
@@ -359,10 +356,9 @@ public sealed class CustomSerializerEnvelopeTests
     }
 
     [Fact]
-    public void ActorJoin_Protobuf_Extension_RoundTrips_Through_Framework_Message()
+    public void ActorJoin_Protobuf_BuiltIn_RoundTrips_Through_Framework_Message()
     {
         var codecs = new ZLinkCodecRegistryBuilder();
-        codecs.Use(ZLinkProtobufCodec.Default);
         var request = ZLinkMessage.From(new StringValue { Value = "join" });
 
         var encoded = request.Encode(codecs);
@@ -420,7 +416,6 @@ public sealed class CustomSerializerEnvelopeTests
     public void Binary_Extensions_Fall_Back_To_Json_For_Unsupported_Payload()
     {
         var codecs = new ZLinkCodecRegistryBuilder();
-        codecs.Use(ZLinkProtobufCodec.Default);
         codecs.Use(ZLinkMessagePackCodec.Default);
         var value = new Probe("hello");
 
@@ -649,7 +644,7 @@ public sealed class CustomSerializerEnvelopeTests
         var codecs = new ZLinkCodecRegistryBuilder();
         var header = new ZlinkStreamHeader(
             ZlinkStreamMessageKind.Send,
-            ZlinkStreamCodec.Protobuf,
+            ZlinkStreamCodec.MessagePack,
             ZlinkStreamHeaderFlags.None,
             null,
             "orders.created",
@@ -774,9 +769,10 @@ public sealed class CustomSerializerEnvelopeTests
             }
 
             codecs.AddSerializer(input, new MarkerSerializer());
+            var expectedContentType = scenario.GetProperty("expected").GetString()!;
             Assert.Equal(
-                scenario.GetProperty("expected").GetString(),
-                Assert.Single(codecs.Serializers).Key
+                new[] { expectedContentType, "application/x-protobuf" }.Order(StringComparer.Ordinal),
+                codecs.Serializers.Keys.Order(StringComparer.Ordinal)
             );
         }
 
@@ -787,10 +783,11 @@ public sealed class CustomSerializerEnvelopeTests
         duplicateCodecs.AddSerializer(registrations[0].GetString()!, new MarkerSerializer());
         duplicateCodecs.AddSerializer(registrations[1].GetString()!, replacement);
         Assert.Equal(
-            duplicate.GetProperty("finalEntryCount").GetInt32(),
+            duplicate.GetProperty("finalEntryCount").GetInt32() + 1,
             duplicateCodecs.Serializers.Count
         );
         Assert.Same(replacement, duplicateCodecs.Serializers["application/x-base"]);
+        Assert.Contains("application/x-protobuf", duplicateCodecs.Serializers.Keys);
 
         var receiveCodecs = new ZLinkCodecRegistryBuilder();
         receiveCodecs.AddSerializer("application/x-base", new MarkerSerializer());
@@ -839,7 +836,10 @@ public sealed class CustomSerializerEnvelopeTests
         Assert.Throws<InvalidOperationException>(() =>
             codecs.RegisterStreamCodec("application/x-stream", ZlinkStreamCodec.MessagePack)
         );
-        Assert.Single(codecs.Serializers);
+        Assert.Equal(
+            new[] { "application/x-before", "application/x-protobuf" },
+            codecs.Serializers.Keys.Order(StringComparer.Ordinal)
+        );
     }
 
     [Fact]

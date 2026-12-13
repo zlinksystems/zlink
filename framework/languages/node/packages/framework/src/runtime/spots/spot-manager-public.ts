@@ -1,4 +1,5 @@
 import { ServiceWireFrameworkErrorCode } from '../foundation/service-wire-constants';
+import { creationPreparationError } from '../creation-preparation-error';
 import { randomUUID } from 'node:crypto';
 import {
   type ZLinkMessageSerializer,
@@ -267,7 +268,11 @@ export class ZLinkPublicSpotManager implements ZLinkSpotManager {
             }
           };
         } catch (error) {
-          await this.options.local.abortUserSpotPublication(target.meshName, spotId);
+          await this.options.local.abortUserSpotPublication(
+            target.meshName,
+            spotId,
+            deadlineSignal
+          );
           throw error;
         }
       },
@@ -325,10 +330,12 @@ function selectFactory(
       return registration === undefined ? [] : [{ meshName, registration }];
     });
   if (matches.length !== 1) {
-    throw invalidConfiguration(
-      matches.length === 0
-        ? `User Spot type '${stableType}' is not registered in the selected mesh.`
-        : `User Spot type '${stableType}' is registered in multiple meshes; call inMesh(...).`
+    throw creationPreparationError(
+      invalidConfiguration(
+        matches.length === 0
+          ? `User Spot type '${stableType}' is not registered in the selected mesh.`
+          : `User Spot type '${stableType}' is registered in multiple meshes; call inMesh(...).`
+      )
     );
   }
   return matches[0]!;

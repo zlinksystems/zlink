@@ -97,8 +97,10 @@ test(
   testOptions,
   async (t) => {
     const closing = heldCallback();
+    const closingDeadline = deferred();
     class Spot {
-      async onClosing() {
+      async onClosing(context) {
+        closingDeadline.resolve(context.deadline);
         await closing.wait();
       }
     }
@@ -117,13 +119,15 @@ test(
       const { records } = captureDeadlineDiagnostics(t);
       const shutdown = app.get(nest.ZLINK_FRAMEWORK_RUNTIME).shutdown({ deadlineMs });
       await closing.entered;
-      await setTimeout(deadlineMs);
+      const deadline = await closingDeadline.promise;
+      await setTimeout(Math.max(0, deadline.getTime() - Date.now()));
       closing.release();
-      await assertDeadline(shutdown, records, [
-        [meshDrain],
-        meshShutdown,
-        ['owner_cleanup.spots', meshName]
-      ]);
+      assert.deepEqual(await shutdown, {
+        outcome: framework.ZLinkFrameworkTerminationOutcome.ForceStopped,
+        reason: framework.ZLinkFrameworkTerminationReason.DeadlineExceeded
+      });
+      assert.ok(Date.now() >= deadline.getTime(), 'shutdown completed before its absolute deadline');
+      assert.equal(records.length, 1, 'expected one terminal deadline diagnostic');
     } finally {
       closing.release();
       await app.close();

@@ -94,13 +94,14 @@ TEST (FrameworkRelocationSealContract, public_actor_push_submits_while_session_r
         using bind_result_t = host::bound_session_bind_operation_result_t;
         return task_t<bind_result_t> (result_t<bind_result_t>::success (bind_result_t{}));
     };
-    operations.send = [deliveries, delivered] (const protocol::bound_session_send_t &,
-                                               std::vector<zlink::message_t> parts) {
-        if (parts.size () != 1)
-            return stateful::stateful_error_t::invalid;
+    operations.send = [deliveries, delivered] (const protocol::bound_session_send_t &, const auto &,
+                                               auto frame, auto *) {
+        if (frame.first.kind () != stream_message_kind_t::send)
+            return task_t<void> (result_t<void>::failure (framework_error_kind_t::protocol_error,
+                                                          "expected one STREAM frame"));
         deliveries->fetch_add (1, std::memory_order_release);
         delivered->set_value ();
-        return stateful::stateful_error_t::none;
+        return task_t<void> (result_t<void>::success ());
     };
     operations.replaced = [] (const protocol::bound_session_replaced_t &) {};
     operations.commit_relocation_route = [] (const protocol::session_relocation_route_t &,
@@ -119,8 +120,9 @@ TEST (FrameworkRelocationSealContract, public_actor_push_submits_while_session_r
     actor_owner.on_bound_session_send (
       [session_owner, &stream_runtime, actor_node, actor_owner_generation,
        actor_authority_generation, session_owner_lease_generation] (
-        const actor_ref_t &source_actor, std::uint64_t expected_binding_generation,
-        const stream_header_t &header, const zlink::message_t &payload) -> task_t<result_t<void>> {
+        const actor_ref_t &source_actor, const actor_bound_session_route_t &route,
+        const stream_header_t &header, const zlink::message_t &payload,
+        std::optional<std::uint8_t> channel) -> task_t<result_t<void>> {
           const auto encoded_frame = stream_runtime.encode_frame (header, payload);
           if (!encoded_frame) {
               co_return result_t<void>::failure (encoded_frame.error_kind (),
@@ -136,13 +138,14 @@ TEST (FrameworkRelocationSealContract, public_actor_push_submits_while_session_r
                                           source_actor.object_generation (), actor_node.to_bytes (),
                                           actor_owner_generation, actor_authority_generation,
                                           session_owner_lease_generation},
-            expected_binding_generation};
+            route.binding_generation, channel};
           auto record = mesh::service_mailbox_record_t::from_parts (
             "bound-session:" + std::string (source_actor.actor_id ().value ()),
             mesh::service_mailbox_domain_t::application,
             zlink::framework::test::stateful_route_frames (send, application),
             actor_node.to_bytes (), std::nullopt, actor_owner_generation);
-          if (!session_owner->transport ().mailbox ().try_enqueue (std::move (record))) {
+          if (!record.decode_bound_session_push (record.source_node_generation, false)
+              || !session_owner->transport ().mailbox ().try_enqueue (std::move (record))) {
               co_return result_t<void>::failure (framework_error_kind_t::unavailable,
                                                  "Session owner mailbox rejected the bound push");
           }

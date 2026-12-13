@@ -140,7 +140,7 @@ gh workflow run framework-templates.yml --ref main -f source=public
 | --- | --- | --- | --- | --- | --- |
 | linux-x64 | ✅ | ✅ | ✅ | ✅ | ubuntu-24.04, GCC 13; needs glibc ≥ 2.38 |
 | linux-arm64 | ✅ | ✅ | source build | Core archive | ubuntu-24.04-arm, GCC 13 |
-| macos-arm64 | ✅ | ✅ | source build | Core archive | macos-15, Xcode 16.4 / Apple Clang; the prebuilt requires a Core release whose macOS archive is relocatable (Core ≥ 1.3) |
+| macos-arm64 | ✅ | ✅ | source build | Core archive | cross built on the macos-15-intel (x86_64) runner, Xcode 16.4 / Apple Clang, because hosted arm64 macOS runners have not picked up jobs since 2026-12-10 (tests run on x86_64; return to macos-15 once it is assigned again); the prebuilt requires a Core release whose macOS archive is relocatable (Core ≥ 1.3) |
 | windows-x64 | ✅ | ✅ | source build | Core archive | windows-2022, MSVC; the Core archive bundles the OpenSSL DLLs |
 | windows-arm64 | ❌ | ❌ | ❌ | ❌ | unsupported (decided 2026-09-14) |
 | macos-x64 (Intel) | ❌ | ❌ | ❌ | ❌ | unsupported from Core up (decided 2026-09-09) |

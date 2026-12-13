@@ -3,6 +3,7 @@ import {
   createInternalFrameworkException
 } from '../framework-errors-internal';
 import { createHash } from 'node:crypto';
+import { ZLINK_PROVIDER_MAX_VALUE_BYTES } from '../../contracts/Locations/Stores';
 import type {
   ZLinkLocationOwnerToken,
   ZLinkBlobReference,
@@ -174,6 +175,9 @@ export class ZLinkInstanceActivationAuthority implements ServiceAsyncInstanceAct
       ...activation,
       targetMeshName: this.options.meshName
     });
+    if (requestBytes.byteLength > ZLINK_PROVIDER_MAX_VALUE_BYTES) {
+      throw new RangeError('Encoded Instance activation request exceeds 1 MiB.');
+    }
     const relocationStore = this.options.relocationStore;
     if (relocationStore === undefined) {
       throw new Error('Instance activation requires a Relocation Store.');

@@ -3999,9 +3999,7 @@ public sealed class ServiceRuntimeFoundationTests
                     ZLinkPlacementObjectKind.InstanceSpot,
                     key,
                     "cart",
-                    "inline-v1:",
-                    new byte[32],
-                    0,
+                    ReadOnlyMemory<byte>.Empty,
                     new ZLinkMeshNodeDescriptorKey("mesh", ownerRid),
                     3,
                     owner,
@@ -4016,6 +4014,9 @@ public sealed class ServiceRuntimeFoundationTests
                         )
                     )
                 )
+                {
+                    ActivationRecovery = new("fixture-recovery", new byte[32], 0),
+                }
             )
         );
         var readyPayload = creating with { State = ZLinkInstanceSpotAuthorityState.Ready };

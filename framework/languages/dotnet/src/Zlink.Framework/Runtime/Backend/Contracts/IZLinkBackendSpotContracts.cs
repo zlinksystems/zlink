@@ -460,7 +460,6 @@ internal interface IZLinkBackendSpotNode : IAsyncDisposable
         CancellationToken cancellationToken
     ) => throw new NotSupportedException();
 
-    void OnBoundSessionSend(Func<Pb.BoundSessionSend, byte[], ValueTask> handler) { }
 }
 
 internal interface IZLinkBackendRelocationReplyRelay

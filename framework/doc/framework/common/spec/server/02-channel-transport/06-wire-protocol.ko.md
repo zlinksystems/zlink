@@ -284,7 +284,7 @@ Service wire는 다음 ID를 사용한다. `7..15`, `26`, `32`, `35`, `37`, `41`
 | 33 | `replyRelay` | infrastructure | 선택 | — | `send` | terminal completion relay |
 | 34 | `relocationCutover` | infrastructure | 없음 | — | `send` | boundary 전 relay 전송 완료를 알리는 one-way control |
 | 35 | reserved (`relocationComplete`) | — | — | — | — | 제거된 target completion reply command |
-| 36 | `boundSessionSend` | application | 필수 | — | `send` | bound, STREAM client connection 하나를 수락한 때부터 닫을 때까지 유지하는 서버 실행 단위인 [STREAM session](../00-foundation/02-glossary.ko.md#stream-session) egress |
+| 36 | `boundSessionSend` | application | 필수 | — | `send` | bound, STREAM client connection 하나를 수락한 때부터 닫을 때까지 유지하는 서버 실행 단위인 [STREAM session](../00-foundation/02-glossary.ko.md#stream-session) egress. `channel` 필드가 있으면 비신뢰 송신(채널마다 최신 1건)이며, 없으면 신뢰 송신이다 |
 | 37 | reserved (`actorJoined`) | — | — | — | — | 네 언어 중 한 언어 이하만 쓰고 의미 계약이 없던 command(0.38.0에서 제거) |
 | 38 | `boundSessionBind` | infrastructure | 없음 | — | `request` | Session binding 요청 · 중복 bind의 콘텐츠 판정은 Session–Actor binding §6이며, 거부 메시지는 command 20의 `streamBind` rejection tail로 반환한다 |
 | 39 | `instanceSpot` | application | 필수 | 허용 | `operationKind` | logical Instance Spot operation |

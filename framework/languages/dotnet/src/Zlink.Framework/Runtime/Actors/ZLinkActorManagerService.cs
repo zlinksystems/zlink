@@ -404,8 +404,6 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
             encoded.ContentType,
             encoded.Payload.Bytes.Span
         );
-        var applicationHash = System.Security.Cryptography.SHA256.HashData(applicationPayload);
-        var contentReference = ZLinkInlineCreationIntentCodec.Encode(applicationPayload);
         var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId);
         var resolver =
             runtime.Services.GetService<ZLinkStoreLocationResolvers>()
@@ -476,9 +474,7 @@ internal sealed class ZLinkActorManagerService(ZLinkFrameworkRuntime runtime) : 
                         ZLinkPlacementObjectKind.Actor,
                         key,
                         actorType,
-                        contentReference,
-                        applicationHash,
-                        applicationPayload.Length,
+                        applicationPayload,
                         new ZLinkMeshNodeDescriptorKey(selectedMesh, target.Rid),
                         target.LifecycleGeneration,
                         owner,

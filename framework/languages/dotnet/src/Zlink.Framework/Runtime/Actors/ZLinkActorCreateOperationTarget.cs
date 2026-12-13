@@ -24,25 +24,33 @@ internal sealed class ZLinkActorOperationTarget(
             operation.OperationId.High,
             operation.OperationId.Low
         );
-        var replay = await authorityStore
-            .ReadCreationTerminalAsync(operationId, cancellationToken)
+        var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(operation.ActorId);
+        var reservation = operation.Reservation.ToReservation(key, meshName);
+        var (retained, snapshot) = await reservation
+            .ReadCreationStateAsync(authorityStore, operationId, cancellationToken)
             .ConfigureAwait(false);
-        if (replay is ZLinkCreationTerminalReadResult.Found retained)
+        if (retained is not null)
         {
-            var retainedTerminal = DecodeTerminal(retained.Record, operation.ActorId);
+            var retainedTerminal = DecodeTerminal(retained, operation.ActorId);
             await PublishCreatedActorAsync(operation, retainedTerminal, cancellationToken)
                 .ConfigureAwait(false);
             return retainedTerminal;
         }
-
-        var key = ZLinkActorAuthorityPayloadCodec.AuthorityKey(operation.ActorId);
-        var read = await authorityStore
-            .ReadAuthorityAsync(key, cancellationToken)
-            .ConfigureAwait(false);
-        if (read is not ZLinkAuthorityReadResult.Found found)
-            throw Stale(operation.ActorId, "The reserved Actor authority is missing.");
-        var snapshot = found.Snapshot;
-        ValidateFence(operation, snapshot);
+        if (snapshot is null)
+            throw CreationStale(operation.ActorId, "The reserved Actor authority is missing.");
+        ValidateFence(operation, snapshot, reservation.TargetDescriptor);
+        if (
+            snapshot.ReservedCreation is not { } pending
+            || !string.Equals(
+                pending.ReservationId,
+                operation.Reservation.ReservationId,
+                StringComparison.Ordinal
+            )
+        )
+            throw CreationStale(
+                operation.ActorId,
+                "The Actor creation reservation no longer matches."
+            );
         if (
             !ZLinkActorAuthorityPayloadCodec.TryDecode(snapshot.Payload.Span, out var authority)
             || authority.State != ZLinkActorAuthorityState.Creating
@@ -51,23 +59,33 @@ internal sealed class ZLinkActorOperationTarget(
             || authority.NodeRid != node.RoutingId
             || authority.NodeGeneration != node.MeshStatus().LifecycleGeneration
         )
+        {
+            await authorityStore
+                .AbortAsync(reservation, CancellationToken.None)
+                .ConfigureAwait(false);
             throw Protocol(operation.ActorId, "The pending Actor authority payload is invalid.");
+        }
+        ReadOnlyMemory<byte>? content;
+        try
+        {
+            content = await pending
+                .ReadRecordAsync(authorityStore, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            await authorityStore
+                .AbortAsync(reservation, CancellationToken.None)
+                .ConfigureAwait(false);
+            throw;
+        }
+        ZLinkApplicationPayloadEnvelope application = default;
         if (
-            snapshot.ReservedCreation is not { } pending
-            || !string.Equals(
-                pending.ReservationId,
-                operation.Reservation.ReservationId,
-                StringComparison.Ordinal
-            )
-            || !ZLinkInlineCreationIntentCodec.TryDecode(
-                pending.RequestContentReference,
-                pending.RequestSha256.Span,
-                pending.RequestEncodedSize,
-                out var content
-            )
-            || !ZLinkApplicationPayloadEnvelopeCodec.TryDecode(content, out var application)
+            content is not { } recordBytes
+            || !ZLinkApplicationPayloadEnvelopeCodec.TryDecode(recordBytes, out application)
         )
-            throw Protocol(operation.ActorId, "The immutable Actor creation content is invalid.");
+            return await FailAsync(operation, operationId, reservation, CancellationToken.None)
+                .ConfigureAwait(false);
         if (!registration.EntryAcceptsActor(operation.StableType))
         {
             //  A Framework failure before the callback: cancel exactly this
@@ -75,7 +93,7 @@ internal sealed class ZLinkActorOperationTarget(
             //  requester excludes this host run generation (Actor model §6.3,
             //  Location runtime §7).
             await authorityStore
-                .AbortAsync(Reservation(operation, key, snapshot), cancellationToken)
+                .AbortAsync(reservation, CancellationToken.None)
                 .ConfigureAwait(false);
             throw new ZLinkFrameworkException(
                 ZLinkFrameworkErrorKind.Unavailable,
@@ -105,6 +123,7 @@ internal sealed class ZLinkActorOperationTarget(
                 ZLinkFrameworkDebugLog.SpotDiscovery(
                     $"actor_create_prepare_start actor={operation.ActorId} target={node.RoutingId} generation={snapshot.ObjectGeneration} authority_generation={snapshot.AuthorityOwnerGeneration}"
                 );
+                cancellationToken.ThrowIfCancellationRequested();
                 runtime.LocationLifecycle?.EnsureOwnerAdmissionOpen();
                 admission = runtime
                     .GetMeshNodeRuntime(meshName)
@@ -119,6 +138,8 @@ internal sealed class ZLinkActorOperationTarget(
                         cancellationToken
                     )
                     .ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                runtime.LocationLifecycle?.EnsureOwnerAdmissionOpen();
             }
             catch (Exception exception)
             {
@@ -126,32 +147,38 @@ internal sealed class ZLinkActorOperationTarget(
                     $"actor_create_prepare_failed actor={operation.ActorId} target={node.RoutingId} exception={exception.GetType().Name} message={exception.Message}"
                 );
                 if (admission is not null)
+                try
                 {
-                    try
-                    {
+                    if (
+                        runtime.TryGetActorState(operation.ActorId, out var staged)
+                        && staged.NativeActorRef?.Generation == reservation.ObjectGeneration
+                    )
                         await runtime
                             .DiscardReservedActorAsync(operation.ActorId, CancellationToken.None)
                             .ConfigureAwait(false);
-                    }
-                    catch
-                    {
-                        // Teardown reconciliation remains owned by the Actor runtime.
-                    }
                 }
-                if (exception is ZLinkFrameworkException { Kind: ZLinkFrameworkErrorKind.ShuttingDown })
+                catch (Exception cleanupFailure)
                 {
-                    await authorityStore
-                        .AbortAsync(Reservation(operation, key, snapshot), CancellationToken.None)
-                        .ConfigureAwait(false);
-                    throw;
+                    ZLinkFrameworkDebugLog.SpotDiscovery(
+                        $"actor_create_discard_failed actor={operation.ActorId} exception={cleanupFailure.GetType().Name} message={cleanupFailure.Message}"
+                    );
                 }
-                return await FailAsync(
-                        operation,
-                        operationId,
-                        Reservation(operation, key, snapshot),
-                        cancellationToken
-                    )
+                if (
+                    ZLinkCreationApplicationException.IsPrimary(exception)
+                    && !cancellationToken.IsCancellationRequested
+                )
+                    return await FailAsync(
+                            operation,
+                            operationId,
+                            reservation,
+                            CancellationToken.None
+                        )
+                        .ConfigureAwait(false);
+                await authorityStore
+                    .AbortAsync(reservation, CancellationToken.None)
                     .ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                throw;
             }
 
             if (prepared.Response is { Accepted: false } rejected)
@@ -162,7 +189,7 @@ internal sealed class ZLinkActorOperationTarget(
                 return await CompleteAsync(
                         operation,
                         operationId,
-                        Reservation(operation, key, snapshot),
+                        reservation,
                         new ActorCreateOperationTerminal(
                             RequestResult.Ok,
                             Pb.FrameworkErrorCode.Unspecified,
@@ -207,7 +234,7 @@ internal sealed class ZLinkActorOperationTarget(
                 completed = await CompleteAsync(
                         operation,
                         operationId,
-                        Reservation(operation, key, snapshot),
+                        reservation,
                         terminal,
                         readyPayload,
                         cancellationToken
@@ -436,7 +463,10 @@ internal sealed class ZLinkActorOperationTarget(
             .ConfigureAwait(false);
         if (replay is ZLinkCreationTerminalReadResult.Found found)
             return DecodeTerminal(found.Record, actorId);
-        throw Stale(actorId, "Actor creation lost its reservation without a retained terminal.");
+        throw CreationStale(
+            actorId,
+            "Actor creation lost its reservation without a retained terminal."
+        );
     }
 
     private ActorCreateOperationTerminal DecodeTerminal(
@@ -481,28 +511,10 @@ internal sealed class ZLinkActorOperationTarget(
         );
     }
 
-    private static ZLinkObjectReservation Reservation(
-        ActorCreateOperation operation,
-        ZLinkAuthorityKey key,
-        ZLinkAuthoritySnapshot snapshot
-    ) =>
-        new(
-            key,
-            operation.Reservation.ExpectedStoreVersion,
-            operation.Reservation.ObjectGeneration,
-            operation.Reservation.AuthorityOwnerGeneration,
-            operation.Reservation.ReservationId,
-            snapshot.Allocation.Descriptor,
-            operation.Reservation.TargetNodeGeneration,
-            new ZLinkLocationOwnerToken(
-                operation.Reservation.TargetOwnerId,
-                operation.Reservation.TargetOwnerLeaseGeneration
-            )
-        );
-
     private static void ValidateFence(
         ActorCreateOperation operation,
-        ZLinkAuthoritySnapshot snapshot
+        ZLinkAuthoritySnapshot snapshot,
+        ZLinkMeshNodeDescriptorKey targetDescriptor
     )
     {
         var fence = operation.Reservation;
@@ -520,22 +532,35 @@ internal sealed class ZLinkActorOperationTarget(
                 operation.StableType,
                 StringComparison.Ordinal
             )
-            || snapshot.Allocation.Descriptor.Rid != fence.TargetNodeRid
+            || snapshot.Allocation.Descriptor != targetDescriptor
             || snapshot.Allocation.DescriptorLifecycleGeneration != fence.TargetNodeGeneration
             || !string.Equals(snapshot.OwnerId, fence.TargetOwnerId, StringComparison.Ordinal)
             || snapshot.OwnerLeaseGeneration != checked((long)fence.TargetOwnerLeaseGeneration)
             || snapshot.Allocation.Capacity
                 != new ZLinkCapacityVector(checked((int)fence.PendingCapacityDelta), 0, null)
         )
-            throw Stale(operation.ActorId, "The Actor creation reservation fence is stale.");
+            throw CreationStale(
+                operation.ActorId,
+                "The Actor creation reservation fence is stale."
+            );
     }
 
-    private static ZLinkFrameworkException Stale(string actorId, string message) =>
+    private static ZLinkFrameworkException CreationStale(string actorId, string message) =>
+        Stale(actorId, message, Pb.FrameworkErrorCode.ActorLocationStale);
+
+    private static ZLinkFrameworkException Stale(
+        string actorId,
+        string message,
+        Pb.FrameworkErrorCode code = Pb.FrameworkErrorCode.Unspecified
+    ) =>
         new(
             ZLinkFrameworkErrorKind.Unavailable,
             string.IsNullOrEmpty(actorId) ? message : $"Actor '{actorId}': {message}",
             ZLinkRetryAdvice.RetryAfterBackoff
-        );
+        )
+        {
+            FrameworkFailureCode = (int)code,
+        };
 
     private static ZLinkFrameworkException Protocol(string actorId, string message) =>
         new(

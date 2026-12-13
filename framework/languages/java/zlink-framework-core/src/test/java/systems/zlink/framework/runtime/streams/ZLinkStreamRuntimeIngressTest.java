@@ -47,6 +47,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreWriteApplied;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.messaging.ZLinkMessage;
 import systems.zlink.framework.runtime.actors.ZLinkActorRuntime;
+import systems.zlink.framework.runtime.binding.ZLinkStreamRouteMonitorFixture;
 import systems.zlink.framework.runtime.configuration.DefaultZLinkFrameworkOptions;
 import systems.zlink.framework.runtime.configuration.ZLinkFrameworkRegistration;
 import systems.zlink.framework.runtime.diagnostics.ZLinkMessageFlowTracer;
@@ -489,6 +490,207 @@ final class ZLinkStreamRuntimeIngressTest {
         }
     }
 
+    private static byte[] unreliableFrame(
+            String packetName, int channel, int generation, Integer actorSlot) {
+        ZLinkStreamHeader send =
+                new ZLinkStreamHeader(
+                        ZLinkStreamMessageKind.SEND,
+                        ZLinkStreamCodec.JSON,
+                        EnumSet.noneOf(ZLinkStreamHeaderFlag.class),
+                        Optional.empty(),
+                        packetName,
+                        Map.of());
+        if (actorSlot != null) {
+            send = send.withActorSlot(actorSlot);
+        }
+        return ZLinkStreamFrameCodec.encode(
+                ZLinkStreamHeaderCodec.encode(send.asUnreliable(channel, generation)),
+                "{}".getBytes(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void kindSixOnAByteStreamConnectionGoesToTheSendHandlerAndJudgesTheGeneration()
+            throws Exception {
+        var stream = new FakeStream();
+        try (var metrics =
+                systems.zlink.framework.runtime.internal.metrics.ZLinkRuntimeMetricProbe
+                        .install()) {
+            var runtime = start(stream, 0);
+            runtimes.add(runtime);
+            stream.routes.put(PEER_A, ZLinkStreamRoute.BYTE_STREAM);
+            stream.enqueue(PEER_A, frame("initial", "{}"));
+            var session = TestSession.connected.get(5, TimeUnit.SECONDS);
+            var completed = new AtomicInteger();
+            stream.enqueuePacket(PEER_A, unreliableFrame("fresh", 3, 0, null), completed, null);
+            // a slot whose generation never arrived: dropped and counted, connection kept
+            stream.enqueuePacket(PEER_A, unreliableFrame("unknown-slot", 3, 1, 1), completed, null);
+            awaitCondition(() -> completed.get() == 2, "kind 6 records were not released");
+            assertEquals(List.of("initial", "fresh"), session.packetNames);
+            assertFalse(session.transportClosed.isDone());
+            var drops =
+                    metrics.samples.stream()
+                            .filter(
+                                    sample ->
+                                            sample.name().equals("zlink.stream.unreliable.dropped"))
+                            .toList();
+            assertEquals(
+                    List.of("stale_binding"),
+                    drops.stream().map(sample -> sample.tags().get("reason")).toList());
+        }
+    }
+
+    @Test
+    void kindSixWithTheCorePrefixIsADecodeErrorThatClosesTheConnection() throws Exception {
+        var stream = new FakeStream();
+        var runtime = start(stream, 0);
+        runtimes.add(runtime);
+        stream.enqueue(PEER_A, frame("initial", "{}"));
+        var session = TestSession.connected.get(5, TimeUnit.SECONDS);
+        var completed = new AtomicInteger();
+        stream.enqueuePacket(
+                PEER_A,
+                unreliableFrame("bad", 3, 0, null),
+                completed,
+                new systems.zlink.contracts.sockets.StreamSocket.UdpMessageInfo(1, 0, 3, true));
+        awaitCondition(() -> session.transportClosed.isDone(), "kind 6 over UDP did not close");
+        assertEquals(List.of("initial"), session.packetNames);
+    }
+
+    @Test
+    void kindSixWithoutTheCorePrefixOnADatagramRouteIsADecodeError() throws Exception {
+        var stream = new FakeStream();
+        var runtime = start(stream, 0);
+        runtimes.add(runtime);
+        stream.routes.put(PEER_A, ZLinkStreamRoute.DATAGRAM);
+        stream.enqueue(PEER_A, frame("initial", "{}"));
+        var session = TestSession.connected.get(5, TimeUnit.SECONDS);
+        stream.enqueuePacket(PEER_A, unreliableFrame("bad", 3, 0, null), new AtomicInteger(), null);
+        awaitCondition(
+                () -> session.transportClosed.isDone(), "kind 6 on a UDP route did not close");
+        assertEquals(List.of("initial"), session.packetNames);
+    }
+
+    @Test
+    void aConnectionWhoseReadyIsLateDoesNotHoldBackOtherConnectionsAndKeepsItsOrder()
+            throws Exception {
+        var stream = new FakeStream();
+        stream.routes.put(PEER_A, ZLinkStreamRoute.BYTE_STREAM);
+        stream.routes.put(PEER_B, ZLinkStreamRoute.BYTE_STREAM);
+        // Injected delay: ConnectionReady of PEER_A is handled only when this future completes.
+        var readyA = new CompletableFuture<Void>();
+        stream.routeGates.put(PEER_A, readyA);
+        var runtime = start(stream, 0);
+        runtimes.add(runtime);
+        stream.enqueue(PEER_A, frame("a1", "{}"));
+        stream.enqueue(PEER_A, frame("a2", "{}"));
+        stream.enqueue(PEER_B, frame("b1", "{}"));
+        // PEER_B is dispatched at once although PEER_A has not been reported ready.
+        awaitCondition(
+                () -> TestSession.created.stream().anyMatch(s -> s.packetNames.contains("b1")),
+                "the other connection was held back by the late ConnectionReady");
+        assertTrue(
+                TestSession.created.stream()
+                        .noneMatch(
+                                s -> s.packetNames.contains("a1") || s.packetNames.contains("a2")),
+                "a Session ran before its ConnectionReady");
+        readyA.complete(null);
+        awaitCondition(
+                () ->
+                        TestSession.created.stream()
+                                .anyMatch(s -> s.packetNames.equals(List.of("a1", "a2"))),
+                "PEER_A packets were not dispatched in order after ConnectionReady");
+    }
+
+    @Test
+    void idleExpiryReleasesAnUnreadySessionWithoutDispatchingItsPackets() throws Exception {
+        var stream = new FakeStream();
+        var clock = new AtomicLong();
+        var ready = new CompletableFuture<Void>();
+        stream.routeGates.put(PEER_A, ready);
+        var runtime = startDeterministic(stream, clock, b -> b.idleTimeout(Duration.ofSeconds(1)));
+        try {
+            stream.enqueue(PEER_A, frame("waiting-for-route", "{}"));
+            awaitCondition(() -> runtime.sessionContextCount() == 1, "Session was not registered");
+            var session = TestSession.created.getFirst();
+            clock.set(Duration.ofSeconds(1).toNanos());
+            runLivenessTimers(runtime);
+            assertEquals(List.of("disconnected"), session.transportClosed.get(5, TimeUnit.SECONDS));
+            assertFalse(TestSession.connected.isDone());
+            assertTrue(session.packetNames.isEmpty());
+            assertFalse(ready.isDone(), "liveness completed the backend's ready signal");
+        } finally {
+            ready.complete(null);
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void completedRouteClosingCannotRunOnConnected(boolean routeReported) throws Exception {
+        Map<String, Map<RoutingId, ZLinkStreamRuntime.SessionState>> sessions = new HashMap<>();
+        var stream =
+                new FakeStream() {
+                    @Override
+                    public CompletionStage<Boolean> routeReady(
+                            RoutingId rid, CompletionStage<Void> sessionClosing) {
+                        sessions.get("stream").get(rid).serials().sealAdmission();
+                        sessionClosing.toCompletableFuture().complete(null);
+                        return sessionClosing.thenApply(ignored -> routeReported);
+                    }
+                };
+        var lane = new systems.zlink.framework.runtime.internal.execution.ZLinkStateLane();
+        startDeterministic(stream, new AtomicLong(), ignored -> {}, lane, sessions);
+
+        try {
+            stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
+            sessions.get("stream")
+                    .get(PEER_A)
+                    .serials()
+                    .executeControl(() -> CompletableFuture.completedFuture(null))
+                    .toCompletableFuture()
+                    .get(5, TimeUnit.SECONDS);
+            assertFalse(TestSession.connected.isDone());
+        } finally {
+            // The injected seal bypasses the normal disconnect callback and registry removal.
+            lane.awaitTurn(() -> sessions.get("stream").remove(PEER_A));
+        }
+    }
+
+    @Test
+    void ingressAfterDisconnectClosesTheLateSessionWithoutLiveness() throws Exception {
+        try (var monitor = new ZLinkStreamRouteMonitorFixture()) {
+            var rid = RoutingId.from(1L);
+            var stream =
+                    new FakeStream() {
+                        @Override
+                        public CompletionStage<Boolean> routeReady(
+                                RoutingId peer, CompletionStage<Void> sessionClosing) {
+                            return monitor.socket().routeReady(peer, sessionClosing);
+                        }
+                    };
+            var runtime =
+                    startDeterministic(stream, new AtomicLong(), b -> b.idleTimeout(Duration.ZERO));
+
+            monitor.deliverDisconnect(rid, stream.errorHandler);
+            assertEquals(0, runtime.sessionContextCount());
+            stream.enqueue(rid, frame("late", "{}"));
+
+            awaitCondition(
+                    () -> !TestSession.created.isEmpty(), "late ingress did not create a Session");
+            var session = TestSession.created.getFirst();
+            var callbacks = session.transportClosed.get(5, TimeUnit.SECONDS);
+            assertEquals(2, callbacks.size());
+            assertEquals("disconnected", callbacks.getLast());
+            assertEquals(1, session.transportErrors.size());
+            assertEquals(
+                    systems.zlink.framework.streams.ZLinkStreamSessionError.TRANSPORT_ERROR,
+                    session.transportErrors.getFirst().error());
+            assertFalse(TestSession.connected.isDone());
+            assertTrue(session.packetNames.isEmpty());
+            awaitCondition(
+                    () -> runtime.sessionContextCount() == 0, "late Session remained registered");
+        }
+    }
+
     @Test
     void malformedRoutingIdPacketsReuseSessionAndPublicSessionId() throws Exception {
         var stream = new FakeStream();
@@ -542,9 +744,12 @@ final class ZLinkStreamRuntimeIngressTest {
         assertEquals(0, stream.sessionClosingSends.get());
         clock.incrementAndGet();
         List<String> reasons = new ArrayList<>();
-        try (AutoCloseable ignored = installClosedMetricSink(reasons)) {
+        CountDownLatch heartbeatTimeoutReasonRecorded = new CountDownLatch(1);
+        try (AutoCloseable ignored =
+                installClosedMetricSink(reasons, heartbeatTimeoutReasonRecorded::countDown)) {
             runLivenessTimers(runtime);
             assertEquals(1, stream.sessionClosingSends.get());
+            assertTrue(heartbeatTimeoutReasonRecorded.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("heartbeat_timeout"), reasons);
         }
     }
@@ -621,8 +826,11 @@ final class ZLinkStreamRuntimeIngressTest {
 
         clock.set(Duration.ofSeconds(5).toNanos());
         List<String> reasons = new ArrayList<>();
-        try (AutoCloseable ignored = installClosedMetricSink(reasons)) {
+        CountDownLatch coincidentTimeoutReasonRecorded = new CountDownLatch(1);
+        try (AutoCloseable ignored =
+                installClosedMetricSink(reasons, coincidentTimeoutReasonRecorded::countDown)) {
             runLivenessTimers(runtime);
+            assertTrue(coincidentTimeoutReasonRecorded.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("heartbeat_timeout"), reasons);
         }
     }
@@ -760,9 +968,20 @@ final class ZLinkStreamRuntimeIngressTest {
                         return super.replyAsync(routingId, header, parts);
                     }
                 };
-        var runtime = startDeterministic(stream, new AtomicLong());
+        var runtime =
+                startDeterministic(
+                        stream,
+                        new AtomicLong(),
+                        ignored -> {},
+                        new ZLinkStateLane(),
+                        new HashMap<>(),
+                        options ->
+                                options.configureDispatch()
+                                        .messageFlow(ZLinkMessageFlowLogMode.NORMAL));
         var logger = Logger.getLogger(ZLinkStreamRuntime.class.getName());
         var failures = new CopyOnWriteArrayList<Throwable>();
+        var failureTraces = new CopyOnWriteArrayList<String>();
+        var flowLogger = Logger.getLogger(ZLinkMessageFlowTracer.class.getName());
         var logs =
                 new Handler() {
                     @Override
@@ -771,6 +990,8 @@ final class ZLinkStreamRuntimeIngressTest {
                                 && record.getMessage()
                                         .startsWith("STREAM session creation failed")) {
                             failures.add(record.getThrown());
+                        } else if (record.getMessage().contains("reason=session_creation_failed")) {
+                            failureTraces.add(record.getMessage());
                         }
                     }
 
@@ -781,6 +1002,7 @@ final class ZLinkStreamRuntimeIngressTest {
                     public void close() {}
                 };
         logger.addHandler(logs);
+        flowLogger.addHandler(logs);
         try {
             raceSessionAdmission(
                     runtime,
@@ -796,12 +1018,22 @@ final class ZLinkStreamRuntimeIngressTest {
             assertEquals(List.of(failure), failures);
             assertEquals(packetFirst ? 2 : 1, writes.size());
             if (packetFirst) {
+                assertEquals(1, failureTraces.size());
+                String trace = failureTraces.getFirst();
+                assertTrue(trace.contains("outcome=failed"), trace);
+                assertTrue(trace.contains("event_id=zlink.dispatch_error"), trace);
+                assertTrue(trace.contains("packet=initial"), trace);
+                assertTrue(trace.contains("corr=17"), trace);
+                assertTrue(trace.contains("error_type=java.lang.IllegalStateException"), trace);
+                assertTrue(trace.contains(failure.getMessage()), trace);
                 var reply = writes.getFirst();
                 assertEquals(ZLinkStreamMessageKind.ERROR, reply.header().kind());
                 assertEquals(Optional.of(17L), reply.header().requestSequence());
                 assertEquals(
                         ZLinkFrameworkErrorKind.INTERNAL_FAILURE,
                         ZLinkStreamErrorPayload.decode(reply.body()).frameworkKind());
+            } else {
+                assertTrue(failureTraces.isEmpty());
             }
             var close = writes.getLast();
             assertEquals(ZLinkStreamMessageKind.CONTROL, close.header().kind());
@@ -812,6 +1044,7 @@ final class ZLinkStreamRuntimeIngressTest {
             assertEquals(0, runtime.sessionContextCount());
         } finally {
             logger.removeHandler(logs);
+            flowLogger.removeHandler(logs);
         }
     }
 
@@ -884,12 +1117,13 @@ final class ZLinkStreamRuntimeIngressTest {
                         () -> {
                             var header =
                                     new ZLinkStreamHeader(
-                                            ZLinkStreamMessageKind.REQUEST,
-                                            ZLinkStreamCodec.JSON,
-                                            EnumSet.noneOf(ZLinkStreamHeaderFlag.class),
-                                            Optional.of(17L),
-                                            "initial",
-                                            Map.of());
+                                                    ZLinkStreamMessageKind.REQUEST,
+                                                    ZLinkStreamCodec.JSON,
+                                                    EnumSet.noneOf(ZLinkStreamHeaderFlag.class),
+                                                    Optional.of(17L),
+                                                    "initial",
+                                                    Map.of())
+                                            .withCorrelationId("17");
                             try (var payload =
                                     Message.from("{}".getBytes(StandardCharsets.UTF_8))) {
                                 runtime.dispatchToSession(
@@ -957,8 +1191,11 @@ final class ZLinkStreamRuntimeIngressTest {
         assertEquals(0, heartbeat.sessionClosingSends.get());
         clock.set(Duration.ofSeconds(6).toNanos());
         List<String> heartbeatReasons = new ArrayList<>();
-        try (AutoCloseable ignored = installClosedMetricSink(heartbeatReasons)) {
+        CountDownLatch heartbeatReasonRecorded = new CountDownLatch(1);
+        try (AutoCloseable ignored =
+                installClosedMetricSink(heartbeatReasons, heartbeatReasonRecorded::countDown)) {
             runLivenessTimers(runtime);
+            assertTrue(heartbeatReasonRecorded.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("heartbeat_timeout"), heartbeatReasons);
         }
         FakeStream idle = new FakeStream();
@@ -972,8 +1209,11 @@ final class ZLinkStreamRuntimeIngressTest {
         assertEquals(0, idle.sessionClosingSends.get());
         clock.set(Duration.ofSeconds(3).toNanos());
         List<String> idleReasons = new ArrayList<>();
-        try (AutoCloseable ignored = installClosedMetricSink(idleReasons)) {
+        CountDownLatch idleReasonRecorded = new CountDownLatch(1);
+        try (AutoCloseable ignored =
+                installClosedMetricSink(idleReasons, idleReasonRecorded::countDown)) {
             runLivenessTimers(idleRuntime);
+            assertTrue(idleReasonRecorded.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("idle_timeout"), idleReasons);
         }
     }
@@ -1063,8 +1303,11 @@ final class ZLinkStreamRuntimeIngressTest {
         clock.set(Duration.ofSeconds(34).toNanos());
         dispatchDeterministic(runtime, HEARTBEAT_PONG, true);
         List<String> reasons = new ArrayList<>();
-        try (AutoCloseable ignored = installClosedMetricSink(reasons)) {
+        CountDownLatch applicationIdleReasonRecorded = new CountDownLatch(1);
+        try (AutoCloseable ignored =
+                installClosedMetricSink(reasons, applicationIdleReasonRecorded::countDown)) {
             runLivenessTimers(runtime);
+            assertTrue(applicationIdleReasonRecorded.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("idle_timeout"), reasons);
         }
     }
@@ -1327,7 +1570,8 @@ final class ZLinkStreamRuntimeIngressTest {
     void disconnectedReportsRawReasonOnceWithoutChangingCloseMetrics(int reason) throws Exception {
         FakeStream stream = new FakeStream();
         List<String> closeReasons = new CopyOnWriteArrayList<>();
-        try (var ignored = installClosedMetricSink(closeReasons)) {
+        CountDownLatch closeReasonRecorded = new CountDownLatch(1);
+        try (var ignored = installClosedMetricSink(closeReasons, closeReasonRecorded::countDown)) {
             runtimes.add(start(stream, 0));
             stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
             TestSession session = TestSession.connected.get(5, TimeUnit.SECONDS);
@@ -1347,6 +1591,7 @@ final class ZLinkStreamRuntimeIngressTest {
             stream.errorHandler.handle(PEER_A, MonitorEventType.DISCONNECTED, reason, "closed");
             runtimes.getLast().closeAsync().toCompletableFuture().join();
             assertEquals(1, session.transportErrors.size());
+            assertTrue(closeReasonRecorded.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("transport_error"), closeReasons);
         }
     }
@@ -1355,7 +1600,8 @@ final class ZLinkStreamRuntimeIngressTest {
     void nonDisconnectedErrorHasNoDisconnectReason() throws Exception {
         FakeStream stream = new FakeStream();
         List<String> closeReasons = new CopyOnWriteArrayList<>();
-        try (var ignored = installClosedMetricSink(closeReasons)) {
+        CountDownLatch closeReasonRecorded = new CountDownLatch(1);
+        try (var ignored = installClosedMetricSink(closeReasons, closeReasonRecorded::countDown)) {
             runtimes.add(start(stream, 0));
             stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
             TestSession session = TestSession.connected.get(5, TimeUnit.SECONDS);
@@ -1365,6 +1611,7 @@ final class ZLinkStreamRuntimeIngressTest {
                     session.transportClosed.get(5, TimeUnit.SECONDS));
             var error = session.transportErrors.getFirst();
             assertEquals(Optional.empty(), error.disconnectReason());
+            assertTrue(closeReasonRecorded.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("protocol_error"), closeReasons);
         }
     }
@@ -2435,7 +2682,11 @@ final class ZLinkStreamRuntimeIngressTest {
                 new Handler() {
                     @Override
                     public void publish(LogRecord record) {
-                        flowLines.add(record.getMessage());
+                        String message = record.getMessage();
+                        if (!message.matches(".* session=[^ ]+.*")
+                                || message.contains(" session=" + testPeer.toHex())) {
+                            flowLines.add(message);
+                        }
                     }
 
                     @Override
@@ -2658,7 +2909,9 @@ final class ZLinkStreamRuntimeIngressTest {
         FakeStream stream = new FakeStream();
         stream.enqueue(PEER_A, frame("initial", "{}"));
         List<String> closeReasons = Collections.synchronizedList(new ArrayList<>());
-        try (AutoCloseable ignored = installClosedMetricSink(closeReasons)) {
+        CountDownLatch closeReasonRecorded = new CountDownLatch(1);
+        try (AutoCloseable ignored =
+                installClosedMetricSink(closeReasons, closeReasonRecorded::countDown)) {
             ZLinkStreamRuntime runtime = start(stream, 0);
             runtimes.add(runtime);
 
@@ -2667,6 +2920,7 @@ final class ZLinkStreamRuntimeIngressTest {
             runtime.beginDrain();
             runtime.closeAsync().toCompletableFuture().join();
 
+            assertTrue(closeReasonRecorded.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("server_shutdown"), closeReasons);
         }
     }
@@ -4609,7 +4863,9 @@ final class ZLinkStreamRuntimeIngressTest {
         TestSession.lastSession.set(null);
         stream.enqueue(PEER_A, frame("initial", "{}"));
         List<String> closeReasons = Collections.synchronizedList(new ArrayList<>());
-        try (AutoCloseable ignored = installClosedMetricSink(closeReasons)) {
+        CountDownLatch closeReasonRecorded = new CountDownLatch(1);
+        try (AutoCloseable ignored =
+                installClosedMetricSink(closeReasons, closeReasonRecorded::countDown)) {
             ZLinkStreamRuntime runtime =
                     start(
                             stream,
@@ -4629,6 +4885,7 @@ final class ZLinkStreamRuntimeIngressTest {
                             LIVENESS_IDLE_SECONDS + SETUP_WAIT_SECONDS, TimeUnit.SECONDS));
             runtime.closeAsync().toCompletableFuture().join();
 
+            assertTrue(closeReasonRecorded.await(5, TimeUnit.SECONDS));
             assertEquals(List.of(expectedReason), closeReasons);
         }
     }
@@ -4637,7 +4894,7 @@ final class ZLinkStreamRuntimeIngressTest {
         return installClosedMetricSink(closeReasons, () -> {});
     }
 
-    private static AutoCloseable installClosedMetricSink(
+    static AutoCloseable installClosedMetricSink(
             List<String> closeReasons, Runnable closeReasonRecorded) {
         return ZLinkRuntimeMetrics.install(
                 new ZLinkRuntimeMetrics.Sink() {
@@ -5003,6 +5260,33 @@ final class ZLinkStreamRuntimeIngressTest {
     }
 
     static class FakeStream implements ZLinkBackendStreamSocket {
+        final java.util.Map<RoutingId, ZLinkStreamRoute> routes =
+                new java.util.concurrent.ConcurrentHashMap<>();
+        // Injected delay: a connection's route is known only once its gate completes.
+        final java.util.Map<RoutingId, CompletableFuture<Void>> routeGates =
+                new java.util.concurrent.ConcurrentHashMap<>();
+
+        @Override
+        public Optional<ZLinkStreamRoute> route(RoutingId rid) {
+            CompletableFuture<Void> gate = routeGates.get(rid);
+            if (gate != null && !gate.isDone()) {
+                return Optional.empty();
+            }
+            return Optional.ofNullable(routes.get(rid));
+        }
+
+        @Override
+        public CompletionStage<Boolean> routeReady(
+                RoutingId rid, CompletionStage<Void> sessionClosing) {
+            CompletableFuture<Void> gate = routeGates.get(rid);
+            return gate == null
+                    ? CompletableFuture.completedFuture(true)
+                    : gate.thenApply(ignored -> true)
+                            .applyToEither(
+                                    sessionClosing.thenApply(ignored -> false),
+                                    reported -> reported);
+        }
+
         volatile Runnable readabilityObserver = () -> {};
         private final Queue<ZLinkBackendStreamReceived> received = new ConcurrentLinkedQueue<>();
         private final AtomicInteger successfulReceives = new AtomicInteger();
@@ -5135,6 +5419,11 @@ final class ZLinkStreamRuntimeIngressTest {
         void awaitReaderProgress() throws Exception {
             int startingWaits = readinessWaits.get();
             awaitCondition(() -> readinessWaits.get() >= startingWaits + 2);
+        }
+
+        boolean awaitSessionClosingSendAttempt(long timeout, TimeUnit unit)
+                throws InterruptedException {
+            return sessionClosingSendsLatch.await(timeout, unit);
         }
 
         @Override

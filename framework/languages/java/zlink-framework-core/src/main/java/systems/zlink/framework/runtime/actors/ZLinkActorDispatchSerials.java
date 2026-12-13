@@ -359,21 +359,7 @@ final class ZLinkActorDispatchSerials {
     }
 
     CompletionStage<Void> enqueue(
-            QueuedTurn turn, long payloadBytes, Supplier<CompletionStage<Void>> operation) {
-        return enqueue(turn, payloadBytes, operation, () -> {});
-    }
-
-    CompletionStage<Void> enqueue(
             QueuedTurn turn,
-            long payloadBytes,
-            Supplier<CompletionStage<Void>> operation,
-            Runnable relocationRelease) {
-        return enqueue(turn, payloadBytes, operation, relocationRelease, null, null, null);
-    }
-
-    CompletionStage<Void> enqueue(
-            QueuedTurn turn,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable relocationRelease,
             CompletableFuture<Void> requestAdmission,
@@ -390,7 +376,6 @@ final class ZLinkActorDispatchSerials {
                         turn.target()
                                 .executeActor(
                                         turn.activation(),
-                                        payloadBytes,
                                         turnOperation,
                                         relocationRelease,
                                         accepted));
@@ -419,7 +404,6 @@ final class ZLinkActorDispatchSerials {
                                 ? turn.target()
                                         .executeActor(
                                                 turn.activation(),
-                                                0,
                                                 turnOperation,
                                                 relocationRelease,
                                                 accepted)

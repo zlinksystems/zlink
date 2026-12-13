@@ -45,11 +45,6 @@ interface SpotDispatchLine {
         return enqueueDispatch(operation);
     }
 
-    default CompletionStage<Void> enqueueDispatch(
-            long payloadBytes, Supplier<CompletionStage<Void>> operation) {
-        return enqueueDispatch(operation);
-    }
-
     CompletionStage<Void> enqueueActorDispatch(
             String actorId,
             Supplier<WireRecord> acceptedJournalRecord,
@@ -62,18 +57,15 @@ interface SpotDispatchLine {
 
     default CompletionStage<Void> enqueueActorDispatch(
             String actorId,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             CompletableFuture<Void> admission,
             ZLinkBackendActorReceived header,
             Message payload) {
-        return enqueueActorDispatch(
-                actorId, payloadBytes, operation, () -> {}, admission, header, payload);
+        return enqueueActorDispatch(actorId, operation, () -> {}, admission, header, payload);
     }
 
     CompletionStage<Void> enqueueActorDispatch(
             String actorId,
-            long payloadBytes,
             Supplier<CompletionStage<Void>> operation,
             Runnable release,
             CompletableFuture<Void> admission,
