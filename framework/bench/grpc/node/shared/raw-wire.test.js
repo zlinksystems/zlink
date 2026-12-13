@@ -7,8 +7,10 @@ const test = require('node:test');
 const protoLoader = require('@grpc/proto-loader');
 const raw = require('./raw-wire');
 const header = require('./bench-metric-header');
-const { BenchPayload } = require('./framework-bench-contract');
-const { createBenchPayloadSerializer } = require('./framework-protobuf');
+const { createBenchPayload, payloadType } = require('./framework-protobuf');
+const { createCodecRegistry } = require('../../../../languages/node/packages/framework/dist/contracts/Configuration/RegistrationCodecRegistry');
+const payloadCodec = require('../../../../languages/node/packages/framework/dist/runtime/messaging/payload-codec');
+const registry = createCodecRegistry(undefined).registeredSerializers;
 
 const service = protoLoader.loadSync(path.join(__dirname, '../../proto/bench.proto'), {
   keepCase: true, longs: String, enums: String, defaults: true, oneofs: true, bytes: Buffer
@@ -23,13 +25,13 @@ test('raw request and response preserve the pre-protobuf 29-byte wire dump', () 
   const encoded = raw.encodeBenchPayloadMessage(body);
   try {
     assert.equal(encoded.data().toString('hex'), wireHex);
-    assert.deepEqual(encoded.data(), service.Echo.requestSerialize(new BenchPayload(body)));
+    assert.deepEqual(encoded.data(), service.Echo.requestSerialize(createBenchPayload(body)));
     const decoded = raw.decodeBenchPayloadBody(encoded.data());
     assert.deepEqual(decoded, body);
     const reply = raw.encodeBenchPayloadMessage(decoded);
     try {
       assert.equal(reply.data().toString('hex'), wireHex);
-      assert.deepEqual(reply.data(), service.Echo.responseSerialize(new BenchPayload(body)));
+      assert.deepEqual(reply.data(), service.Echo.responseSerialize(createBenchPayload(body)));
     } finally {
       reply.close();
     }
@@ -38,12 +40,20 @@ test('raw request and response preserve the pre-protobuf 29-byte wire dump', () 
   }
 });
 
-test('framework schema serializer preserves the same protobuf body bytes', () => {
+test('built-in framework serializer preserves the generated protobuf golden bytes', () => {
   const body = Buffer.from(bodyHex, 'hex');
-  const serializer = createBenchPayloadSerializer();
-  const encoded = serializer.serialize(new BenchPayload(body));
-  assert.equal(Buffer.from(encoded.data()).toString('hex'), wireHex);
-  const decoded = serializer.deserialize(encoded);
+  const value = createBenchPayload(body);
+  const encoded = payloadCodec.encodeFrameworkPayload(value, registry);
+  assert.equal(encoded.contentType, 'application/x-protobuf');
+  assert.equal(Buffer.from(encoded.message.data()).toString('hex'), wireHex);
+  assert.deepEqual(encoded.message.data(), payloadType.encode(value).finish());
+  assert.deepEqual(encoded.message.data(), service.Echo.requestSerialize(value));
+  const decoded = payloadCodec.decodeFrameworkPayloadMessage(
+    encoded.message,
+    registry,
+    payloadType.ctor,
+    encoded.contentType
+  );
   assert.deepEqual(decoded.body, body);
 });
 
@@ -54,7 +64,7 @@ for (const size of [127, 128, 1024, 4096]) {
     body.writeBigUInt64LE(0x1112131415161718n, 21);
     const encoded = raw.encodeBenchPayloadMessage(body);
     try {
-      assert.deepEqual(encoded.data(), service.Echo.requestSerialize(new BenchPayload(body)));
+      assert.deepEqual(encoded.data(), service.Echo.requestSerialize(createBenchPayload(body)));
       assert.deepEqual(raw.decodeBenchPayloadBody(encoded.data()), body);
     } finally {
       encoded.close();

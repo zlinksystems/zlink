@@ -41,3 +41,39 @@ export function scheduleDeadline(callback: () => void, delayMs: number): ZLinkDe
     }
   };
 }
+
+/**
+ * Schedules against an absolute wall-clock deadline, rechecking the clock after
+ * every wake so an early timer cannot expire the deadline prematurely.
+ */
+export function scheduleWallClockDeadline(
+  deadlineAtMs: number,
+  callback: () => void
+): ZLinkDeadlineTimer {
+  let timer: ZLinkDeadlineTimer | undefined;
+  let cancelled = false;
+  let referenced = true;
+
+  const check = (): void => {
+    if (cancelled) return;
+    const remainingMs = deadlineAtMs - Date.now();
+    if (remainingMs <= 0) {
+      callback();
+      return;
+    }
+    timer = scheduleDeadline(check, remainingMs);
+    if (!referenced) timer.unref();
+  };
+
+  check();
+  return {
+    cancel: () => {
+      cancelled = true;
+      timer?.cancel();
+    },
+    unref: () => {
+      referenced = false;
+      timer?.unref();
+    }
+  };
+}

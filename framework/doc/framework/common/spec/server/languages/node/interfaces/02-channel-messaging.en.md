@@ -331,6 +331,7 @@ export interface ZLinkRequestCall {
  metadata(metadata: ZLinkMessageMetadata): this;
  timeout(timeoutMs: number): this;
  submit<TReply>(signal?: AbortSignal): ZLinkRequest<TReply>;
+ submit<TReply>(replyType: Type<TReply>, signal?: AbortSignal): ZLinkRequest<TReply>;
 }
 
 export interface ZLinkChannelRequestCall {
@@ -338,7 +339,9 @@ export interface ZLinkChannelRequestCall {
  metadata(metadata: ZLinkMessageMetadata): this;
  timeout(timeoutMs: number): this;
  submit<TReply>(signal?: AbortSignal): ZLinkRequest<TReply>;
+ submit<TReply>(replyType: Type<TReply>, signal?: AbortSignal): ZLinkRequest<TReply>;
  yield<TReply>(signal?: AbortSignal): Promise<TReply>;
+ yield<TReply>(replyType: Type<TReply>, signal?: AbortSignal): Promise<TReply>;
 }
 
 export interface ZLinkRequestHandler<TRequest, TResponse> {
@@ -372,6 +375,12 @@ export interface ZLinkMeshChannelRuntimeOptions {
  weight: number;
 }
 ```
+
+The reply type of a request is written as a TypeScript generic (`submit<TReply>()`) or passed as the reply class in the first argument
+(`submit(CreateGameReply)`). Generics vanish at run time, so a JSON reply is read without a class, but a protobuf reply has no field names
+in its bytes and needs the class to decode. A protobuf reply received without a class (or with a class that is not a protobuf message class)
+ends with `TypeMismatch` ([Framework error model §2](../../../00-foundation/07-framework-error-model.en.md#2-the-shared-errorkind)).
+A first argument that is an `AbortSignal` is the signal.
 
 In the following example, `client` is a `ZLinkRouteClient` obtained
 through configuration or dependency injection. It starts a request with

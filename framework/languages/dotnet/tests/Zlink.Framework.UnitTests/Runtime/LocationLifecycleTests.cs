@@ -938,6 +938,44 @@ public sealed class LocationLifecycleTests
     }
 
     [Fact]
+    public async Task Moved_Actor_Tracked_Release_Observes_Stop_During_Store_Cleanup()
+    {
+        await using var fixture = await LifecycleFixture.CreateAsync();
+        var controlled = new ControlledActorStore(fixture.Store)
+        {
+            RemoveGate = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously
+            ),
+        };
+        var nodeA = await fixture.NodeAsync("node-a", controlled);
+        var nodeB = await fixture.NodeAsync("node-b");
+        await CreateTrackedActorAsync(nodeA);
+        var (sourceSnapshot, _) = await TransferActorOwnerAsync(fixture, nodeB);
+        Assert.True(await nodeA.ActorOwnership.OwnsActorAsync(Actor(ActorId)));
+        using var stop = new CancellationTokenSource();
+
+        var release = nodeA
+            .ActorOwnership.ReleaseActorAfterMoveAsync(Actor(ActorId), sourceSnapshot, stop.Token)
+            .AsTask();
+        try
+        {
+            await controlled.RemoveStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            stop.Cancel();
+        }
+        finally
+        {
+            controlled.RemoveGate.SetResult();
+        }
+        var error = await Record.ExceptionAsync(() => release);
+
+        Assert.True(controlled.RemoveCancellation.IsCancellationRequested);
+        Assert.IsAssignableFrom<OperationCanceledException>(error);
+        Assert.True(await nodeA.ActorOwnership.OwnsActorAsync(Actor(ActorId)));
+        var row = await nodeB.Resolvers.ResolveActorRowAsync(new ZLinkActorLocationKey(ActorId));
+        Assert.Equal(nodeB.Runtime.OwnerId, row!.OwnerId);
+    }
+
+    [Fact]
     public async Task OwnershipLost_Deactivates_The_Hosted_Actor_Exactly_Once()
     {
         await using var fixture = await LifecycleFixture.CreateAsync();
@@ -1467,6 +1505,8 @@ public sealed class LocationLifecycleTests
 
         public int RemoveCalls { get; private set; }
 
+        public CancellationToken RemoveCancellation { get; private set; }
+
         public Exception? RemoveFailure { get; set; }
 
         public ZLinkLocationOwnerToken? LastRemoveOwner { get; private set; }
@@ -1520,6 +1560,7 @@ public sealed class LocationLifecycleTests
             if (mutation is ZLinkAuthorityMutation.Delete)
             {
                 RemoveCalls++;
+                RemoveCancellation = cancellationToken;
                 if (
                     await inner.ReadAuthorityAsync(key, cancellationToken)
                     is ZLinkAuthorityReadResult.Found found

@@ -1,3 +1,4 @@
+import { isCreationPreparationError } from '../creation-preparation-error';
 import {
   ZLinkFrameworkInternalErrorKind,
   createInternalFrameworkException
@@ -13,6 +14,8 @@ import type { ZLinkProviderResolver } from '../../contracts/Common/ZLinkProvider
 import { ZLinkMessage } from '../../contracts';
 import type { Message } from '../../contracts/Common/Message';
 import { ZLinkConfigurationException } from '../configuration';
+import { disposeLifecycleHandlers } from '../handlers/handler-instance-scope';
+import type { ZLinkDetachedTaskRunner } from '../spots/spot-actor-join-dispatch';
 import { DefaultZLinkActorContext } from './actor-context';
 import {
   ZLinkActorRuntimeState,
@@ -28,7 +31,10 @@ export interface ZLinkActorCreateRequest {
 }
 
 export class ZLinkActorCreationCoordinator {
-  constructor(private readonly options: ZLinkActorManagerOptions) {}
+  constructor(
+    private readonly options: ZLinkActorManagerOptions,
+    private readonly detachedTaskRunner: ZLinkDetachedTaskRunner
+  ) {}
 
   async createActor(
     actorId: string,
@@ -127,7 +133,16 @@ export class ZLinkActorCreationCoordinator {
     updateLocation: boolean,
     signal?: AbortSignal
   ): Promise<ZLinkActorCreationAttemptResult> {
-    const factory = await this.createFactory(actorType);
+    const nativeActorNode =
+      this.options.nativeActorNode ?? this.options.nativeActorNodeProvider?.();
+    let factory: ZLinkActorFactory;
+    try {
+      factory = await this.createFactory(actorType);
+      signal?.throwIfAborted();
+    } catch (error) {
+      await this.discardStagingActor(state, nativeActorNode);
+      throw error;
+    }
     const context = state.ensureContext(
       () =>
         new DefaultZLinkActorContext(
@@ -138,8 +153,6 @@ export class ZLinkActorCreationCoordinator {
           this.options.actorMeshNameProvider
         )
     );
-    const nativeActorNode =
-      this.options.nativeActorNode ?? this.options.nativeActorNodeProvider?.();
     let actor: ZLinkActor;
     try {
       actor = await factory.create(context, signal);
@@ -150,6 +163,7 @@ export class ZLinkActorCreationCoordinator {
     let meshName: string;
     let nodeRid: RoutingId | undefined;
     try {
+      signal?.throwIfAborted();
       if (actor.context !== context || actor.context.actorId !== context.actorId) {
         throw new ZLinkConfigurationException(
           `Actor factory '${actorType}' must return an Actor bound to the exact supplied context.`
@@ -166,7 +180,7 @@ export class ZLinkActorCreationCoordinator {
         nodeRid = this.options.actorCreatedNodeRidProvider?.();
       }
     } catch (error) {
-      await this.discardStagingActor(state, nativeActorNode);
+      await this.discardStagingActor(state, nativeActorNode, actor);
       throw error;
     }
 
@@ -182,15 +196,17 @@ export class ZLinkActorCreationCoordinator {
               signal
             )) ?? { accepted: true });
     } catch (error) {
-      await this.discardStagingActor(state, nativeActorNode);
+      await this.discardStagingActor(state, nativeActorNode, actor);
+      if (isCreationPreparationError(error)) throw error;
       return { status: 'failed', error };
     }
     if (!response.accepted) {
-      await this.discardStagingActor(state, nativeActorNode);
+      await this.discardStagingActor(state, nativeActorNode, actor);
       return { status: 'rejected', reply: response.reply };
     }
 
     try {
+      signal?.throwIfAborted();
       this.options.admission?.requireActorCreate(actorId, state.meshName);
       state.bindActor(actor, context);
       if (nativeActorNode !== undefined) {
@@ -202,10 +218,15 @@ export class ZLinkActorCreationCoordinator {
             toFrameworkActorRef(actorRef, meshName),
             nativeActorNode.status().lifecycleGeneration
           );
+          const requestBytes = createRequest.nativeRequest?.data();
+          if (requestBytes === undefined) {
+            throw new TypeError(`Actor '${actorId}' creation requires its native request bytes.`);
+          }
           await this.options.publishActorAuthority?.(
             actorType,
             toFrameworkActorRef(actorRef, meshName),
             nativeActorNode.status().lifecycleGeneration,
+            requestBytes,
             signal
           );
         }
@@ -219,19 +240,26 @@ export class ZLinkActorCreationCoordinator {
       }
       return { status: 'created', actor, reply: response.reply };
     } catch (error) {
-      await this.discardStagingActor(state, nativeActorNode);
+      await this.discardStagingActor(state, nativeActorNode, actor);
       throw error;
     }
   }
 
   private async discardStagingActor(
     state: ZLinkActorRuntimeState,
-    nativeActorNode: ZLinkActorManagerOptions['nativeActorNode']
+    nativeActorNode: ZLinkActorManagerOptions['nativeActorNode'],
+    actor?: ZLinkActor
   ): Promise<void> {
-    const actorRef = state.nativeActorRef;
-    if (nativeActorNode !== undefined && actorRef !== undefined) {
-      await nativeActorNode.destroyActor(actorRef, 0);
-      state.markNativeActorDestroyed(actorRef);
+    try {
+      const actorRef = state.nativeActorRef;
+      if (nativeActorNode !== undefined && actorRef !== undefined) {
+        await nativeActorNode.destroyActor(actorRef, 0);
+        state.markNativeActorDestroyed(actorRef);
+      }
+    } finally {
+      if (actor !== undefined && state.actor !== actor) {
+        await disposeLifecycleHandlers(actor, this.detachedTaskRunner);
+      }
     }
   }
 

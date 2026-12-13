@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 
+#include "runtime/locations/authority_key_codec.hpp"
 #include "runtime/locations/in_memory_store_providers.hpp"
+#include "runtime/locations/location_store_limits.hpp"
+#include "runtime/locations/provider_location_repository.hpp"
+#include "runtime/locations/sha256.hpp"
 
 #include <gtest/gtest.h>
 
@@ -15,12 +19,17 @@
 #include <barrier>
 #include <cstdlib>
 #include <limits>
+#include <optional>
+#include <string>
 #include <thread>
+#include <variant>
+#include <vector>
 
 namespace
 {
 using namespace zlink::framework;
 using zlink::framework::runtime::in_memory_location_store_t;
+namespace fwruntime = zlink::framework::runtime;
 using namespace std::chrono_literals;
 
 enum class provider_t
@@ -215,7 +224,7 @@ TEST_P (LocationStoreCounters, CountsUniqueKeysAndRejectsRepeatedConditionKeys)
 
 TEST_P (LocationStoreCounters, CountsEncodedCounterOperands)
 {
-    constexpr std::size_t mebibyte = 1024 * 1024;
+    constexpr auto mebibyte = fwruntime::location_store_limits::value_bytes;
     const auto counter = key ("counter");
     store_write_request_t request{{store_sum_at_most_condition_t{{counter}, 0, 1}},
                                   {store_add_t{counter, 1}}};
@@ -231,6 +240,93 @@ TEST_P (LocationStoreCounters, CountsEncodedCounterOperands)
     EXPECT_TRUE (std::holds_alternative<store_write_applied_t> (write (request)));
     last.push_back (std::byte{0});
     EXPECT_THROW ((void) write (request), std::invalid_argument);
+}
+
+// #19: the maximum-sized request must fit in its own Location Store record.
+TEST_P (LocationStoreCounters, ReserveStoresOneMiBCreationRequestRecord)
+{
+    constexpr auto request_size = fwruntime::location_store_limits::value_bytes;
+    const auto unique =
+      std::to_string (std::chrono::steady_clock::now ().time_since_epoch ().count ());
+    const auto mesh_name = "vlm2-mesh-" + unique;
+    const auto node_name = "vlm2-node-" + unique;
+    const auto actor_id = "vlm2-actor-" + unique;
+    std::vector<std::byte> creation_request (request_size);
+    for (std::size_t index = 0; index != creation_request.size (); ++index)
+        creation_request[index] = static_cast<std::byte> ((index * 131u + 7u) & 0xffu);
+
+    fwruntime::provider_location_repository_t repository (*store);
+    repository.configure_reclaim_margin (std::chrono::milliseconds::zero ());
+    const auto lease =
+      repository.claim_owner_lease ("vlm2-owner-" + unique, 30s).result ().value ();
+    const auto *owner = std::get_if<owner_lease_claimed_t> (&lease);
+    ASSERT_NE (owner, nullptr);
+
+    mesh_node_descriptor_t descriptor;
+    descriptor.mesh_name = mesh_name;
+    descriptor.rid = zlink::routing_id_t::from (std::string{node_name});
+    descriptor.lifecycle_generation = 1;
+    descriptor.descriptor_revision = 1;
+    descriptor.endpoint = "tcp://127.0.0.1:7001";
+    descriptor.owner_id = owner->token.owner_id;
+    descriptor.lease_generation = owner->token.lease_generation;
+    descriptor.object_role = object_role_t::server;
+    descriptor.state = framework_runtime_state_t::serving;
+    descriptor.object_capabilities.push_back (
+      {placement_object_kind_t::actor, "player", maintenance_policy_kind_t::recreate, false, 0});
+    descriptor.capacity.actors.limit = 1;
+    ASSERT_EQ (repository.update_mesh_node (descriptor, location_write_intent_t::new_claim)
+                 .result ()
+                 .value ()
+                 .status,
+               location_write_status_t::stored);
+
+    object_reserve_request_t request;
+    request.key = {placement_object_kind_t::actor, actor_id};
+    request.intent.stable_type = "player";
+    request.creation_request = creation_request;
+    request.target = {mesh_name, node_rid_t::from_string (node_name), 1, owner->token};
+    request.creating_payload = bytes ("creating");
+    request.capacity_bundle.actor_slots = 1;
+
+    std::optional<object_reserve_result_t> reserved;
+    try {
+        reserved = repository.reserve (request).result ().value ();
+    }
+    catch (const std::exception &failure) {
+        FAIL () << "1 MiB creation request was not stored: " << failure.what ();
+    }
+    const auto *reservation = std::get_if<object_reserved_t> (&*reserved);
+    ASSERT_NE (reservation, nullptr);
+
+    const auto authority =
+      repository.read_authority (fwruntime::actor_authority_key (request.key.global_id))
+        .result ()
+        .value ();
+    const auto *snapshot = std::get_if<authority_snapshot_t> (&authority);
+    ASSERT_NE (snapshot, nullptr);
+    EXPECT_EQ (snapshot->allocation.state, placement_allocation_state_t::reserved);
+    ASSERT_TRUE (snapshot->pending_creation);
+    EXPECT_EQ (snapshot->pending_creation->reservation_id, reservation->fence.reservation_id);
+    EXPECT_EQ (snapshot->pending_creation->request_encoded_size, request_size);
+    EXPECT_EQ (snapshot->pending_creation->request_sha256, fwruntime::sha256 (creation_request));
+    EXPECT_EQ (snapshot->pending_creation->request_content_reference, "record-v1");
+    const store_key_t request_key{std::string ("creation-request") + '\0' + reservation->fence.reservation_id};
+    const auto stored = read (request_key);
+    const auto *found = std::get_if<store_found_t> (&stored);
+    ASSERT_NE (found, nullptr);
+    EXPECT_EQ (found->value.bytes, creation_request);
+    EXPECT_EQ (found->value.bytes.size (), snapshot->pending_creation->request_encoded_size);
+    EXPECT_EQ (fwruntime::sha256 (found->value.bytes), snapshot->pending_creation->request_sha256);
+
+    const auto committed =
+      repository.commit ({request.key, reservation->fence, bytes ("ready")}).result ().value ();
+    const auto *ready = std::get_if<object_committed_t> (&committed);
+    ASSERT_NE (ready, nullptr);
+    EXPECT_EQ (ready->ready.allocation.state, placement_allocation_state_t::active);
+    EXPECT_FALSE (ready->ready.pending_creation);
+    EXPECT_TRUE (std::holds_alternative<store_missing_t> (read (request_key)));
+    (void) repository.release_owner_lease (owner->token).result ().value ();
 }
 
 INSTANTIATE_TEST_SUITE_P (InMemory, LocationStoreCounters, testing::Values (provider_t::memory));

@@ -139,20 +139,21 @@ void mesh_node_host_service_detail::trace_mesh_application (std::string_view sta
 }
 
 void mesh_node_host_service_detail::reject_application_request (
-  const host::receive_record_t &record,
+  host::record_kind_t kind,
+  const host::reply_token_t &reply_token,
   std::vector<zlink::message_t> parts,
   framework_error_kind_t error_kind,
   std::string message)
 {
-    if (!is_application_request (record.kind))
+    if (!is_application_request (kind))
         return;
-    if (record.kind == host::record_kind_t::actor_request) {
+    if (kind == host::record_kind_t::actor_request) {
         detail::channel_reply_writer_t replies;
         auto reply = detail::encode_actor_reply (
           replies.create_error_header (detail::actor_message_channel_name, {},
                                        framework_exception_t (error_kind, std::move (message))),
           zlink::message_t{});
-        (void) host::reply (record.reply_token, reply.items ());
+        (void) host::reply (reply_token, reply.items ());
         return;
     }
     messaging::message_parts_t encoded (std::move (parts));
@@ -167,14 +168,14 @@ void mesh_node_host_service_detail::reject_application_request (
       replies.create_error_header (header.value ().channel_name, header.value (),
                                    framework_exception_t (error_kind, std::move (message))),
       zlink::message_t::from (""));
-    (void) host::reply (record.reply_token, reply.items ());
+    (void) host::reply (reply_token, reply.items ());
 }
 
 void mesh_node_host_service_t::dispatch_application (
   const std::shared_ptr<detail::mesh_node_runtime_t> &node,
   const std::shared_ptr<detail::mesh_node_builder_state_t> &registration,
   const host::ready_record_t &owner,
-  const host::receive_record_t &record,
+  host::receive_record_t &record,
   std::vector<zlink::message_t> parts,
   bool reject_only,
   service_provider_t *services,
@@ -186,18 +187,26 @@ void mesh_node_host_service_t::dispatch_application (
   application_job_queue_t::permit_t application_permit)
 {
     const bool admitted = static_cast<bool> (application_permit);
+    const bool has_handler_entry = static_cast<bool> (record.before_application_handler);
+    const bool has_stateful_owner =
+      owner.owner_kind == host::owner_kind_t::spot || owner.owner_kind == host::owner_kind_t::actor;
     if (record.retain_mailbox_reservation)
         record.retain_mailbox_reservation ();
+    // Stateful dispatch can transfer this same claim credit to its owner queue.
+    auto release = has_stateful_owner && !reject_only
+                     ? record.release_mailbox_reservation
+                     : std::move (record.release_mailbox_reservation);
     application_dispatch_terminal_owner_t terminal (
-      node, record.complete_stateful_dispatch, record.release_mailbox_reservation,
-      handler_entry_t (record.before_application_handler, std::move (application_permit)));
+      node, std::move (record.complete_stateful_dispatch), std::move (release),
+      handler_entry_t (std::move (record.before_application_handler),
+                       std::move (application_permit)));
     try {
         // A draining runtime admits no new application work, whatever the target
         // authority state is (Spot address messaging §9).
         if (reject_only
-            || (!admitted && !record.before_application_handler
+            || (!admitted && !has_handler_entry
                 && (!record.application_record || !record.application_record->saved_work ()))) {
-            reject_application_request (record, std::move (parts),
+            reject_application_request (record.kind, record.reply_token, std::move (parts),
                                         framework_error_kind_t::shutting_down,
                                         "MeshNode is draining and rejects new application work");
             if (application_completed)
@@ -216,8 +225,7 @@ void mesh_node_host_service_t::dispatch_application (
             return;
         }
         handler_entry_t before;
-        if (owner.owner_kind == host::owner_kind_t::spot
-            || owner.owner_kind == host::owner_kind_t::actor)
+        if (has_stateful_owner)
             before = terminal.take_application_entry ();
         const auto handled = application_spot_runtime.dispatch_mesh_record (
           owner, record, parts, decoded_header.value (), *services, *serializers, {},

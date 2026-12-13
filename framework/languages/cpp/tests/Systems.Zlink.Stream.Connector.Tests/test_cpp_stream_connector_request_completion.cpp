@@ -1115,6 +1115,165 @@ int verify_request_error_and_close (
     return verify_coroutine_operations (context, options, connector, runtime, request, immediate);
 }
 
+namespace
+{
+int verify_blocking_request_context (zlink::stream_connector::dispatch_mode_t mode)
+{
+    using namespace zlink::stream_connector;
+    using namespace std::chrono_literals;
+
+    zlink::context_t context;
+    zlink::stream_socket_t server (context);
+    server.options ().recv_mode (zlink::stream_recv_mode_t::raw);
+    server.options ().notify (false);
+    server.options ().recv_timeout (5s);
+    server.bind ("tcp://127.0.0.1:0");
+    connector_options_t options;
+    options.endpoint = server.options ().last_endpoint ();
+    options.dispatch_mode = mode;
+    options.reconnect.enabled = false;
+    options.heartbeat.enabled = false;
+    auto connector = std::make_shared<connector_t> (connector_factory_t::create (options));
+    // A second connector shares the runtime io_context (stream connector §7 covers any connector).
+    auto other = std::make_shared<connector_t> (connector_factory_t::create (options));
+    if (!connector->connect () || !other->connect ()) {
+        return fail (11801);
+    }
+
+    bool saw_push_request = false;
+    bool saw_hook_request = false;
+    bool saw_other_request = false;
+    bool saw_fence = false;
+    joining_thread_t server_thread ([&] {
+        std::string buffer;
+        while (!saw_fence) {
+            zlink::received_t inbound;
+            if (server.recv (inbound) != 0) {
+                return;
+            }
+            if (inbound.parts ().empty ()) {
+                continue;
+            }
+            buffer += inbound.parts ()[0].to_string ();
+            while (auto frame = try_read_server_frame (buffer)) {
+                const auto &name = frame->header.name;
+                if (frame->header.kind == message_kind_t::request) {
+                    saw_push_request |= name == "blocking.push-request";
+                    saw_hook_request |= name == "blocking.hook-request";
+                    saw_other_request |= name == "blocking.other-request";
+                    auto reply = make_server_frame (message_kind_t::response,
+                                                    frame->header.request_seq.value (), "", "ok");
+                    inbound.send ().message (reply).submit ();
+                } else if (name == "blocking.start") {
+                    auto push = make_server_frame (message_kind_t::send, 0, "blocking.push", "go");
+                    inbound.send ().message (push).submit ();
+                } else if (name == "blocking.fence") {
+                    saw_fence = true;
+                }
+            }
+        }
+    });
+
+    using reply_t = result_t<std::vector<std::uint8_t>>;
+    using clock_t = std::chrono::steady_clock;
+    struct observation_t
+    {
+        callback_latch_t push_done;
+        std::optional<reply_t> push_reply;
+        clock_t::duration push_elapsed{};
+        std::optional<reply_t> hook_reply;
+        std::optional<reply_t> other_reply;
+        std::atomic_int push_sending_calls{0};
+    };
+    const auto observed = std::make_shared<observation_t> ();
+    const std::weak_ptr<connector_t> weak_connector = connector;
+    const std::weak_ptr<connector_t> weak_other = other;
+    auto push_subscription = connector->on<packet_t> (
+      "blocking.push", [weak_connector, weak_other, observed] (const message_t<packet_t> &) {
+          if (auto current = weak_connector.lock ()) {
+              const auto started = clock_t::now ();
+              observed->push_reply = current->request (login_request_t{})
+                                       .packet_name ("blocking.push-request")
+                                       .timeout (1s)
+                                       .submit<std::vector<std::uint8_t>> ();
+              observed->push_elapsed = clock_t::now () - started;
+              if (auto second = weak_other.lock ()) {
+                  observed->other_reply = second->request (login_request_t{})
+                                            .packet_name ("blocking.other-request")
+                                            .timeout (1s)
+                                            .submit<std::vector<std::uint8_t>> ();
+              }
+              observed->push_done.signal ();
+          }
+      });
+    auto hook_subscription = connector->on_request_sending (
+      [weak_connector, observed] (request_sending_context_t &sending) {
+          if (sending.request_packet_name == "blocking.push-request") {
+              ++observed->push_sending_calls;
+          }
+          // Restrict re-entry to the outer request so the baseline also terminates.
+          if (sending.request_packet_name == "blocking.outer") {
+              if (auto current = weak_connector.lock ()) {
+                  observed->hook_reply = current->request (login_request_t{})
+                                           .packet_name ("blocking.hook-request")
+                                           .timeout (1s)
+                                           .submit<std::vector<std::uint8_t>> ();
+              }
+          }
+      });
+    connector->send (packet_t{.name = "blocking.start"}).submit ();
+    const auto push_finished =
+      mode == dispatch_mode_t::immediate ? observed->push_done.wait_for (5s)
+                                         : dispatch_until (*connector, observed->push_done, 5s);
+    const auto outer_reply = connector->request (login_request_t{})
+                               .packet_name ("blocking.outer")
+                               .timeout (1s)
+                               .submit<std::vector<std::uint8_t>> ();
+    // The server consumes the ordered stream through the fence before checking frame absence.
+    connector->send (packet_t{.name = "blocking.fence"}).submit ();
+    server_thread.join ();
+    (void) connector->close ();
+    (void) other->close ();
+
+    if (!push_finished || !observed->push_reply || !saw_fence) {
+        return fail (11802);
+    }
+    const auto &push_reply = *observed->push_reply;
+    int failure = 0;
+    if (mode == dispatch_mode_t::immediate) {
+        if (push_reply.error_code () != error_code_t::validation_failed) {
+            failure = fail (11803);
+        }
+        if (observed->push_elapsed >= 500ms || saw_push_request
+            || observed->push_sending_calls.load () != 0) {
+            failure = fail (11804);
+        }
+        if (!observed->other_reply
+            || observed->other_reply->error_code () != error_code_t::validation_failed
+            || saw_other_request) {
+            failure = fail (11808);
+        }
+    } else {
+        if (!push_reply || as_string (push_reply.value ()) != "ok" || !saw_push_request) {
+            failure = fail (11805);
+        }
+        if (!observed->other_reply || !*observed->other_reply
+            || as_string (observed->other_reply->value ()) != "ok" || !saw_other_request) {
+            failure = fail (11809);
+        }
+    }
+    if (!observed->hook_reply
+        || observed->hook_reply->error_code () != error_code_t::validation_failed
+        || saw_hook_request) {
+        failure = fail (11806);
+    }
+    if (!outer_reply || as_string (outer_reply.value ()) != "ok") {
+        failure = fail (11807);
+    }
+    return failure;
+}
+} // namespace
+
 int verify_completion_from_callback ()
 {
     /* SC §7 and §10.1.1: unregistered waits complete without a pump.
@@ -1183,6 +1342,10 @@ int verify_completion_from_callback ()
         }
     }
 
-    return 0;
+    const int immediate_failure =
+      verify_blocking_request_context (zlink::stream_connector::dispatch_mode_t::immediate);
+    const int manual_failure =
+      verify_blocking_request_context (zlink::stream_connector::dispatch_mode_t::manual);
+    return immediate_failure != 0 ? immediate_failure : manual_failure;
 }
 } // namespace stream_connector_tests

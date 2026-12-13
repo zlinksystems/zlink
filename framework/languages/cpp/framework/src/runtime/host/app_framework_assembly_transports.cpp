@@ -3,6 +3,7 @@
 #include "app_framework_assembly_steps.hpp"
 #include <runtime/locations/location_repository.hpp>
 #include "runtime/channels/channel_host_service.hpp"
+#include "runtime/client_server/server_owner_registry.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
 #include "runtime/handlers/handler_registry_runtime.hpp"
 #include "runtime/http/http_host_service.hpp"
@@ -60,18 +61,20 @@ void app_state_t::framework_assembly_t::register_transport_services (
     const auto read_framework_state = [state = _state.get ()] {
         return state->runtime_state.load (std::memory_order_acquire);
     };
+    auto server_owners = std::make_shared<runtime::client_server::server_owner_registry_t> (
+      _state->zlink.message_bus (), location_runtime != nullptr,
+      (options.*_client_server_advertise_hosts) (), _state->listener_statuses);
     std::shared_ptr<runtime::client_server::client_server_location_runtime_t> client_server_runtime;
     if (!_state->services.contains (std::type_index (typeid (client_server_runtime_t)))) {
         auto provider = _state->services.build_provider ();
-        const auto locations = provider.get<runtime::location_runtime_t> ();
         const auto store = provider.get<location_repository_t> ();
         client_server_runtime =
           std::make_shared<runtime::client_server::client_server_location_runtime_t> (
-            _state->zlink.message_bus (), channel_snapshot,
-            locations ? &locations->get () : nullptr, store ? &store->get () : nullptr,
-            store ? &store->get () : nullptr, provider, _state->serializers, _state->handlers,
-            read_framework_state, (options.*_client_server_advertise_hosts) (),
-            _state->listener_statuses, _state->application_job_queue);
+            _state->zlink.message_bus (), channel_snapshot, location_runtime,
+            store ? &store->get () : nullptr, store ? &store->get () : nullptr, provider,
+            _state->serializers, _state->handlers, read_framework_state,
+            (options.*_client_server_advertise_hosts) (), _state->listener_statuses,
+            _state->application_job_queue, server_owners);
         _state->services.add_factory<client_server_runtime_t> (
           [owner = std::weak_ptr (client_server_runtime)] (service_provider_t &) {
               return std::static_pointer_cast<client_server_runtime_t> (
@@ -114,7 +117,8 @@ void app_state_t::framework_assembly_t::register_transport_services (
                                        intent, cancellation, deadline)
                                    : task_t<bool> (result_t<bool>::success (true));
       },
-      std::move (client_server_runtime), std::move (fanout_runtime), _state->listener_statuses);
+      std::move (client_server_runtime), std::move (fanout_runtime), _state->listener_statuses,
+      server_owners);
     const auto *auto_connect = auto_connect_service.get ();
     _state->startup_publication = [auto_connect] { return auto_connect->descriptors_published (); };
     _app.add_hosted_service (std::move (auto_connect_service));
@@ -122,7 +126,7 @@ void app_state_t::framework_assembly_t::register_transport_services (
         _app.add_hosted_service (std::make_unique<runtime::channel_host_service_t> (
           _state->monitoring->runtime_failures, _state->zlink.message_bus (), channel_snapshot,
           _state->handlers, _state->serializers, (options.*_client_server_advertise_hosts) (),
-          _state->application_job_queue, _state->listener_statuses, auto_connect));
+          _state->application_job_queue, _state->listener_statuses, std::move (server_owners)));
     }
     if (!stream_snapshot.empty ()) {
         detail::configure_stream_dispatch_executor ();

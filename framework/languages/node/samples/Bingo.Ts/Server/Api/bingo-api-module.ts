@@ -1,5 +1,4 @@
 import { ZLinkModule, zlinkFramework, zlinkModule } from '@zlink-systems/nestjs';
-import { bingoFrameworkProtobuf } from '../../Shared/Contracts/protobuf-framework-codec';
 import { SampleNames } from '../Configuration/sample-names';
 import {
   BINGO_SAMPLE_CONFIG,
@@ -35,10 +34,6 @@ function createBingoApiModule() {
           builder.configureDispatch().messageFlow(config.diagnosticsLevel);
           builder.addLocationStore(createBingoLocationStore(config));
           bingoLocationOptions(builder.configureLocations());
-          // --8<-- [start:doc-codec-register]
-          // Every payload this process sends is encoded with Protobuf instead of the default codec.
-          builder.codecs().use(bingoFrameworkProtobuf);
-          // --8<-- [end:doc-codec-register]
           const apiMesh = builder
             .addRouteMesh(SampleNames.playMeshName)
             .setRoutingIdPrefix('api')

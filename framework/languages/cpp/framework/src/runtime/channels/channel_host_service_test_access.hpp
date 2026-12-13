@@ -15,12 +15,12 @@ struct manual_channel_server_test_access_t
                                          serializer_registry_t &serializers,
                                          const handler_registry_t &handlers,
                                          std::atomic_bool &stop,
-                                         std::shared_ptr<zlink::context_t> context,
                                          std::shared_ptr<application_job_queue_t> jobs,
                                          std::shared_ptr<listener_status_registry_t> listeners,
                                          std::unique_ptr<offload_executor_t> executor);
     ~manual_channel_server_test_access_t ();
     void run ();
+    void stop ();
     void signal_activity ();
     std::size_t pending_messages () const;
     std::size_t peer_count () const;

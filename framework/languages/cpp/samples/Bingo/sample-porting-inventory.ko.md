@@ -9,7 +9,7 @@ inventory다. C++ 샘플은 public framework API와 Stream Connector public wait
 | 기준 | C++ 대응 | 분류 | 상태 | 비고 |
 |------|----------|------|------|------|
 | `.NET: Bingo.csproj`, `Bingo.sln`, role별 project와 Shared project | `framework/languages/cpp/CMakeLists.txt` | build-root | done | CMake target이 api/matchmaking/play/session/client 실행 파일과 shared/configuration header 경로를 만든다. |
-| `.NET: Shared/Contracts/bingo_messages.proto` | `Shared/Contracts/bingo_messages.proto`, `Shared/Contracts/messages.hpp` | shared-contract | done | 같은 proto에서 생성한 C++ message를 shared contract로 사용하고, 각 host와 client root에서 C++ framework Protobuf codec extension을 한 번 등록한다. |
+| `.NET: Shared/Contracts/bingo_messages.proto` | `Shared/Contracts/bingo_messages.proto`, `Shared/Contracts/messages.hpp` | shared-contract | done | 같은 proto에서 생성한 C++ message를 shared contract로 사용하고, server Framework는 내장 Protobuf codec을 사용하며 connector client는 Protobuf typed codec을 지정한다. |
 | `.NET: Shared/Contracts/SampleConstants.cs` | `Shared/Contracts/messages.hpp`, `Server/Configuration/sample_names.hpp` | shared-contract | done | packet 이름, player id, mode, reward 상수를 C++ public message/header로 대응한다. |
 | `.NET: Client/Program.cs` | `Client/main.cpp` | client-entry | done | Session stream connector 세 개를 만들고 client scenario를 실행한다. |
 | `.NET: Client/Configuration/SampleNames.cs` | `Client/Configuration/sample_topology.hpp`, `Client/Configuration/sample_configuration.hpp` | client-config | done | client endpoint와 sample 설정을 C++ CLI/env 설정으로 받는다. |
@@ -66,7 +66,7 @@ inventory다. C++ 샘플은 public framework API와 Stream Connector public wait
 | `common: Redis-backed reservation` | `Server/Matchmaking/Infrastructure/Redis/redis_bingo_match_reservation_store.hpp` | external-adapter | done | Redis client dependency와 atomic reservation script는 Matchmaking adapter 안에 있다. |
 | `common: remote Spot join은 location store 기반 resolver 사용` | `Server/Play/play_server_host_factory.hpp`, `Server/Play/Infrastructure/ZLink/Spots/EntrySpot/bingo_entry_spot.hpp`, `Server/Configuration/location_store.hpp` | message-flow | done | room owner가 다른 Play node일 때 public Spot join 경로를 사용하고 Redis location store로 target Spot 위치를 찾는다. |
 | `common: Spot pub/sub reward fan-out` | `Server/Play/Infrastructure/ZLink/Spots/BingoRoomSpot/bingo_room_spot.hpp` | message-flow | done | `bingo.room.reward` 의미의 reward event를 room Spot에서 publish/subscribe한다. |
-| `common: payload codec` | `Shared/Contracts/messages.hpp`, role별 host factory, `Client/main.cpp` | codec | done | stream, channel, actor, Spot payload는 root에서 한 번 등록한 C++ framework Protobuf codec extension과 `application/x-protobuf` stream codec 경로를 사용한다. |
+| `common: payload codec` | `Shared/Contracts/messages.hpp`, `Client/main.cpp` | codec | done | channel, actor, Spot payload는 C++ Framework 내장 Protobuf codec을 쓰고, stream payload는 connector의 `application/x-protobuf` typed codec을 사용한다. |
 | `common: public connector wait interface로 push 대기` | `Client/bingo_client_scenario.hpp` | validation | done | wait filter와 future를 직접 사용하고 sample-local inbox로 숨기지 않는다. |
 | `common: `bingo=completed` marker` | `Client/main.cpp`, `run_sample.sh` | validation | done | runner가 client log marker를 검사한다. |
 | `common: stream response와 Notify handler marker` | `Client/bingo_client_scenario.hpp`, `run_sample.sh`, `run_sample.ps1` | validation | done | typed response 처리와 notify handler marker를 검사한다. |

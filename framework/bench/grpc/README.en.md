@@ -502,11 +502,11 @@ production performance or superiority across every payload is made.
 
 | Language | gRPC library and server | Framework module | Raw binding | protobuf codec |
 |------|--------------------------|----------------|-------------|----------------|
-| `dotnet` | ASP.NET Core gRPC | `framework/languages/dotnet/src/Zlink.Framework` | `bindings/dotnet` | `Zlink.Framework.Codecs.Protobuf` |
-| `node` | `@grpc/grpc-js` | `framework/languages/node/packages/framework` | `bindings/node` | `packages/framework-codec-protobuf` |
-| `java` | grpc-java | `zlink-framework-core` | `bindings/java` | `zlink-framework-codec-protobuf` |
+| `dotnet` | ASP.NET Core gRPC | `framework/languages/dotnet/src/Zlink.Framework` | `bindings/dotnet` | `Zlink.Framework` |
+| `node` | `@grpc/grpc-js` | `framework/languages/node/packages/framework` | `bindings/node` | Framework built-in codec |
+| `java` | grpc-java | `zlink-framework-core` | `bindings/java` | Framework built-in codec |
 | `kotlin` | grpc-kotlin coroutine stub | `zlink-framework-kotlin` | `bindings/kotlin` | Uses the same codec as Java |
-| `cpp` | `grpc++` and `grpc_cpp_plugin` from the Framework vcpkg manifest's `bench` feature | `framework/languages/cpp/framework` | `bindings/cpp` | `zlink::framework_codec_protobuf` |
+| `cpp` | `grpc++` and `grpc_cpp_plugin` from the Framework vcpkg manifest's `bench` feature | `framework/languages/cpp/framework` | `bindings/cpp` | `zlink::framework` (built-in Protobuf) |
 
 A's HTTP trigger listener uses each language's standard HTTP server (ASP.NET Core minimal API, Node
 `http`, the JDK `HttpServer`, C++ framework HTTP hosting). The listener sits outside the measured
@@ -531,10 +531,10 @@ payload reply; gRPC `Command` serializes its existing `Empty` response.
 
 | Language | Raw request/reply serialization and receive parsing | gRPC | Framework |
 |---|---|---|---|
-| Java | A fresh `BenchPayload`: `toByteArray` / `parseFrom` | grpc-java serializes/parses the same generated type | `ZLinkProtobufCodec` serializes/parses the same generated type |
+| Java | A fresh `BenchPayload`: `toByteArray` / `parseFrom` | grpc-java serializes/parses the same generated type | The core built-in Protobuf codec serializes/parses the same generated type |
 | .NET | A fresh `BenchPayload`: `WriteTo` / `Parser.ParseFrom` | Google.Protobuf based gRPC serializes/parses the same generated type | Protobuf codec serializes/parses the same generated type |
 | C++ | A fresh `BenchPayload`: protobuf serialization / `ParseFromArray` | libgrpc++ serializes/parses the same generated type | Protobuf codec serializes/parses the same generated type |
-| Node | A fresh `BenchPayload` DTO through the existing proto-loader serializer / deserializer | Uses the same proto-loader protobuf serializer / deserializer | Connects the same proto-loader serializer / deserializer to the schema envelope codec |
+| Node | A fresh `BenchPayload` DTO through the existing proto-loader serializer / deserializer | Uses the same proto-loader protobuf serializer / deserializer | The Framework built-in Protobuf codec serializes/parses the protobufjs `BenchPayload` generated from the same proto |
 | C binding | C++ driver creates a generated `BenchPayload` per message and uses existing libprotobuf | Same generated type and libprotobuf | No C framework row |
 
 The C binding bench uses `.cpp` drivers and already depends on protobuf. Raw shares that dependency;

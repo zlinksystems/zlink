@@ -383,8 +383,6 @@ internal sealed class ZLinkStreamSessionRuntime : IAsyncDisposable
                     )
                     .ConfigureAwait(false);
             },
-            Math.Max(payload.Size, 0),
-            Math.Max(header.Size, 0),
             applicationJobAdmission is not null,
             authentication
         );

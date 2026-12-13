@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { allocatePayloadBytes } = require('../../packages/framework/dist/contracts/Common/payload-slab');
 const { ZLinkBufferMessage } = require('../../packages/framework/dist/runtime/backend/runtime-message');
-const { decodeFrameworkTypedPayloadMessage } = require('../../packages/framework/dist/runtime/messaging/payload-codec');
+const { decodeFrameworkPayloadMessage } = require('../../packages/framework/dist/runtime/messaging/payload-codec');
 
 function startSlab() {
   let bytes;
@@ -74,7 +74,7 @@ test('4 KiB typed decode returns an independent backing store, not a shared view
   class BinaryValue {}
   const contentType = 'application/x-ownership-test';
   const registry = new Map([[contentType, { deserialize: payload => payload.data() }]]);
-  const retained = decodeFrameworkTypedPayloadMessage(message, registry, BinaryValue, contentType);
+  const retained = decodeFrameworkPayloadMessage(message, registry, BinaryValue, contentType);
   assert.equal(retained.constructor, Uint8Array);
   assert.equal(Buffer.isBuffer(retained), false);
   assert.equal(retained.byteLength, 4096);

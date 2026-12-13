@@ -52,9 +52,7 @@ export function encodeRemoteBoundSessionSendPayload(input: {
   readonly actorGeneration?: string;
   readonly actorOwnershipGeneration?: string;
   readonly relocationSealId?: string;
-  readonly message: unknown;
-  readonly boundPacketName?: string;
-  readonly metadata: ReadonlyMap<string, string>;
+  readonly frame: Uint8Array;
   readonly flowId?: string;
   readonly flowOrigin?: import('../../contracts').ZLinkFlowOrigin;
   readonly actorPacketTarget?: unknown;
@@ -62,7 +60,7 @@ export function encodeRemoteBoundSessionSendPayload(input: {
   return {
     packetName: ZLINK_REMOTE_BOUND_SESSION_SEND_PACKET,
     ...input,
-    metadata: Object.fromEntries(input.metadata),
+    frame: encodeFrame(input.frame),
     // Spec 27 §3: the wire representation of flow_origin is lowercase
     // (`inbound|timer|application|lifecycle`); the capitalized value is the
     // internal TypeScript union only.
@@ -78,19 +76,19 @@ function encodeWireFlowOrigin(
 
 export function encodeRemoteBoundSessionResponsePayload(input: {
   readonly actorId: string;
-  readonly boundPacketName: string;
-  readonly requestSeq: bigint;
-  readonly message: unknown;
-  readonly metadata: ReadonlyMap<string, string>;
-  readonly compressPayload: boolean;
+  readonly frame: Uint8Array;
   readonly actorPacketTarget?: unknown;
 }): Record<string, unknown> {
   return {
     packetName: ZLINK_REMOTE_BOUND_SESSION_RESPONSE_PACKET,
-    ...input,
-    requestSeq: input.requestSeq.toString(),
-    metadata: Object.fromEntries(input.metadata)
+    actorId: input.actorId,
+    frame: encodeFrame(input.frame),
+    actorPacketTarget: input.actorPacketTarget
   };
+}
+
+function encodeFrame(frame: Uint8Array): string {
+  return Buffer.from(frame.buffer, frame.byteOffset, frame.byteLength).toString('base64');
 }
 
 export function encodeRemoteBoundSessionErrorPayload(input: {
@@ -121,9 +119,7 @@ export function decodeRemoteBoundSessionSendPayload(payload: unknown): {
   readonly actorGeneration?: string;
   readonly actorOwnershipGeneration?: string;
   readonly relocationSealId?: string;
-  readonly message: unknown;
-  readonly boundPacketName?: string;
-  readonly metadata?: Record<string, string>;
+  readonly frame: Buffer;
   readonly flowId?: string;
   readonly flowOrigin?: import('../../contracts').ZLinkFlowOrigin;
   readonly actorPacketTarget?: unknown;
@@ -132,7 +128,8 @@ export function decodeRemoteBoundSessionSendPayload(payload: unknown): {
     typeof payload !== 'object' ||
     payload === null ||
     (payload as { packetName?: unknown }).packetName !== ZLINK_REMOTE_BOUND_SESSION_SEND_PACKET ||
-    typeof (payload as { actorId?: unknown }).actorId !== 'string'
+    typeof (payload as { actorId?: unknown }).actorId !== 'string' ||
+    typeof (payload as { frame?: unknown }).frame !== 'string'
   ) {
     throw new Error('Remote bound session send payload is invalid.');
   }
@@ -144,9 +141,7 @@ export function decodeRemoteBoundSessionSendPayload(payload: unknown): {
     actorGeneration: optionalString(payload, 'actorGeneration'),
     actorOwnershipGeneration: optionalString(payload, 'actorOwnershipGeneration'),
     relocationSealId: optionalString(payload, 'relocationSealId'),
-    message: (payload as { message?: unknown }).message,
-    boundPacketName: optionalString(payload, 'boundPacketName'),
-    metadata: metadataRecordOf((payload as { metadata?: unknown }).metadata),
+    frame: Buffer.from((payload as { frame: string }).frame, 'base64'),
     flowId: optionalString(payload, 'flowId'),
     flowOrigin: optionalFlowOrigin(payload),
     actorPacketTarget: (payload as { actorPacketTarget?: unknown }).actorPacketTarget
@@ -175,18 +170,23 @@ function optionalFlowOrigin(
 
 export function decodeRemoteBoundSessionResponsePayload(payload: unknown): {
   readonly actorId: string;
-  readonly message: unknown;
-  readonly boundPacketName: string;
-  readonly requestSeq: bigint;
-  readonly metadata?: Record<string, string>;
-  readonly compressPayload: boolean;
+  readonly frame: Buffer;
   readonly actorPacketTarget?: unknown;
 } {
-  const decoded = decodeRemoteBoundSessionControlPayload(
-    payload,
-    ZLINK_REMOTE_BOUND_SESSION_RESPONSE_PACKET
-  );
-  return { ...decoded, message: (payload as { message?: unknown }).message };
+  if (
+    typeof payload !== 'object' ||
+    payload === null ||
+    (payload as { packetName?: unknown }).packetName !== ZLINK_REMOTE_BOUND_SESSION_RESPONSE_PACKET ||
+    typeof (payload as { actorId?: unknown }).actorId !== 'string' ||
+    typeof (payload as { frame?: unknown }).frame !== 'string'
+  ) {
+    throw new Error('Remote bound session response payload is invalid.');
+  }
+  return {
+    actorId: (payload as { actorId: string }).actorId,
+    frame: Buffer.from((payload as { frame: string }).frame, 'base64'),
+    actorPacketTarget: (payload as { actorPacketTarget?: unknown }).actorPacketTarget
+  };
 }
 
 export function decodeRemoteBoundSessionErrorPayload(payload: unknown): {
@@ -197,17 +197,23 @@ export function decodeRemoteBoundSessionErrorPayload(payload: unknown): {
   readonly metadata?: Record<string, string>;
   readonly actorPacketTarget?: unknown;
 } {
-  const decoded = decodeRemoteBoundSessionControlPayload(
-    payload,
-    ZLINK_REMOTE_BOUND_SESSION_ERROR_PACKET
-  );
+  if (
+    typeof payload !== 'object' ||
+    payload === null ||
+    (payload as { packetName?: unknown }).packetName !== ZLINK_REMOTE_BOUND_SESSION_ERROR_PACKET ||
+    typeof (payload as { actorId?: unknown }).actorId !== 'string' ||
+    typeof (payload as { boundPacketName?: unknown }).boundPacketName !== 'string' ||
+    typeof (payload as { requestSeq?: unknown }).requestSeq !== 'string'
+  ) {
+    throw new Error('Remote bound session error payload is invalid.');
+  }
   return {
-    actorId: decoded.actorId,
+    actorId: (payload as { actorId: string }).actorId,
+    boundPacketName: (payload as { boundPacketName: string }).boundPacketName,
+    requestSeq: BigInt((payload as { requestSeq: string }).requestSeq),
     error: (payload as { error?: unknown }).error,
-    boundPacketName: decoded.boundPacketName,
-    requestSeq: decoded.requestSeq,
-    metadata: decoded.metadata,
-    actorPacketTarget: decoded.actorPacketTarget
+    metadata: metadataRecordOf((payload as { metadata?: unknown }).metadata),
+    actorPacketTarget: (payload as { actorPacketTarget?: unknown }).actorPacketTarget
   };
 }
 
@@ -220,37 +226,6 @@ export function streamMetadataMap(metadata: unknown): ReadonlyMap<string, string
     return new Map(maybeValues.values);
   }
   return new Map();
-}
-
-function decodeRemoteBoundSessionControlPayload(
-  payload: unknown,
-  packetName: string
-): {
-  readonly actorId: string;
-  readonly boundPacketName: string;
-  readonly requestSeq: bigint;
-  readonly metadata?: Record<string, string>;
-  readonly compressPayload: boolean;
-  readonly actorPacketTarget?: unknown;
-} {
-  if (
-    typeof payload !== 'object' ||
-    payload === null ||
-    (payload as { packetName?: unknown }).packetName !== packetName ||
-    typeof (payload as { actorId?: unknown }).actorId !== 'string' ||
-    typeof (payload as { boundPacketName?: unknown }).boundPacketName !== 'string' ||
-    typeof (payload as { requestSeq?: unknown }).requestSeq !== 'string'
-  ) {
-    throw new Error('Remote bound session control payload is invalid.');
-  }
-  return {
-    actorId: (payload as { actorId: string }).actorId,
-    boundPacketName: (payload as { boundPacketName: string }).boundPacketName,
-    requestSeq: BigInt((payload as { requestSeq: string }).requestSeq),
-    metadata: metadataRecordOf((payload as { metadata?: unknown }).metadata),
-    compressPayload: (payload as { compressPayload?: unknown }).compressPayload === true,
-    actorPacketTarget: (payload as { actorPacketTarget?: unknown }).actorPacketTarget
-  };
 }
 
 function metadataRecordOf(rawMetadata: unknown): Record<string, string> {

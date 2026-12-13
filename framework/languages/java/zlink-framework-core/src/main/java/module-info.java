@@ -1,6 +1,7 @@
 module systems.zlink.framework {
     requires zlink.framework.json.internal;
     requires transitive systems.zlink;
+    requires transitive com.google.protobuf;
     requires transitive zlink.framework.provider.abstractions;
     requires zlink.framework.binding.internal;
     requires com.fasterxml.jackson.databind;
@@ -31,6 +32,8 @@ module systems.zlink.framework {
     exports systems.zlink.framework.runtime.internal.backend to
             zlink.framework.spring.boot.starter,
             zlink.framework.testkit;
+    exports systems.zlink.framework.runtime.internal.calls to
+            zlink.framework.kotlin;
     exports systems.zlink.framework.runtime.internal.diagnostics to
             zlink.framework.kotlin;
     exports systems.zlink.framework.runtime.internal.handlers to
@@ -41,7 +44,7 @@ module systems.zlink.framework {
             zlink.framework.spring.boot.starter;
     exports systems.zlink.framework.runtime.internal.metrics to
             zlink.framework.spring.boot.starter;
-    exports systems.zlink.framework.runtime.internal.messaging to
+    exports systems.zlink.framework.runtime.internal.codecs to
             zlink.framework.codec.protobuf;
     exports systems.zlink.framework.runtime.messaging to
             zlink.framework.testkit;

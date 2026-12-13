@@ -43,6 +43,7 @@ assembly Zlink.Framework
     method abstract Zlink.Framework.Contracts.Actors.IZLinkActorCreateCall Request(Zlink.Framework.Contracts.Messaging.ZLinkMessage request [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method abstract Zlink.Framework.Contracts.Actors.IZLinkActorCreateCall Request<TRequest>(TRequest? request [nullability=read:nullable,write:nullable]) [return=read:not-null,write:not-null]
       generic TRequest variance=invariant nullable=nullable
+    method virtual Zlink.Framework.Contracts.Actors.ZLinkActorCreateResult Submit(System.Threading.CancellationToken cancellationToken = default [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method abstract Zlink.Framework.Contracts.Actors.IZLinkActorCreateCall Timeout(System.TimeSpan timeout [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method abstract System.Threading.Tasks.ValueTask<Zlink.Framework.Contracts.Actors.ZLinkActorCreateResult> Yield(System.Threading.CancellationToken cancellationToken = default [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
   type interface Zlink.Framework.Contracts.Actors.IZLinkActorDeferredJoinCall
@@ -59,6 +60,7 @@ assembly Zlink.Framework
     method abstract Zlink.Framework.Contracts.Actors.IZLinkActorGetOrCreateCall Request(Zlink.Framework.Contracts.Messaging.ZLinkMessage request [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method abstract Zlink.Framework.Contracts.Actors.IZLinkActorGetOrCreateCall Request<TRequest>(TRequest? request [nullability=read:nullable,write:nullable]) [return=read:not-null,write:not-null]
       generic TRequest variance=invariant nullable=nullable
+    method virtual Zlink.Framework.Contracts.Actors.ZLinkActorCreateResult Submit(System.Threading.CancellationToken cancellationToken = default [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method abstract Zlink.Framework.Contracts.Actors.IZLinkActorGetOrCreateCall Timeout(System.TimeSpan timeout [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method abstract System.Threading.Tasks.ValueTask<Zlink.Framework.Contracts.Actors.ZLinkActorCreateResult> Yield(System.Threading.CancellationToken cancellationToken = default [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
   type interface Zlink.Framework.Contracts.Actors.IZLinkActorJoinEntrySpotCall : Zlink.Framework.Contracts.Actors.IZLinkActorDeferredJoinCall
@@ -77,13 +79,16 @@ assembly Zlink.Framework
     method abstract System.Threading.Tasks.ValueTask<System.Byte[]> CaptureAsync(TActor actor [nullability=read:not-null,write:not-null], System.Threading.CancellationToken cancellationToken [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method abstract System.Threading.Tasks.ValueTask RestoreAsync(TActor actor [nullability=read:not-null,write:not-null], System.ReadOnlyMemory<System.Byte> payload [nullability=read:not-null,write:not-null], System.Threading.CancellationToken cancellationToken [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
   type interface Zlink.Framework.Contracts.Actors.IZLinkActorRequestCall : Zlink.Framework.Contracts.Channels.IZLinkMetadataCall<Zlink.Framework.Contracts.Actors.IZLinkActorRequestCall>
-    method abstract Zlink.Framework.Contracts.Channels.ZLinkRequest<TReply?> Async<TReply>(System.Threading.CancellationToken cancellationToken = default [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
+    method abstract Zlink.Framework.Contracts.Channels.ZLinkRequest<TReply> Async<TReply>(System.Threading.CancellationToken cancellationToken = default [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
       generic TReply variance=invariant nullable=unspecified
+    method virtual TReply? Submit<TReply>() [return=read:nullable,write:nullable]
+      generic TReply variance=invariant nullable=nullable
     method abstract Zlink.Framework.Contracts.Actors.IZLinkActorRequestCall Timeout(System.TimeSpan timeout [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
-    method abstract System.Threading.Tasks.ValueTask<TReply?> Yield<TReply>(System.Threading.CancellationToken cancellationToken = default [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
+    method abstract System.Threading.Tasks.ValueTask<TReply> Yield<TReply>(System.Threading.CancellationToken cancellationToken = default [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
       generic TReply variance=invariant nullable=unspecified
   type interface Zlink.Framework.Contracts.Actors.IZLinkActorSendCall : Zlink.Framework.Contracts.Channels.IZLinkMetadataCall<Zlink.Framework.Contracts.Actors.IZLinkActorSendCall>
     method abstract System.Threading.Tasks.ValueTask Async() [return=read:not-null,write:not-null]
+    method virtual System.Void Submit() [return=read:not-null,write:not-null]
   type abstract-class Zlink.Framework.Contracts.Actors.ZLinkActorCreateResult : System.IEquatable<Zlink.Framework.Contracts.Actors.ZLinkActorCreateResult>
     method abstract Zlink.Framework.Contracts.Actors.ZLinkActorCreateResult <Clone>$() [return=read:not-null,write:not-null]
     method override System.Boolean Equals(System.Object? obj [nullability=read:nullable,write:nullable]) [return=read:not-null,write:not-null]
@@ -207,12 +212,14 @@ assembly Zlink.Framework
       generic TEvent variance=invariant nullable=nullable
   type interface Zlink.Framework.Contracts.Channels.IZLinkFanoutPublishCall
     method abstract System.Threading.Tasks.ValueTask Async(System.Threading.CancellationToken cancellationToken = default [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
+    method virtual System.Void Submit(System.Threading.CancellationToken cancellationToken = default [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
   type interface Zlink.Framework.Contracts.Channels.IZLinkMetadataCall<TSelf>
     generic TSelf variance=invariant nullable=nullable
     method abstract TSelf? Metadata(System.String key [nullability=read:not-null,write:not-null], System.String value [nullability=read:not-null,write:not-null]) [return=read:nullable,write:nullable]
     method abstract TSelf? Metadata(Zlink.Framework.Contracts.Streams.ZLinkMessageMetadata metadata [nullability=read:not-null,write:not-null]) [return=read:nullable,write:nullable]
   type interface Zlink.Framework.Contracts.Channels.IZLinkPublishCall : Zlink.Framework.Contracts.Channels.IZLinkMetadataCall<Zlink.Framework.Contracts.Channels.IZLinkPublishCall>
     method abstract System.Threading.Tasks.ValueTask Async(System.Threading.CancellationToken cancellationToken = default [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
+    method virtual System.Void Submit(System.Threading.CancellationToken cancellationToken = default [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
   type interface Zlink.Framework.Contracts.Channels.IZLinkRequestCall : Zlink.Framework.Contracts.Channels.IZLinkMetadataCall<Zlink.Framework.Contracts.Channels.IZLinkRequestCall>
     method abstract Zlink.Framework.Contracts.Channels.ZLinkRequest<TReply> Async<TReply>(System.Threading.CancellationToken cancellationToken = default [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
       generic TReply variance=invariant nullable=unspecified
@@ -1343,6 +1350,7 @@ assembly Zlink.Framework
     method abstract Zlink.Framework.Contracts.Spots.IZLinkSpotCreateCall Request(Zlink.Framework.Contracts.Messaging.ZLinkMessage request [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method abstract Zlink.Framework.Contracts.Spots.IZLinkSpotCreateCall Request<TRequest>(TRequest? request [nullability=read:nullable,write:nullable]) [return=read:not-null,write:not-null]
       generic TRequest variance=invariant nullable=nullable
+    method virtual Zlink.Framework.Contracts.Spots.ZLinkSpotCreateResult Submit(System.Threading.CancellationToken cancellationToken = default [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method abstract Zlink.Framework.Contracts.Spots.IZLinkSpotCreateCall Timeout(System.TimeSpan timeout [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method abstract System.Threading.Tasks.ValueTask<Zlink.Framework.Contracts.Spots.ZLinkSpotCreateResult> Yield(System.Threading.CancellationToken cancellationToken = default [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
   type interface Zlink.Framework.Contracts.Spots.IZLinkSpotGetOrCreateCall
@@ -1351,6 +1359,7 @@ assembly Zlink.Framework
     method abstract Zlink.Framework.Contracts.Spots.IZLinkSpotGetOrCreateCall Request(Zlink.Framework.Contracts.Messaging.ZLinkMessage request [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method abstract Zlink.Framework.Contracts.Spots.IZLinkSpotGetOrCreateCall Request<TRequest>(TRequest? request [nullability=read:nullable,write:nullable]) [return=read:not-null,write:not-null]
       generic TRequest variance=invariant nullable=nullable
+    method virtual Zlink.Framework.Contracts.Spots.ZLinkSpotCreateResult Submit(System.Threading.CancellationToken cancellationToken = default [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method abstract Zlink.Framework.Contracts.Spots.IZLinkSpotGetOrCreateCall Timeout(System.TimeSpan timeout [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method abstract System.Threading.Tasks.ValueTask<Zlink.Framework.Contracts.Spots.ZLinkSpotCreateResult> Yield(System.Threading.CancellationToken cancellationToken = default [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
   type interface Zlink.Framework.Contracts.Spots.IZLinkSpotHandlerRegistry : Zlink.Framework.Contracts.Spots.IZLinkActorHandlerRegistry
@@ -1397,6 +1406,8 @@ assembly Zlink.Framework
     method abstract Zlink.Framework.Contracts.Spots.IZLinkSpotRequestCall InMesh(System.String meshName [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method abstract Zlink.Framework.Contracts.Spots.IZLinkSpotRequestCall InstanceSpot() [return=read:not-null,write:not-null]
     method abstract Zlink.Framework.Contracts.Spots.IZLinkSpotRequestCall InstanceSpot(System.String instanceSpotType [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
+    method virtual TReply? Submit<TReply>() [return=read:nullable,write:nullable]
+      generic TReply variance=invariant nullable=nullable
     method abstract Zlink.Framework.Contracts.Spots.IZLinkSpotRequestCall Timeout(System.TimeSpan timeout [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method abstract System.Threading.Tasks.ValueTask<TReply> Yield<TReply>(System.Threading.CancellationToken cancellationToken = default [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
       generic TReply variance=invariant nullable=unspecified
@@ -1411,6 +1422,7 @@ assembly Zlink.Framework
     method abstract Zlink.Framework.Contracts.Spots.IZLinkSpotSendCall InMesh(System.String meshName [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
     method abstract Zlink.Framework.Contracts.Spots.IZLinkSpotSendCall InstanceSpot() [return=read:not-null,write:not-null]
     method abstract Zlink.Framework.Contracts.Spots.IZLinkSpotSendCall InstanceSpot(System.String instanceSpotType [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
+    method virtual System.Void Submit() [return=read:not-null,write:not-null]
   type interface Zlink.Framework.Contracts.Spots.IZLinkSpotSubscriptionHandler<TSpot, TEvent>
     generic TSpot variance=invariant nullable=unspecified
     where TSpot : class
@@ -1547,6 +1559,7 @@ assembly Zlink.Framework
       generic TMessage variance=invariant nullable=nullable
   type interface Zlink.Framework.Contracts.Streams.IZLinkBoundSessionSendCall : Zlink.Framework.Contracts.Channels.IZLinkMetadataCall<Zlink.Framework.Contracts.Streams.IZLinkBoundSessionSendCall>
     method abstract System.Threading.Tasks.ValueTask Async() [return=read:not-null,write:not-null]
+    method virtual System.Void Submit() [return=read:not-null,write:not-null]
     method abstract Zlink.Framework.Contracts.Streams.IZLinkBoundSessionSendCall Unreliable(System.Byte channel [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
   type interface Zlink.Framework.Contracts.Streams.IZLinkConnectTokens
     method abstract System.Boolean TryVerify(System.ReadOnlySpan<System.Byte> token [nullability=read:not-null,write:not-null], System.UInt64 clientId [nullability=read:not-null,write:not-null], out Zlink.Framework.Contracts.Streams.ZLinkConnectTokenClaims claims [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
@@ -1600,9 +1613,11 @@ assembly Zlink.Framework
   type interface Zlink.Framework.Contracts.Streams.IZLinkSessionReplyCall
     method abstract System.Threading.Tasks.ValueTask Async() [return=read:not-null,write:not-null]
     method abstract Zlink.Framework.Contracts.Streams.IZLinkSessionReplyCall Compress() [return=read:not-null,write:not-null]
+    method virtual System.Void Submit() [return=read:not-null,write:not-null]
   type interface Zlink.Framework.Contracts.Streams.IZLinkSessionSendCall : Zlink.Framework.Contracts.Channels.IZLinkMetadataCall<Zlink.Framework.Contracts.Streams.IZLinkSessionSendCall>
     method abstract System.Threading.Tasks.ValueTask Async() [return=read:not-null,write:not-null]
     method abstract Zlink.Framework.Contracts.Streams.IZLinkSessionSendCall Compress() [return=read:not-null,write:not-null]
+    method virtual System.Void Submit() [return=read:not-null,write:not-null]
     method abstract Zlink.Framework.Contracts.Streams.IZLinkSessionSendCall Unreliable(System.Byte channel [nullability=read:not-null,write:not-null]) [return=read:not-null,write:not-null]
   type interface Zlink.Framework.Contracts.Streams.IZLinkStream
     property System.String? LocalAddr { get; } [nullability=read:nullable,write:unknown]

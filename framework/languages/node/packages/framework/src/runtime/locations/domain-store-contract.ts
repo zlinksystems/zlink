@@ -142,6 +142,8 @@ export interface ZLinkDomainLocationStore {
     signal?: AbortSignal
   ): Promise<ZLinkAuthorityScanResult>;
 
+  readCreationRequest(reservationId: string, signal?: AbortSignal): Promise<Uint8Array | undefined>;
+
   readCreationTerminal(
     operation: ZLinkCreationOperationIdentity,
     signal?: AbortSignal

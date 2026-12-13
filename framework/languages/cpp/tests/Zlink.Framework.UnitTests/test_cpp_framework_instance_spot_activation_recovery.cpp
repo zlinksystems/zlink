@@ -189,7 +189,8 @@ static void verify_ready_recovery_root_deletion (bool local_available)
     {
       public:
         fw::task_t<fw::authority_read_result_t>
-        read_authority_core (fw::authority_key_t key, std::stop_token stop = {}) override
+        read_authority_core (fw::authority_key_t key,
+                             zlink::framework::location_store_cancellation_t stop = {}) override
         {
             auto result =
               co_await rt::in_memory_location_repository_t::read_authority_core (key, stop);

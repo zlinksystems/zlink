@@ -159,10 +159,9 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
         const auto count =
           std::move (
             node->dispatch_hosted_ready (
-              [&] (const host::ready_record_t &owner, const host::receive_record_t &record,
+              [&] (const host::ready_record_t &owner, host::receive_record_t &record,
                    std::vector<zlink::message_t> parts, application_job_queue_t::permit_t permit) {
-                  auto accepted_record = record;
-                  accepted_record.received_at = std::chrono::system_clock::now ();
+                  record.received_at = std::chrono::system_clock::now ();
                   trace_mesh_application ("callback", record, parts.size ());
                   detail::spot_node_runtime_t spot_runtime (registration->spot_state);
                   const bool transfer_dispatch =
@@ -180,7 +179,6 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
                             || record.kind == host::record_kind_t::spot_multicast
                             || record.kind == host::record_kind_t::spot_control));
                   const auto retain_mailbox_reservation = record.retain_mailbox_reservation;
-                  const auto complete_stateful_dispatch = record.complete_stateful_dispatch;
                   const auto release_mailbox_reservation = record.release_mailbox_reservation;
                   const auto release_mailbox = [&] {
                       if (release_mailbox_reservation) {
@@ -188,7 +186,10 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
                       }
                   };
                   terminal_callback_guard_t release_guard (release_mailbox_reservation);
-                  terminal_callback_guard_t stateful_guard (complete_stateful_dispatch);
+                  terminal_callback_guard_t stateful_guard ([&record] {
+                      if (record.complete_stateful_dispatch)
+                          record.complete_stateful_dispatch ();
+                  });
                   auto run_direct = [this] (auto &&work) {
                       {
                           std::lock_guard lock (host._dispatch_gate_mutex);
@@ -224,9 +225,9 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
                                   return;
                               }
                               handled = spot_runtime.dispatch_mesh_record (
-                                owner, accepted_record, parts, header.value (), *host._services,
+                                owner, record, parts, header.value (), *host._services,
                                 *host._serializers, {}, nullptr,
-                                handler_entry_t (record.before_application_handler,
+                                handler_entry_t (std::move (record.before_application_handler),
                                                  std::move (permit)));
                           });
                       }
@@ -243,23 +244,31 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
                       mesh::service_mailbox_record_t mailbox_record;
                       mailbox_record.owner = mesh::service_mailbox_t::application_owner (owner);
                       mailbox_record.domain = mesh::service_mailbox_domain_t::application;
-                      mailbox_record.before_application_handler = record.before_application_handler;
                       mailbox_record.application_permit.emplace (std::move (permit));
-                      mailbox_record.application.emplace (host::local_application_dispatch_t{
-                        owner, accepted_record, std::move (parts)});
+                      auto &application =
+                        mailbox_record.application.emplace (host::local_application_dispatch_t{
+                          owner, std::move (record), std::move (parts)});
+                      mailbox_record.before_application_handler =
+                        std::move (application.record.before_application_handler);
+                      stateful_guard.dismiss ();
+                      terminal_callback_guard_t queued_stateful_guard ([&mailbox_record] {
+                          if (mailbox_record.application
+                              && mailbox_record.application->record.complete_stateful_dispatch)
+                              mailbox_record.application->record.complete_stateful_dispatch ();
+                      });
                       const auto accepted =
                         node->native_node ().transport ().mailbox ().try_enqueue (
                           std::move (mailbox_record));
                       if (!accepted) {
-                          reject_application_request (record,
-                                                      std::move (mailbox_record.application->parts),
-                                                      framework_error_kind_t::shutting_down,
-                                                      "MeshNode application mailbox is closed");
+                          reject_application_request (
+                            application.record.kind, application.record.reply_token,
+                            std::move (application.parts), framework_error_kind_t::shutting_down,
+                            "MeshNode application mailbox is closed");
                           return;
                       }
                       if (retain_mailbox_reservation)
                           retain_mailbox_reservation ();
-                      stateful_guard.dismiss ();
+                      queued_stateful_guard.dismiss ();
                       release_guard.dismiss ();
                       return;
                   }
@@ -275,8 +284,8 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
                           // Native receives already own their work; this transfers only
                           // the existing terminal callbacks, without an application job.
                           auto terminal = std::make_shared<application_dispatch_terminal_owner_t> (
-                            nullptr, complete_stateful_dispatch, release_mailbox_reservation,
-                            handler_entry_t{});
+                            nullptr, std::move (record.complete_stateful_dispatch),
+                            release_mailbox_reservation, handler_entry_t{});
                           stateful_guard.dismiss ();
                           release_guard.dismiss ();
                           if (retain_mailbox_reservation)
@@ -284,7 +293,7 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
                           direct_terminal = [terminal] { terminal->settle (); };
                       }
                       const auto handled = spot_runtime.dispatch_mesh_record (
-                        owner, accepted_record, parts, decoded_header.value (), *host._services,
+                        owner, record, parts, decoded_header.value (), *host._services,
                         *host._serializers, direct_terminal);
                       if (handled || !decoded_header.value ()) {
                           return;
@@ -292,7 +301,7 @@ struct mesh_node_host_service_t::node_receive_role_t final : offload_executor_t:
                       detail::mesh_record_dispatcher_t dispatcher (
                         *host._services, *host._serializers, registration->handlers, *host._filters,
                         host._dispatch_options, {}, registration);
-                      auto pending = dispatcher.dispatch (accepted_record, std::move (parts),
+                      auto pending = dispatcher.dispatch (record, std::move (parts),
                                                           std::move (*decoded_header.value ()), {},
                                                           host._application_dispatch.get ());
                   });

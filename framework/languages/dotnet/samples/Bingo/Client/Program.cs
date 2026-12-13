@@ -1,7 +1,7 @@
+using Zlink.Framework.Codecs.Protobuf;
 using Bingo.Client.Configuration;
 using Microsoft.Extensions.Logging;
 using Systems.Zlink.Stream.Connector.Contracts;
-using Zlink.Framework.Codecs.Protobuf;
 using Zlink.Samples.Logging;
 
 namespace Bingo.Client;

@@ -25,6 +25,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreVersionCondition;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteApplied;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
+import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -42,7 +43,6 @@ import java.util.concurrent.CompletionStage;
 /** Stores and validates immutable Location inventory records. */
 final class ZLinkAggregateInventoryStore {
     static final int MAX_PAGE_ENTRIES = 1_024;
-    static final int MAX_PAGE_BYTES = 1 << 20;
     private static final int MAX_TREE_LEVELS = 32;
     private static final String PREFIX = "zlink:v11:aggregate-inventory:";
     private static final HexFormat HEX = HexFormat.of();
@@ -281,7 +281,7 @@ final class ZLinkAggregateInventoryStore {
         return readValue(key, cancellation)
                 .thenCompose(
                         bytes -> {
-                            if (bytes.length > MAX_PAGE_BYTES
+                            if (bytes.length > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES
                                     || !reference.sha256().equals(hash(bytes))) {
                                 throw dataLost(
                                         "aggregate inventory page checksum is invalid: "
@@ -457,9 +457,9 @@ final class ZLinkAggregateInventoryStore {
     }
 
     private static boolean validBodies(byte[] payload, byte[] membership) {
-        return payload.length <= MAX_PAGE_BYTES
+        return payload.length <= ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES
                 && membership.length > 0
-                && membership.length <= MAX_PAGE_BYTES;
+                && membership.length <= ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES;
     }
 
     /**
@@ -550,7 +550,7 @@ final class ZLinkAggregateInventoryStore {
         return readValue(participantPayloadKey(fence, index), cancellation)
                 .thenApply(
                         payload -> {
-                            if (payload.length > MAX_PAGE_BYTES
+                            if (payload.length > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES
                                     || !Arrays.equals(expectedHash, sha256(payload))) {
                                 throw dataLost("aggregate participant payload is invalid");
                             }
@@ -644,7 +644,8 @@ final class ZLinkAggregateInventoryStore {
                 ObjectNode item = items.get(offset);
                 int nextCount = count + (level == 0 ? 1 : number(item, "entryCount"));
                 int nextBytes = elementBytes + canonical(item).length + (values.isEmpty() ? 0 : 1);
-                if (overhead + Integer.toString(nextCount).length() + nextBytes > MAX_PAGE_BYTES) {
+                if (overhead + Integer.toString(nextCount).length() + nextBytes
+                        > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES) {
                     if (values.isEmpty()) {
                         throw new IllegalArgumentException(
                                 "aggregate inventory item exceeds 1 MiB");
@@ -703,7 +704,7 @@ final class ZLinkAggregateInventoryStore {
 
     static ObjectNode object(byte[] bytes, String... fields) {
         try {
-            if (bytes.length > MAX_PAGE_BYTES) {
+            if (bytes.length > ZLinkLocationStoreLimits.MAXIMUM_VALUE_BYTES) {
                 throw dataLost("aggregate JSON exceeds 1 MiB");
             }
             ObjectNode value = object(JSON.readTree(bytes), fields);

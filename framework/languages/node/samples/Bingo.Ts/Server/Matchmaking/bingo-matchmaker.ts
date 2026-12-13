@@ -8,7 +8,7 @@ import type {
   ZLinkSpotTimerHandler,
   ZLinkTimerTick
 } from '@zlink-systems/framework';
-import type {
+import {
   ReserveBingoRoomReq,
   ReserveBingoRoomRes
 } from '../../Shared/Contracts/bingo-messages.generated';
@@ -30,6 +30,8 @@ class ReserveBingoRoomHandler implements ZLinkSpotRequestHandler<
   ReserveBingoRoomReq,
   ReserveBingoRoomRes
 > {
+  static readonly messageType = () => ReserveBingoRoomReq;
+
   constructor(private readonly reservations: BingoMatchReservationStore) {}
 
   async handle(spot: BingoMatchmaker, request: ReserveBingoRoomReq): Promise<ReserveBingoRoomRes> {

@@ -3686,7 +3686,8 @@ internal sealed partial class ZLinkFrameworkRuntime
                 result.Actor,
                 createRequest,
                 nativeRef.NodeRid,
-                cancellationToken
+                cancellationToken,
+                durableCreation: true
             )
             .ConfigureAwait(false);
         return result with { Response = response };

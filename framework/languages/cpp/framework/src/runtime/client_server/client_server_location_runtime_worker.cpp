@@ -341,17 +341,13 @@ task_t<bool> client_server_location_runtime_t::publish_servers_task (location_wr
             continue;
         }
 
-        auto admission = co_await server->owner->descriptor_task ();
-        if (admission.descriptor_revision == std::numeric_limits<std::uint64_t>::max ())
-            throw std::overflow_error ("ClientServer descriptor revision is exhausted");
-        if (server->published_descriptor) {
-            ++admission.descriptor_revision;
-            admission.weight = static_cast<std::uint32_t> (weight);
-            admission.state = client_server_service_state (state);
-            co_await server->owner->update_descriptor_task (admission);
+        const auto raw = server->owner.lock ();
+        if (!raw) {
+            published = false;
+            continue;
         }
-        admission.weight = static_cast<std::uint32_t> (weight);
-        admission.state = client_server_service_state (state);
+        auto admission = co_await raw->revise_descriptor_task (client_server_service_state (state),
+                                                               static_cast<std::uint32_t> (weight));
         auto descriptor = to_descriptor (admission, *owner);
         const auto written = co_await _locations->descriptor_write_confirmed (
           [store = _store, descriptor, new_owner] {
@@ -546,6 +542,9 @@ task_t<void> client_server_location_runtime_t::pump ()
         const auto start = _server_pump_cursor % _server_pump_snapshot.size ();
         for (std::size_t offset = 0; offset < _server_pump_snapshot.size (); ++offset) {
             auto &server = *_server_pump_snapshot[(start + offset) % _server_pump_snapshot.size ()];
+            const auto raw = server.owner.lock ();
+            if (!raw)
+                continue;
             std::shared_ptr<pump_task_state_t> current;
             {
                 std::lock_guard dispatch_lock (_server_progress_mutex);
@@ -575,7 +574,7 @@ task_t<void> client_server_location_runtime_t::pump ()
                     }
                     if (installed) {
                         auto task = std::make_shared<task_t<bool>> (pump_server_transport (
-                          server.owner, now, _application_jobs,
+                          raw, now, _application_jobs,
                           std::make_shared<application_job_queue_t::permit_t> (
                             std::move (*reserved)),
                           {}, &_channel_runtime.dispatch_options_ref ()));
@@ -631,7 +630,8 @@ client_server_location_runtime_t::run_worker_turn ()
             }
         }
         for (auto &[_, server] : _servers)
-            result.servers.push_back (server->owner);
+            if (auto owner = server->owner.lock ())
+                result.servers.push_back (std::move (owner));
         for (const auto &waiter : _ready_waiters) {
             if (waiter->deadline
                 && (!result.ready_deadline || *waiter->deadline < *result.ready_deadline))
@@ -639,31 +639,30 @@ client_server_location_runtime_t::run_worker_turn ()
         }
         return result;
     });
-    std::vector<bool> ready;
-    ready.reserve (snapshot.owners.size ());
+    std::vector<std::optional<mesh::service_node_state_t>> admitted_states;
+    admitted_states.reserve (snapshot.owners.size ());
     const auto include_activity = [&snapshot] (auto activity) {
         if (activity && (!snapshot.next_activity || *activity < *snapshot.next_activity))
             snapshot.next_activity = *activity;
     };
     for (const auto &owner : snapshot.owners) {
         const auto status = co_await owner->pump_status_task ();
-        ready.push_back (status.ready);
+        admitted_states.push_back (status.admitted_state);
         include_activity (status.next_activity);
     }
     for (const auto &server : snapshot.servers)
         include_activity (co_await server->next_liveness_activity_task ());
-    co_await _lane.run_task ([this, &snapshot, ready = std::move (ready)] {
-        std::map<raw_client_server_client_t *, bool> current_ready;
+    co_await _lane.run_task ([this, &snapshot, states = std::move (admitted_states)] {
+        std::map<raw_client_server_client_t *, std::optional<mesh::service_node_state_t>> current;
         for (std::size_t i = 0; i < snapshot.owners.size (); ++i)
-            current_ready.emplace (snapshot.owners[i].get (), ready[i]);
+            current.emplace (snapshot.owners[i].get (), states[i]);
         for (auto &[_, channel] : _clients) {
             for (auto &[__, connection] : channel->connections) {
-                const auto status = current_ready.find (connection.owner.get ());
-                if (status == current_ready.end ())
+                const auto status = current.find (connection.owner.get ());
+                if (status == current.end ())
                     continue;
-                const bool selectable = status->second;
-                if (selectable != connection.selector_ready) {
-                    connection.selector_ready = selectable;
+                if (status->second != connection.admitted_state) {
+                    connection.admitted_state = status->second;
                     channel->selector_dirty = true;
                 }
             }

@@ -245,10 +245,12 @@ class authority_relocation_port_t
     virtual source_relocation_settlement_t
     settle_source_relocation (const relocation_authority_fence_t &fence,
                               const std::vector<object_ref_t> &participants,
-                              bool preserve) = 0;
+                              bool preserve,
+                              location_store_cancellation_t cancellation = {}) = 0;
     /* True/false when the Store confirmed the lease state; nullopt when the
      * read is indeterminate. */
-    virtual std::optional<bool> owner_lease_live (const location_owner_token_t &)
+    virtual std::optional<bool> owner_lease_live (const location_owner_token_t &,
+                                                  location_store_cancellation_t = {})
     {
         return std::nullopt;
     }

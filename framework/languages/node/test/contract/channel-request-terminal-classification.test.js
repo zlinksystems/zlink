@@ -78,27 +78,17 @@ test('request failures retain the Core terminal and classify submit results by m
     RequestResult.Backpressured,
     RequestResult.InternalError
   ]) {
+    const cause = new ZLinkBackendResultError('request', result, 113);
     assert.deepEqual(
-      requestFailureResult(new ZLinkBackendResultError('request', result, 113)),
-      { terminalResult: result, failureCode: 0 },
+      requestFailureResult(cause),
+      { terminalResult: result, failureCode: 0, cause },
       `Core request result ${result} is kept`
     );
   }
-  const submitted = (result) =>
-    requestFailureResult(new ZLinkBackendResultError('submit', result, 2));
-  assert.deepEqual(submitted(SubmitResult.Backpressured), {
-    terminalResult: RequestResult.NotConnected,
-    failureCode: 0
-  });
-  assert.deepEqual(submitted(SubmitResult.NotConnected), {
-    terminalResult: RequestResult.NotConnected,
-    failureCode: 0
-  });
-  assert.deepEqual(submitted(SubmitResult.NotFound), {
-    terminalResult: RequestResult.NotConnected,
-    failureCode: 0
-  });
   for (const [result, terminalResult] of [
+    [SubmitResult.Backpressured, RequestResult.NotConnected],
+    [SubmitResult.NotConnected, RequestResult.NotConnected],
+    [SubmitResult.NotFound, RequestResult.NotConnected],
     [SubmitResult.Terminated, RequestResult.Terminated],
     [SubmitResult.NotAdmitted, RequestResult.Rejected],
     [SubmitResult.InvalidArgument, RequestResult.InvalidArgument],
@@ -106,7 +96,8 @@ test('request failures retain the Core terminal and classify submit results by m
     [SubmitResult.NotSupported, RequestResult.NotSupported],
     [SubmitResult.InternalError, RequestResult.InternalError]
   ]) {
-    assert.deepEqual(submitted(result), { terminalResult, failureCode: 0 });
+    const cause = new ZLinkBackendResultError('submit', result, 2);
+    assert.deepEqual(requestFailureResult(cause), { terminalResult, failureCode: 0, cause });
   }
 
   //  Framework-owned failures. A reply that could not be decoded is a

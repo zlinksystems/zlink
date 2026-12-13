@@ -49,7 +49,7 @@ The Java connector's Maven coordinate is
 |------|------|
 | `zlink-stream-connector` | TCP/TLS/WS/WSS transport, frame codec, send/request, dispatch |
 | `zlink-framework-kotlin` | coroutine, `Flow`, DSL extension |
-| `zlink-framework-codec-protobuf` | The Protobuf codec extension shared across framework/connector/http-client |
+| `zlink-framework-codec-protobuf` | The Protobuf codec extension for the connector/http-client (the server framework uses its built-in codec) |
 | `zlink-framework-codec-msgpack` | The MessagePack codec extension shared across framework/connector/http-client |
 
 JSON is the framework default codec. A Protobuf and MessagePack

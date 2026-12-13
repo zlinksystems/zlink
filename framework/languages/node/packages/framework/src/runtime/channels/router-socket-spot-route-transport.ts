@@ -60,7 +60,7 @@ export class ZLinkRouterSocketSpotRouteTransport {
         (value) => {
           const replyParts = value as readonly Message[];
           try {
-            return decodeChannelReply<TReply>(replyParts, codecs);
+            return decodeChannelReply<TReply>(replyParts, codecs, operation.replyType);
           } finally {
             closeMessages(replyParts);
             closeMessages(parts);

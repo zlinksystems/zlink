@@ -5,7 +5,6 @@ plugins {
     `java-test-fixtures`
     `maven-publish`
     id("com.google.protobuf") version "0.9.4"
-    id("com.gradleup.shadow") version "9.6.1"
 }
 
 protobuf {
@@ -29,10 +28,6 @@ tasks.withType<JavaCompile>().configureEach {
     // Qualified exports name companion modules that intentionally depend on
     // this artifact, so they are absent while the core module itself compiles.
     options.compilerArgs.add("-Xlint:-module")
-}
-
-tasks.named<JavaCompile>("compileJava") {
-    options.compilerArgs.add("--add-reads=systems.zlink.framework=com.google.protobuf")
 }
 
 // The Core UDP issuer ships inside this JAR (native/<platform>/) so connect token
@@ -248,6 +243,15 @@ tasks.named("test") {
 }
 
 dependencies {
+    testImplementation(project(":zlink-framework-testkit"))
+    testImplementation(project(":zlink-http-client"))
+    testImplementation(project(":zlink-stream-connector"))
+    testImplementation(project(":zlink-framework-spring-boot-starter"))
+    testRuntimeOnly("io.micrometer:micrometer-core:1.15.8")
+    testImplementation(project(":zlink-framework-codec-msgpack"))
+    testImplementation(project(":zlink-framework-codec-protobuf"))
+    testImplementation(project(":zlink-framework-locations-redis"))
+    testImplementation(project(":zlink-framework-locations-etcd"))
     testFixturesImplementation("io.lettuce:lettuce-core:7.6.0.RELEASE")
     testFixturesImplementation("org.junit.jupiter:junit-jupiter-api:5.10.2")
     add("integrationTestImplementation", project(":zlink-framework-locations-redis"))
@@ -260,35 +264,7 @@ dependencies {
     api("com.fasterxml.jackson.core:jackson-databind:2.17.2")
     implementation("org.lz4:lz4-java:1.8.0")
     implementation("org.slf4j:slf4j-api:2.0.16")
-    compileOnly("com.google.protobuf:protobuf-java:4.30.2")
-    testImplementation("com.google.protobuf:protobuf-java:4.30.2")
-}
-
-val protobufShaded by configurations.creating
-dependencies {
-    protobufShaded("com.google.protobuf:protobuf-java:4.30.2")
-}
-
-shadow {
-    addShadowVariantIntoJavaComponent = false
-}
-
-tasks.shadowJar {
-    configurations = listOf(protobufShaded)
-    excludes.remove("module-info.class")
-    archiveClassifier.set("")
-    relocate("com.google.protobuf", "systems.zlink.framework.internal.shaded.protobuf")
-}
-
-listOf("apiElements", "runtimeElements").forEach { variantName ->
-    configurations.named(variantName) {
-        outgoing.artifacts.clear()
-        outgoing.artifact(tasks.shadowJar)
-    }
-}
-
-tasks.jar {
-    archiveClassifier.set("plain")
+    api("com.google.protobuf:protobuf-java:4.30.2")
 }
 
 // Shared observability contract; the fixture remains outside language source trees.
@@ -306,4 +282,15 @@ tasks.named<Test>("integrationTest") {
     // Redis is external state and can differ even for the same matrix namespace.
     outputs.upToDateWhen { !matrixMode.isPresent }
     outputs.doNotCacheIf("Inventory matrix reads and writes external Redis") { matrixMode.isPresent }
+}
+
+// Use evaluated publications so conditional and convention-applied publishers are counted.
+gradle.projectsEvaluated {
+    val published = rootProject.subprojects.flatMap { module ->
+        module.extensions.findByType<PublishingExtension>()?.publications
+            ?.withType<MavenPublication>()?.map { it.artifactId }.orEmpty()
+    }.sorted().joinToString(",")
+    tasks.named<Test>("test") {
+        systemProperty("zlink.framework.publishedPackages", published)
+    }
 }

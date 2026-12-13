@@ -276,8 +276,9 @@ TEST (FrameworkRelocationSealContract, ReadyInstanceOneWayKeepsTheOriginalSender
     struct ready_instance_repository_t final : runtime::in_memory_location_repository_t
     {
         authority_snapshot_t ready;
-        task_t<authority_read_result_t> read_authority_core (authority_key_t,
-                                                             std::stop_token = {}) override
+        task_t<authority_read_result_t>
+        read_authority_core (authority_key_t,
+                             zlink::framework::location_store_cancellation_t = {}) override
         {
             co_return ready;
         }

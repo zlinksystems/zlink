@@ -171,6 +171,17 @@ public final class PlayerActor implements ZLinkActor {
 
     // --8<-- [end:doc-zw-state-push]
 
+    public CompletionStage<Void> deliverWorldAnnouncement(
+            Messages.DeliverWorldAnnounceMsg message) {
+        if (isBot || !zoneId.equals(message.zoneId())) {
+            return CompletableFuture.completedFuture(null);
+        }
+        return context
+                .boundSession()
+                .send(new Messages.WorldAnnounceNotify(message.announcementId(), message.text()))
+                .submit();
+    }
+
     // --8<-- [start:doc-zw-join-completed]
     @Override
     public CompletionStage<Void> onJoinCompleted(ZLinkActorJoinCompletion completion) {

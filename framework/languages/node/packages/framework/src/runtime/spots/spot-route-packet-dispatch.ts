@@ -7,6 +7,7 @@ import {
   zlinkMessageMetadata
 } from '../../contracts';
 
+import { ZlinkStreamContentType } from '@zlink-systems/stream-wire';
 import type { Message } from '../../contracts/Common/Message';
 import type { ZLinkProviderResolver } from '../../contracts/Common/ZLinkProviderResolver';
 import {
@@ -23,7 +24,6 @@ import {
 } from '../actors';
 import type { ZLinkApplicationWorkClaim } from '../admission';
 import { releaseApplicationJobPermitBeforeHandler } from '../application-jobs/application-job-queue-scope';
-import { ZLinkBufferMessage as RuntimeMessage } from '../backend/runtime-message';
 import type { ZLinkBackendReceived as BackendReceived } from '../backend/runtime-values';
 import type { ZLinkDispatchErrorReporter } from '../channels';
 import {
@@ -31,10 +31,12 @@ import {
   decodeChannelPayload,
   encodeChannelErrorReplyParts,
   encodeChannelReplyParts,
+  isValidChannelCorrelationId,
   ZLINK_FRAMEWORK_ORIGIN_METADATA_KEY,
   ZLINK_FRAMEWORK_ORIGIN_METADATA_VALUE,
   ZLinkChannelMessageKind,
-  type ZLinkChannelEnvelopeCodecRegistry
+  type ZLinkChannelEnvelopeCodecRegistry,
+  type ZLinkChannelEnvelopeHeader
 } from '../channels/channel-envelope';
 import { SPOT_DIRECT_ENVELOPE } from '../channels/spot-direct-envelope';
 import { createInboundFlow, runWithFlow } from '../diagnostics/flow-context';
@@ -62,12 +64,9 @@ const FRAMEWORK_ORIGIN_REPLY_METADATA: Readonly<Record<string, string>> = Object
   [ZLINK_FRAMEWORK_ORIGIN_METADATA_KEY]: ZLINK_FRAMEWORK_ORIGIN_METADATA_VALUE
 });
 
-interface ZLinkSpotDirectEnvelope {
+interface ZLinkSpotDirectEnvelope extends ZLinkChannelEnvelopeHeader {
   readonly kind: ZLinkChannelMessageKind.Request | ZLinkChannelMessageKind.Command;
-  readonly channelName: string;
-  readonly packetName?: string;
   readonly payload: unknown;
-  readonly metadata: Readonly<Record<string, string>>;
 }
 
 export class ZLinkSpotRoutePacketDispatch {
@@ -245,27 +244,27 @@ export class ZLinkSpotRoutePacketDispatch {
       ? ZLinkDispatchMessageKind.Request
       : ZLinkDispatchMessageKind.Send;
     const action = replyable ? ZLinkDispatchErrorAction.ReplyError : ZLinkDispatchErrorAction.Drop;
-    const registrations = this.options.packetHandlers.get(envelope.packetName ?? '');
+    const registrations = this.options.packetHandlers.get(envelope.messageName);
     if (registrations === undefined || registrations.length === 0) {
       this.options.dispatchErrors?.report({
         surface: ZLinkDispatchErrorSurface.SpotRoute,
         messageKind,
         reason: ZLinkDispatchErrorReason.HandlerMissing,
         action,
-        packetName: envelope.packetName,
-        channelName: envelope.channelName
+        packetName: envelope.messageName,
+        channelName: envelope.channelName,
+        correlationId: envelope.correlationId ?? undefined
       });
       if (replyable) {
         submitRouteReply(
-          received
-            .reply()
-            .message(
-              encodeSpotDirectReply(
-                false,
-                undefined,
-                `SPOT route handler not found: ${envelope.packetName}`
-              )
+          appendRouteReplyParts(
+            received.reply(),
+            encodeChannelErrorReplyParts(
+              envelope,
+              `SPOT route handler not found: ${envelope.messageName}`,
+              FRAMEWORK_ORIGIN_REPLY_METADATA
             )
+          )
         );
       }
       return;
@@ -293,9 +292,9 @@ export class ZLinkSpotRoutePacketDispatch {
               );
               const handlerContext = {
                 channelName: envelope.channelName,
-                packetName: envelope.packetName!,
+                packetName: envelope.messageName,
                 metadata: zlinkMessageMetadata(envelope.metadata),
-                correlationId: undefined,
+                correlationId: envelope.correlationId ?? undefined,
                 receivedAt
               };
               releaseApplicationJobPermitBeforeHandler();
@@ -305,7 +304,12 @@ export class ZLinkSpotRoutePacketDispatch {
         )
       );
       if (replyable) {
-        submitRouteReply(received.reply().message(encodeSpotDirectReply(true, response)));
+        submitRouteReply(
+          appendRouteReplyParts(
+            received.reply(),
+            encodeChannelReplyParts(envelope, response, this.channelCodecs())
+          )
+        );
       }
     } catch (error) {
       reportSpotPacketFailure(
@@ -314,8 +318,9 @@ export class ZLinkSpotRoutePacketDispatch {
           surface: ZLinkDispatchErrorSurface.SpotRoute,
           messageKind,
           action,
-          packetName: envelope.packetName,
+          packetName: envelope.messageName,
           channelName: envelope.channelName,
+          correlationId: envelope.correlationId ?? undefined,
           spotId: this.options.nativeSpotId,
           sourceRid: received.routingId === null ? undefined : String(received.routingId),
           flowId: inboundFlow?.flowId,
@@ -325,15 +330,7 @@ export class ZLinkSpotRoutePacketDispatch {
       );
       if (replyable) {
         submitRouteReply(
-          received
-            .reply()
-            .message(
-              encodeSpotDirectReply(
-                false,
-                undefined,
-                error instanceof Error ? error.message : String(error)
-              )
-            )
+          appendRouteReplyParts(received.reply(), encodeChannelErrorReplyParts(envelope, error))
         );
         return;
       }
@@ -358,6 +355,7 @@ function decodeSpotDirectEnvelope(parts: readonly Message[]): ZLinkSpotDirectEnv
       readonly kind?: unknown;
       readonly channelName?: unknown;
       readonly packetName?: unknown;
+      readonly correlationId?: unknown;
       readonly payload?: unknown;
       readonly metadata?: unknown;
     };
@@ -366,6 +364,13 @@ function decodeSpotDirectEnvelope(parts: readonly Message[]): ZLinkSpotDirectEnv
       (decoded.kind !== ZLinkChannelMessageKind.Request &&
         decoded.kind !== ZLinkChannelMessageKind.Command) ||
       typeof decoded.channelName !== 'string'
+    ) {
+      return undefined;
+    }
+    const correlationId = typeof decoded.correlationId === 'string' ? decoded.correlationId : null;
+    if (
+      decoded.kind === ZLinkChannelMessageKind.Request &&
+      (correlationId === null || !isValidChannelCorrelationId(correlationId))
     ) {
       return undefined;
     }
@@ -380,24 +385,15 @@ function decodeSpotDirectEnvelope(parts: readonly Message[]): ZLinkSpotDirectEnv
     return {
       kind: decoded.kind,
       channelName: decoded.channelName,
-      packetName: typeof decoded.packetName === 'string' ? decoded.packetName : undefined,
+      messageName: typeof decoded.packetName === 'string' ? decoded.packetName : '',
+      contentType: ZlinkStreamContentType.Json,
+      correlationId,
+      deadline: null,
+      topic: null,
       payload: decoded.payload,
       metadata: metadata as Readonly<Record<string, string>>
     };
   } catch {
     return undefined;
   }
-}
-
-function encodeSpotDirectReply(ok: boolean, response?: unknown, error?: string): Message {
-  return RuntimeMessage.fromOwned(
-    Buffer.from(
-      JSON.stringify({
-        marker: SPOT_DIRECT_ENVELOPE,
-        ok,
-        response,
-        error
-      })
-    )
-  );
 }

@@ -1238,9 +1238,15 @@ internal sealed class ZLinkActorOwnershipCoordinator(
             $"Actor '{actorId}' authority changed before destroy."
         );
 
-    public async ValueTask ReleaseActorAsync(
+    public ValueTask ReleaseActorAsync(
         ZLinkActorId actorId,
         CancellationToken cancellationToken = default
+    ) => ReleaseActorCoreAsync(actorId, cancellationToken, CancellationToken.None);
+
+    private async ValueTask ReleaseActorCoreAsync(
+        ZLinkActorId actorId,
+        CancellationToken cancellationToken,
+        CancellationToken storeCancellationToken
     )
     {
         var canonical = actorId;
@@ -1269,7 +1275,8 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         {
             try
             {
-                await ReleaseTrackedActorAsync(canonical, release.Tracked).ConfigureAwait(false);
+                await ReleaseTrackedActorAsync(canonical, release.Tracked, storeCancellationToken)
+                    .ConfigureAwait(false);
                 release.ReleaseCompletion.TrySetResult();
             }
             catch (Exception exception)
@@ -1310,7 +1317,8 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         cancellationToken.ThrowIfCancellationRequested();
         if (await OwnsActorAsync(actorId).ConfigureAwait(false))
         {
-            await ReleaseActorAsync(actorId, cancellationToken).ConfigureAwait(false);
+            await ReleaseActorCoreAsync(actorId, cancellationToken, cancellationToken)
+                .ConfigureAwait(false);
             return;
         }
 
@@ -1847,9 +1855,13 @@ internal sealed class ZLinkActorOwnershipCoordinator(
         }
     }
 
-    private async Task ReleaseTrackedActorAsync(ZLinkActorId canonical, TrackedActor tracked)
+    private async Task ReleaseTrackedActorAsync(
+        ZLinkActorId canonical,
+        TrackedActor tracked,
+        CancellationToken cancellationToken
+    )
     {
-        await tracked.WriteGate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        await tracked.WriteGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             var snapshot = await _lane
@@ -1872,7 +1884,7 @@ internal sealed class ZLinkActorOwnershipCoordinator(
                     key,
                     snapshot.StoreVersion,
                     new ZLinkAuthorityMutation.Delete(),
-                    CancellationToken.None
+                    cancellationToken
                 )
                 .ConfigureAwait(false);
             var transferred =

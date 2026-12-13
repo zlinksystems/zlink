@@ -745,9 +745,12 @@ final class ZLinkStreamRuntimeIngressTest {
         assertEquals(0, stream.sessionClosingSends.get());
         clock.incrementAndGet();
         List<String> reasons = new ArrayList<>();
-        try (AutoCloseable ignored = installClosedMetricSink(reasons)) {
+        CountDownLatch heartbeatTimeoutReasonRecorded = new CountDownLatch(1);
+        try (AutoCloseable ignored =
+                installClosedMetricSink(reasons, heartbeatTimeoutReasonRecorded::countDown)) {
             runLivenessTimers(runtime);
             assertEquals(1, stream.sessionClosingSends.get());
+            assertTrue(heartbeatTimeoutReasonRecorded.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("heartbeat_timeout"), reasons);
         }
     }
@@ -824,8 +827,11 @@ final class ZLinkStreamRuntimeIngressTest {
 
         clock.set(Duration.ofSeconds(5).toNanos());
         List<String> reasons = new ArrayList<>();
-        try (AutoCloseable ignored = installClosedMetricSink(reasons)) {
+        CountDownLatch coincidentTimeoutReasonRecorded = new CountDownLatch(1);
+        try (AutoCloseable ignored =
+                installClosedMetricSink(reasons, coincidentTimeoutReasonRecorded::countDown)) {
             runLivenessTimers(runtime);
+            assertTrue(coincidentTimeoutReasonRecorded.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("heartbeat_timeout"), reasons);
         }
     }
@@ -1186,8 +1192,11 @@ final class ZLinkStreamRuntimeIngressTest {
         assertEquals(0, heartbeat.sessionClosingSends.get());
         clock.set(Duration.ofSeconds(6).toNanos());
         List<String> heartbeatReasons = new ArrayList<>();
-        try (AutoCloseable ignored = installClosedMetricSink(heartbeatReasons)) {
+        CountDownLatch heartbeatReasonRecorded = new CountDownLatch(1);
+        try (AutoCloseable ignored =
+                installClosedMetricSink(heartbeatReasons, heartbeatReasonRecorded::countDown)) {
             runLivenessTimers(runtime);
+            assertTrue(heartbeatReasonRecorded.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("heartbeat_timeout"), heartbeatReasons);
         }
         FakeStream idle = new FakeStream();
@@ -1201,8 +1210,11 @@ final class ZLinkStreamRuntimeIngressTest {
         assertEquals(0, idle.sessionClosingSends.get());
         clock.set(Duration.ofSeconds(3).toNanos());
         List<String> idleReasons = new ArrayList<>();
-        try (AutoCloseable ignored = installClosedMetricSink(idleReasons)) {
+        CountDownLatch idleReasonRecorded = new CountDownLatch(1);
+        try (AutoCloseable ignored =
+                installClosedMetricSink(idleReasons, idleReasonRecorded::countDown)) {
             runLivenessTimers(idleRuntime);
+            assertTrue(idleReasonRecorded.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("idle_timeout"), idleReasons);
         }
     }
@@ -1292,8 +1304,11 @@ final class ZLinkStreamRuntimeIngressTest {
         clock.set(Duration.ofSeconds(34).toNanos());
         dispatchDeterministic(runtime, HEARTBEAT_PONG, true);
         List<String> reasons = new ArrayList<>();
-        try (AutoCloseable ignored = installClosedMetricSink(reasons)) {
+        CountDownLatch applicationIdleReasonRecorded = new CountDownLatch(1);
+        try (AutoCloseable ignored =
+                installClosedMetricSink(reasons, applicationIdleReasonRecorded::countDown)) {
             runLivenessTimers(runtime);
+            assertTrue(applicationIdleReasonRecorded.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("idle_timeout"), reasons);
         }
     }
@@ -1556,7 +1571,8 @@ final class ZLinkStreamRuntimeIngressTest {
     void disconnectedReportsRawReasonOnceWithoutChangingCloseMetrics(int reason) throws Exception {
         FakeStream stream = new FakeStream();
         List<String> closeReasons = new CopyOnWriteArrayList<>();
-        try (var ignored = installClosedMetricSink(closeReasons)) {
+        CountDownLatch closeReasonRecorded = new CountDownLatch(1);
+        try (var ignored = installClosedMetricSink(closeReasons, closeReasonRecorded::countDown)) {
             runtimes.add(start(stream, 0));
             stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
             TestSession session = TestSession.connected.get(5, TimeUnit.SECONDS);
@@ -1576,6 +1592,7 @@ final class ZLinkStreamRuntimeIngressTest {
             stream.errorHandler.handle(PEER_A, MonitorEventType.DISCONNECTED, reason, "closed");
             runtimes.getLast().closeAsync().toCompletableFuture().join();
             assertEquals(1, session.transportErrors.size());
+            assertTrue(closeReasonRecorded.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("transport_error"), closeReasons);
         }
     }
@@ -1584,7 +1601,8 @@ final class ZLinkStreamRuntimeIngressTest {
     void nonDisconnectedErrorHasNoDisconnectReason() throws Exception {
         FakeStream stream = new FakeStream();
         List<String> closeReasons = new CopyOnWriteArrayList<>();
-        try (var ignored = installClosedMetricSink(closeReasons)) {
+        CountDownLatch closeReasonRecorded = new CountDownLatch(1);
+        try (var ignored = installClosedMetricSink(closeReasons, closeReasonRecorded::countDown)) {
             runtimes.add(start(stream, 0));
             stream.errorHandler.handle(PEER_A, MonitorEventType.CONNECTION_READY, 0, "ready");
             TestSession session = TestSession.connected.get(5, TimeUnit.SECONDS);
@@ -1594,6 +1612,7 @@ final class ZLinkStreamRuntimeIngressTest {
                     session.transportClosed.get(5, TimeUnit.SECONDS));
             var error = session.transportErrors.getFirst();
             assertEquals(Optional.empty(), error.disconnectReason());
+            assertTrue(closeReasonRecorded.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("protocol_error"), closeReasons);
         }
     }
@@ -2664,7 +2683,11 @@ final class ZLinkStreamRuntimeIngressTest {
                 new Handler() {
                     @Override
                     public void publish(LogRecord record) {
-                        flowLines.add(record.getMessage());
+                        String message = record.getMessage();
+                        if (!message.matches(".* session=[^ ]+.*")
+                                || message.contains(" session=" + testPeer.toHex())) {
+                            flowLines.add(message);
+                        }
                     }
 
                     @Override
@@ -2887,7 +2910,9 @@ final class ZLinkStreamRuntimeIngressTest {
         FakeStream stream = new FakeStream();
         stream.enqueue(PEER_A, frame("initial", "{}"));
         List<String> closeReasons = Collections.synchronizedList(new ArrayList<>());
-        try (AutoCloseable ignored = installClosedMetricSink(closeReasons)) {
+        CountDownLatch closeReasonRecorded = new CountDownLatch(1);
+        try (AutoCloseable ignored =
+                installClosedMetricSink(closeReasons, closeReasonRecorded::countDown)) {
             ZLinkStreamRuntime runtime = start(stream, 0);
             runtimes.add(runtime);
 
@@ -2896,6 +2921,7 @@ final class ZLinkStreamRuntimeIngressTest {
             runtime.beginDrain();
             runtime.closeAsync().toCompletableFuture().join();
 
+            assertTrue(closeReasonRecorded.await(5, TimeUnit.SECONDS));
             assertEquals(List.of("server_shutdown"), closeReasons);
         }
     }
@@ -4859,7 +4885,9 @@ final class ZLinkStreamRuntimeIngressTest {
         TestSession.lastSession.set(null);
         stream.enqueue(PEER_A, frame("initial", "{}"));
         List<String> closeReasons = Collections.synchronizedList(new ArrayList<>());
-        try (AutoCloseable ignored = installClosedMetricSink(closeReasons)) {
+        CountDownLatch closeReasonRecorded = new CountDownLatch(1);
+        try (AutoCloseable ignored =
+                installClosedMetricSink(closeReasons, closeReasonRecorded::countDown)) {
             ZLinkStreamRuntime runtime =
                     start(
                             stream,
@@ -4879,6 +4907,7 @@ final class ZLinkStreamRuntimeIngressTest {
                             LIVENESS_IDLE_SECONDS + SETUP_WAIT_SECONDS, TimeUnit.SECONDS));
             runtime.closeAsync().toCompletableFuture().join();
 
+            assertTrue(closeReasonRecorded.await(5, TimeUnit.SECONDS));
             assertEquals(List.of(expectedReason), closeReasons);
         }
     }
@@ -4887,7 +4916,7 @@ final class ZLinkStreamRuntimeIngressTest {
         return installClosedMetricSink(closeReasons, () -> {});
     }
 
-    private static AutoCloseable installClosedMetricSink(
+    static AutoCloseable installClosedMetricSink(
             List<String> closeReasons, Runnable closeReasonRecorded) {
         return ZLinkRuntimeMetrics.install(
                 new ZLinkRuntimeMetrics.Sink() {
@@ -5411,6 +5440,11 @@ final class ZLinkStreamRuntimeIngressTest {
         void awaitReaderProgress() throws Exception {
             int startingWaits = readinessWaits.get();
             awaitCondition(() -> readinessWaits.get() >= startingWaits + 2);
+        }
+
+        boolean awaitSessionClosingSendAttempt(long timeout, TimeUnit unit)
+                throws InterruptedException {
+            return sessionClosingSendsLatch.await(timeout, unit);
         }
 
         @Override

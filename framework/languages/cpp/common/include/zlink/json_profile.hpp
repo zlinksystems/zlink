@@ -732,6 +732,7 @@ struct sax_event
     bool boolean = false;
     std::int64_t integer = 0;
     std::uint64_t unsigned_integer = 0;
+    std::size_t array_size = 0;
     double floating = 0;
     std::string_view text{};
 };
@@ -899,6 +900,8 @@ class typed_sax final
     {
         if (event.kind != expected)
             return reject_type (event, "unexpected JSON container");
+        if constexpr (vector_type<T>::value)
+            out.reserve (event.array_size);
         frame next{expected, &out, &child<T>, &finish<T>, {}};
         if constexpr (has_dto<T>) {
             next.key = &dto_key<T>;

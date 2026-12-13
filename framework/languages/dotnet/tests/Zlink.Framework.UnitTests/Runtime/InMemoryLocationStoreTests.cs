@@ -9,6 +9,292 @@ public sealed class InMemoryLocationStoreTests
     private static readonly TimeSpan LeaseTtl = TimeSpan.FromSeconds(15);
 
     [Fact]
+    public async Task EmptyCreationRequestExistsUntilAbort()
+    {
+        var (store, _) = await CreateStoreWithLiveOwnersAsync(OwnerA);
+        var reservation = Assert
+            .IsType<ZLinkObjectReserveResult.Reserved>(
+                await ReserveAuthorityAsync(
+                    store,
+                    OwnerA,
+                    "empty-request",
+                    ReadOnlyMemory<byte>.Empty
+                )
+            )
+            .Reservation;
+        var empty = await store.ReadCreationRequestAsync(reservation.ReservationVersion);
+        Assert.True(empty.HasValue);
+        Assert.True(empty.Value.IsEmpty);
+
+        Assert.IsType<ZLinkObjectAbortResult.Aborted>(await store.AbortAsync(reservation));
+        Assert.Null(await store.ReadCreationRequestAsync(reservation.ReservationVersion));
+    }
+
+    /// <summary>
+    /// Location runtime section 7: every batch that clears pendingCreation also deletes the
+    /// creation request record (Actor and User Spot), whichever way the reservation ends.
+    /// </summary>
+    [Theory]
+    [InlineData("commit")]
+    [InlineData("created")]
+    [InlineData("rejected")]
+    [InlineData("failed")]
+    [InlineData("abort")]
+    [InlineData("reclaim")]
+    [InlineData("owner")]
+    public async Task CreationRequestIsDeletedByEachReservationExit(string exit)
+    {
+        var (store, _) = await CreateStoreWithLiveOwnersAsync(OwnerA);
+        var reservation = Assert
+            .IsType<ZLinkObjectReserveResult.Reserved>(
+                await ReserveAuthorityAsync(store, OwnerA, "exit-actor")
+            )
+            .Reservation;
+        var owner = Assert
+            .IsType<ZLinkOwnerLeaseReadResult.Found>(await store.ReadOwnerLeaseAsync(OwnerA))
+            .Token;
+        Assert.NotNull(await store.ReadCreationRequestAsync(reservation.ReservationVersion));
+        var ready = new byte[] { 0x22 };
+        var terminal = new ZLinkCreationTerminalPublication(
+            new ZLinkCreationOperationId(RoutingId.From("node-1"), 1, 0, 1),
+            new byte[] { 1 },
+            DateTimeOffset.UtcNow.AddMinutes(5)
+        );
+
+        switch (exit)
+        {
+            case "commit":
+                Assert.IsType<ZLinkObjectCommitResult.Committed>(
+                    await store.CommitAsync(reservation, ready)
+                );
+                break;
+            case "created":
+                Assert.IsType<ZLinkObjectCreationCompleteResult.Created>(
+                    await store.CompleteCreationAsync(
+                        reservation,
+                        new ZLinkObjectCreationCompletion.Created(ready, terminal)
+                    )
+                );
+                break;
+            case "rejected":
+                Assert.IsType<ZLinkObjectCreationCompleteResult.Rejected>(
+                    await store.CompleteCreationAsync(
+                        reservation,
+                        new ZLinkObjectCreationCompletion.Rejected(terminal)
+                    )
+                );
+                break;
+            case "failed":
+                Assert.IsType<ZLinkObjectCreationCompleteResult.Failed>(
+                    await store.CompleteCreationAsync(
+                        reservation,
+                        new ZLinkObjectCreationCompletion.Failed(terminal)
+                    )
+                );
+                break;
+            case "abort":
+                Assert.IsType<ZLinkObjectAbortResult.Aborted>(await store.AbortAsync(reservation));
+                break;
+            case "reclaim":
+                Assert.Equal(
+                    ZLinkLocationWriteStatus.Stored,
+                    await store.RemoveMeshNodeAsync(
+                        new ZLinkMeshNodeDescriptorKey("play", RoutingId.From("node-1")),
+                        owner
+                    )
+                );
+                Assert.True(
+                    await store.ReleaseEndedReservationAsync(
+                        AuthorityKey("exit-actor"),
+                        reservation.StoreVersion
+                    )
+                );
+                break;
+            case "owner":
+                Assert.Equal(1, await store.RemoveAllByOwnerAsync(owner));
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(exit));
+        }
+
+        Assert.Null(await store.ReadCreationRequestAsync(reservation.ReservationVersion));
+    }
+
+    /// <summary>
+    /// Location runtime section 4: the whole encoded authority record (base64 payload
+    /// included) must fit the Store value limit; otherwise the request is a caller error and
+    /// nothing is written.
+    /// </summary>
+    [Fact]
+    public async Task ReserveRejectsAuthorityPayloadWhoseEncodedRecordExceedsStoreLimit()
+    {
+        var (store, _) = await CreateStoreWithLiveOwnersAsync(OwnerA);
+
+        var fits = await ReserveAuthorityAsync(store, OwnerA, "fits", payload: new byte[700_000]);
+        Assert.IsType<ZLinkObjectReserveResult.Reserved>(fits);
+
+        // 800,000 payload bytes are under 1 MiB, but base64 makes the record exceed it.
+        await Assert.ThrowsAsync<ArgumentException>(async () =>
+            await ReserveAuthorityAsync(store, OwnerA, "too-big", payload: new byte[800_000])
+        );
+        Assert.IsType<ZLinkAuthorityReadResult.Missing>(
+            await store.ReadAuthorityAsync(AuthorityKey("too-big"))
+        );
+        // The rejected request consumed no generation: the next reserve is still generation 2.
+        var next = Assert.IsType<ZLinkObjectReserveResult.Reserved>(
+            await ReserveAuthorityAsync(store, OwnerA, "after")
+        );
+        Assert.Equal(2UL, next.Reservation.ObjectGeneration);
+    }
+
+    [Theory]
+    [InlineData("commit")]
+    [InlineData("complete")]
+    [InlineData("put")]
+    [InlineData("restore")]
+    public async Task AuthorityWritesRejectOversizeEncodedRecords(string write)
+    {
+        var (store, _) = await CreateStoreWithLiveOwnersAsync(OwnerA);
+        var key = AuthorityKey("oversize-write");
+        var reservation = Assert
+            .IsType<ZLinkObjectReserveResult.Reserved>(
+                await ReserveAuthorityAsync(store, OwnerA, "oversize-write")
+            )
+            .Reservation;
+        var payload = new byte[800_000];
+        var operation = new ZLinkCreationOperationId(RoutingId.From("node-1"), 1, 0, 1);
+        var terminal = new ZLinkCreationTerminalPublication(
+            operation,
+            new byte[] { 1 },
+            DateTimeOffset.UtcNow.AddMinutes(5)
+        );
+        var before = Assert
+            .IsType<ZLinkAuthorityReadResult.Found>(await store.ReadAuthorityAsync(key))
+            .Snapshot;
+        if (write is "put" or "restore")
+            before = Assert
+                .IsType<ZLinkObjectCommitResult.Committed>(
+                    await store.CommitAsync(reservation, new byte[] { 0x22 })
+                )
+                .Snapshot;
+
+        await Assert.ThrowsAsync<ArgumentException>(async () =>
+        {
+            switch (write)
+            {
+                case "commit":
+                    await store.CommitAsync(reservation, payload);
+                    break;
+                case "complete":
+                    await store.CompleteCreationAsync(
+                        reservation,
+                        new ZLinkObjectCreationCompletion.Created(payload, terminal)
+                    );
+                    break;
+                case "put":
+                    await store.CompareExchangeAuthorityAsync(
+                        key,
+                        before.StoreVersion,
+                        new ZLinkAuthorityMutation.Put(
+                            payload,
+                            ZLinkAuthorityGenerationTransition.Preserve,
+                            null,
+                            null
+                        )
+                    );
+                    break;
+                case "restore":
+                    await store.CompareExchangeAuthorityAsync(
+                        key,
+                        before.StoreVersion,
+                        new ZLinkAuthorityMutation.Restore(
+                            payload,
+                            new(before.OwnerId, before.OwnerLeaseGeneration)
+                        )
+                    );
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(write));
+            }
+        });
+
+        var after = Assert
+            .IsType<ZLinkAuthorityReadResult.Found>(await store.ReadAuthorityAsync(key))
+            .Snapshot;
+        Assert.Equal(before.StoreVersion, after.StoreVersion);
+        Assert.Equal(before.Payload.ToArray(), after.Payload.ToArray());
+        Assert.Equal(
+            before.ReservedCreation is not null,
+            (await store.ReadCreationRequestAsync(reservation.ReservationVersion)).HasValue
+        );
+        Assert.IsType<ZLinkCreationTerminalReadResult.Missing>(
+            await store.ReadCreationTerminalAsync(operation)
+        );
+    }
+
+    [Fact]
+    public async Task OversizeAggregatePrepareLeavesAllAuthorityRecordsUnchanged()
+    {
+        var (store, _) = await CreateStoreWithLiveOwnersAsync(OwnerA);
+        var first = await CreateAuthorityAsync(store, OwnerA, "aggregate-first");
+        var reservation = Assert
+            .IsType<ZLinkObjectReserveResult.Reserved>(
+                await ReserveAuthorityAsync(store, OwnerA, "aggregate-second")
+            )
+            .Reservation;
+        // This record fits without a participant marker. Preparation adds one.
+        var second = Assert
+            .IsType<ZLinkObjectCommitResult.Committed>(
+                await store.CommitAsync(reservation, new byte[786_050])
+            )
+            .Snapshot;
+        var firstKey = AuthorityKey("aggregate-first");
+        var secondKey = AuthorityKey("aggregate-second");
+        var prepare = new ZLinkAggregatePrepareRequest(
+            Guid.NewGuid(),
+            1,
+            [
+                new(
+                    firstKey,
+                    first.StoreVersion,
+                    ZLinkAuthorityGenerationTransition.Preserve,
+                    new byte[] { 0x33 },
+                    ReadOnlyMemory<byte>.Empty
+                ),
+                new(
+                    secondKey,
+                    second.StoreVersion,
+                    ZLinkAuthorityGenerationTransition.Preserve,
+                    new byte[] { 0x33 },
+                    ReadOnlyMemory<byte>.Empty
+                ),
+            ],
+            new byte[32],
+            first.Allocation.Descriptor,
+            first.Allocation.DescriptorLifecycleGeneration,
+            new(0, 0, null),
+            new(first.OwnerId, first.OwnerLeaseGeneration)
+        );
+
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            store.PrepareAggregateAsync(prepare).AsTask()
+        );
+
+        foreach (var (key, before) in new[] { (firstKey, first), (secondKey, second) })
+        {
+            var after = Assert
+                .IsType<ZLinkAuthorityReadResult.Found>(await store.ReadAuthorityAsync(key))
+                .Snapshot;
+            Assert.Equal(before.StoreVersion, after.StoreVersion);
+            Assert.Equal(before.Payload.ToArray(), after.Payload.ToArray());
+        }
+        Assert.Equal(
+            ZLinkAggregateAbortResult.Stale,
+            await store.AbortAggregateAsync(new(prepare.AggregateId, prepare.AggregateGeneration))
+        );
+    }
+
+    [Fact]
     public async Task Authority_Reserve_Issues_Monotonic_Generations_And_Rejects_Live_Key()
     {
         var (store, _) = await CreateStoreWithLiveOwnersAsync(OwnerA, OwnerB);
@@ -321,7 +607,9 @@ public sealed class InMemoryLocationStoreTests
     private static async ValueTask<ZLinkObjectReserveResult> ReserveAuthorityAsync(
         IZLinkLocationRepository store,
         string ownerId,
-        string objectId
+        string objectId,
+        ReadOnlyMemory<byte>? creationRequest = null,
+        ReadOnlyMemory<byte>? payload = null
     )
     {
         var owner = Assert
@@ -352,19 +640,17 @@ public sealed class InMemoryLocationStoreTests
             ],
         };
         _ = await store.UpdateMeshNodeAsync(descriptor, ZLinkLocationWriteIntent.NewClaim);
-        var intent = System.Text.Encoding.UTF8.GetBytes($"create:{objectId}");
+        var intent = creationRequest ?? System.Text.Encoding.UTF8.GetBytes($"create:{objectId}");
         return await store.ReserveAsync(
             new ZLinkObjectReservationRequest(
                 ZLinkPlacementObjectKind.Actor,
                 AuthorityKey(objectId),
                 "player",
-                $"inline:{objectId}",
-                System.Security.Cryptography.SHA256.HashData(intent),
-                intent.Length,
+                intent,
                 new ZLinkMeshNodeDescriptorKey("play", nodeRid),
                 descriptor.LifecycleGeneration,
                 owner,
-                new byte[] { 0x11 },
+                payload ?? new byte[] { 0x11 },
                 new ZLinkCapacityVector(1, 0, null)
             )
         );
@@ -708,15 +994,25 @@ internal static class AuthorityLocationTestFixture
                     objectKind,
                     key,
                     stableType,
-                    $"inline:{key.Value}",
-                    System.Security.Cryptography.SHA256.HashData(intent),
-                    intent.Length,
+                    objectKind == ZLinkPlacementObjectKind.InstanceSpot
+                        ? ReadOnlyMemory<byte>.Empty
+                        : intent,
                     descriptor,
                     nodeGeneration,
                     owner,
                     payload,
                     capacity
                 )
+                {
+                    ActivationRecovery =
+                        objectKind == ZLinkPlacementObjectKind.InstanceSpot
+                            ? new(
+                                $"inline:{key.Value}",
+                                System.Security.Cryptography.SHA256.HashData(intent),
+                                intent.Length
+                            )
+                            : null,
+                }
             )
         );
         return Assert

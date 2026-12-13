@@ -100,6 +100,8 @@ public final class ZoneBootstrap implements ApplicationRunner {
         for (int attempt = 0; census.zoneIds().size() != topology.zoneCapacityValue(); attempt++) {
             java.util.List<String> claimed = census.zoneIds();
             for (String zone : ZoneWorldSpec.zones()) {
+                String testZone = topology.testZoneClaim();
+                if (testZone != null && !testZone.isBlank() && !testZone.equals(zone)) continue;
                 if (!census.zoneIds().equals(claimed)) break;
                 try {
                     spots.getOrCreate(zone, ZoneWorldNames.ZONE_SPOT_TYPE)

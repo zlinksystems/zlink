@@ -433,7 +433,8 @@ internal sealed partial class ZLinkFrameworkRuntime
         IZLinkActor actor,
         ZLinkMessage createRequest,
         RoutingId? targetNodeRid = null,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        bool durableCreation = false
     )
     {
         using var operation = (await AdmitOperationAsync().ConfigureAwait(false)).Enter();
@@ -446,7 +447,8 @@ internal sealed partial class ZLinkFrameworkRuntime
                 actor,
                 createRequest,
                 targetNodeRid,
-                cancellationToken
+                cancellationToken,
+                durableCreation
             )
             .ConfigureAwait(false);
     }

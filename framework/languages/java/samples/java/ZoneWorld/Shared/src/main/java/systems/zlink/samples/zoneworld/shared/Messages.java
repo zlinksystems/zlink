@@ -121,7 +121,7 @@ public final class Messages {
 
     public record DeliverZoneChangedMsg(String playerId, String zoneId) {}
 
-    public record DeliverWorldAnnounceMsg(String announcementId, String text) {}
+    public record DeliverWorldAnnounceMsg(String announcementId, String text, String zoneId) {}
 
     public record MessageFollowProbeReq(String actorId, String probeId, byte[] payload) {}
 

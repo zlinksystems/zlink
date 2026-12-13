@@ -4358,6 +4358,7 @@ internal sealed class RecordingLocationStore(
     internal ZLinkAuthoritySnapshot? CapturedSourceAbort { get; private set; }
     internal Exception? SourceAbortWriteFailure { get; set; }
     internal int SourceAbortWriteCount;
+    internal CancellationToken SourceAbortWriteCancellation { get; private set; }
     internal bool HoldFirstTargetCleaning { get; set; }
     internal int RelocationReplyScanCount;
     internal Func<ValueTask>? BeforeTargetCompletedWriteAsync { get; set; }
@@ -4460,6 +4461,7 @@ internal sealed class RecordingLocationStore(
                 {
                     captured = current.Snapshot;
                     CapturedSourceAbort = captured;
+                    SourceAbortWriteCancellation = cancellationToken;
                     Interlocked.Increment(ref SourceAbortWriteCount);
                     SourceAbortWriteStarted.TrySetResult();
                     await ReleaseSourceAbortWrite.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -5279,6 +5281,7 @@ internal sealed class CanonicalRelocationTransportProbe
         _prepare ?? throw new InvalidOperationException("No canonical prepare was captured.");
 
     internal TaskCompletionSource PrepareCallStarted { get; } = Signal();
+    internal CancellationToken PrepareCancellation { get; private set; }
     internal TaskCompletionSource ReleasePrepareCall { get; } = Signal();
     internal ZLinkFrameworkException? PrepareRejection { get; init; }
     internal TaskCompletionSource ReadyReplyReceived { get; } = Signal();
@@ -5489,6 +5492,7 @@ internal sealed class CanonicalRelocationTransportProbe
         _prepare = prepare;
         _preparePayload = payload;
         _prepareTimeout = timeout;
+        PrepareCancellation = cancellationToken;
         PrepareCallStarted.TrySetResult();
         await ReleasePrepareCall.Task.WaitAsync(cancellationToken);
         if (PrepareRejection is { } rejection)

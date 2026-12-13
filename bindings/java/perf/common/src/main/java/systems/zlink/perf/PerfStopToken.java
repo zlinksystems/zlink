@@ -16,6 +16,11 @@ public final class PerfStopToken {
     }
 
     /** Returns {@code true} if the supplied bytes are exactly the stop token. */
+    // A stop token is a protocol boundary sent with a blocking submit; bound one
+    // attempt and the attempt count like C perf_common.hpp perf_stop_send_*.
+    public static final java.time.Duration SEND_TIMEOUT = java.time.Duration.ofMillis(2000);
+    public static final int SEND_MAX_ATTEMPTS = 5;
+
     public static boolean isStopToken(byte[] data) {
         return data != null && Arrays.equals(data, BYTES);
     }

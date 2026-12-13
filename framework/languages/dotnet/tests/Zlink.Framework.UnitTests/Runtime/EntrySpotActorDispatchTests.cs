@@ -1294,7 +1294,7 @@ public sealed partial class EntrySpotActorDispatchTests
             var spotError = await Assert.ThrowsAsync<ZLinkFrameworkException>(async () =>
                 await userSpotIngress!
             );
-            Assert.Equal(ZLinkFrameworkErrorKind.InvalidOperation, spotError.Kind);
+            Assert.Equal(ZLinkFrameworkErrorKind.Unavailable, spotError.Kind);
             Assert.Equal("NODE", await nodeReply.Task.WaitAsync(TimeSpan.FromSeconds(5)));
             Assert.Equal("CHANNEL", await channelReply.Task.WaitAsync(TimeSpan.FromSeconds(5)));
         }
@@ -12911,15 +12911,25 @@ public sealed partial class EntrySpotActorDispatchTests
                 objectKind,
                 key,
                 stableType,
-                $"inline:{key.Value}",
-                System.Security.Cryptography.SHA256.HashData(intent),
-                intent.Length,
+                objectKind == ZLinkPlacementObjectKind.InstanceSpot
+                    ? ReadOnlyMemory<byte>.Empty
+                    : intent,
                 new ZLinkMeshNodeDescriptorKey("entry", nodeRid),
                 1,
                 owner,
                 payload,
                 capacity
             )
+            {
+                ActivationRecovery =
+                    objectKind == ZLinkPlacementObjectKind.InstanceSpot
+                        ? new(
+                            $"inline:{key.Value}",
+                            System.Security.Cryptography.SHA256.HashData(intent),
+                            intent.Length
+                        )
+                        : null,
+            }
         );
         if (reserve is not ZLinkObjectReserveResult.Reserved reserved)
         {
@@ -14778,6 +14788,11 @@ public sealed partial class EntrySpotActorDispatchTests
             CancellationToken cancellationToken = default
         ) => inner.ListAuthoritiesAsync(prefix, cursor, limit, cancellationToken);
 
+        public override ValueTask<ReadOnlyMemory<byte>?> ReadCreationRequestAsync(
+            string reservationId,
+            CancellationToken cancellationToken = default
+        ) => inner.ReadCreationRequestAsync(reservationId, cancellationToken);
+
         public override ValueTask<ZLinkObjectReserveResult> ReserveAsync(
             ZLinkObjectReservationRequest request,
             CancellationToken cancellationToken = default
@@ -15220,8 +15235,9 @@ public sealed partial class EntrySpotActorDispatchTests
         )
         {
             _ = request;
-            _ = cancellationToken;
             probe.Started.TrySetResult();
+            if (probe.Create is { } create)
+                return await create(cancellationToken).ConfigureAwait(false);
             await probe.Release.Task.ConfigureAwait(false);
             return ZLinkSpotCreateResponse.Accept();
         }
@@ -15229,6 +15245,8 @@ public sealed partial class EntrySpotActorDispatchTests
 
     private sealed class BlockingSpotCreateProbe
     {
+        public Func<CancellationToken, ValueTask<ZLinkSpotCreateResponse>>? Create { get; init; }
+
         public TaskCompletionSource Started { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 

@@ -146,7 +146,6 @@ import {
   type ServiceApplicationPayload
 } from './service-wire-m6a-codec';
 
-const SPOT_MOVING = 34;
 const USER_SPOT_OPERATION_CAPACITY = 65_536;
 const USER_SPOT_OPERATION_REPLAY_RETENTION_MS = 5 * 60_000;
 const ACTOR_ROUTE_NOT_FOUND = 1;
@@ -618,6 +617,7 @@ export class ServiceStatefulRuntime {
     }>
   >();
   private closed = false;
+  private readonly creationShutdown = new AbortController();
 
   constructor(
     private readonly raw: RawServiceMeshRuntime,
@@ -2503,7 +2503,8 @@ export class ServiceStatefulRuntime {
     try {
       binding = this.registry.validateBoundSession(actor, expectedBindingGeneration);
     } catch (error) {
-      if (error instanceof ServiceStaleGenerationError) return SubmitResult.NotFound;
+      // Session-Actor binding §12: a stale binding fence ends Unavailable wherever the owner is.
+      if (error instanceof ServiceStaleGenerationError) return SubmitResult.NotConnected;
       throw error;
     }
     const actorFence = this.tryActorFence(actor);
@@ -2514,13 +2515,13 @@ export class ServiceStatefulRuntime {
         delivery === undefined ||
         delivery.binding.bindingGeneration !== expectedBindingGeneration
       ) {
-        return SubmitResult.NotFound;
+        return SubmitResult.NotConnected;
       }
       try {
         const delivered = await this.enqueueSessionDelivery(delivery, () =>
           delivery.deliver(delivery.binding.sessionRid, encodeApplicationPayload(payload))
         );
-        return delivered ? SubmitResult.Ok : SubmitResult.NotFound;
+        return delivered ? SubmitResult.Ok : SubmitResult.NotConnected;
       } catch (error) {
         return localSubmitFailure(error);
       }
@@ -2550,6 +2551,12 @@ export class ServiceStatefulRuntime {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.creationShutdown.abort(
+      createInternalFrameworkException(
+        ZLinkFrameworkInternalErrorKind.RuntimeShutdown,
+        'The target stopped before creation completed.'
+      )
+    );
     this.operations.close();
     this.sessionDeliveries.clear();
     this.retiredSessionDeliveries.clear();
@@ -2571,6 +2578,7 @@ export class ServiceStatefulRuntime {
   }
 
   cancelPendingOperations(reason: unknown): void {
+    this.creationShutdown.abort(reason);
     this.operations.failAll(reason);
   }
 
@@ -5055,7 +5063,12 @@ export class ServiceStatefulRuntime {
       target.targetNodeRid !== this.nodeRid ||
       target.targetNodeGeneration !== this.nodeGeneration
     ) {
-      this.replyWire(ingress, record.correlation, RequestResult.Conflict, SPOT_MOVING);
+      const stale = internalFrameworkWireReply(
+        record.kind === 'actorCreate'
+          ? ZLinkFrameworkInternalErrorKind.ActorLocationStale
+          : ZLinkFrameworkInternalErrorKind.SpotMoving
+      );
+      this.replyWire(ingress, record.correlation, stale.terminalResult, stale.failureCode);
       return 'infrastructure';
     }
     const operationKey = [
@@ -5092,10 +5105,9 @@ export class ServiceStatefulRuntime {
       const handler = this.userSpotOperationHandler;
       const result =
         handler === undefined
-          ? Promise.resolve<ServiceUserSpotOperationResult>({
-              terminalResult: RequestResult.InvalidState,
-              failureCode: 0
-            })
+          ? Promise.resolve(
+              internalFrameworkWireReply(ZLinkFrameworkInternalErrorKind.InvalidOperation)
+            )
           : this.executeUserSpotOperation(handler, record);
       admitted = {
         request: encodedRequest,
@@ -5146,18 +5158,18 @@ export class ServiceStatefulRuntime {
     record: ServiceUserSpotCreateRecord | ServiceUserSpotCloseRecord | ServiceActorCreateRecord
   ): Promise<ServiceUserSpotOperationResult> {
     const deadline = operationDeadline(record.deadlineUnixMs);
+    const creationSignal =
+      record.kind === 'userSpotClose'
+        ? deadline.signal
+        : AbortSignal.any([deadline.signal, this.creationShutdown.signal]);
     try {
-      const result =
+      const result: ServiceUserSpotOperationResult =
         record.kind === 'userSpotCreate'
-          ? await handler.create(record, deadline.signal)
+          ? await handler.create(record, creationSignal)
           : record.kind === 'userSpotClose'
             ? await handler.close(record, deadline.signal)
-            : handler.createActor === undefined
-              ? {
-                  terminalResult: RequestResult.InvalidState,
-                  failureCode: 0
-                }
-              : await handler.createActor(record, deadline.signal);
+            : ((await handler.createActor?.(record, creationSignal)) ??
+              internalFrameworkWireReply(ZLinkFrameworkInternalErrorKind.InvalidOperation));
       if (
         result.terminalResult === RequestResult.Ok &&
         (result.tail === undefined || result.tail.kind !== record.kind)

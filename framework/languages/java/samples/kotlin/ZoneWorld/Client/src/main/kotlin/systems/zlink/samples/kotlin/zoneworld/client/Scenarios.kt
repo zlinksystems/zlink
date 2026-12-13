@@ -12,6 +12,7 @@ import kotlinx.coroutines.delay
 import systems.zlink.framework.kotlin.await
 import systems.zlink.framework.kotlin.request
 import systems.zlink.samples.kotlin.zoneworld.shared.Messages
+import systems.zlink.samples.kotlin.zoneworld.shared.ZoneWorldNames
 import systems.zlink.samples.kotlin.zoneworld.shared.ZoneWorldSpec
 
 internal typealias Scenario = suspend (ClientOptions) -> Unit
@@ -397,10 +398,16 @@ internal object Scenarios {
         try {
             coroutineScope {
                 ZoneWorldSpec.zones().forEach { zone ->
-                    val player = Game.create(options, unique("d1-$zone"))
+                    val player = Game.create(options, unique(ZoneWorldNames.d1ScenarioPlayerIdPrefix(zone)))
                     players += player
                     ensure(player.join().error == null, "JoinWorld succeeds")
                     center(zone).also { player.moveTo(it.x, it.y) }
+                }
+                if (options.testD1SourceLeaveFile.isNotBlank()) {
+                    waitForRunnerFile(
+                        Path.of(options.testD1SourceLeaveFile),
+                        "ZW-D1 source Spot did not hold the resident removal",
+                    )
                 }
                 val waits =
                     players.map { player ->
@@ -438,6 +445,12 @@ internal object Scenarios {
         } finally {
             players.reversed().forEach { runCatching { it.close() } }
         }
+    }
+
+    private suspend fun waitForRunnerFile(path: Path, failure: String) {
+        var attempt = 0
+        while (!Files.exists(path) && attempt++ < 200) delay(50)
+        ensure(Files.exists(path), failure)
     }
 
     private suspend fun e1(options: ClientOptions) {
@@ -983,9 +996,7 @@ internal object Scenarios {
                     .use {
                         println("scenario ZW-B8 armed actor=$id target=${pair.targetZoneId}")
                         val arm = Path.of(options.faultArmFile)
-                        var armAttempts = 0
-                        while (!Files.exists(arm) && armAttempts++ < 200) delay(50)
-                        ensure(Files.exists(arm), "runner did not arm command 44 block")
+                        waitForRunnerFile(arm, "runner did not arm command 44 block")
                         player.move(crossing.target.x, crossing.target.y)
                         println(
                             "scenario ZW-B8 disconnected reason=${disconnected.orTimeout(60, java.util.concurrent.TimeUnit.SECONDS).await()}"

@@ -368,7 +368,10 @@ task_t<actor_join_reply_t> spot_node_runtime_t::join_actor_to_spot_erased (
             co_return result_t<actor_join_reply_t>::failure (framework_error_kind_t::not_found,
                                                              "actor factory returned null");
         }
-        actor_instance = install_actor_instance (actor_ref, key, std::move (created_instance));
+        const bool initial_entry_join = join_snapshot.source_spot_id.empty ()
+                                        && context._state->is_entry_spot ();
+        actor_instance = install_actor_instance (actor_ref, key, std::move (created_instance),
+                                                 initial_entry_join);
         if (!actor_instance) {
             co_return result_t<actor_join_reply_t>::failure (framework_error_kind_t::not_found,
                                                              "actor has been destroyed");

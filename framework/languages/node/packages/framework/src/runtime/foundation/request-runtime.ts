@@ -1,3 +1,4 @@
+import type { Type } from '../../contracts/Common/CoreTypes';
 import { NODE_MAX_TIMER_DELAY_MS } from '../execution/deadline-timer';
 import { requestTerminalError } from '../messaging/request-deadline';
 import { ZLinkFrameworkException, ZLinkFrameworkErrorKind } from '../../contracts';
@@ -29,23 +30,26 @@ export class RequestRuntime {
     timeoutMs: number | undefined,
     signal?: AbortSignal,
     existing?: PendingOperation<unknown>,
-    absoluteDeadlineMs?: number
+    absoluteDeadlineMs?: number,
+    replyType?: Type<unknown>
   ): PendingOperation<T> {
-    if (existing !== undefined) return existing as PendingOperation<T>;
-    const operation = this.registry.register(
-      timeoutMs ?? 0,
-      timeoutMs === undefined ? 'sender' : 'registry',
-      undefined,
-      absoluteDeadlineMs
-    );
-    operation.setSignal(signal);
+    const operation =
+      existing ??
+      this.registry.register(
+        timeoutMs ?? 0,
+        timeoutMs === undefined ? 'sender' : 'registry',
+        undefined,
+        absoluteDeadlineMs
+      );
+    if (replyType !== undefined) operation.replyType = replyType;
+    if (existing === undefined) operation.setSignal(signal);
     return operation as PendingOperation<T>;
   }
 
   run<T>(
     pending: PendingOperation<unknown>,
     start: (receiver: OperationObserver<unknown, unknown>) => void,
-    decode: (raw: unknown) => T,
+    decode: (raw: unknown, pending: PendingOperation<unknown>) => T,
     mapFailure: (error: unknown) => unknown,
     destination?: OperationObserver<unknown, unknown>
   ): Promise<T> {
@@ -54,7 +58,7 @@ export class RequestRuntime {
     const receiver: OperationObserver<unknown, unknown> = {
       operationCompleted: (_id, raw) => {
         try {
-          const value = decode(raw);
+          const value = decode(raw, pending);
           if (destination !== undefined)
             destination.operationCompleted(pending.id, value, undefined);
           else pending.complete(value);
@@ -120,14 +124,15 @@ export class RequestRuntime {
       pending: PendingOperation<unknown>,
       receiver: OperationObserver<unknown, unknown>
     ) => void,
-    decode: (raw: unknown) => T,
+    decode: (raw: unknown, pending: PendingOperation<unknown>) => T,
     mapFailure: (error: unknown) => unknown,
     existing?: PendingOperation<unknown>,
-    destination?: OperationObserver<unknown, unknown>
+    destination?: OperationObserver<unknown, unknown>,
+    replyType?: Type<unknown>
   ): ZLinkRequestResult<T> {
     if (signal?.aborted === true && destination === undefined)
       return rejectZLinkRequestReply(signal.reason ?? createAbortError());
-    const operation = this.begin(timeoutMs, signal, existing);
+    const operation = this.begin(timeoutMs, signal, existing, undefined, replyType);
     if (signal?.aborted === true && destination !== undefined)
       destination.operationFailed(operation.id, signal.reason ?? createAbortError(), undefined);
     const pending =

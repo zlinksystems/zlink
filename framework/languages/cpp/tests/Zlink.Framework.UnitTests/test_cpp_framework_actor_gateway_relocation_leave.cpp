@@ -22,6 +22,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <future>
 #include <memory>
@@ -35,6 +36,23 @@
 
 namespace zlink::framework::test::actor_gateway
 {
+namespace
+{
+bool is_interrupted_source_cleanup (std::exception_ptr error)
+{
+    if (!error)
+        return false;
+    try {
+        std::rethrow_exception (error);
+    }
+    catch (const std::runtime_error &failure) {
+        return std::string (failure.what ()) == "interrupted source cleanup";
+    }
+    catch (...) {
+        return false;
+    }
+}
+} // namespace
 int source_cleanup_releases_actor_with_leave_still_pending ()
 {
     using namespace zlink::framework;
@@ -244,15 +262,15 @@ int interrupted_source_cleanup_unblocks_return_restore (bool diagnostic_throws,
               throw std::runtime_error ("backlog terminal submission failed");
           });
         const auto caller = zlink::routing_id_t::from ("remote-caller").to_hex ();
-        if (moves.try_append_backlog (
-              key, {.packet_name = "PendingRequest",
-                    .metadata = {{std::string (actor_handoff_source_node_key), caller},
-                                 {std::string (actor_handoff_parking_node_key), caller},
-                                 {std::string (actor_handoff_operation_high_key), "1"},
-                                 {std::string (actor_handoff_operation_low_key), "2"},
-                                 {std::string (actor_handoff_reply_route_key), "3"}},
-                    .is_request = true})
-            != handoff_append_result_t::appended)
+        handoff_packet_t packet{.packet_name = "PendingRequest",
+                                .metadata = {{std::string (actor_handoff_source_node_key), caller},
+                                             {std::string (actor_handoff_parking_node_key), caller},
+                                             {std::string (actor_handoff_operation_high_key), "1"},
+                                             {std::string (actor_handoff_operation_low_key), "2"},
+                                             {std::string (actor_handoff_reply_route_key), "3"}},
+                                .is_request = true};
+        packet.identity = read_handoff_identity (packet.metadata);
+        if (moves.try_append_backlog (key, std::move (packet)) != handoff_append_result_t::appended)
             return 11;
     }
     bool interrupted = false;
@@ -296,7 +314,7 @@ int interrupted_source_cleanup_unblocks_return_restore (bool diagnostic_throws,
         return 3;
     if (!retired_at_diagnostic)
         return 8;
-    if (failures != std::vector{interruption})
+    if (failures.size () != 1 || !is_interrupted_source_cleanup (failures.front ()))
         return 7;
     if (diagnostic_throws) {
         try {
@@ -304,7 +322,7 @@ int interrupted_source_cleanup_unblocks_return_restore (bool diagnostic_throws,
             return 9;
         }
         catch (...) {
-            if (std::current_exception () != interruption)
+            if (!is_interrupted_source_cleanup (std::current_exception ()))
                 return 10;
         }
     }
@@ -551,7 +569,8 @@ int leave_notification_travels_node_level_and_reaches_source_entry_spot_once ()
         settle_source_relocation (
           const zlink::framework::runtime::stateful::relocation_authority_fence_t &fence,
           const std::vector<zlink::framework::runtime::stateful::object_ref_t> &participants,
-          bool preserve) override
+          bool preserve,
+          zlink::framework::location_store_cancellation_t = {}) override
         {
             namespace sf = zlink::framework::runtime::stateful;
             (void) preserve;

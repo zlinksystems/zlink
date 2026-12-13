@@ -17,6 +17,7 @@ import systems.zlink.framework.errors.ZLinkConfigurationException;
 import systems.zlink.framework.errors.ZLinkFrameworkErrorKind;
 import systems.zlink.framework.errors.ZLinkFrameworkException;
 import systems.zlink.framework.messaging.ZLinkMessage;
+import systems.zlink.framework.runtime.internal.codecs.ZLinkProtobufMessageSerializer;
 import systems.zlink.framework.runtime.internal.configuration.ZLinkCodecRegistration;
 import systems.zlink.framework.runtime.messaging.ZLinkPayloadEncoding;
 import systems.zlink.framework.streams.ZLinkStreamCodec;
@@ -37,6 +38,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 final class ZLinkCodecSelectionConformanceTest {
+    private static final String PROTOBUF = "application/x-protobuf";
     private static final ZLinkMessageSerializer JSON = new TaggedSerializer("json");
 
     @Test
@@ -47,6 +49,7 @@ final class ZLinkCodecSelectionConformanceTest {
 
         for (JsonNode scenario : fixture.path("normalizationScenarios")) {
             ZLinkCodecRegistration registration = new ZLinkCodecRegistration();
+            assertBuiltInCodecOrder(registration);
             String input = scenario.path("input").asText();
             if (scenario.has("expectedError")) {
                 assertEquals("configurationError", scenario.path("expectedError").asText());
@@ -56,9 +59,11 @@ final class ZLinkCodecSelectionConformanceTest {
                 continue;
             }
             registration.addSerializer(input, new TaggedSerializer("candidate"));
+            List<String> normalizedEntries = registration.serializers().keySet().stream().toList();
+            assertBuiltInCodecOrder(registration);
             assertEquals(
-                    List.of(scenario.path("expected").asText()),
-                    List.copyOf(registration.serializers().keySet()),
+                    List.of(PROTOBUF, scenario.path("expected").asText()),
+                    normalizedEntries,
                     scenario.path("name").asText());
         }
     }
@@ -76,12 +81,36 @@ final class ZLinkCodecSelectionConformanceTest {
             registration.addSerializer(input.asText(), serializer, ignored -> true);
         }
 
-        assertEquals(scenario.path("finalEntryCount").asInt(), registration.serializers().size());
+        List<String> entries = registration.serializers().keySet().stream().toList();
+        assertBuiltInCodecOrder(registration);
+
+        assertEquals(1, scenario.path("finalEntryCount").asInt());
+        assertEquals(List.of(PROTOBUF, "application/x-base"), entries);
+        assertSame(ZLinkProtobufMessageSerializer.INSTANCE, registration.serializers().get(PROTOBUF));
         int selected = scenario.path("selectedRegistrationIndex").asInt();
         assertSame(
                 registrations.get(selected),
                 registration.serializerForSending(BaseMessage.class, JSON));
         assertEquals("application/x-base", registration.contentTypeFor(BaseMessage.class));
+    }
+
+    private static void assertBuiltInCodecOrder(ZLinkCodecRegistration registration) {
+        List<String> entries = registration.serializers().keySet().stream().toList();
+        assertFalse(entries.isEmpty());
+        assertEquals(PROTOBUF, entries.get(0));
+    }
+
+    @Test
+    void builtInSelectionUsesProtobufForGeneratedMessagesAndJsonOtherwise() {
+        ZLinkCodecRegistration registration = new ZLinkCodecRegistration();
+
+        assertBuiltInCodecOrder(registration);
+        assertEquals(
+                "application/x-protobuf", registration.contentTypeFor(com.google.protobuf.StringValue.class));
+        assertSame(
+                ZLinkProtobufMessageSerializer.INSTANCE,
+                registration.serializerForSending(com.google.protobuf.StringValue.class, JSON));
+        assertSame(JSON, registration.serializerForSending(String.class, JSON));
     }
 
     @Test

@@ -73,6 +73,7 @@ export interface ZLinkActorManagerOptions {
     actorType: string,
     actorRef: ActorRef,
     ownerNodeGeneration: bigint,
+    requestBytes: Uint8Array,
     signal?: AbortSignal
   ) => Promise<void>;
   readonly locationLifecycle?: ZLinkLocationLifecycle;

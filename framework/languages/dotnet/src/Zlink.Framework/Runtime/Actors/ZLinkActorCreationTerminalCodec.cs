@@ -75,6 +75,20 @@ internal static class ZLinkActorCreationTerminalCodec
         return result;
     }
 
+    internal static byte[] EncodeRejected(
+        IReadOnlyList<ReadOnlyMemory<byte>>? replyParts,
+        ZLinkCodecRegistryBuilder codecs
+    ) =>
+        Encode(
+            new(
+                RequestResult.Ok,
+                ServiceWireConstants.FrameworkErrorCode.None,
+                new(ActorCreateResult.Rejected, default),
+                replyParts
+            ),
+            codecs
+        );
+
     internal static bool TryDecode(
         ReadOnlyMemory<byte> envelope,
         ZLinkCodecRegistryBuilder codecs,

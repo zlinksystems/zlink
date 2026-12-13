@@ -154,14 +154,14 @@ services.AddZLinkFramework(options =>
 
 | Modifier | 기본값 | 의미 |
 | --- | --- | --- |
-| `.Use(IZLinkCodecExtension)` | 없으면 JSON | business payload serializer를 등록한다. 여러 번 호출해 여러 content type을 등록할 수 있다 |
+| `.Use(IZLinkCodecExtension)` | 없음 | custom 또는 추가 business payload serializer를 등록한다. 여러 번 호출해 여러 content type을 등록할 수 있다 |
 
 **완료 결과.** 반환값 없이 동기로 등록된다. Host 시작 전에만 호출한다 — 시작한 뒤의 호출은 계약
 범위 밖이다.
 
-**선택 기준.** JSON이 아닌 content type(MessagePack, Protobuf 등)을 사용할 때 사용한다. 공식
-`ZLinkMessagePackCodec.Default`/`ZLinkProtobufCodec.Default` 외에 `IZLinkCodecExtension`을 직접
-구현해 custom serializer를 등록할 수도 있다.
+**선택 기준.** 생성된 `Google.Protobuf.IMessage` payload는 `application/x-protobuf`로 기본
+처리되므로 별도 등록하지 않는다. MessagePack은 `Zlink.Framework.Codecs.MessagePack` package의
+codec을 등록한다. 그 밖의 content type은 `IZLinkCodecExtension`을 구현해 등록할 수 있다.
 
 STREAM 연결의 wire codec은 별도 계약(`IZlinkStreamCodecRegistration`, Stream Connector 소유)이다.
 이 항목은 business payload serializer만 다룬다.

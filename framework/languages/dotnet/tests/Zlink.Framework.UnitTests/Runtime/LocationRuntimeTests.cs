@@ -54,8 +54,6 @@ public sealed partial class LocationRuntimeTests
                 await turn.YieldFrameworkCallAsync(_ => new ValueTask(completeIo.Task), ct);
                 resumed = true;
             },
-            0,
-            0,
             false,
             out var item,
             executionState: new OutageExecutionRecord(actor)
@@ -2899,8 +2897,6 @@ public sealed partial class LocationRuntimeTests
                     handlers++;
                     return ValueTask.CompletedTask;
                 },
-                0,
-                0,
                 false,
                 out var item,
                 executionState: useRecord ? record : null
@@ -3539,6 +3535,11 @@ public sealed partial class LocationRuntimeTests
             CancellationToken cancellationToken = default
         ) => inner.ListAuthoritiesAsync(prefix, cursor, limit, cancellationToken);
 
+        public override ValueTask<ReadOnlyMemory<byte>?> ReadCreationRequestAsync(
+            string reservationId,
+            CancellationToken cancellationToken = default
+        ) => inner.ReadCreationRequestAsync(reservationId, cancellationToken);
+
         public override ValueTask<ZLinkObjectReserveResult> ReserveAsync(
             ZLinkObjectReservationRequest request,
             CancellationToken cancellationToken = default
@@ -3852,10 +3853,7 @@ public sealed partial class LocationRuntimeTests
         );
         var requestB = requestA with
         {
-            CreationIntentReference = "intent:actor:play:actor-1:b",
-            CreationIntentHash = SHA256.HashData(
-                System.Text.Encoding.UTF8.GetBytes("intent:actor:play:actor-1:b")
-            ),
+            CreationRequest = "intent:actor:play:actor-1:b"u8.ToArray(),
             TargetOwner = runtimeB.OwnerToken,
         };
 
@@ -4403,9 +4401,7 @@ public sealed partial class LocationRuntimeTests
             kind,
             new ZLinkAuthorityKey(key),
             stableType,
-            $"intent:{key}",
-            SHA256.HashData(encoded),
-            encoded.Length,
+            kind == ZLinkPlacementObjectKind.InstanceSpot ? ReadOnlyMemory<byte>.Empty : encoded,
             new ZLinkMeshNodeDescriptorKey("play", RoutingId.From("node-1")),
             1,
             runtime.OwnerToken,
@@ -4413,7 +4409,13 @@ public sealed partial class LocationRuntimeTests
             kind == ZLinkPlacementObjectKind.Actor
                 ? new ZLinkCapacityVector(1, 0, null)
                 : new ZLinkCapacityVector(0, 1, new ZLinkSpotTypeCapacityDelta(kind, stableType, 1))
-        );
+        )
+        {
+            ActivationRecovery =
+                kind == ZLinkPlacementObjectKind.InstanceSpot
+                    ? new($"intent:{key}", SHA256.HashData(encoded), encoded.Length)
+                    : null,
+        };
     }
 
     private static async ValueTask CommitAuthorityAsync(
@@ -4826,6 +4828,11 @@ public sealed partial class LocationRuntimeTests
             int limit,
             CancellationToken cancellationToken = default
         ) => inner.ListAuthoritiesAsync(prefix, cursor, limit, cancellationToken);
+
+        public override ValueTask<ReadOnlyMemory<byte>?> ReadCreationRequestAsync(
+            string reservationId,
+            CancellationToken cancellationToken = default
+        ) => inner.ReadCreationRequestAsync(reservationId, cancellationToken);
 
         public override ValueTask<ZLinkObjectReserveResult> ReserveAsync(
             ZLinkObjectReservationRequest request,

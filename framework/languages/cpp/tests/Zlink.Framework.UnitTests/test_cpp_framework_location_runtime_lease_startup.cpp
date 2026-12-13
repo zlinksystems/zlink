@@ -107,7 +107,8 @@ class startup_owner_lease_repository_t final : public in_memory_location_reposit
     int read_calls () const noexcept { return _read_calls.load (); }
 
     zlink::framework::task_t<zlink::framework::owner_lease_read_result_t>
-    read_owner_lease (std::string owner_id) override
+    read_owner_lease (std::string owner_id,
+                      zlink::framework::location_store_cancellation_t cancellation = {}) override
     {
         _read_calls.fetch_add (1);
         if (_fail_reads) {
@@ -116,7 +117,8 @@ class startup_owner_lease_repository_t final : public in_memory_location_reposit
                 zlink::framework::framework_error_kind_t::unavailable,
                 "injected owner lease confirmation read failure"));
         }
-        return in_memory_location_repository_t::read_owner_lease (std::move (owner_id));
+        return in_memory_location_repository_t::read_owner_lease (std::move (owner_id),
+                                                                  cancellation);
     }
 
     zlink::framework::task_t<zlink::framework::owner_lease_claim_result_t>

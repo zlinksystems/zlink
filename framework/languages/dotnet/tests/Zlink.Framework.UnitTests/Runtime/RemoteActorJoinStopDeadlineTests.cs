@@ -423,15 +423,17 @@ public sealed class RemoteActorJoinStopDeadlineTests
 
             // Count only reads and writes of this Actor's authority metadata key.
             var callsBeforeStop = sourceStore.Calls;
-            using var releasePreserve = sourceState.ForceStopTokenSource.Token.Register(() =>
+            using var releasePreserve = store.SourceAbortWriteCancellation.Register(() =>
                 store.ReleaseSourceAbortWrite.TrySetResult()
             );
             if (usePublicShutdown)
             {
+                var stopTimeout = TimeSpan.FromMilliseconds(400);
                 shutdown = source
                     .Services.GetRequiredService<IZLinkFrameworkRuntime>()
-                    .ShutdownAsync(TimeSpan.FromMilliseconds(400))
+                    .ShutdownAsync(stopTimeout)
                     .AsTask();
+                sourceTimers.AdvanceStopDeadline(stopTimeout);
                 var stopped = await shutdown.WaitAsync(timeout);
                 Assert.Equal(ZLinkFrameworkTerminationOutcome.ForceStopped, stopped.Outcome);
                 Assert.Equal(ZLinkFrameworkTerminationReason.DeadlineExceeded, stopped.Reason);
@@ -559,10 +561,7 @@ public sealed class RemoteActorJoinStopDeadlineTests
                 trace,
                 timeout
             );
-            sourceStore.HoldReads(
-                sourceState.ForceStopTokenSource.Token,
-                sourceState.TaskRunner.ShutdownToken
-            );
+            sourceStore.HoldReads(sourceState.TaskRunner.ShutdownToken);
             transport.ReleaseCutoverSend.SetResult();
 
             await trace.WaitAsync("publicJoinCompleted");
@@ -574,10 +573,15 @@ public sealed class RemoteActorJoinStopDeadlineTests
             Assert.True(trace.HasTargetAuthorityMutation);
             Assert.Contains("targetLifecycleCompleted", trace.Events);
 
-            // Expire the source's Restore timer after the target commits.
+            // First cancel the Restore read. The next read must remain pending
+            // until Stop, even when the provider receives a linked token.
+            await sourceStore.RestoreReadStarted.Task.WaitAsync(timeout);
             sourceTimers.AdvanceTimers(timeout);
-            await sourceStore.StopDeadlineReadStarted.Task.WaitAsync(timeout);
+            await sourceStore.RestoreReadCanceled.Task.WaitAsync(timeout);
+            var stopRead = await sourceStore.StopDeadlineReadStarted.Task.WaitAsync(timeout);
+            Assert.False(stopRead.IsCancellationRequested);
             sourceState.ForceStopTokenSource.Cancel();
+            Assert.True(stopRead.IsCancellationRequested);
             await sourceCompleted.Task.WaitAsync(timeout);
 
             var sourceCompletion = Assert.Single(
@@ -600,6 +604,17 @@ public sealed class RemoteActorJoinStopDeadlineTests
     private sealed class SourceJoinTimerProvider : TimeProvider
     {
         private readonly ControllableTimeProvider _timers = new();
+
+        private long _utcOffsetTicks;
+
+        public override DateTimeOffset GetUtcNow() =>
+            base.GetUtcNow().AddTicks(Volatile.Read(ref _utcOffsetTicks));
+
+        internal void AdvanceStopDeadline(TimeSpan elapsed)
+        {
+            Interlocked.Add(ref _utcOffsetTicks, elapsed.Ticks);
+            AdvanceTimers(elapsed);
+        }
 
         internal void AdvanceTimers(TimeSpan elapsed) => _timers.AdvanceMonotonic(elapsed);
 
@@ -666,18 +681,20 @@ public sealed class RemoteActorJoinStopDeadlineTests
             ZLinkProviderLocationRepository.AuthorityMetaKey(
                 ZLinkActorAuthorityPayloadCodec.AuthorityKey(actorId)
             );
-        private readonly TaskCompletionSource<(
-            CancellationToken StopDeadline,
-            CancellationToken SourceLeave
-        )> _holdReads = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<CancellationToken> _holdReads = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
 
-        internal TaskCompletionSource StopDeadlineReadStarted { get; } =
+        internal TaskCompletionSource RestoreReadStarted { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource RestoreReadCanceled { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        internal TaskCompletionSource<CancellationToken> StopDeadlineReadStarted { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
         internal TaskCompletionSource ReleaseReads { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        internal void HoldReads(CancellationToken stopDeadline, CancellationToken sourceLeave) =>
-            _holdReads.SetResult((stopDeadline, sourceLeave));
+        internal void HoldReads(CancellationToken sourceLeave) => _holdReads.SetResult(sourceLeave);
 
         public async ValueTask<ZLinkStoreReadResult> ReadAsync(
             ZLinkStoreKey key,
@@ -687,13 +704,22 @@ public sealed class RemoteActorJoinStopDeadlineTests
             if (
                 key == _authorityKey
                 && _holdReads.Task.IsCompletedSuccessfully
-                && cancellationToken != _holdReads.Task.Result.SourceLeave
+                && cancellationToken != _holdReads.Task.Result
             )
             {
-                // Only the settlement read after the Restore deadline uses this token.
-                if (cancellationToken == _holdReads.Task.Result.StopDeadline)
-                    StopDeadlineReadStarted.TrySetResult();
-                await ReleaseReads.Task.WaitAsync(cancellationToken);
+                var beforeRestore = RestoreReadStarted.TrySetResult();
+                if (RestoreReadCanceled.Task.IsCompletedSuccessfully)
+                    StopDeadlineReadStarted.TrySetResult(cancellationToken);
+                try
+                {
+                    await ReleaseReads.Task.WaitAsync(cancellationToken);
+                }
+                catch (OperationCanceledException)
+                    when (beforeRestore && cancellationToken.IsCancellationRequested)
+                {
+                    RestoreReadCanceled.TrySetResult();
+                    throw;
+                }
             }
             return await inner.ReadAsync(key, cancellationToken);
         }

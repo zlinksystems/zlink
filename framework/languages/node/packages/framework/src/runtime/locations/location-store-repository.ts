@@ -1,3 +1,9 @@
+import {
+  canonicalAuthorityCapacity,
+  encodeAuthorityRecord,
+  type AuthorityRecord,
+  type StoredAuthoritySnapshot
+} from './authority-record-codec';
 import { RelocationReplyStore } from './relocation-reply-store';
 import {
   type AuthorityAggregateMarker as AggregateParticipantFenceRecord,
@@ -54,10 +60,7 @@ import {
 
 import { type RoutingId, ZLINK_MAX_ROUTING_ID_BYTES } from '../../contracts/Common/CoreTypes';
 
-import {
-  AUTHORITY_ENVELOPE_MAX_BYTES,
-  CREATION_TERMINAL_ENVELOPE_MAX_BYTES
-} from '../../contracts/Configuration/InternalDefaults';
+import { CREATION_TERMINAL_ENVELOPE_MAX_BYTES } from '../../contracts/Configuration/InternalDefaults';
 import {
   isValidPublicWeight,
   ZLINK_MAX_PUBLIC_WEIGHT
@@ -104,6 +107,7 @@ import { ZLinkConfigurationException } from '../../contracts/Configuration/Confi
 import { decodeAuthorityKey, encodeAuthorityKey } from './authority-key-codec';
 import { ZLinkInMemoryLocationStore } from './in-memory-location-store';
 import { PROVIDER_STORAGE_NAMESPACE_PREFIX, storeKey } from './in-memory-provider-location-store';
+import { describeCreationRequest } from './creation-request-record';
 import {
   ZLinkInternalMeshNodeWriteIntent,
   type ZLinkMeshNodeWriteIntent
@@ -181,15 +185,6 @@ const CREATION_TERMINAL_RETENTION_MS = 5 * 60 * 1000;
 const MAX_DESCRIPTOR_WRITE_RETRIES = 3;
 
 type SingleKeyCondition = Exclude<ZLinkStoreCondition, { kind: 'sumAtMost' }>;
-
-type StoredAuthoritySnapshot = Omit<ZLinkAuthoritySnapshot, 'kind' | 'storeVersion' | 'storeNow'>;
-
-interface AuthorityRecord {
-  readonly snapshot: StoredAuthoritySnapshot;
-  readonly terminal?: 'committed' | 'rejected' | 'failed' | 'aborted';
-  readonly aggregate?: AggregateParticipantFenceRecord;
-  readonly visibleStoreVersion?: string;
-}
 
 /** An Actor membership of an ended User Spot incarnation (location runtime §6.1). */
 interface EndedSpotMember {
@@ -490,9 +485,6 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     signal?: AbortSignal
   ): Promise<ZLinkAuthorityCompareExchangeResult> {
     if (mutation.kind === 'rebindOwnerLease') validateAuthorityMutation(mutation);
-    if (mutation.kind !== 'delete') {
-      validatePayloadSize(mutation.payload, 'Authority payload');
-    }
     const rowKey = authorityKey(requireText(key.value, 'authority key'));
     for (;;) {
       signal?.throwIfAborted();
@@ -1870,6 +1862,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       const mutations: ZLinkStoreWriteRequest['mutations'][number][] = [
         { kind: 'delete', key: rowKey }
       ];
+      addCreationRequestDelete(mutations, snapshot);
       const owners = new Map<string, ZLinkStoreReadResult>([[snapshot.ownerId, lease]]);
       for (const [ownerId, observation] of memberObservation.owners)
         owners.set(ownerId, observation);
@@ -1988,6 +1981,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
   ): Promise<ZLinkObjectReserveResult> {
     const encodedAuthorityKey = encodeAuthorityKey(request.key.kind, request.key.globalId);
     const reservationId = randomUUID();
+    const { content, bytes } = describeCreationRequest(request);
     let reclaimVersion: string | undefined;
     let capacityConflict = false;
     for (;;) {
@@ -2068,31 +2062,27 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           ownerId: request.target.owner.ownerId,
           ownerLeaseGeneration: request.target.owner.leaseGeneration,
           allocation,
-          pendingCreation: {
-            reservationId,
-            requestContentReference: request.intent.requestContentReference,
-            requestSha256: Buffer.from(request.intent.requestSha256),
-            requestEncodedSize: request.intent.requestEncodedSize
-          }
+          pendingCreation: { reservationId, ...content }
         }
       };
-      const result = await this.provider.write(
-        {
-          conditions: [
-            { kind: 'missing', key: rowKey },
-            versionCondition(descriptorKey, descriptorRead),
-            leaseValueCondition(leaseKey, request.target.owner),
-            ...limits,
-            ...generations.conditions
-          ],
-          mutations: [
-            { kind: 'put', key: rowKey, bytes: encodeAuthorityRecord(record) },
-            ...generations.mutations,
-            ...capacityMutations({ ...allocation, pending: 1 })
-          ]
-        },
-        signal
-      );
+      const conditions: ZLinkStoreCondition[] = [
+        { kind: 'missing', key: rowKey },
+        versionCondition(descriptorKey, descriptorRead),
+        leaseValueCondition(leaseKey, request.target.owner),
+        ...limits,
+        ...generations.conditions
+      ];
+      const mutations: ZLinkStoreWriteRequest['mutations'][number][] = [
+        { kind: 'put', key: rowKey, bytes: encodeAuthorityRecord(record) },
+        ...generations.mutations,
+        ...capacityMutations({ ...allocation, pending: 1 })
+      ];
+      if (bytes !== undefined) {
+        const requestKey = creationRequestKey(reservationId);
+        conditions.push({ kind: 'missing', key: requestKey });
+        mutations.push({ kind: 'put', key: requestKey, bytes });
+      }
+      const result = await this.provider.write({ conditions, mutations }, signal);
       if (result.kind === 'conflict') {
         capacityConflict = true;
         continue;
@@ -2165,6 +2155,11 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
           pendingCreation: undefined
         }
       };
+      const mutations: ZLinkStoreWriteRequest['mutations'][number][] = [
+        { kind: 'put', key: rowKey, bytes: encodeAuthorityRecord(ready) },
+        ...capacityMutations({ ...record.snapshot.allocation, pending: -1, active: 1 })
+      ];
+      addCreationRequestDelete(mutations, record.snapshot);
       const result = await this.provider.write(
         {
           conditions: [
@@ -2172,10 +2167,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
             versionCondition(descriptorKey, descriptorRead),
             leaseValueCondition(leaseKey, request.target.owner)
           ],
-          mutations: [
-            { kind: 'put', key: rowKey, bytes: encodeAuthorityRecord(ready) },
-            ...capacityMutations({ ...record.snapshot.allocation, pending: -1, active: 1 })
-          ]
+          mutations
         },
         signal
       );
@@ -2227,6 +2219,11 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       ]);
       if (liveTargetDescriptor(descriptorRead, leaseRead, request.target) === undefined)
         return { kind: 'stale' };
+      const mutations: ZLinkStoreWriteRequest['mutations'][number][] = [
+        { kind: 'delete', key: rowKey },
+        ...capacityMutations({ ...record.snapshot.allocation, pending: -1 })
+      ];
+      addCreationRequestDelete(mutations, record.snapshot);
       const result = await this.provider.write(
         {
           conditions: [
@@ -2237,10 +2234,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
               leaseGeneration: record.snapshot.ownerLeaseGeneration
             })
           ],
-          mutations: [
-            { kind: 'delete', key: rowKey },
-            ...capacityMutations({ ...record.snapshot.allocation, pending: -1 })
-          ]
+          mutations
         },
         signal
       );
@@ -2262,8 +2256,13 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
     request: ZLinkObjectCreationCompleteRequest,
     signal?: AbortSignal
   ): Promise<ZLinkObjectCreationCompleteResult> {
-    if (request.key.kind !== 'actor') {
-      throw new TypeError('completeCreation is reserved for Actor creation.');
+    if (
+      request.key.kind !== 'actor' &&
+      !(request.key.kind === 'user_spot' && request.completion.kind !== 'created')
+    ) {
+      throw new TypeError(
+        'Creation terminal requires an Actor creation or an unsuccessful User Spot request.'
+      );
     }
     const terminal = createTerminalRecord(request, this.nowProvider());
     const rowKey = authorityKey(encodeAuthorityKey(request.key.kind, request.key.globalId).value);
@@ -2289,6 +2288,7 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
       if (current.kind === 'missing') return { kind: 'stale' };
       const record = decodeAuthorityRecord(current.value.bytes);
       if (
+        record.snapshot.allocation.objectKind !== request.key.kind ||
         record.snapshot.pendingCreation?.reservationId !== request.reservationId ||
         current.value.version.value !== request.expectedStoreVersion ||
         record.snapshot.allocation.state !== 'reserved' ||
@@ -2331,24 +2331,23 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
             )
           : [];
       if (!Array.isArray(membershipConditions)) return { kind: 'stale' };
-      const mutations =
+      const ready: AuthorityRecord | undefined =
         request.completion.kind === 'created'
-          ? [
-              {
-                kind: 'put' as const,
-                key: rowKey,
-                bytes: encodeAuthorityRecord({
-                  terminal: 'committed',
-                  snapshot: {
-                    ...record.snapshot,
-                    payload: Buffer.from(request.completion.readyPayload),
-                    allocation: { ...record.snapshot.allocation, state: 'active' },
-                    pendingCreation: undefined
-                  }
-                } satisfies AuthorityRecord)
+          ? {
+              terminal: 'committed',
+              snapshot: {
+                ...record.snapshot,
+                payload: Buffer.from(request.completion.readyPayload),
+                allocation: { ...record.snapshot.allocation, state: 'active' },
+                pendingCreation: undefined
               }
-            ]
-          : [{ kind: 'delete' as const, key: rowKey }];
+            }
+          : undefined;
+      const mutations: ZLinkStoreWriteRequest['mutations'][number][] =
+        ready === undefined
+          ? [{ kind: 'delete', key: rowKey }]
+          : [{ kind: 'put', key: rowKey, bytes: encodeAuthorityRecord(ready) }];
+      addCreationRequestDelete(mutations, record.snapshot);
       const result = await this.provider.write(
         {
           conditions: [
@@ -2384,26 +2383,25 @@ export class ZLinkLocationStoreRepository extends ZLinkInMemoryLocationStore {
         return { kind: request.completion.kind, terminal: publishedTerminal };
       }
       const version = result.putVersions.find((entry) => entry.key.value === rowKey.value)?.version;
-      if (version === undefined) {
+      if (version === undefined || ready === undefined) {
         throw new Error('Actor creation completion did not return an authority row version.');
       }
-      const readyRecord = decodeAuthorityRecord(
-        encodeAuthorityRecord({
-          terminal: 'committed',
-          snapshot: {
-            ...record.snapshot,
-            payload: Buffer.from(request.completion.readyPayload),
-            allocation: { ...record.snapshot.allocation, state: 'active' },
-            pendingCreation: undefined
-          }
-        } satisfies AuthorityRecord)
-      );
       return {
         kind: 'created',
-        ready: authoritySnapshot(readyRecord.snapshot, version, result.storeNow),
+        ready: authoritySnapshot(ready.snapshot, version, result.storeNow),
         terminal: publishedTerminal
       };
     }
+  }
+
+  override async readCreationRequest(
+    reservationId: string,
+    signal?: AbortSignal
+  ): Promise<Uint8Array | undefined> {
+    return this.observeStore('read', async () => {
+      const result = await this.provider.read(creationRequestKey(reservationId), signal);
+      return result.kind === 'found' ? result.value.bytes : undefined;
+    });
   }
 
   override async readCreationTerminal(
@@ -4516,6 +4514,28 @@ function aggregateParticipantPayloadKey(fence: ZLinkAggregateFence, index: numbe
   );
 }
 
+// Opaque record key (spec 01-location-runtime §3.4 preimage `creation-request\0{reservationId}`).
+function creationRequestKey(reservationId: string): ZLinkStoreKey {
+  return storeKey(
+    opaqueRecordPreimage('creation-request', requireNoNul(reservationId, 'reservationId'))
+  );
+}
+
+function addCreationRequestDelete(
+  mutations: ZLinkStoreWriteRequest['mutations'][number][],
+  snapshot: AuthorityRecord['snapshot']
+): void {
+  if (
+    snapshot.allocation.objectKind !== 'instance_spot' &&
+    snapshot.pendingCreation !== undefined
+  ) {
+    mutations.push({
+      kind: 'delete',
+      key: creationRequestKey(snapshot.pendingCreation.reservationId)
+    });
+  }
+}
+
 function creationTerminalKey(operation: ZLinkCreationOperationIdentity) {
   validateCreationOperation(operation);
   return storeKey(creationTerminalPreimage(operation));
@@ -4841,47 +4861,6 @@ function runtimeState(state: string): ZLinkFrameworkRuntimeState {
   return index as ZLinkFrameworkRuntimeState;
 }
 
-function encodeAuthorityRecord(record: AuthorityRecord): Uint8Array {
-  const snapshot = record.snapshot;
-  const allocation = snapshot.allocation;
-  const envelope: Record<string, unknown> = {
-    recordVersion: LOCATION_RECORD_VERSION,
-    payload: Buffer.from(snapshot.payload).toString('base64'),
-    objectGeneration: snapshot.objectGeneration.toString(),
-    authorityOwnerGeneration: snapshot.authorityOwnerGeneration.toString(),
-    ownerId: snapshot.ownerId,
-    ownerLeaseGeneration: snapshot.ownerLeaseGeneration.toString(),
-    allocation: {
-      state: allocation.state,
-      objectKind: canonicalPlacementObjectKind(allocation.objectKind),
-      stableType: allocation.stableType,
-      descriptor: {
-        meshName: allocation.descriptor.meshName,
-        routingIdHex: encodeRoutingIdStorageHex(allocation.descriptor.rid)
-      },
-      descriptorLifecycleGeneration: allocation.descriptorLifecycleGeneration.toString(),
-      capacity: canonicalAuthorityCapacity(allocation.capacity)
-    },
-    pendingCreation:
-      snapshot.pendingCreation === undefined
-        ? null
-        : {
-            reservationId: snapshot.pendingCreation.reservationId,
-            requestContentReference: snapshot.pendingCreation.requestContentReference,
-            requestSha256: Buffer.from(snapshot.pendingCreation.requestSha256).toString('hex'),
-            requestEncodedSize: Number(snapshot.pendingCreation.requestEncodedSize)
-          }
-  };
-  // Aggregate progress shares the authority envelope across languages
-  // (Location runtime §3.4). Normal authority records omit both progress fields.
-  if (record.terminal !== undefined) envelope.terminal = record.terminal;
-  const aggregate = encodeAuthorityAggregate(record.aggregate, snapshot.relocation);
-  if (aggregate !== undefined) envelope.aggregate = aggregate;
-  if (record.visibleStoreVersion !== undefined)
-    envelope.visibleStoreVersion = record.visibleStoreVersion;
-  return Buffer.from(JSON.stringify(envelope), 'utf8');
-}
-
 function decodeAuthorityRecord(bytes: Uint8Array): AuthorityRecord {
   const value = JSON.parse(decodeText(bytes)) as Record<string, unknown>;
   requireRecordVersion(value, 'authority');
@@ -4933,17 +4912,6 @@ function decodeAuthorityRecord(bytes: Uint8Array): AuthorityRecord {
   };
 }
 
-function canonicalPlacementObjectKind(kind: ZLinkPlacementAllocation['objectKind']): string {
-  switch (kind) {
-    case 'actor':
-      return 'actor';
-    case 'user_spot':
-      return 'userSpot';
-    case 'instance_spot':
-      return 'instanceSpot';
-  }
-}
-
 function runtimePlacementObjectKind(kind: string): ZLinkPlacementAllocation['objectKind'] {
   switch (kind) {
     case 'actor':
@@ -4957,21 +4925,6 @@ function runtimePlacementObjectKind(kind: string): ZLinkPlacementAllocation['obj
         `Location Store authority record has an invalid allocation objectKind '${kind}'.`
       );
   }
-}
-
-function canonicalAuthorityCapacity(capacity: ZLinkCapacityVector): Record<string, unknown> {
-  return {
-    actors: capacity.actors,
-    spots: capacity.spots,
-    spotType:
-      capacity.spotType === undefined
-        ? null
-        : {
-            objectKind: canonicalPlacementObjectKind(capacity.spotType.objectKind),
-            stableType: capacity.spotType.stableType,
-            count: capacity.spotType.count
-          }
-  };
 }
 
 function decodeAuthoritySpotType(value: unknown): ZLinkCapacityVector['spotType'] {
@@ -5014,9 +4967,6 @@ function createTerminalRecord(
     throw new RangeError(
       'Creation terminal expiry must be the live operation deadline plus five minutes.'
     );
-  }
-  if (request.completion.kind === 'created') {
-    validatePayloadSize(request.completion.readyPayload, 'Actor ready payload');
   }
   return {
     operation: {
@@ -5073,14 +5023,6 @@ function validateCreationOperation(operation: ZLinkCreationOperationIdentity): v
     (operation.operationId.high === 0n && operation.operationId.low === 0n)
   ) {
     throw new RangeError('Creation terminal source generation and operation ID are invalid.');
-  }
-}
-
-function validatePayloadSize(value: Uint8Array, name: string): void {
-  if (value.byteLength > AUTHORITY_ENVELOPE_MAX_BYTES) {
-    throw new RangeError(
-      `${name} must not exceed ${AUTHORITY_ENVELOPE_MAX_BYTES / (1024 * 1024)} MiB.`
-    );
   }
 }
 

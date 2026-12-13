@@ -179,6 +179,7 @@ set(tests
   ${INTEGRATION_TEST_ROOT}/test_stream_multiclient_delivery
   ${INTEGRATION_TEST_ROOT}/test_stream_concurrent_pull_send
   ${INTEGRATION_TEST_ROOT}/test_stream_send_blocking_wakeup
+  ${INTEGRATION_TEST_ROOT}/test_stream_rx_backpressure
   ${INTEGRATION_TEST_ROOT}/test_stream_fastpath
   ${INTEGRATION_TEST_ROOT}/test_stream_unreliable_queue
   ${INTEGRATION_TEST_ROOT}/test_transport_matrix
@@ -644,6 +645,9 @@ if(TARGET test_stream_fastpath)
 endif()
 if(TARGET test_stream_unreliable_queue)
   set_tests_properties(test_stream_unreliable_queue PROPERTIES TIMEOUT 120)
+endif()
+if(TARGET test_stream_rx_backpressure)
+  set_tests_properties(test_stream_rx_backpressure PROPERTIES TIMEOUT 180)
 endif()
 if(TARGET test_stream_concurrent_pull_send)
   set_tests_properties(test_stream_concurrent_pull_send PROPERTIES TIMEOUT 180)

@@ -338,12 +338,13 @@ reflection이 없으므로 `.NET`의 `AddHandlersFromAssemblyOf(...)`만 그대�
 나머지 codec, discovery, RouteMesh membership, handler group 구성은 `.NET`과 같은 읽기 수준을
 유지한다.
 
-JSON은 기본 codec이므로 별도 등록하지 않는다. 사용자가 모든 request/reply message
+JSON과 Protobuf는 내장 codec이므로 별도 등록하지 않는다. protobuf 생성 message type(`google::protobuf::MessageLite` 구현)은
+Protobuf로, 그 밖의 type은 JSON으로 고른다. 사용자가 모든 request/reply message
 type을 codec 설정에 나열하지 않는다. C++ framework는 `options.handlers().group(...).add<THandler>()`에서
 handler의 `request_type`, `reply_type`을 읽고 기본 JSON serializer를 내부에서 선택한다.
 send handler는 `message_type`, publish handler는 `event_type`을 읽어 같은 방식으로 serializer와
 handler registry 항목을 등록한다. `options.codecs().use(...)`는 일반 message type을 나열하는
-단계가 아니라, 기본 JSON으로 표현할 수 없는 payload나 별도 binary serializer extension을
+단계가 아니라, 내장 codec(JSON·Protobuf)으로 표현할 수 없는 payload나 별도 binary serializer extension(MessagePack 등)을
 연결하는 고급 확장점이다. 따라서 request/send/publish handler를 같은 group 이름으로
 묶고, channel builder의 `.add_handler_group(...)`에서 channel에 연결할 수 있다.
 handler group은 channel 종류와 맞아야 한다. [RouteMesh](../../../00-foundation/02-glossary.ko.md#routemesh) ChannelName은 request/send

@@ -257,6 +257,12 @@ void zlink::stream_t::xattach_pipe (pipe_t *pipe_, bool subscribe_to_all_, bool 
         queue_stream_notify (pipe_->get_server_socket_routing_id ());
 }
 
+bool zlink::stream_t::xreports_pipe_ready () const
+{
+    // STREAM publishes its ready edge after registering the route's public RID.
+    return false;
+}
+
 void zlink::stream_t::xpipe_terminated (pipe_t *pipe_)
 {
     zlink_assert (pipe_);

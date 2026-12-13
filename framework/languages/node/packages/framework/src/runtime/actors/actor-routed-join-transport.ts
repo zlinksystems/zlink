@@ -1,3 +1,4 @@
+import type { ZLinkSpotRoutedRequestOptions } from '../spots/spot-outbound';
 import type { PendingOperation, OperationObserver } from '../foundation/operation-registry';
 import type { ZLinkRequestResult } from '../messaging/request-result';
 import type { Message } from '../../contracts/Common/Message';
@@ -46,26 +47,14 @@ export interface ZLinkActorRoutedJoinTransport {
   requestToSpot<TReply = unknown>(
     spotRouteTarget: ZLinkSpotRouteTarget,
     request: unknown,
-    options: {
-      readonly packetName?: string;
-      readonly timeoutMs?: number;
-      readonly requestOperation?: PendingOperation<unknown>;
-      readonly signal?: AbortSignal;
-      readonly onAdmitted?: () => void;
-    },
+    options: ZLinkSpotRoutedRequestOptions<TReply>,
     destination?: OperationObserver<unknown, unknown>
   ): ZLinkRequestResult<TReply>;
   requestFromSpotToSpot?<TReply = unknown>(
     sourceSpot: ZLinkBackendSpot,
     spotRouteTarget: ZLinkSpotRouteTarget,
     request: unknown,
-    options: {
-      readonly packetName?: string;
-      readonly timeoutMs?: number;
-      readonly requestOperation?: PendingOperation<unknown>;
-      readonly signal?: AbortSignal;
-      readonly onAdmitted?: () => void;
-    },
+    options: ZLinkSpotRoutedRequestOptions<TReply>,
     destination?: OperationObserver<unknown, unknown>
   ): ZLinkRequestResult<TReply>;
   requestRawFromSpotToSpot?(

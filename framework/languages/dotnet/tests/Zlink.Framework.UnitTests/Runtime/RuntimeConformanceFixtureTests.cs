@@ -201,16 +201,8 @@ public sealed class RuntimeConformanceFixtureTests
     }
 
     [Fact]
-    public async Task Serial_byte_metadata_does_not_limit_either_lane()
+    public async Task Serial_lanes_accept_queued_work_while_both_lanes_are_busy()
     {
-        using var document = Load("serial-execution-v1.json");
-        var scenarios = document.RootElement.GetProperty("accountingScenarios");
-        var applicationBytes = Scenario(scenarios, "application-byte-boundary")
-            .GetProperty("retainedPayloadBytesPerWork")
-            .GetInt64();
-        var lifecycleBytes = Scenario(scenarios, "lifecycle-byte-boundary")
-            .GetProperty("retainedPayloadBytesPerWork")
-            .GetInt64();
         using var errorSink = new ZLinkRuntimeErrorSink();
         await using var queue = CreateQueue(errorSink);
         var releaseApplication = Signal();
@@ -221,8 +213,6 @@ public sealed class RuntimeConformanceFixtureTests
                 ZLinkSerialPostAdmission.Accepted,
                 queue.TryPostApplicationWithAdmission(
                     async _ => await releaseApplication.Task.ConfigureAwait(false),
-                    payloadBytes: applicationBytes,
-                    metadataBytes: 0,
                     transferred: false,
                     out var application
                 )
@@ -231,8 +221,6 @@ public sealed class RuntimeConformanceFixtureTests
                 ZLinkSerialPostAdmission.Accepted,
                 queue.TryPostApplicationWithAdmission(
                     static _ => ValueTask.CompletedTask,
-                    payloadBytes: 0,
-                    metadataBytes: 0,
                     transferred: false,
                     out var queuedApplication
                 )
@@ -242,8 +230,6 @@ public sealed class RuntimeConformanceFixtureTests
                 ZLinkSerialPostAdmission.Accepted,
                 queue.TryPostNextWithAdmission(
                     async _ => await releaseLifecycle.Task.ConfigureAwait(false),
-                    payloadBytes: lifecycleBytes,
-                    metadataBytes: 0,
                     transferred: false,
                     out var lifecycle
                 )
@@ -252,8 +238,6 @@ public sealed class RuntimeConformanceFixtureTests
                 ZLinkSerialPostAdmission.Accepted,
                 queue.TryPostNextWithAdmission(
                     static _ => ValueTask.CompletedTask,
-                    payloadBytes: 0,
-                    metadataBytes: 0,
                     transferred: false,
                     out var queuedLifecycle
                 )
