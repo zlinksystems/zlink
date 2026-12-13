@@ -9577,6 +9577,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     [Theory]
     [InlineData("root")]
     [InlineData("page:0:0")]
+    [InlineData("participant:1:authorityPayload")]
     public async Task SharedOpaqueProvider_TerminalCleanupPreservesInventoryChangedAfterValidation(
         string record
     )
@@ -9589,11 +9590,30 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var current = Assert.IsType<ZLinkStoreReadResult.Found>(
             await fixture.Provider.ReadAsync(changedKey)
         );
+        var inventoryBefore = new Dictionary<
+            ZLinkStoreKey,
+            (byte[] Bytes, ZLinkStoreVersion Version)
+        >();
+        foreach (var name in await ScanKeysAsync(fixture.Provider, prefix))
+        {
+            var key = new ZLinkStoreKey(name);
+            var row = Assert.IsType<ZLinkStoreReadResult.Found>(
+                await fixture.Provider.ReadAsync(key)
+            );
+            inventoryBefore.Add(key, (row.Value.Bytes.ToArray(), row.Value.Version));
+        }
         var bytes = current.Value.Bytes.ToArray();
         bytes[^1] ^= 1;
         var store = new InspectAuthorityBatchLocationStore(fixture.Provider);
         ZLinkStoreVersion? changedVersion = null;
         var changed = false;
+        var readsAfterChange = 0;
+        store.BeforeRead = (key, _) =>
+        {
+            if (changed && key == changedKey)
+                readsAfterChange++;
+            return Task.CompletedTask;
+        };
         store.Inspect = async write =>
         {
             if (!changed && write.Mutations.OfType<ZLinkStoreMutation.Delete>().Any())
@@ -9617,6 +9637,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         );
 
         Assert.Contains(changedKey.Value, error.Message, StringComparison.Ordinal);
+        Assert.True(readsAfterChange > 0);
         Assert.NotNull(changedVersion);
         var retained = Assert.IsType<ZLinkStoreReadResult.Found>(
             await fixture.Provider.ReadAsync(changedKey)
@@ -9624,6 +9645,28 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         Assert.Equal(changedVersion, retained.Value.Version);
         Assert.Equal(bytes, retained.Value.Bytes.ToArray());
         Assert.IsType<ZLinkStoreReadResult.Found>(await fixture.Provider.ReadAsync(aggregate));
+        Assert.Equal(
+            inventoryBefore.Keys.OrderBy(key => key.Value, StringComparer.Ordinal),
+            (await ScanKeysAsync(fixture.Provider, prefix))
+                .Select(name => new ZLinkStoreKey(name))
+                .OrderBy(key => key.Value, StringComparer.Ordinal)
+        );
+        foreach (var (key, original) in inventoryBefore)
+        {
+            var row = Assert.IsType<ZLinkStoreReadResult.Found>(
+                await fixture.Provider.ReadAsync(key)
+            );
+            if (key == changedKey)
+            {
+                Assert.Equal(changedVersion, row.Value.Version);
+                Assert.Equal(bytes, row.Value.Bytes.ToArray());
+            }
+            else
+            {
+                Assert.Equal(original.Version, row.Value.Version);
+                Assert.Equal(original.Bytes, row.Value.Bytes.ToArray());
+            }
+        }
     }
 
     [Fact]
@@ -9641,10 +9684,15 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         var store = new InspectAuthorityBatchLocationStore(fixture.Provider);
         var changed = false;
         var reads = 0;
+        var readsAfterChange = 0;
         store.BeforeRead = (key, _) =>
         {
             if (key == changedKey)
+            {
                 reads++;
+                if (changed)
+                    readsAfterChange++;
+            }
             return Task.CompletedTask;
         };
         store.Inspect = async write =>
@@ -9677,6 +9725,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
 
         Assert.True(changed);
         Assert.True(reads >= 2);
+        Assert.True(readsAfterChange > 0);
         Assert.Empty(await ScanKeysAsync(fixture.Provider, prefix));
         Assert.Equal(inventoryKeys.Count, inventoryKeys.Distinct(StringComparer.Ordinal).Count());
     }
@@ -9694,11 +9743,16 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
         );
         var store = new InspectAuthorityBatchLocationStore(fixture.Provider);
         var reads = 0;
+        var readsAfterRewrite = 0;
         var rewrites = 0;
         store.BeforeRead = (key, _) =>
         {
             if (key == changedKey)
+            {
                 reads++;
+                if (rewrites > 0)
+                    readsAfterRewrite++;
+            }
             return Task.CompletedTask;
         };
         store.Inspect = async write =>
@@ -9733,6 +9787,7 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
 
         Assert.True(rewrites > 8);
         Assert.True(reads > 8);
+        Assert.True(readsAfterRewrite > 0);
         var retained = Assert.IsType<ZLinkStoreReadResult.Found>(
             await fixture.Provider.ReadAsync(changedKey)
         );
