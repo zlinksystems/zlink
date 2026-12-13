@@ -71,6 +71,8 @@ type InventoryRequest = ZLinkAggregateFence & {
 
 export class ZLinkAggregateInventoryError extends Error {}
 
+class ZLinkAggregateInventoryMissingValueError extends ZLinkAggregateInventoryError {}
+
 export class ZLinkAggregateInventoryConflictError extends ZLinkAggregateInventoryError {}
 
 export function standaloneActorInventoryDigest(
@@ -211,10 +213,16 @@ export class ZLinkAggregateInventoryStore {
         }
       } catch (error) {
         if (!(error instanceof ZLinkAggregateInventoryError)) throw error;
-        throw new ZLinkFrameworkException(ZLinkFrameworkErrorKind.DataLost, error.message, error);
+        if (
+          terminalCleanupState === undefined ||
+          !(error instanceof ZLinkAggregateInventoryMissingValueError)
+        ) {
+          throw new ZLinkFrameworkException(ZLinkFrameworkErrorKind.DataLost, error.message, error);
+        }
       }
-    } else if (terminalCleanupState === undefined) {
-      // An interrupted seal can leave provisional children before it publishes the root.
+    }
+    if (root !== undefined || terminalCleanupState === undefined) {
+      // An interrupted cleanup or seal can leave children that validation did not visit.
       for (const { key, value } of rows.values()) {
         children.push({ key, value: { version: value.version } });
       }
@@ -676,11 +684,19 @@ function isSha256(value: unknown): value is string {
 }
 
 function missingInventoryValue(fence: ZLinkAggregateFence, key: ZLinkStoreKey) {
-  return dataLost(fence, `value is missing at '${key.value}'`);
+  return dataLost(
+    fence,
+    `value is missing at '${key.value}'`,
+    ZLinkAggregateInventoryMissingValueError
+  );
 }
 
-function dataLost(fence: ZLinkAggregateFence, reason: string): ZLinkAggregateInventoryError {
-  return new ZLinkAggregateInventoryError(
+function dataLost(
+  fence: ZLinkAggregateFence,
+  reason: string,
+  ErrorType = ZLinkAggregateInventoryError
+): ZLinkAggregateInventoryError {
+  return new ErrorType(
     `Aggregate '${fence.aggregateId.value}:${fence.aggregateGeneration}' inventory ${reason}.`
   );
 }
