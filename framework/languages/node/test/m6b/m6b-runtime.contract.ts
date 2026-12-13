@@ -7108,14 +7108,15 @@ test('raw backend dispatches Spot requests and Actor sends through M6B owners', 
       'resumed-session-message'
     ]);
 
-    // Each typed terminal is returned as is. A lost peer route (NotConnected,
-    // or Core NotFound for a removed RID) requests the existing monitor-driven
-    // close. A local Terminated socket is shutting down and needs no peer
-    // disconnect (01-submit-and-completion §7 :296-297, #30, #265).
-    for (const [terminal, disconnects] of [
-      [SubmitResult.NotConnected, 1],
-      [SubmitResult.NotFound, 1],
-      [SubmitResult.Terminated, 0]
+    // A lost peer route (NotConnected, or Core NotFound for a removed RID) is
+    // reported as NotConnected: route loss is Unavailable, not target absence
+    // (01-submit-and-completion §7 :296). It requests the existing
+    // monitor-driven close. A local Terminated socket is shutting down, is
+    // returned as is and needs no peer disconnect (:297, #30, #265).
+    for (const [terminal, expected, disconnects] of [
+      [SubmitResult.NotConnected, SubmitResult.NotConnected, 1],
+      [SubmitResult.NotFound, SubmitResult.NotConnected, 1],
+      [SubmitResult.Terminated, SubmitResult.Terminated, 0]
     ] as const) {
       const before = streamState.disconnectCount;
       streamState.nextSubmitError = new SubmitError(terminal);
@@ -7125,7 +7126,8 @@ test('raw backend dispatches Spot requests and Actor sends through M6B owners', 
           binding.bindingGeneration,
           boundSessionFrame(`close-terminal-${terminal}`)
         ),
-        terminal
+        expected,
+        `result after ${terminal}`
       );
       assert.equal(
         streamState.disconnectCount - before,
