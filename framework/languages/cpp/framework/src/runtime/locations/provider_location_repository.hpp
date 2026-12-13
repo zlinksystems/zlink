@@ -318,6 +318,13 @@ class provider_location_repository_t final : public location_repository_t
     inline static const store_key_t counter_key{std::string (prefix) + "owner-counter"};
     inline static const store_key_t generation_floor_key{"zlink:v12:generation-floor"};
 
+    struct cleanup_validation_t
+    {
+        std::vector<store_scan_item_t> &records;
+        bool version_changed = false;
+        std::vector<json_t> entries;
+    };
+
     enum class generation_kind_t;
 
     struct stored_target_t;
@@ -352,9 +359,7 @@ class provider_location_repository_t final : public location_repository_t
     read_inventory (const aggregate_fence_t &fence,
                     const std::string &digest,
                     inventory_rejection_t *rejection = nullptr,
-                    std::vector<store_scan_item_t> *records = nullptr,
-                    bool *version_changed = nullptr,
-                    std::vector<json_t> *validated_entries = nullptr);
+                    cleanup_validation_t *cleanup = nullptr);
 
     task_t<std::optional<resolved_authority_t>> resolve_authority_async (const store_key_t &key,
                                                                          store_read_result_t &read);

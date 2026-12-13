@@ -467,13 +467,12 @@ task_t<bool> provider_location_repository_t::delete_relocation_inventory (aggreg
                 std::ranges::sort (records, {},
                                    [] (const auto &row) -> const auto & { return row.key.value; });
                 inventory_rejection_t rejection;
-                bool version_changed = false;
-                std::vector<json_t> validated_entries;
+                cleanup_validation_t cleanup{records};
                 const auto participants = co_await read_inventory (
                   fence,
                   record.at (location_record_fields::inventoryDigestSha256).get<std::string> (),
-                  &rejection, &records, &version_changed, &validated_entries);
-                if (version_changed)
+                  &rejection, &cleanup);
+                if (cleanup.version_changed)
                     continue;
                 if (!participants) {
                     if (!terminal
@@ -510,7 +509,7 @@ task_t<bool> provider_location_repository_t::delete_relocation_inventory (aggreg
                             || marker->at (location_record_fields::aggregateGeneration)
                                  != std::to_string (fence.aggregate_generation))
                             continue;
-                        if (!matches_aggregate_marker (*marker, fence, validated_entries[index]))
+                        if (!matches_aggregate_marker (*marker, fence, cleanup.entries[index]))
                             co_return false;
                         // Detach the authority before deleting the records that its marker references.
                         store_write_request_t normalize{
