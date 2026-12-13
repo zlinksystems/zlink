@@ -5629,7 +5629,8 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
                             sessionOwner,
                             sessionOwnerGeneration,
                             header,
-                            ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(parts))
+                            ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(parts),
+                            false)
                     .thenAccept(
                             accepted -> {
                                 if (!accepted) {
@@ -9123,7 +9124,7 @@ final class ZLinkJavaRawMeshNode implements ZLinkInternalMeshNode {
         }
         var handler = boundSessionSendHandler;
         if (handler != null) {
-            handler.handle(inbound.source(), sourceLifecycle, push.header(), push.payload())
+            handler.handle(inbound.source(), sourceLifecycle, push.header(), push.payload(), true)
                     .whenComplete(
                             (accepted, failure) -> {
                                 if (failure != null) {

@@ -970,8 +970,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
         if (current == null) {
             return CompletableFuture.completedFuture(recordBindingAbsent(key, command));
         }
-        return current
-                .applyRelocationSealCommand(command)
+        return current.applyRelocationSealCommand(command)
                 .thenCompose(
                         reply ->
                                 reply == null || reply.sealed()
@@ -1018,14 +1017,16 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
 
     /**
      * Routes command 36 to the one Session whose current binding it names. The transport boundary
-     * has already authenticated the source peer; the STREAM binding index decides admission from the
-     * binding identity alone (Session-Actor binding §3 item 3, §8.1).
+     * has already authenticated the source peer; the STREAM binding index decides admission from
+     * the binding identity alone (Session-Actor binding §3 item 3, §8.1).
      */
     public CompletionStage<Boolean> handleBoundSessionSend(
             RoutingId sourceNodeRid,
             long sourceNodeGeneration,
             ZLinkBoundSessionPushCodec.Header command,
-            ZLinkServiceM6AWireCodec.ApplicationPayload payload) {
+            ZLinkServiceM6AWireCodec.ApplicationPayload payload,
+            boolean traceDrops) {
+        var dropTrace = traceDrops ? flow : null;
         var permit = ZLinkApplicationJobContext.transferToQueuedJob();
         CompletionStage<CompletionStage<Boolean>> ordered;
         try {
@@ -1034,7 +1035,7 @@ public final class ZLinkStreamRuntime implements AutoCloseable {
                             () -> {
                                 if (permit != null) permit.close();
                                 return bindingIndex.submitOnLane(
-                                        command, payload, flow, sourceNodeRid);
+                                        command, payload, dropTrace, sourceNodeRid);
                             });
         } catch (RuntimeException | Error failure) {
             if (permit != null) permit.close();

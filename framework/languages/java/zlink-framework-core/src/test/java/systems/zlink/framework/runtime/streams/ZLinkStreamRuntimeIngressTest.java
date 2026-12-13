@@ -3403,7 +3403,7 @@ final class ZLinkStreamRuntimeIngressTest {
             var payload = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(List.of(part));
             assertTrue(
                     fixture.runtime()
-                            .handleBoundSessionSend(source, 2, command, payload)
+                            .handleBoundSessionSend(source, 2, command, payload, true)
                             .toCompletableFuture()
                             .get(5, TimeUnit.SECONDS));
         }
@@ -3539,7 +3539,7 @@ final class ZLinkStreamRuntimeIngressTest {
         try (var part = Message.from("push")) {
             var payload = ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(List.of(part));
             var pending =
-                    runtime.handleBoundSessionSend(actor.nodeRid(), 3, command, payload)
+                    runtime.handleBoundSessionSend(actor.nodeRid(), 3, command, payload, true)
                             .toCompletableFuture();
             assertEquals(PEER_A, submitted.get(5, TimeUnit.SECONDS));
             assertFalse(pending.isDone());
@@ -3564,7 +3564,8 @@ final class ZLinkStreamRuntimeIngressTest {
                             actor.actor().nodeRid(),
                             actor.targetNodeGeneration(),
                             new ZLinkBoundSessionPushCodec.Header(actor, generation),
-                            payload)
+                            payload,
+                            true)
                     .toCompletableFuture()
                     .get(5, TimeUnit.SECONDS);
         }

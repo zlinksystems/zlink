@@ -28,7 +28,7 @@ public final class ZLinkNativeSessionRouteFixture implements AutoCloseable {
         sessionOwner.setRoutingId(RoutingId.from("session-owner"));
         sessionOwner.setBind("tcp://127.0.0.1:0");
         sessionOwner.setBoundSessionSendHandler(
-                (source, generation, header, payload) -> {
+                (source, generation, header, payload, traceDrops) -> {
                     received.complete(new Push(source, generation, header, payload));
                     return CompletableFuture.completedFuture(true);
                 });

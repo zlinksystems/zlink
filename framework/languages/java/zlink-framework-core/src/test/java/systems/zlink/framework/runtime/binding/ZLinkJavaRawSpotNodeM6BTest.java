@@ -2962,12 +2962,10 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                         ZLinkServiceM6AWireCodec.encodeFrameworkMultipart(List.of(push)).payload();
                 var deliveries = new AtomicInteger();
                 node.setBoundSessionSendHandler(
-                        (source, sourceGeneration, command, payload) -> {
+                        (source, sourceGeneration, command, payload, traceDrops) -> {
                             assertEquals(nodeRid, source);
                             assertEquals(generation, sourceGeneration);
-                            assertEquals(
-                                    new ZLinkBoundSessionPushCodec.Header(route, 5),
-                                    command);
+                            assertEquals(new ZLinkBoundSessionPushCodec.Header(route, 5), command);
                             assertArrayEquals(expectedPayload, payload.payload());
                             deliveries.incrementAndGet();
                             return CompletableFuture.completedFuture(true);
@@ -2980,7 +2978,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
 
                 // The local Session owner refusing a stale binding ends Unavailable.
                 node.setBoundSessionSendHandler(
-                        (source, sourceGeneration, command, payload) ->
+                        (source, sourceGeneration, command, payload, traceDrops) ->
                                 CompletableFuture.completedFuture(false));
                 var refused =
                         assertThrows(
@@ -3755,7 +3753,7 @@ final class ZLinkJavaRawSpotNodeM6BTest {
                             true,
                             ZLinkStreamCodec.RAW);
             sessionNode.setBoundSessionSendHandler(
-                    (sourceNodeRid, sourceNodeGeneration, command, payload) -> {
+                    (sourceNodeRid, sourceNodeGeneration, command, payload, traceDrops) -> {
                         boolean accepted =
                                 sessionOwner
                                         .acceptBoundSessionSendAsync(command, payload)

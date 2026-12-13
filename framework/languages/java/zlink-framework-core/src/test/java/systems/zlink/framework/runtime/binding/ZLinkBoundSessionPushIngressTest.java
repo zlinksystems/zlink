@@ -2,6 +2,7 @@ package systems.zlink.framework.runtime.binding;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import org.junit.jupiter.api.Test;
@@ -10,15 +11,20 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import systems.zlink.contracts.core.RoutingId;
 import systems.zlink.contracts.core.Zlink;
+import systems.zlink.contracts.errors.ZlinkSubmitException;
 import systems.zlink.contracts.messaging.Message;
 import systems.zlink.contracts.messaging.Received;
+import systems.zlink.contracts.sockets.SubmitResult;
+import systems.zlink.framework.runtime.actors.ZLinkSessionActorsRuntime;
 import systems.zlink.framework.runtime.internal.backend.ZLinkBackendActorRef;
+import systems.zlink.framework.runtime.internal.backend.ZLinkBackendStreamSocket;
 import systems.zlink.framework.runtime.internal.service.ZLinkBoundSessionPushCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6AWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceM6BWireCodec;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceNodeDescriptor;
 import systems.zlink.framework.runtime.internal.service.ZLinkServiceTopologyRegistry;
 import systems.zlink.framework.runtime.protocol.ServiceWireConstants;
+import systems.zlink.framework.runtime.streams.ZLinkStreamBoundPushTestFixture;
 import systems.zlink.framework.runtime.streams.ZLinkStreamFrameCodec;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeader;
 import systems.zlink.framework.runtime.streams.ZLinkStreamHeaderFlag;
@@ -64,7 +70,7 @@ final class ZLinkBoundSessionPushIngressTest {
                     node -> {
                         var deliveries = new AtomicInteger();
                         node.setBoundSessionSendHandler(
-                                (source, generation, received, body) -> {
+                                (source, generation, received, body, traceDrops) -> {
                                     assertEquals(command, received);
                                     assertArrayEquals(payload.payload(), body.payload());
                                     deliveries.incrementAndGet();
@@ -118,7 +124,7 @@ final class ZLinkBoundSessionPushIngressTest {
             withNode(
                     node -> {
                         node.setBoundSessionSendHandler(
-                                (source, generation, command, payload) -> {
+                                (source, generation, command, payload, traceDrops) -> {
                                     throw new AssertionError(
                                             "malformed push reached the Session owner");
                                 });
@@ -163,7 +169,7 @@ final class ZLinkBoundSessionPushIngressTest {
             withNode(
                     node -> {
                         node.setBoundSessionSendHandler(
-                                (source, generation, command, payload) -> {
+                                (source, generation, command, payload, traceDrops) -> {
                                     deliveries.incrementAndGet();
                                     return CompletableFuture.completedFuture(true);
                                 });
@@ -174,6 +180,98 @@ final class ZLinkBoundSessionPushIngressTest {
             assertTrue(reports.await(5, TimeUnit.SECONDS), "missing protocol error");
         } finally {
             logger.removeHandler(observer);
+        }
+    }
+
+    @Test
+    void physicalRefusalIsTracedOnlyForRemoteIngress() {
+        try (var fixture = new ZLinkStreamBoundPushTestFixture();
+                var frame = streamFrame(false)) {
+            var sessionRid = RoutingId.from("session");
+            var attempted = new AtomicInteger();
+            var stream =
+                    (ZLinkBackendStreamSocket)
+                            java.lang.reflect.Proxy.newProxyInstance(
+                                    getClass().getClassLoader(),
+                                    new Class<?>[] {ZLinkBackendStreamSocket.class},
+                                    (proxy, method, args) -> {
+                                        assertEquals("sendBoundSessionPushAsync", method.getName());
+                                        attempted.incrementAndGet();
+                                        return CompletableFuture.failedFuture(
+                                                new ZlinkSubmitException(
+                                                        SubmitResult.NOT_SUPPORTED));
+                                    });
+            var owner = new ZLinkSessionActorsRuntime(stream, sessionRid, null, null);
+            fixture.index
+                    .forSession(owner, () -> true, stream, sessionRid)
+                    .publish("actor-a", 1, 5, 1, 1)
+                    .toCompletableFuture()
+                    .join();
+            withNode(
+                    node -> {
+                        node.setRoutingId(RoutingId.from("session-owner"));
+                        var completion =
+                                new java.util.concurrent.atomic.AtomicReference<
+                                        java.util.concurrent.CompletionStage<Boolean>>();
+                        node.setBoundSessionSendHandler(
+                                (source, generation, header, payload, traceDrops) -> {
+                                    var result =
+                                            fixture.runtime.handleBoundSessionSend(
+                                                    source,
+                                                    generation,
+                                                    header,
+                                                    payload,
+                                                    traceDrops);
+                                    completion.set(result);
+                                    return result;
+                                });
+                        var binding =
+                                new ZLinkJavaRawSpotNode.ActorSessionBinding(
+                                        node.routingId(),
+                                        2,
+                                        "owner",
+                                        1,
+                                        sessionRid,
+                                        new ZLinkBackendActorRef(SOURCE, "actor-a", 1),
+                                        2,
+                                        5,
+                                        3,
+                                        4,
+                                        true);
+                        var local =
+                                systems.zlink.framework.runtime.internal.calls.ZLinkOneWayCalls
+                                        .adaptBoundSession(
+                                                node.sendBoundSession(binding, List.of(frame), 0),
+                                                0);
+                        var localFailure =
+                                assertThrows(
+                                        java.util.concurrent.CompletionException.class,
+                                        local.toCompletableFuture()::join);
+                        assertEquals(
+                                systems.zlink.framework.errors.ZLinkFrameworkErrorKind
+                                        .INVALID_OPERATION,
+                                ((systems.zlink.framework.errors.ZLinkFrameworkException)
+                                                localFailure.getCause())
+                                        .kind());
+                        long localTraces = fixture.flow.tracedCount();
+                        completion.set(null);
+                        dispatch(node, goldenHead(0), List.of(frame));
+                        var remoteFailure =
+                                assertThrows(
+                                        java.util.concurrent.CompletionException.class,
+                                        completion.get().toCompletableFuture()::join);
+                        assertEquals(
+                                SubmitResult.NOT_SUPPORTED,
+                                ((ZlinkSubmitException) remoteFailure.getCause()).getResult());
+                        org.junit.jupiter.api.Assertions.assertAll(
+                                () -> assertEquals(0, localTraces, "same-node refusal"),
+                                () ->
+                                        assertEquals(
+                                                1,
+                                                fixture.flow.tracedCount() - localTraces,
+                                                "remote one-way refusal"),
+                                () -> assertEquals(2, attempted.get()));
+                    });
         }
     }
 
