@@ -837,12 +837,8 @@ final class ZLinkAggregateInventoryStore {
                                                                         >= MAX_CLEANUP_RESTARTS) {
                                                                     return failed(restartLimit());
                                                                 }
-                                                                return delete(
-                                                                        prefix,
-                                                                        null,
-                                                                        cancellation,
-                                                                        restartCount + 1,
-                                                                        verifiedVersions);
+                                                                return failed(
+                                                                        new VerifiedVersionChanged());
                                                             });
                             return deleted.thenCompose(
                                     ignored ->
@@ -900,12 +896,7 @@ final class ZLinkAggregateInventoryStore {
                                                 if (restartCount >= MAX_CLEANUP_RESTARTS) {
                                                     return failed(restartLimit());
                                                 }
-                                                return delete(
-                                                        prefix,
-                                                        null,
-                                                        cancellation,
-                                                        restartCount + 1,
-                                                        verifiedVersions);
+                                                return failed(new VerifiedVersionChanged());
                                             });
                         });
     }
