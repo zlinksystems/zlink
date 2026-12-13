@@ -529,8 +529,14 @@ task_t<bool> provider_location_repository_t::delete_relocation_inventory (aggreg
             }
         }
 
-        std::ranges::partition (
-          records, [&root] (const auto &record) { return record.key.value != root.value; });
+        std::ranges::sort (records, [&root] (const auto &left, const auto &right) {
+            if (left.key.value == root.value)
+                return false;
+            if (right.key.value == root.value)
+                return true;
+            return left.key.value > right.key.value;
+        });
+        bool cleanup_conflict = false;
         for (const auto &record : records) {
             store_write_request_t remove{
               {condition, version_condition (record.key, record.value.version)},
@@ -539,16 +545,24 @@ task_t<bool> provider_location_repository_t::delete_relocation_inventory (aggreg
                   co_await write_async (std::move (remove))))
                 continue;
             const auto current = co_await _store.read (record.key);
-            if (!std::holds_alternative<store_missing_t> (current))
-                co_return false;
+            if (!std::holds_alternative<store_missing_t> (current)) {
+                cleanup_conflict = true;
+                break;
+            }
         }
+        if (cleanup_conflict)
+            continue;
         if (stored_aggregate) {
             store_write_request_t remove{{condition}, {store_delete_t{aggregate_key}}};
             const auto written = co_await write_async (std::move (remove));
-            if (!std::holds_alternative<store_write_applied_t> (written))
-                co_return std::holds_alternative<store_missing_t> (
-                  co_await _store.read (aggregate_key));
+            if (!std::holds_alternative<store_write_applied_t> (written)) {
+                if (std::holds_alternative<store_missing_t> (co_await _store.read (aggregate_key)))
+                    co_return true;
+                cleanup_conflict = true;
+            }
         }
+        if (cleanup_conflict)
+            continue;
         co_return true;
     }
     throw framework_exception_t (framework_error_kind_t::unavailable,
