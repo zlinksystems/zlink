@@ -685,8 +685,9 @@ bool expect_handoff_codec_bytes (const detail::handoff_packet_t &packet,
       tests::encode_saved_turn_fixture (*serial.payload ()->application_record);
     expected_record.mutable_operation_id ()->set_low (44);
     const auto wrong_journal = tests::frame_saved_turn (expected_record, expected_payload);
-    const bool journal_matches =
-      actual_journal == expected_journal && actual_journal != wrong_journal;
+    const bool journal_matches = actual_journal == expected_journal
+                                 && actual_journal != wrong_journal
+                                 && expect_handoff_bytes ("serial-journal", {actual_journal});
     if (!journal_matches)
         std::cerr << "serial-journal expected_bytes=" << expected_journal.size ()
                   << " actual_bytes=" << actual_journal.size () << '\n';
