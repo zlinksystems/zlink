@@ -190,6 +190,21 @@ foreach(case destroy close timeout failure numeric reconnect race)
   set_tests_properties(zlink_quic_client_dns_${case} PROPERTIES TIMEOUT 15)
 endforeach()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+  # Each simulator case starts with `simctl spawn`, which the CTest TIMEOUT also
+  # counts. On macos-15-intel the spawn-to-first-output time ranged 1.2-10.9 s
+  # over 16 runs and once passed 15 s with no case output (udp-ios run
+  # 49122547122, Z:/logs/mcp/s2f7/rep-49122547122.log). Add this allowance to
+  # each case budget; the deadlines inside the cases stay as they are.
+  set(ZLINK_QUIC_SIMULATOR_SPAWN_ALLOWANCE_SECONDS 20)
+  get_property(quic_tests DIRECTORY PROPERTY TESTS)
+  foreach(quic_test IN LISTS quic_tests)
+    get_test_property(${quic_test} TIMEOUT case_budget)
+    math(EXPR case_budget "${case_budget} + ${ZLINK_QUIC_SIMULATOR_SPAWN_ALLOWANCE_SECONDS}")
+    set_tests_properties(${quic_test} PROPERTIES TIMEOUT ${case_budget})
+  endforeach()
+endif()
+
 if(ANDROID)
   install(TARGETS zlink_quic_client_native LIBRARY DESTINATION "lib/${ANDROID_ABI}")
   install(FILES zlink_quic_client.h DESTINATION include)
