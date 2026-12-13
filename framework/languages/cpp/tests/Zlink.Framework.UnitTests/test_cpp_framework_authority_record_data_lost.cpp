@@ -394,6 +394,10 @@ int main ()
         object_reserve_request_t reserve;
         reserve.key = {placement_object_kind_t::user_spot, "spot"};
         reserve.intent.stable_type = "room";
+        reserve.creating_payload = encode_user_spot_authority_payload (
+          {user_spot_authority_state_t::creating, "room", "spot", owner.owner_id,
+           static_cast<std::uint64_t> (owner.lease_generation), "mesh",
+           node_rid_t::from_string ("node"), 3});
         reserve.target = {"mesh", node_rid_t::from_string ("node"), 3, owner};
         reserve.capacity_bundle = {
           0, 1, spot_type_capacity_delta_t{placement_object_kind_t::user_spot, "room", 1}};
