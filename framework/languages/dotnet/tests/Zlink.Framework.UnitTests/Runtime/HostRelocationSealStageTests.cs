@@ -13,7 +13,6 @@ using Zlink.Framework.Runtime.Spots;
 
 namespace Zlink.Framework.UnitTests.Runtime;
 
-[Collection("ConsoleErrorCollection")]
 public sealed partial class HostRelocationSealStageTests
 {
     [Theory]
@@ -927,6 +926,8 @@ internal sealed class SealStageDebugCapture : IDisposable
     public void Dispose()
     {
         Console.SetError(original);
+        if (writer is not null)
+            global::Zlink.Framework.UnitTests.MessageFlowDeliveryTests.WaitForDelivery();
         writer?.Dispose();
     }
 }

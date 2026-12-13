@@ -3,10 +3,10 @@
 #include "../utils/available_processor_count.hpp"
 
 #include "runtime/dispatch/offload_executor.hpp"
+#include "runtime/diagnostics/diagnostic_stderr.hpp"
 
 #include <algorithm>
 #include <cstdlib>
-#include <iostream>
 #include <stdexcept>
 #include <string_view>
 #include <type_traits>
@@ -234,8 +234,11 @@ bool offload_executor_t::drain_until (std::chrono::steady_clock::time_point dead
     const bool trace_enabled = trace_value != nullptr && std::string_view (trace_value) != "0"
                                && std::string_view (trace_value) != "";
     if (trace_enabled) {
-        std::cerr << "zlink-cpp-host-stop stage=offload-drain-begin name=" << _thread_name
-                  << " workers=" << _workers.size () << std::endl;
+        const auto workers = owned_thread_count ();
+        detail::format_diagnostic_stderr ([&] (std::ostream &line) {
+            line << "zlink-cpp-host-stop stage=offload-drain-begin name=" << _thread_name
+                 << " workers=" << workers;
+        });
     }
     {
         std::unique_lock lock (_mutex);
@@ -246,9 +249,11 @@ bool offload_executor_t::drain_until (std::chrono::steady_clock::time_point dead
     {
         std::unique_lock lock (_mutex);
         if (!wait_for_idle_locked_until (lock, deadline)) {
+            lock.unlock ();
             if (trace_enabled) {
-                std::cerr << "zlink-cpp-host-stop stage=offload-drain-timeout name=" << _thread_name
-                          << std::endl;
+                detail::format_diagnostic_stderr ([&] (std::ostream &line) {
+                    line << "zlink-cpp-host-stop stage=offload-drain-timeout name=" << _thread_name;
+                });
             }
             return false;
         }
@@ -257,8 +262,9 @@ bool offload_executor_t::drain_until (std::chrono::steady_clock::time_point dead
         join_retired_workers_locked ();
     }
     if (trace_enabled) {
-        std::cerr << "zlink-cpp-host-stop stage=offload-drain-end name=" << _thread_name
-                  << std::endl;
+        detail::format_diagnostic_stderr ([&] (std::ostream &line) {
+            line << "zlink-cpp-host-stop stage=offload-drain-end name=" << _thread_name;
+        });
     }
     return true;
 }
@@ -450,15 +456,11 @@ void offload_executor_t::worker_loop (worker_t &worker)
     const bool trace_enabled = trace_value != nullptr && std::string_view (trace_value) != "0"
                                && std::string_view (trace_value) != "";
     if (trace_enabled) {
-        std::cerr << "zlink-cpp-host-stop stage=offload-worker-start name=" << _thread_name
-                  << " executor=" << this << std::endl;
+        detail::format_diagnostic_stderr ([this] (std::ostream &line) {
+            line << "zlink-cpp-host-stop stage=offload-worker-start name=" << _thread_name
+                 << " executor=" << this;
+        });
     }
-    auto trace_exit = [this, trace_enabled] {
-        if (trace_enabled) {
-            std::cerr << "zlink-cpp-host-stop stage=offload-worker-exit name=" << _thread_name
-                      << " executor=" << this << std::endl;
-        }
-    };
     while (true) {
         if (!worker.assignment) {
             std::unique_lock lock (_mutex);
@@ -471,7 +473,13 @@ void offload_executor_t::worker_loop (worker_t &worker)
                 remove_idle_locked (worker);
                 if (_stopping || (!woke && _live_workers > _min_worker_count)) {
                     retire_current_worker_locked ();
-                    trace_exit ();
+                    lock.unlock ();
+                    if (trace_enabled) {
+                        detail::format_diagnostic_stderr ([this] (std::ostream &line) {
+                            line << "zlink-cpp-host-stop stage=offload-worker-exit name="
+                                 << _thread_name << " executor=" << this;
+                        });
+                    }
 #ifdef ZLINK_FRAMEWORK_DEBUG_WAIT_GUARD
                     _current_worker_executor = previous_executor;
 #endif

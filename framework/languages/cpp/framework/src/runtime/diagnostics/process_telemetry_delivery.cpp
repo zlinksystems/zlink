@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: Elastic-2.0 */
 #include "runtime/diagnostics/process_telemetry_delivery.hpp"
+#include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/dispatch/offload_executor.hpp"
 
@@ -37,7 +38,12 @@ struct queued_log_t
     log_record_t record;
 };
 
-using queued_telemetry_t = std::variant<telemetry_record_t, queued_log_t>;
+struct queued_stderr_t
+{
+    std::string line;
+};
+
+using queued_telemetry_t = std::variant<telemetry_record_t, queued_log_t, queued_stderr_t>;
 enum class provider_role_t
 {
     logger,
@@ -278,17 +284,17 @@ class process_telemetry_delivery_t
         return _registrations.contains (registration);
     }
 
-    void submit (queued_telemetry_t record, std::uint64_t registration) noexcept
+    void submit (queued_telemetry_t record, std::optional<std::uint64_t> registration) noexcept
     {
         std::list<queued_telemetry_t> unscheduled;
         try {
             std::lock_guard lock (_mutex);
-            if (!_registrations.contains (registration))
+            if (registration && !_registrations.contains (*registration))
                 return;
             if (_pending.size () == pending_capacity) {
-                const auto source = std::holds_alternative<queued_log_t> (record)
-                                      ? overflow_source_t::diagnostic
-                                      : overflow_source_t::message_flow;
+                const auto source = std::holds_alternative<telemetry_record_t> (record)
+                                      ? overflow_source_t::message_flow
+                                      : overflow_source_t::diagnostic;
                 dropped_counts[static_cast<std::size_t> (source)].fetch_add (
                   1, std::memory_order_relaxed);
                 return;
@@ -359,11 +365,18 @@ class process_telemetry_delivery_t
         }
     }
 
+    void deliver (const queued_stderr_t &record) noexcept
+    {
+        // A failed diagnostic write also disables stderr as a provider fallback.
+        if (std::fwrite (record.line.data (), 1, record.line.size (), stderr) != record.line.size ()
+            || std::fflush (stderr) == EOF)
+            failure (provider_role_t::fallback);
+    }
+
     void deliver (const queued_log_t &log) noexcept
     {
         try {
-            diagnostic_event_sink_t::write_log_record (*log.configuration, log.record,
-                                                       logger_failure);
+            diagnostic_event_sink_t::write_log_record (*log.configuration, log.record, logger_failure);
         }
         catch (...) {
             failure (provider_role_t::logger);
@@ -472,6 +485,25 @@ void submit_process_telemetry_log (const std::shared_ptr<logging_configuration_t
 {
     delivery ().submit (queued_log_t{configuration, std::move (record)}, registration);
 }
+
+void submit_diagnostic_stderr (std::string_view message, std::uint64_t registration) noexcept
+{
+    try {
+        auto line = std::string (message);
+        line += '\n';
+        delivery ().submit (queued_stderr_t{std::move (line)},
+                            registration ? std::optional{registration} : std::nullopt);
+    }
+    catch (...) {
+        record_process_diagnostic_failure ();
+    }
+}
+
+void record_process_diagnostic_failure () noexcept
+{
+    telemetry_failure_count ().fetch_add (1, std::memory_order_relaxed);
+}
+
 std::atomic<std::uint64_t> &telemetry_traced_count () noexcept
 {
     static std::atomic<std::uint64_t> value{0};

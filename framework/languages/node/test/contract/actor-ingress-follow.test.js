@@ -135,7 +135,10 @@ function fixture() {
     requestSource: () => sourceOwner,
     validateReplySource: () => true,
     routedTransport: {
-      sendToSpot: (_route, payload) => deliver(payload),
+      sendToSpot: async (_route, payload) => {
+        await deliver(payload);
+        return { status: 'submitted' };
+      },
       requestToSpot: (_route, payload, options, destination) => {
         const work = deliver(payload).then((response) => ({ ok: true, response }));
         if (destination !== undefined) {

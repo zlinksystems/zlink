@@ -43,7 +43,6 @@ import java.util.regex.Pattern;
 class ZLinkRedisOpaqueLocationStoreTest {
     @Test
     void reusesCachedScriptsAndRecoversAfterScriptFlush() throws Exception {
-        String endpoint = ZLinkTestRedis.endpoint();
         String prefix = "script-cache:" + UUID.randomUUID();
         var key = new ZLinkStoreKey("descriptor/cache");
         var write =
@@ -51,12 +50,13 @@ class ZLinkRedisOpaqueLocationStoreTest {
                         List.of(), List.of(new ZLinkStorePut(key, new byte[] {1}, null)));
         var keys = new ZLinkRedisLocationKeys(prefix);
         String sequenceKey = keys.opaqueSequenceKey();
-        try (var client = RedisClient.create(endpoint);
+        try (var redis = ZLinkTestRedis.startIsolated();
+                var client = RedisClient.create(redis.endpoint());
                 var connection = client.connect();
                 var store =
                         new ZLinkRedisLocationStore(
                                 new ZLinkRedisLocationOptions()
-                                        .setConnectionString(endpoint)
+                                        .setConnectionString(redis.endpoint())
                                         .setKeyPrefix(prefix))) {
             var commands = connection.sync();
             exerciseOpaqueScripts(store, key, write);

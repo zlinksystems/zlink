@@ -8,6 +8,7 @@
 #include "runtime/execution/infrastructure_wait_guard.hpp"
 #include "runtime/dispatch/coroutine_executor.hpp"
 #include "runtime/client_server/client_server_failure_mapper.hpp"
+#include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/diagnostics/dispatch_error_reporter.hpp"
 #include "runtime/diagnostics/dispatch_diagnostics_names.hpp"
 #include "runtime/diagnostics/flow_context.hpp"
@@ -27,7 +28,6 @@
 #include <cassert>
 #include <chrono>
 #include <cstdlib>
-#include <iostream>
 #include <limits>
 #include <stdexcept>
 #include <string_view>
@@ -52,18 +52,18 @@ std::string manual_connection_key (std::string_view endpoint)
     return "manual|" + std::string (endpoint);
 }
 
-void trace_client_server_runtime_failure (std::string_view stage, std::string_view error) noexcept
+void trace_client_server_runtime_failure (const dispatch_options_t &options,
+                                          std::string_view stage,
+                                          std::string_view error) noexcept
 {
-    try {
-        const auto *trace = std::getenv ("ZLINK_CPP_CLIENT_SERVER_TRACE");
-        if (trace == nullptr || std::string_view (trace) == "0"
-            || std::string_view (trace).empty ())
-            return;
-        std::cerr << "zlink-cpp-client-server-trace stage=" << stage << " error=" << error
-                  << std::endl;
-    }
-    catch (...) {
-    }
+    const auto *trace = std::getenv ("ZLINK_CPP_CLIENT_SERVER_TRACE");
+    if (trace == nullptr || std::string_view (trace) == "0" || std::string_view (trace).empty ())
+        return;
+    detail::format_diagnostic_stderr (
+      [&] (std::ostream &line) {
+          line << "zlink-cpp-client-server-trace stage=" << stage << " error=" << error;
+      },
+      detail::dispatch_options_access_t::telemetry_registration (options));
 }
 
 client_server_server_descriptor_t manual_descriptor (std::string_view channel_name,
@@ -219,7 +219,8 @@ void client_server_location_runtime_t::run ()
             if (result) {
                 next_worker_deadline = result.value ().next_deadline ();
             } else {
-                trace_client_server_runtime_failure ("runtime-loop-error",
+                trace_client_server_runtime_failure (_channel_runtime.dispatch_options_ref (),
+                                                     "runtime-loop-error",
                                                      result.error ()->what ());
             }
         }
@@ -270,10 +271,12 @@ void client_server_location_runtime_t::run ()
             }
         }
         catch (const std::exception &error) {
-            trace_client_server_runtime_failure ("runtime-loop-error", error.what ());
+            trace_client_server_runtime_failure (_channel_runtime.dispatch_options_ref (),
+                                                 "runtime-loop-error", error.what ());
         }
         catch (...) {
-            trace_client_server_runtime_failure ("runtime-loop-error", "unknown exception");
+            trace_client_server_runtime_failure (_channel_runtime.dispatch_options_ref (),
+                                                 "runtime-loop-error", "unknown exception");
         }
         // The only exit. In-flight work references state that stop() releases after the
         // join, so the worker leaves only once that work has completed.

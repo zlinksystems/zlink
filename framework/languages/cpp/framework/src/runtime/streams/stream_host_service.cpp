@@ -3,6 +3,7 @@
 #include "runtime/streams/connect_token_verification.hpp"
 #include "runtime/streams/stream_host_service_internal.hpp"
 
+#include "runtime/diagnostics/diagnostic_stderr.hpp"
 #include "runtime/diagnostics/monitoring_runtime.hpp"
 #include "runtime/dispatch/host_capacity_runtime.hpp"
 #include "runtime/streams/stream_host_ingress.hpp"
@@ -13,7 +14,6 @@
 #include <boost/asio/post.hpp>
 #include <algorithm>
 #include <cstdlib>
-#include <iostream>
 #include <limits>
 #include <stdexcept>
 
@@ -81,20 +81,25 @@ const char *stream_kind_name (stream_message_kind_t kind)
 void trace_stream_host_enabled (std::string_view stage,
                                 const stream_snapshot_t &stream,
                                 std::optional<stream_header_t> header,
-                                std::string_view detail)
+                                std::string_view detail,
+                                const dispatch_options_t *options)
 {
-    std::cerr << "zlink-cpp-stream-trace side=server stage=" << stage << " stream=" << stream.name
-              << " endpoint=" << stream.bind_endpoint;
-    if (header) {
-        std::cerr << " seq="
-                  << (header->request_seq () ? std::to_string (*header->request_seq ()) : "-")
-                  << " name=" << header->packet_name ()
-                  << " kind=" << stream_kind_name (header->kind ());
-    }
-    if (!detail.empty ()) {
-        std::cerr << " " << detail;
-    }
-    std::cerr << std::endl;
+    ::zlink::framework::detail::format_diagnostic_stderr (
+      [&] (std::ostream &line) {
+          line << "zlink-cpp-stream-trace side=server stage=" << stage << " stream=" << stream.name
+               << " endpoint=" << stream.bind_endpoint;
+          if (header) {
+              line << " seq="
+                   << (header->request_seq () ? std::to_string (*header->request_seq ()) : "-")
+                   << " name=" << header->packet_name ()
+                   << " kind=" << stream_kind_name (header->kind ());
+          }
+          if (!detail.empty ())
+              line << ' ' << detail;
+      },
+      options
+        ? ::zlink::framework::detail::dispatch_options_access_t::telemetry_registration (*options)
+        : 0);
 }
 
 } // namespace zlink::framework::runtime::stream_host_detail

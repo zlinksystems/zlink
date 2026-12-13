@@ -15,6 +15,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreCondition;
 import systems.zlink.framework.locationprovider.ZLinkStoreDelete;
 import systems.zlink.framework.locationprovider.ZLinkStoreKey;
 import systems.zlink.framework.locationprovider.ZLinkStoreMutation;
+import systems.zlink.framework.locationprovider.ZLinkStoreMissingCondition;
 import systems.zlink.framework.locationprovider.ZLinkStorePut;
 import systems.zlink.framework.locationprovider.ZLinkStoreReadFound;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanCursor;
@@ -24,6 +25,7 @@ import systems.zlink.framework.locationprovider.ZLinkStoreScanPageResult;
 import systems.zlink.framework.locationprovider.ZLinkStoreScanRequest;
 import systems.zlink.framework.locationprovider.ZLinkStoreVersionCondition;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteApplied;
+import systems.zlink.framework.locationprovider.ZLinkStoreWriteConflict;
 import systems.zlink.framework.locationprovider.ZLinkStoreWriteRequest;
 import systems.zlink.framework.locationprovider.internal.ZLinkLocationStoreLimits;
 
@@ -33,9 +35,13 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -44,6 +50,7 @@ import java.util.concurrent.CompletionStage;
 final class ZLinkAggregateInventoryStore {
     static final int MAX_PAGE_ENTRIES = 1_024;
     private static final int MAX_TREE_LEVELS = 32;
+    private static final int MAX_SCAN_RESTARTS = 8;
     private static final String PREFIX = "zlink:v11:aggregate-inventory:";
     private static final HexFormat HEX = HexFormat.of();
     private static final ObjectMapper JSON =
@@ -82,37 +89,22 @@ final class ZLinkAggregateInventoryStore {
             return failed(dataLost("aggregate inventory differs from the prepare request"));
         }
         var fence = new ZLinkAggregateFence(request.aggregateId(), request.aggregateGeneration());
-        return provider.read(rootKey(fence), cancellation)
-                .thenCompose(
-                        read -> {
-                            if (read instanceof ZLinkStoreReadFound found) {
-                                return Arrays.equals(found.value().bytes(), canonical(tree.root()))
-                                        ? completed(false)
-                                        : reportConflict
-                                                ? completed(true)
-                                                : failed(
-                                                        dataLost(
-                                                                "immutable inventory root changed"));
+        return store(fence, request.participants(), tree, cancellation)
+                .thenApply(ignored -> false)
+                .exceptionallyCompose(
+                        failure -> {
+                            Throwable cause = failure;
+                            while (cause instanceof java.util.concurrent.CompletionException
+                                    && cause.getCause() != null) {
+                                cause = cause.getCause();
                             }
-                            return store(fence, request.participants(), tree, cancellation)
-                                    .thenApply(ignored -> false)
-                                    .exceptionallyCompose(
-                                            failure -> {
-                                                Throwable cause = failure;
-                                                while (cause
-                                                                instanceof
-                                                                java.util.concurrent
-                                                                        .CompletionException
-                                                        && cause.getCause() != null) {
-                                                    cause = cause.getCause();
-                                                }
-                                                return reportConflict
-                                                                && cause
-                                                                        instanceof
-                                                                        InventoryConflictException
-                                                        ? completed(true)
-                                                        : failed(failure);
-                                            });
+                            if (cause instanceof InventoryConflictException conflict) {
+                                if (reportConflict) return completed(true);
+                                if (conflict.key.equals(rootKey(fence))) {
+                                    return failed(dataLost("immutable inventory root changed"));
+                                }
+                            }
+                            return failed(failure);
                         });
     }
 
@@ -128,41 +120,158 @@ final class ZLinkAggregateInventoryStore {
             List<ZLinkAggregateParticipant> participants,
             Tree tree,
             ZLinkStoreCancellation cancellation) {
-        CompletionStage<Void> writes = completed(null);
-        for (Page page : tree.pages()) {
-            writes =
-                    writes.thenCompose(
-                            ignored ->
-                                    putImmutable(
-                                            pageKey(
-                                                    fence,
-                                                    page.reference().level(),
-                                                    page.reference().index()),
-                                            page.bytes(),
-                                            cancellation));
+        var root = new ZLinkStorePut(rootKey(fence), canonical(tree.root()), null);
+        String prefix = inventoryPrefix(fence);
+        return matchesSealedRoot(root, cancellation)
+                .thenCompose(sealed -> {
+                    if (sealed) return completed(tree.digest());
+                    CompletionStage<Boolean> writes =
+                            writeParticipantBatches(fence, participants, 0, root, cancellation, prefix);
+                    for (Page page : tree.pages()) {
+                        var put = new ZLinkStorePut(
+                                pageKey(fence, page.reference().level(), page.reference().index()),
+                                page.bytes(), null);
+                        writes = writes.thenCompose(done -> done
+                                ? completed(true)
+                                : writeImmutableBatch(List.of(put), root, cancellation, prefix));
+                    }
+                    return writes.thenCompose(done -> done
+                                    ? completed(true)
+                                    : writeImmutableBatch(List.of(root), root, cancellation, prefix))
+                            .thenApply(ignored -> tree.digest());
+                });
+    }
+
+    private CompletionStage<Boolean> matchesSealedRoot(
+            ZLinkStorePut root, ZLinkStoreCancellation cancellation) {
+        return provider.read(root.key(), cancellation)
+                .thenCompose(read -> {
+                    if (!(read instanceof ZLinkStoreReadFound found)) return completed(false);
+                    return Arrays.equals(found.value().bytes(), root.bytes())
+                            ? completed(true)
+                            : failed(immutableConflict(root.key()));
+                });
+    }
+
+    private CompletionStage<Boolean> writeParticipantBatches(
+            ZLinkAggregateFence fence,
+            List<ZLinkAggregateParticipant> participants,
+            int startIndex,
+            ZLinkStorePut root,
+            ZLinkStoreCancellation cancellation,
+            String scanPrefix) {
+        if (startIndex >= participants.size()) return completed(false);
+
+        List<ZLinkStorePut> batch = new ArrayList<>();
+        long rootBytes = ZLinkLocationStoreLimits.encodedBytes(new ZLinkStoreMissingCondition(root.key()));
+        long batchBytes = rootBytes;
+        int nextIndex = startIndex;
+        while (nextIndex < participants.size()
+                && batch.size() + 3 <= ZLinkLocationStoreLimits.MAXIMUM_BATCH_KEYS) {
+            var participant = participants.get(nextIndex);
+            var payload = new ZLinkStorePut(
+                    participantPayloadKey(fence, nextIndex), participant.authorityPayload(), null);
+            var membership = new ZLinkStorePut(
+                    participantMembershipKey(fence, nextIndex), participant.membershipMutation(), null);
+            long pairBytes = immutablePutBytes(payload) + immutablePutBytes(membership);
+            if (batchBytes + pairBytes > ZLinkLocationStoreLimits.MAXIMUM_ENCODED_BATCH_BYTES) {
+                if (batch.isEmpty()) {
+                    return failed(new IllegalArgumentException("aggregate inventory participant exceeds batch limits"));
+                }
+                break;
+            }
+            batch.add(payload);
+            batch.add(membership);
+            batchBytes += pairBytes;
+            nextIndex++;
         }
-        for (int index = 0; index < participants.size(); index++) {
-            var participant = participants.get(index);
-            var payloadKey = participantPayloadKey(fence, index);
-            var membershipKey = participantMembershipKey(fence, index);
-            writes =
-                    writes.thenCompose(
-                                    ignored ->
-                                            putImmutable(
-                                                    payloadKey,
-                                                    participant.authorityPayload(),
-                                                    cancellation))
-                            .thenCompose(
-                                    ignored ->
-                                            putImmutable(
-                                                    membershipKey,
-                                                    participant.membershipMutation(),
-                                                    cancellation));
-        }
-        return writes.thenCompose(
-                        ignored ->
-                                putImmutable(rootKey(fence), canonical(tree.root()), cancellation))
-                .thenApply(ignored -> tree.digest());
+
+        int next = nextIndex;
+        return writeImmutableBatch(batch, root, cancellation, scanPrefix)
+                .thenCompose(sealed -> sealed
+                        ? completed(true)
+                        : writeParticipantBatches(fence, participants, next, root, cancellation, scanPrefix));
+    }
+
+    private static long immutablePutBytes(ZLinkStorePut put) {
+        return ZLinkLocationStoreLimits.encodedBytes(new ZLinkStoreMissingCondition(put.key()))
+                + ZLinkLocationStoreLimits.encodedBytes(put);
+    }
+
+    private CompletionStage<Boolean> writeImmutableBatch(
+            List<ZLinkStorePut> records,
+            ZLinkStorePut root,
+            ZLinkStoreCancellation cancellation,
+            String scanPrefix) {
+        List<ZLinkStoreCondition> conditions = new ArrayList<>(records.size() + 1);
+        for (var record : records) conditions.add(new ZLinkStoreMissingCondition(record.key()));
+        if (records.getFirst() != root) conditions.add(new ZLinkStoreMissingCondition(root.key()));
+        var request = new ZLinkStoreWriteRequest(conditions, new ArrayList<>(records));
+        return provider.write(request, cancellation)
+                .thenCompose(result -> {
+                    if (result instanceof ZLinkStoreWriteApplied) return completed(false);
+                    if (!(result instanceof ZLinkStoreWriteConflict)) {
+                        return failed(dataLost("aggregate inventory batch write is corrupt"));
+                    }
+                    return matchesSealedRoot(root, cancellation)
+                            .thenCompose(sealed -> sealed
+                                    ? completed(true)
+                                    : verifyImmutableBatch(records, root, cancellation, scanPrefix));
+                });
+    }
+
+    private CompletionStage<Boolean> verifyImmutableBatch(
+            List<ZLinkStorePut> records,
+            ZLinkStorePut root,
+            ZLinkStoreCancellation cancellation,
+            String scanPrefix) {
+        var keys = new HashMap<ZLinkStoreKey, ZLinkStorePut>(records.size());
+        records.forEach(record -> keys.put(record.key(), record));
+        var matched = new HashSet<ZLinkStoreKey>();
+        return scanImmutableBatchKeys(scanPrefix, keys, matched, null, cancellation, 0)
+                .thenCompose(ignored -> {
+                    var missing = records.stream().filter(record -> !matched.contains(record.key())).toList();
+                    return missing.isEmpty()
+                            ? completed(false)
+                            : writeImmutableBatch(missing, root, cancellation, scanPrefix);
+                });
+    }
+
+    private CompletionStage<Void> scanImmutableBatchKeys(
+            String prefix,
+            Map<ZLinkStoreKey, ZLinkStorePut> keys,
+            Set<ZLinkStoreKey> matched,
+            ZLinkStoreScanCursor cursor,
+            ZLinkStoreCancellation cancellation,
+            int restartCount) {
+        return provider.scan(
+                        new ZLinkStoreScanRequest(
+                                prefix, cursor, ZLinkLocationStoreLimits.MAXIMUM_SCAN_ITEMS),
+                        cancellation)
+                .thenCompose(result -> {
+                    if (result instanceof ZLinkStoreScanExpired) {
+                        if (restartCount >= MAX_SCAN_RESTARTS) {
+                            return failed(dataLost("aggregate inventory conflict scan repeatedly expired"));
+                        }
+                        matched.clear();
+                        return scanImmutableBatchKeys(
+                                prefix, keys, matched, null, cancellation, restartCount + 1);
+                    }
+                    var page = ((ZLinkStoreScanPageResult) result).value();
+                    for (var item : page.items()) {
+                        var record = keys.get(item.key());
+                        if (record != null) {
+                            if (!Arrays.equals(item.value().bytes(), record.bytes())) {
+                                return failed(immutableConflict(item.key()));
+                            }
+                            matched.add(item.key());
+                        }
+                    }
+                    return page.nextCursor() == null
+                            ? completed(null)
+                            : scanImmutableBatchKeys(
+                                    prefix, keys, matched, page.nextCursor(), cancellation, restartCount);
+                });
     }
 
     static byte[] digest(List<ZLinkAggregateParticipant> participants) {
@@ -572,38 +681,16 @@ final class ZLinkAggregateInventoryStore {
                                                                 + key.value())));
     }
 
-    private CompletionStage<Void> putImmutable(
-            ZLinkStoreKey key, byte[] bytes, ZLinkStoreCancellation cancellation) {
-        return provider.write(
-                        new ZLinkStoreWriteRequest(
-                                List.of(
-                                        new systems.zlink.framework.locationprovider
-                                                .ZLinkStoreMissingCondition(key)),
-                                List.of(new ZLinkStorePut(key, bytes, null))),
-                        cancellation)
-                .thenCompose(
-                        result -> {
-                            if (result instanceof ZLinkStoreWriteApplied) {
-                                return completed(null);
-                            }
-                            return readValue(key, cancellation)
-                                    .thenCompose(
-                                            existing ->
-                                                    Arrays.equals(existing, bytes)
-                                                            ? completed(null)
-                                                            : failed(
-                                                                    new InventoryConflictException(
-                                                                            "immutable aggregate"
-                                                                                    + " inventory value"
-                                                                                    + " changed: "
-                                                                                    + key
-                                                                                            .value())));
-                        });
+    private static InventoryConflictException immutableConflict(ZLinkStoreKey key) {
+        return new InventoryConflictException(key);
     }
 
     static final class InventoryConflictException extends IllegalStateException {
-        InventoryConflictException(String message) {
-            super(message);
+        private final ZLinkStoreKey key;
+
+        InventoryConflictException(ZLinkStoreKey key) {
+            super("immutable aggregate inventory value changed: " + key.value());
+            this.key = key;
         }
     }
 

@@ -149,7 +149,8 @@ class terminal_callback_guard_t final
 void trace_mesh_application (std::string_view stage,
                              const host::receive_record_t &record,
                              std::size_t parts,
-                             std::string_view detail = {});
+                             std::string_view detail,
+                             const dispatch_options_t &options);
 
 void reject_application_request (host::record_kind_t kind,
                                  const host::reply_token_t &reply_token,

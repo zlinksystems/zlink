@@ -240,9 +240,9 @@ final class ZLinkProviderAuthorityAggregatePrepareOrderingTest {
 
     private static final class AggregatePrepareBarrierStore implements ZLinkLocationStore {
         private final ZLinkLocationStore delegate;
-        private final java.util.concurrent.atomic.AtomicInteger pageWriters =
+        private final java.util.concurrent.atomic.AtomicInteger participantWriters =
                 new java.util.concurrent.atomic.AtomicInteger();
-        private final CompletableFuture<Void> bothPageWriters = new CompletableFuture<>();
+        private final CompletableFuture<Void> bothParticipantWriters = new CompletableFuture<>();
 
         AggregatePrepareBarrierStore(ZLinkLocationStore delegate) {
             this.delegate = delegate;
@@ -257,15 +257,17 @@ final class ZLinkProviderAuthorityAggregatePrepareOrderingTest {
         @Override
         public CompletionStage<ZLinkStoreWriteResult> write(
                 ZLinkStoreWriteRequest request, ZLinkStoreCancellation cancellation) {
-            boolean page =
+            boolean participant =
                     request.mutations().stream()
                             .anyMatch(
                                     mutation ->
                                             mutation instanceof ZLinkStorePut put
-                                                    && put.key().value().contains(":page:"));
-            if (!page) return delegate.write(request, cancellation);
-            if (pageWriters.incrementAndGet() == 2) bothPageWriters.complete(null);
-            return bothPageWriters.thenCompose(ignored -> delegate.write(request, cancellation));
+                                                    && put.key().value().contains(":participant:"));
+            if (!participant) return delegate.write(request, cancellation);
+            if (participantWriters.incrementAndGet() == 2)
+                bothParticipantWriters.complete(null);
+            return bothParticipantWriters.thenCompose(
+                    ignored -> delegate.write(request, cancellation));
         }
 
         @Override

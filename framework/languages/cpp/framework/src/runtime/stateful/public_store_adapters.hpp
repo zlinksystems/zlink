@@ -13,12 +13,12 @@
 #include "runtime/locations/location_record_fields.hpp"
 #include "runtime/execution/task_result.hpp"
 #include "runtime/diagnostics/diagnostic_event_sink.hpp"
+#include "runtime/diagnostics/diagnostic_stderr.hpp"
 
 #include <zlink/framework/contracts/locations/stores.hpp>
 
 #include <charconv>
 #include <cstdlib>
-#include <iostream>
 #include <memory>
 #include <map>
 #include <mutex>
@@ -136,16 +136,20 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
         if (!snapshot || snapshot->object_generation != source.object_generation
             || snapshot->authority_owner_generation != source.authority_owner_generation) {
             if (std::getenv ("ZLINK_CPP_AUTO_CONNECT_TRACE") != nullptr) {
-                std::cerr << "zlink authority-publish stage=snapshot-mismatch key=" << source.key
-                          << " expected-object=" << source.object_generation
-                          << " expected-owner=" << source.authority_owner_generation;
-                if (snapshot != nullptr) {
-                    std::cerr << " snapshot-object=" << snapshot->object_generation
-                              << " snapshot-owner=" << snapshot->authority_owner_generation;
-                } else {
-                    std::cerr << " snapshot=absent";
-                }
-                std::cerr << '\n';
+                framework::detail::format_diagnostic_stderr (
+                  [&] (std::ostream &line) {
+                      line << "zlink authority-publish stage=snapshot-mismatch key=" << source.key
+                           << " expected-object=" << source.object_generation
+                           << " expected-owner=" << source.authority_owner_generation;
+                      if (snapshot) {
+                          line << " snapshot-object=" << snapshot->object_generation
+                               << " snapshot-owner=" << snapshot->authority_owner_generation;
+                      } else {
+                          line << " snapshot=absent";
+                      }
+                  },
+                  _logger ? framework::detail::diagnostic_event_sink_t::log_registration (*_logger)
+                          : 0);
             }
             return {authority_publish_status_t::conflict, decode_current (read)};
         }
@@ -241,8 +245,14 @@ class public_authority_store_adapter_t final : public authority_relocation_port_
             auto current = decode_current (authority_read_result_t{stored->snapshot});
             if (!current || !same_owner (stored->snapshot.owner, target_owner)) {
                 if (std::getenv ("ZLINK_CPP_AUTO_CONNECT_TRACE") != nullptr) {
-                    std::cerr << "zlink authority-publish stage=stored-owner-mismatch key="
-                              << source.key << " decoded=" << (current ? 1 : 0) << '\n';
+                    framework::detail::format_diagnostic_stderr (
+                      [&] (std::ostream &line) {
+                          line << "zlink authority-publish stage=stored-owner-mismatch key="
+                               << source.key << " decoded=" << (current ? 1 : 0);
+                      },
+                      _logger
+                        ? framework::detail::diagnostic_event_sink_t::log_registration (*_logger)
+                        : 0);
                 }
                 return {authority_publish_status_t::failed, std::move (current)};
             }

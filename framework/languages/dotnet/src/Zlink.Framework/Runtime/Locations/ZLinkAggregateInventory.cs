@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Zlink.Framework.Internal;
 
 namespace Zlink.Framework.Runtime.Locations;
 
@@ -10,6 +11,7 @@ internal static class ZLinkAggregateInventory
     private const int MaxMembershipMutationBytes = 1024 * 1024;
     private const int MaxPageItems = 1024;
     private const int MaxTreeLevels = 32;
+    private const int MaxScanRestarts = 8;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
     internal static readonly ReadOnlyMemory<byte> NoMembershipMutation = "[]"u8.ToArray();
@@ -471,25 +473,6 @@ internal static class ZLinkAggregateInventory
             )
         );
 
-    private static IEnumerable<(ZLinkStoreKey Key, ReadOnlyMemory<byte> Bytes)> ParticipantRecords(
-        string prefix,
-        ZLinkAggregateFence fence,
-        IReadOnlyList<Participant> participants
-    )
-    {
-        foreach (var participant in participants)
-        {
-            yield return (
-                ParticipantKey(prefix, fence, participant.Entry.Index, false),
-                participant.Payload
-            );
-            yield return (
-                ParticipantKey(prefix, fence, participant.Entry.Index, true),
-                participant.Mutation
-            );
-        }
-    }
-
     internal static async ValueTask<string> SealAsync(
         IZLinkLocationStore store,
         string prefix,
@@ -524,71 +507,162 @@ internal static class ZLinkAggregateInventory
         CancellationToken cancellationToken
     )
     {
-        var rootKey = RootKey(prefix, fence);
-        var rootBytes = Encode(tree.Root);
-        var existingRoot = await store.ReadAsync(rootKey, cancellationToken).ConfigureAwait(false);
-        var alreadySealed = existingRoot is ZLinkStoreReadResult.Found;
-        if (
-            existingRoot is ZLinkStoreReadResult.Found foundRoot
-            && !foundRoot.Value.Bytes.Span.SequenceEqual(rootBytes)
-        )
-            throw new SealConflictException(rootKey);
+        var root = new ZLinkStoreMutation.Put(RootKey(prefix, fence), Encode(tree.Root), null);
+        if (await MatchesSealedRootAsync(store, root, cancellationToken).ConfigureAwait(false))
+            return;
 
-        // Check pages in index order so competing plans cannot interleave writes past
-        // the first page that differs. The page entries fix both participant byte records.
-        foreach (var (page, bytes) in tree.Pages)
-            await PutAsync(PageKey(prefix, fence, page.Level, page.Index), bytes, cancellationToken)
-                .ConfigureAwait(false);
-
-        await Parallel
-            .ForEachAsync(
-                ParticipantRecords(prefix, fence, participants),
-                new ParallelOptions
-                {
-                    CancellationToken = cancellationToken,
-                    MaxDegreeOfParallelism = 64,
-                },
-                async (record, token) =>
-                    await PutAsync(record.Key, record.Bytes, token).ConfigureAwait(false)
-            )
-            .ConfigureAwait(false);
-        if (!alreadySealed)
-            await PutAsync(rootKey, rootBytes, cancellationToken).ConfigureAwait(false);
-
-        async ValueTask PutAsync(
-            ZLinkStoreKey key,
-            ReadOnlyMemory<byte> bytes,
-            CancellationToken token
-        )
+        var scanPrefix = KeyPrefix(prefix, fence);
+        var rootCondition = new ZLinkStoreCondition.Missing(root.Key);
+        var rootBytes = ZLinkStoreBatchKeys.EncodedBytes(new([rootCondition], []), [root.Key], []);
+        var batch = new List<ZLinkStoreMutation.Put>();
+        var batchBytes = rootBytes;
+        foreach (var participant in participants)
         {
-            if (!alreadySealed)
+            var payload = new ZLinkStoreMutation.Put(
+                ParticipantKey(prefix, fence, participant.Entry.Index, false),
+                participant.Payload,
+                null
+            );
+            var membership = new ZLinkStoreMutation.Put(
+                ParticipantKey(prefix, fence, participant.Entry.Index, true),
+                participant.Mutation,
+                null
+            );
+            ZLinkStoreKey[] pairKeys = [payload.Key, membership.Key];
+            var pairBytes = ZLinkStoreBatchKeys.EncodedBytes(
+                BatchRequest([payload, membership]),
+                pairKeys,
+                pairKeys
+            );
+            if (rootBytes + pairBytes > ZLinkLocationStoreLimits.MaximumEncodedBatchBytes)
+                throw new ArgumentException(
+                    "Aggregate inventory participant exceeds the Store batch limit."
+                );
+            if (
+                batch.Count + 3 > ZLinkLocationStoreLimits.MaximumUniqueKeys
+                || batchBytes + pairBytes > ZLinkLocationStoreLimits.MaximumEncodedBatchBytes
+            )
             {
-                var conditions = new List<ZLinkStoreCondition>
-                {
-                    new ZLinkStoreCondition.Missing(rootKey),
-                };
-                if (key != rootKey)
-                    conditions.Add(new ZLinkStoreCondition.Missing(key));
-                var write = await store
-                    .WriteAsync(
-                        new ZLinkStoreWriteRequest(
-                            conditions,
-                            [new ZLinkStoreMutation.Put(key, bytes, null)]
-                        ),
-                        token
+                if (
+                    await WriteBatchAsync(store, scanPrefix, root, batch, cancellationToken)
+                        .ConfigureAwait(false)
+                )
+                    return;
+                batch.Clear();
+                batchBytes = rootBytes;
+            }
+            batch.Add(payload);
+            batch.Add(membership);
+            batchBytes += pairBytes;
+        }
+        if (
+            batch.Count != 0
+            && await WriteBatchAsync(store, scanPrefix, root, batch, cancellationToken)
+                .ConfigureAwait(false)
+        )
+            return;
+        foreach (var (page, bytes) in tree.Pages)
+        {
+            var put = new ZLinkStoreMutation.Put(
+                PageKey(prefix, fence, page.Level, page.Index),
+                bytes,
+                null
+            );
+            if (
+                await WriteBatchAsync(store, scanPrefix, root, [put], cancellationToken)
+                    .ConfigureAwait(false)
+            )
+                return;
+        }
+        await WriteBatchAsync(store, scanPrefix, root, [root], cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private static async ValueTask<bool> MatchesSealedRootAsync(
+        IZLinkLocationStore store,
+        ZLinkStoreMutation.Put root,
+        CancellationToken cancellationToken
+    )
+    {
+        var current = await store.ReadAsync(root.Key, cancellationToken).ConfigureAwait(false);
+        if (current is not ZLinkStoreReadResult.Found found)
+            return false;
+        if (!found.Value.Bytes.Span.SequenceEqual(root.Bytes.Span))
+            throw new SealConflictException(root.Key);
+        return true;
+    }
+
+    private static ZLinkStoreWriteRequest BatchRequest(
+        IReadOnlyList<ZLinkStoreMutation.Put> records,
+        ZLinkStoreKey? rootGuard = null
+    )
+    {
+        var conditions = new List<ZLinkStoreCondition>(records.Count + (rootGuard is null ? 0 : 1));
+        foreach (var record in records)
+            conditions.Add(new ZLinkStoreCondition.Missing(record.Key));
+        if (rootGuard is { } guard)
+            conditions.Add(new ZLinkStoreCondition.Missing(guard));
+        return new(conditions, records.ToArray());
+    }
+
+    private static async ValueTask<bool> WriteBatchAsync(
+        IZLinkLocationStore store,
+        string scanPrefix,
+        ZLinkStoreMutation.Put root,
+        IReadOnlyList<ZLinkStoreMutation.Put> records,
+        CancellationToken cancellationToken
+    )
+    {
+        ZLinkStoreKey? rootGuard = records[0].Key == root.Key ? null : root.Key;
+        while (records.Count != 0)
+        {
+            var result = await store
+                .WriteAsync(BatchRequest(records, rootGuard), cancellationToken)
+                .ConfigureAwait(false);
+            if (result is ZLinkStoreWriteResult.Applied)
+                return false;
+            if (result is ZLinkStoreWriteResult.Corrupt)
+                throw DataLost(records[0].Key);
+            if (await MatchesSealedRootAsync(store, root, cancellationToken).ConfigureAwait(false))
+                return true;
+
+            var expected = records.ToDictionary(record => record.Key);
+            var matched = new HashSet<ZLinkStoreKey>();
+            ZLinkStoreScanCursor? cursor = null;
+            var restarts = 0;
+            while (true)
+            {
+                var resultPage = await store
+                    .ScanAsync(
+                        new(scanPrefix, cursor, ZLinkLocationStoreLimits.MaximumPageItems),
+                        cancellationToken
                     )
                     .ConfigureAwait(false);
-                if (write is ZLinkStoreWriteResult.Applied)
-                    return;
-            }
+                if (resultPage is ZLinkStoreScanResult.Expired)
+                {
+                    if (++restarts > MaxScanRestarts)
+                        throw DataLost(records[0].Key);
+                    matched.Clear();
+                    cursor = null;
+                    continue;
+                }
 
-            var existing = await store.ReadAsync(key, token).ConfigureAwait(false);
-            if (
-                existing is not ZLinkStoreReadResult.Found found
-                || !found.Value.Bytes.Span.SequenceEqual(bytes.Span)
-            )
-                throw new SealConflictException(key);
+                var page = ((ZLinkStoreScanResult.Page)resultPage).Value;
+                foreach (var item in page.Items)
+                {
+                    if (!expected.TryGetValue(item.Key, out var record))
+                        continue;
+                    if (!item.Value.Bytes.Span.SequenceEqual(record.Bytes.Span))
+                        throw new SealConflictException(item.Key);
+                    matched.Add(item.Key);
+                }
+                cursor = page.NextCursor;
+                if (cursor is null)
+                    break;
+            }
+            records = records.Where(record => !matched.Contains(record.Key)).ToArray();
         }
+        return false;
     }
 
     private static async ValueTask<Root> ReadRootAsync(
