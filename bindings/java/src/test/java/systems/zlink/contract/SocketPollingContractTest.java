@@ -210,8 +210,8 @@ public class SocketPollingContractTest {
                             Message.closeAll(received);
                             try {
                                 // A second wait on another thread keeps Core busy
-                                // while this strand requests close. The binding
-                                // must finish closing when that wait returns.
+                                // while this strand requests close, so close reports
+                                // BUSY and leaves the poller valid until that wait returns.
                                 TestSupport.awaitCondition(() -> {
                                     try {
                                         clientPoller.size();
