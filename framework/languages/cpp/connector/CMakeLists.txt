@@ -27,11 +27,7 @@ option(ZLINK_STREAM_CONNECTOR_WITH_WEBSOCKET "Enable Stream Connector WebSocket 
 set(ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY "" CACHE FILEPATH
   "Core QUIC client linker artifact (shared library or static archive)")
 set(ZLINK_STREAM_CONNECTOR_QUIC_RUNTIME "" CACHE FILEPATH
-  "Core QUIC client DLL (Windows, defaults to the import library directory)")
-if(WIN32)
-  option(ZLINK_STREAM_CONNECTOR_QUIC_STATIC
-    "The Windows QUIC client .lib is a static archive instead of an import library" OFF)
-endif()
+  "Core QUIC client runtime (Windows DLL)")
 set(_zlink_quic_default OFF)
 if(ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY)
   set(_zlink_quic_default ON)
@@ -89,15 +85,16 @@ if(ZLINK_STREAM_CONNECTOR_WITH_QUIC)
   target_include_directories(zlink_stream_connector PRIVATE "${_quic_client_dir}")
   target_compile_definitions(zlink_stream_connector PRIVATE ZLINK_STREAM_CONNECTOR_WITH_QUIC)
   get_filename_component(_quic_library_name "${ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY}" NAME)
-  if(WIN32 AND NOT ZLINK_STREAM_CONNECTOR_QUIC_STATIC)
+  if(WIN32)
     target_compile_definitions(zlink_stream_connector PRIVATE ZLINK_STREAM_CONNECTOR_QUIC_DLL_IMPORT)
     set(_quic_runtime "${ZLINK_STREAM_CONNECTOR_QUIC_RUNTIME}")
     if(NOT _quic_runtime)
       get_filename_component(_quic_library_dir "${ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY}" DIRECTORY)
-      set(_quic_runtime "${_quic_library_dir}/zlink_quic_client.dll")
+      get_filename_component(_quic_library_stem "${ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY}" NAME_WE)
+      set(_quic_runtime "${_quic_library_dir}/${_quic_library_stem}.dll")
     endif()
     if(NOT EXISTS "${_quic_runtime}")
-      message(FATAL_ERROR "Set ZLINK_STREAM_CONNECTOR_QUIC_RUNTIME to zlink_quic_client.dll")
+      message(FATAL_ERROR "Set ZLINK_STREAM_CONNECTOR_QUIC_RUNTIME to the Core QUIC client DLL")
     endif()
     set_property(TARGET zlink_stream_connector PROPERTY ZLINK_QUIC_RUNTIME "${_quic_runtime}")
     add_custom_command(TARGET zlink_stream_connector POST_BUILD
@@ -322,7 +319,7 @@ if(ZLINK_STREAM_CONNECTOR_WITH_QUIC AND
     ${_connector_quic_test_core_include})
   target_link_libraries(test_cpp_stream_connector_quic PRIVATE
     zlink::stream_connector "${_connector_quic_test_core}" Threads::Threads)
-  if(WIN32 AND NOT ZLINK_STREAM_CONNECTOR_QUIC_STATIC)
+  if(WIN32)
     get_target_property(_connector_quic_runtime zlink_stream_connector ZLINK_QUIC_RUNTIME)
     add_custom_command(TARGET test_cpp_stream_connector_quic POST_BUILD
       COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${_connector_quic_runtime}"
@@ -338,7 +335,6 @@ if(ZLINK_STREAM_CONNECTOR_WITH_QUIC AND
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     add_executable(test_cpp_stream_connector_quic_busy
       "${ZLINK_FRAMEWORK_CPP_DIR}/tests/Systems.Zlink.Stream.Connector.Tests/test_cpp_stream_connector_quic_busy.cpp")
-    target_compile_features(test_cpp_stream_connector_quic_busy PRIVATE cxx_std_20)
     target_include_directories(test_cpp_stream_connector_quic_busy PRIVATE
       "${ZLINK_FRAMEWORK_CPP_DIR}/connector/core/src"
       "${ZLINK_FRAMEWORK_CPP_REPO_ROOT}/core/quic-client"
@@ -346,7 +342,6 @@ if(ZLINK_STREAM_CONNECTOR_WITH_QUIC AND
     zlink_framework_cpp_add_boost_headers(test_cpp_stream_connector_quic_busy)
     target_link_libraries(test_cpp_stream_connector_quic_busy PRIVATE
       zlink::stream_connector "${_connector_quic_test_core}" Threads::Threads)
-    add_dependencies(test_cpp_stream_connector_quic test_cpp_stream_connector_quic_busy)
     add_test(NAME test_cpp_stream_connector_quic_busy COMMAND test_cpp_stream_connector_quic_busy)
     list(APPEND _connector_quic_tests test_cpp_stream_connector_quic_busy)
   endif()

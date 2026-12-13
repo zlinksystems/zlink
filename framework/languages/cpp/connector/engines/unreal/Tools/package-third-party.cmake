@@ -170,27 +170,49 @@ foreach(native_target IN ITEMS
   zlink_unreal_append_unique(ZLINK_UNREAL_MANIFEST_LIBRARIES "${native_artifact}")
 endforeach()
 
-file(GLOB quic_link_artifacts LIST_DIRECTORIES FALSE
-  "${ZLINK_UNREAL_OUTPUT_DIR}/lib/zlink_quic_client.lib"
-  "${ZLINK_UNREAL_OUTPUT_DIR}/lib/libzlink_quic_client.a"
-  "${ZLINK_UNREAL_OUTPUT_DIR}/lib/libzlink_quic_client.so")
-foreach(link_artifact IN LISTS quic_link_artifacts)
-  file(RELATIVE_PATH relative_path "${ZLINK_UNREAL_OUTPUT_DIR}" "${link_artifact}")
-  zlink_unreal_append_unique(ZLINK_UNREAL_MANIFEST_LIBRARIES "${relative_path}")
-endforeach()
-
 file(GLOB connector_runtime_artifacts LIST_DIRECTORIES FALSE
   "${ZLINK_UNREAL_OUTPUT_DIR}/lib/*zlink_stream_connector*.so*"
   "${ZLINK_UNREAL_OUTPUT_DIR}/lib/*zlink_stream_connector*.dylib*"
-  "${ZLINK_UNREAL_OUTPUT_DIR}/bin/*zlink_stream_connector*.dll"
-  "${ZLINK_UNREAL_OUTPUT_DIR}/lib/libzlink_quic_client.so"
-  "${ZLINK_UNREAL_OUTPUT_DIR}/bin/zlink_quic_client.dll")
+  "${ZLINK_UNREAL_OUTPUT_DIR}/bin/*zlink_stream_connector*.dll")
 foreach(runtime_artifact IN LISTS connector_runtime_artifacts)
   if(NOT IS_SYMLINK "${runtime_artifact}")
     file(RELATIVE_PATH relative_path "${ZLINK_UNREAL_OUTPUT_DIR}" "${runtime_artifact}")
     zlink_unreal_append_unique(ZLINK_UNREAL_MANIFEST_RUNTIMES "${relative_path}")
   endif()
 endforeach()
+
+zlink_unreal_cache_value("ZLINK_STREAM_CONNECTOR_WITH_QUIC" quic_enabled)
+if(quic_enabled)
+  zlink_unreal_cache_value("ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY" quic_library)
+  zlink_unreal_cache_value("ZLINK_STREAM_CONNECTOR_QUIC_RUNTIME" quic_runtime)
+  if(NOT quic_library OR quic_library MATCHES "-NOTFOUND$")
+    message(FATAL_ERROR
+      "QUIC is enabled but ZLINK_STREAM_CONNECTOR_QUIC_LIBRARY is not set")
+  endif()
+  get_filename_component(quic_library_name "${quic_library}" NAME)
+  set(quic_link_artifact "${ZLINK_UNREAL_OUTPUT_DIR}/lib/${quic_library_name}")
+  if(NOT EXISTS "${quic_link_artifact}")
+    message(FATAL_ERROR
+      "QUIC is enabled but its installed link artifact is missing: ${quic_link_artifact}")
+  endif()
+  zlink_unreal_append_unique(ZLINK_UNREAL_MANIFEST_LIBRARIES "lib/${quic_library_name}")
+
+  if(quic_runtime)
+    get_filename_component(quic_runtime_name "${quic_runtime}" NAME)
+    set(quic_runtime_artifact "${ZLINK_UNREAL_OUTPUT_DIR}/bin/${quic_runtime_name}")
+    if(NOT EXISTS "${quic_runtime_artifact}")
+      message(FATAL_ERROR
+        "QUIC is enabled but its installed runtime artifact is missing: ${quic_runtime_artifact}")
+    endif()
+    zlink_unreal_append_unique(ZLINK_UNREAL_MANIFEST_RUNTIMES "bin/${quic_runtime_name}")
+  elseif(quic_library_name MATCHES "\\.(so(\\.[0-9.]+)?|dylib|dll)$")
+    if(NOT EXISTS "${quic_link_artifact}")
+      message(FATAL_ERROR
+        "QUIC is enabled but its runtime artifact is missing: ${quic_link_artifact}")
+    endif()
+    zlink_unreal_append_unique(ZLINK_UNREAL_MANIFEST_RUNTIMES "lib/${quic_library_name}")
+  endif()
+endif()
 
 # Static OpenSSL and LZ4 builds are common in vcpkg-based configurations. Copy
 # the exact libraries selected by the CMake cache so the Unreal module does not

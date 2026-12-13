@@ -120,7 +120,7 @@ std::optional<error_t> quic_module_residency_error (bool resident)
 
 std::optional<error_t> keep_native_module_loaded ()
 {
-#ifdef __APPLE__
+#if defined(__APPLE__) && TARGET_OS_IPHONE
     // The iOS package links the native static archive into the executable image.
     constexpr bool pinned = true;
 #else

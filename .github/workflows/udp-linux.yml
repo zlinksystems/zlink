@@ -150,24 +150,24 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          certs="${RUNNER_TEMP}/connector-quic-certs"
-          mkdir -p "${certs}"
-          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=localhost \
-            -addext subjectAltName=DNS:localhost,IP:127.0.0.1 \
-            -keyout "${certs}/server.key" -out "${certs}/server.crt"
+          cmake -S framework/languages/cpp -B build-quic-cpp-test-assets -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DZLINK_FRAMEWORK_CPP_BUILD_TESTS=ON \
+            -DZLINK_FRAMEWORK_CPP_BUILD_SAMPLES=OFF
           cmake -S framework/languages/cpp/connector -B build-quic-connector -G Ninja \
             -DCMAKE_BUILD_TYPE=Release -DZLINK_FRAMEWORK_CPP_USE_SYSTEM_BOOST=OFF \
             -DZLINK_STREAM_CONNECTOR_QUIC_LIBRARY="${PWD}/build-quic-client/libzlink_quic_client.so" \
             -DZLINK_STREAM_CONNECTOR_QUIC_TEST_CORE_LIBRARY="${PWD}/build-quic-interop/lib/libzlink.so" \
             -DZLINK_HTTP_CLIENT_TEST_WITH_OPENSSL=ON \
-            -DZLINK_HTTP_CLIENT_TEST_CERT="${certs}/server.crt" \
-            -DZLINK_HTTP_CLIENT_TEST_KEY="${certs}/server.key"
-          cmake --build build-quic-connector --parallel 4 --target test_cpp_stream_connector_quic
+            -DZLINK_HTTP_CLIENT_TEST_CERT="${PWD}/build-quic-cpp-test-assets/http-client-test-certs/server.crt" \
+            -DZLINK_HTTP_CLIENT_TEST_KEY="${PWD}/build-quic-cpp-test-assets/http-client-test-certs/server.key"
+          cmake --build build-quic-connector --parallel 4 --target \
+            test_cpp_stream_connector_quic test_cpp_stream_connector_quic_busy
           tests="$(ctest --test-dir build-quic-connector -N -R '^test_cpp_stream_connector_quic_')"
           printf '%s\n' "${tests}"
           grep -Fx 'Total Tests: 5' <<< "${tests}"
           ctest --test-dir build-quic-connector --no-tests=error --output-on-failure \
-            -R '^test_cpp_stream_connector_quic_'
+            --output-junit quic-connector-tests.xml -R '^test_cpp_stream_connector_quic_'
+          python3 -c 'import sys, xml.etree.ElementTree as ET; root = ET.parse(sys.argv[1]).getroot(); cases = list(root.iter("testcase")); failures = sum(case.find("failure") is not None for case in cases); errors = sum(case.find("error") is not None for case in cases); skipped = sum(case.find("skipped") is not None or case.get("status") in ("notrun", "skipped") for case in cases); print({"testcases": len(cases), "failures": failures, "errors": errors, "skipped": skipped}); sys.exit(0 if (len(cases), failures, errors, skipped) == (5, 0, 0, 0) else 1)' quic-connector-tests.xml
 
   quic-client-windows:
     name: Windows x64 QUIC client and S1 V2 interop
