@@ -188,6 +188,15 @@ test('remote Spot create reports ShuttingDown while Location admission is tempor
   let ownerOpen = true;
   const admission = new ZLinkRuntimeAdmissionGate(() => ownerOpen);
   admission.register('durable-lifecycle');
+  class Room {}
+  const spots = new framework.DefaultZLinkSpotManager({
+    detachedTaskRunner: new ZLinkRuntimeTaskRunner(
+      new ZLinkRuntimeTaskErrorSink(),
+      new AbortController().signal
+    ),
+    spotFactories: [Room],
+    admission
+  });
   let receive;
   let reply;
   const target = new ServiceStatefulRuntime({
@@ -195,8 +204,10 @@ test('remote Spot create reports ShuttingDown while Location admission is tempor
     replyService(_ingress, parts) { reply(parts); }
   }, 'target-node', 7n);
   target.registerUserSpotOperationHandler({
-    async create() {
-      admission.requireRequest('Spot create', 'durable-lifecycle');
+    async create(record, signal) {
+      await spots.getOrCreateWithAuthority(
+        'durable-lifecycle', Room, record.spotId, undefined, undefined, signal
+      );
       assert.fail('Spot creation passed closed admission');
     }
   });
