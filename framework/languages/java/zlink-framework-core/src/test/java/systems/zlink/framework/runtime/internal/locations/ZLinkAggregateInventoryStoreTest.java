@@ -698,6 +698,7 @@ final class ZLinkAggregateInventoryStoreTest {
                         .store(fence, participants, () -> false)
                         .toCompletableFuture()
                         .join();
+        var inventoryBefore = inventoryItems(backing, fence);
         var provider = new ParticipantVersionRaceProvider(backing, false, true);
 
         var failure =
@@ -719,8 +720,7 @@ final class ZLinkAggregateInventoryStoreTest {
         assertTrue(
                 provider.targetReadAfterVersionBump,
                 "changed participant bytes must be read again before deletion");
-        assertFalse(
-                inventoryItems(backing, fence).isEmpty(), "failed cleanup must preserve inventory");
+        assertInventoryUnchanged(inventoryBefore, inventoryItems(backing, fence));
     }
 
     @Test
@@ -742,6 +742,7 @@ final class ZLinkAggregateInventoryStoreTest {
                         .store(fence, participants, () -> false)
                         .toCompletableFuture()
                         .join();
+        var inventoryBefore = inventoryItems(backing, fence);
         var provider = new ParticipantVersionRaceProvider(backing, true, false);
 
         var failure =
@@ -761,8 +762,7 @@ final class ZLinkAggregateInventoryStoreTest {
                 systems.zlink.framework.errors.ZLinkFrameworkErrorKind.UNAVAILABLE,
                 frameworkFailure.kind());
         assertTrue(provider.versionBumps > 1);
-        assertFalse(
-                inventoryItems(backing, fence).isEmpty(), "failed cleanup must preserve inventory");
+        assertInventoryUnchanged(inventoryBefore, inventoryItems(backing, fence));
     }
 
     private static List<systems.zlink.framework.locationprovider.ZLinkStoreScanItem> inventoryItems(
@@ -782,6 +782,19 @@ final class ZLinkAggregateInventoryStoreTest {
                                 .join())
                 .value()
                 .items();
+    }
+
+    private static void assertInventoryUnchanged(
+            List<systems.zlink.framework.locationprovider.ZLinkStoreScanItem> expected,
+            List<systems.zlink.framework.locationprovider.ZLinkStoreScanItem> actual) {
+        assertEquals(expected.size(), actual.size(), "failed cleanup must preserve inventory");
+        for (int index = 0; index < expected.size(); index++) {
+            var before = expected.get(index);
+            var after = actual.get(index);
+            assertEquals(before.key(), after.key());
+            assertEquals(before.value().version(), after.value().version());
+            assertTrue(java.util.Arrays.equals(before.value().bytes(), after.value().bytes()));
+        }
     }
 
     private static final class ParticipantVersionRaceProvider implements ZLinkLocationStore {
@@ -826,9 +839,14 @@ final class ZLinkAggregateInventoryStoreTest {
 
         public CompletionStage<ZLinkStoreWriteResult> write(
                 ZLinkStoreWriteRequest request, ZLinkStoreCancellation c) {
-            boolean deleting =
-                    request.mutations().stream().anyMatch(ZLinkStoreDelete.class::isInstance);
-            if (deleting && target != null && (versionBumps == 0 || changeEveryDelete)) {
+            boolean deletingTarget =
+                    target != null
+                            && request.mutations().stream()
+                                    .anyMatch(
+                                            mutation ->
+                                                    mutation instanceof ZLinkStoreDelete delete
+                                                            && delete.key().equals(target.key()));
+            if (deletingTarget && (versionBumps == 0 || changeEveryDelete)) {
                 versionBumps++;
                 delegate.write(
                                 new ZLinkStoreWriteRequest(
