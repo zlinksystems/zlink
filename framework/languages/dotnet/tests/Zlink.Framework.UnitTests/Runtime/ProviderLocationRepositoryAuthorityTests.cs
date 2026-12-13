@@ -8687,6 +8687,36 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
     }
 
     [Fact]
+    public async Task SharedOpaqueProvider_DiscardUnclaimedInventoryUsesBoundedScanPages()
+    {
+        var fixture = await PrepareInventoryFixtureAsync(130);
+        var aggregateKey = new ZLinkStoreKey(AggregatePrefix(fixture.Prepared.Fence));
+        var aggregate = Assert.IsType<ZLinkStoreReadResult.Found>(
+            await fixture.Provider.ReadAsync(aggregateKey)
+        );
+        Assert.IsType<ZLinkStoreWriteResult.Applied>(
+            await fixture.Provider.WriteAsync(
+                new ZLinkStoreWriteRequest(
+                    [new ZLinkStoreCondition.Version(aggregateKey, aggregate.Value.Version)],
+                    [new ZLinkStoreMutation.Delete(aggregateKey)]
+                )
+            )
+        );
+
+        var observed = new InventoryScanLimitLocationStore(fixture.Provider);
+        var repository = new ZLinkProviderLocationRepository(observed);
+        await repository.DiscardUnclaimedAggregateInventoryAsync(
+            fixture.Prepared.Fence,
+            CancellationToken.None
+        );
+
+        Assert.NotEmpty(observed.InventoryScanLimits);
+        Assert.All(observed.InventoryScanLimits, limit => Assert.InRange(limit, 1, 64));
+        Assert.True(observed.InventoryScanLimits.Count > 1);
+        Assert.Empty(await ScanKeysAsync(fixture.Provider, AggregatePrefix(fixture.Prepared.Fence)));
+    }
+
+    [Fact]
     public async Task SharedOpaqueProvider_DiscardUnclaimedInventoryLeavesRowsAfterDeleteConflict()
     {
         var fixture = await PrepareInventoryFixtureAsync(2);
@@ -10096,6 +10126,32 @@ public sealed partial class ProviderLocationRepositoryAuthorityTests
             ZLinkStoreScanRequest request,
             CancellationToken cancellationToken = default
         ) => inner.ScanAsync(request, cancellationToken);
+    }
+
+    private sealed class InventoryScanLimitLocationStore(IZLinkLocationStore inner)
+        : IZLinkLocationStore
+    {
+        internal List<int> InventoryScanLimits { get; } = [];
+
+        public ValueTask<ZLinkStoreReadResult> ReadAsync(
+            ZLinkStoreKey key,
+            CancellationToken cancellationToken = default
+        ) => inner.ReadAsync(key, cancellationToken);
+
+        public ValueTask<ZLinkStoreWriteResult> WriteAsync(
+            ZLinkStoreWriteRequest request,
+            CancellationToken cancellationToken = default
+        ) => inner.WriteAsync(request, cancellationToken);
+
+        public ValueTask<ZLinkStoreScanResult> ScanAsync(
+            ZLinkStoreScanRequest request,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (request.Prefix.StartsWith("zlink:v11:aggregate-inventory:", StringComparison.Ordinal))
+                InventoryScanLimits.Add(request.Limit);
+            return inner.ScanAsync(request, cancellationToken);
+        }
     }
 
     private sealed class ApplyThenThrowLocationStore(IZLinkLocationStore inner)
