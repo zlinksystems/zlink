@@ -2609,24 +2609,33 @@ class RawStreamSessionService implements StreamSessionService {
     source: ServiceSessionPushSource
   ): Promise<boolean> {
     const target = this.sessionTargets.get(sessionRid);
-    if (target === undefined) return false;
-    const parts = decodeMultipartParts(
-      decodeApplicationPayloadView(payload).payload,
-      borrowMultipartPart
-    );
-    if (parts.length === 0) return false;
-    const frame = decodeStreamWireFrame(parts[0]!);
-    const header = decodeStreamWireHeader(frame.header);
-    const actorSlot = await serviceSessionBindingIngressPortIfRegistered(this)?.actorSlot(
-      actorId,
-      target,
-      header.kind === ZLinkStreamMessageKind.Send ||
-        header.kind === ZLinkStreamMessageKind.Unreliable
-        ? source
-        : undefined
-    );
+    const parts =
+      target === undefined
+        ? undefined
+        : decodeMultipartParts(decodeApplicationPayloadView(payload).payload, borrowMultipartPart);
+    const first = parts?.[0];
+    const frame = first === undefined ? undefined : decodeStreamWireFrame(first);
+    const header = frame === undefined ? undefined : decodeStreamWireHeader(frame.header);
+    const actorSlot =
+      target === undefined || header === undefined
+        ? undefined
+        : await serviceSessionBindingIngressPortIfRegistered(this)?.actorSlot(
+            actorId,
+            target,
+            header.kind === ZLinkStreamMessageKind.Send ||
+              header.kind === ZLinkStreamMessageKind.Unreliable
+              ? source
+              : undefined
+          );
     if (this.closed) throw new ZLinkBackendResultError('submit', SubmitResult.Terminated);
-    if (actorSlot === undefined) return false;
+    if (
+      target === undefined ||
+      parts === undefined ||
+      frame === undefined ||
+      header === undefined ||
+      actorSlot === undefined
+    )
+      return false;
     parts[0] = streamFrameWithActorSlot({ header, payload: frame.payload }, actorSlot);
     try {
       let submit = this.stream.send(target as unknown as BindingRoutingId).message(parts[0]!);
