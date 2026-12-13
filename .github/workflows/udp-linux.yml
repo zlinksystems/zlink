@@ -282,6 +282,9 @@ jobs:
             Write-Host $log
             Write-Host "PASS $case"
           }
+          # Each control leaves the failing child's exit code in $LASTEXITCODE,
+          # which the runner would report as this step's result.
+          exit 0
       - name: Verify installed PE dependencies and run bind smoke
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
