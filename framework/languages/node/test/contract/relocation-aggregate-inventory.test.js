@@ -487,7 +487,7 @@ async function spotWideMatrix(provider, staleMember, write) {
   }
 }
 
-for (const [scenario, expectedError] of [
+for (const [scenario, expectedError, state = 'aborted'] of [
   ['missing page', undefined],
   ['missing participant', undefined],
   ['interrupted child batch', undefined],
@@ -495,11 +495,18 @@ for (const [scenario, expectedError] of [
   ['page checksum', /page checksum/],
   ['authority payload checksum', /participant checksum/],
   ['membership mutation checksum', /participant checksum/],
+  ['participant count', /root count/],
+  ['unlisted record', /outside the sealed inventory/],
   ['valid inventory', undefined],
   ['no aborted root', undefined],
-  ['no committed root', undefined]
+  ['no committed root', undefined, 'committed'],
+  ['rootless aborted inventory with children', undefined],
+  ['rootless committed inventory with children', undefined, 'committed'],
+  ['rootless interrupted seal', undefined],
+  ['rootless prepared inventory', /value is missing.*root/, 'prepared'],
+  ['preparing inventory with missing page', /value is missing.*page:0:0/, 'preparing']
 ]) {
-  test(`X01 terminal inventory cleanup handles ${scenario}`, async (t) => {
+  test(`X01 inventory cleanup handles ${scenario}`, async (t) => {
     const provider = new ZLinkInMemoryProviderLocationStore();
     const repository = new ZLinkLocationStoreRepository(provider);
     const vectorName = scenario === 'interrupted child batch' ? 'two-level-1025' : 'small-3';
@@ -510,22 +517,29 @@ for (const [scenario, expectedError] of [
     const aggregate = providerKey(vector.aggregate.key);
     const participant = [...records.keys()].find((key) => key.endsWith(':0:authorityPayload'));
     const membership = [...records.keys()].find((key) => key.endsWith(':0:membershipMutation'));
-    const state = scenario === 'no committed root' ? 'committed' : 'aborted';
-    const terminal = { ...vector.aggregate.decoded, state };
+    const aggregateRecord = { ...vector.aggregate.decoded, state };
     const corrupt = (key) => {
       const bytes = Buffer.from(records.get(key));
       bytes[bytes.length - 1] ^= 1;
       records.set(key, bytes);
     };
 
-    if (scenario === 'missing page') records.delete(page);
+    if (scenario === 'missing page' || scenario === 'preparing inventory with missing page')
+      records.delete(page);
     if (scenario === 'missing participant') records.delete(participant);
-    if (scenario === 'root checksum') terminal.inventoryDigestSha256 = '00'.repeat(32);
+    if (scenario === 'root checksum') aggregateRecord.inventoryDigestSha256 = '00'.repeat(32);
     if (scenario === 'page checksum') corrupt(page);
     if (scenario === 'authority payload checksum') corrupt(participant);
     if (scenario === 'membership mutation checksum') corrupt(membership);
+    if (scenario === 'participant count') aggregateRecord.participantCount += 1;
+    if (scenario === 'unlisted record') {
+      records.set(participant.replace(/:0:authorityPayload$/, ':3:authorityPayload'), records.get(participant));
+    }
     if (scenario === 'no aborted root' || scenario === 'no committed root') records.clear();
-    records.set(aggregate, Buffer.from(JSON.stringify(terminal)));
+    if (scenario.startsWith('rootless ')) records.delete(root);
+    if (scenario !== 'rootless interrupted seal') {
+      records.set(aggregate, Buffer.from(JSON.stringify(aggregateRecord)));
+    }
     await loadRecords(provider, records);
 
     const before = new Map();
@@ -548,6 +562,8 @@ for (const [scenario, expectedError] of [
       assert.equal(writes.mock.callCount(), 2);
       const firstBatch = writes.mock.calls[0].arguments[0];
       assert.equal(firstBatch.mutations.length, 128);
+      const pageKeys = new Set(vector.pages.map(({ key }) => providerKey(key)));
+      assert(firstBatch.mutations.some(({ key }) => pageKeys.has(key.value)));
       for (const { key } of firstBatch.mutations) {
         assert.equal((await provider.read(key)).kind, 'missing', key.value);
         records.delete(key.value);
@@ -574,14 +590,15 @@ for (const [scenario, expectedError] of [
         batch.mutations.filter(({ kind }) => kind === 'delete').map(({ key }) => key.value)
       );
       assert.deepEqual([...deleted].sort(), [...records.keys()].sort());
-      assert.equal(deleted.at(-1), aggregate);
-      if (records.has(root)) assert.equal(deleted.at(-2), root);
+      if (records.has(aggregate)) assert.equal(deleted.at(-1), aggregate);
+      if (records.has(root)) assert.equal(deleted.at(records.has(aggregate) ? -2 : -1), root);
       for (const key of records.keys()) {
         assert.equal((await provider.read(storeKey(key))).kind, 'missing', key);
       }
       const remaining = await provider.scan({ prefix: root.slice(0, -'root'.length), limit: 1 });
       assert.equal(remaining.kind, 'page');
       assert.deepEqual(remaining.value.items, []);
+      assert.equal((await provider.read(storeKey(aggregate))).kind, 'missing');
     }
   });
 }
