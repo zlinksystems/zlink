@@ -129,8 +129,8 @@ TEST (BoundSessionPush, DistinguishesUnboundActorFromCompletedDestroy)
     ASSERT_TRUE (connection.connect ());
     {
         std::unique_lock lock (binding->mutex);
-        ASSERT_TRUE (
-          binding->changed.wait_for (lock, wait_budget, [&] { return binding->bound.has_value (); }));
+        ASSERT_TRUE (binding->changed.wait_for (lock, wait_budget,
+                                                [&] { return binding->bound.has_value (); }));
         binding->bound.reset ();
     }
     auto session = gateway.actor_context (actor).bound_session ();

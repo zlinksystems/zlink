@@ -151,8 +151,8 @@ int reliable_bound_session_push_waits_for_source_admission (
         auto submissions = std::make_shared<std::atomic_uint> (0);
         auto closes = std::make_shared<std::atomic_uint> (0);
         if (!gateway.bind_session_sink (
-              actor, [submitted, admission, submissions] (
-                       std::string, stream_codec_t, const zlink::message_t &) {
+              actor, [submitted, admission, submissions] (std::string, stream_codec_t,
+                                                          const zlink::message_t &) {
                   if (++*submissions == 1)
                       submitted->set_value ();
                   return admission->task ();
@@ -200,15 +200,16 @@ int reliable_bound_session_push_waits_for_source_admission (
         const auto sent_terminal = sent.result_for (std::chrono::seconds (2));
         const auto close_terminal = closed.result_for (std::chrono::seconds (2));
         const bool matching_terminal =
-          sent_terminal && (error ? !*sent_terminal && sent_terminal->error_kind () == *error
-                                  : static_cast<bool> (*sent_terminal));
+          sent_terminal
+          && (error ? !*sent_terminal && sent_terminal->error_kind () == *error
+                    : static_cast<bool> (*sent_terminal));
         if (completed_before_admission || overtaken || !matching_terminal || !close_terminal
             || !*close_terminal || closes->load () != 1 || submissions->load () != 1)
             ++failures;
     }
     std::cerr << (local ? "local" : "detached") << " push admission -> close ("
-              << (error ? static_cast<int> (*error) : -1) << "): " << failures << "/"
-              << iterations << " failures\n";
+              << (error ? static_cast<int> (*error) : -1) << "): " << failures << "/" << iterations
+              << " failures\n";
     return failures ? 1 : 0;
 }
 
@@ -231,8 +232,8 @@ int reliable_bound_session_push_retires_only_unclaimed_work ()
         auto admission = std::make_shared<task_completion_source_t<void>> ();
         auto submissions = std::make_shared<std::atomic_uint> (0);
         if (!gateway.bind_session_sink (
-              actor, [entered, gate, admission, submissions] (
-                       std::string, stream_codec_t, const zlink::message_t &) {
+              actor, [entered, gate, admission, submissions] (std::string, stream_codec_t,
+                                                              const zlink::message_t &) {
                   if (++*submissions == 1) {
                       entered->set_value ();
                       gate.wait ();
@@ -240,9 +241,9 @@ int reliable_bound_session_push_retires_only_unclaimed_work ()
                   return admission->task ();
               }))
             return 1;
-        if (!gateway.record_bound_session_route (
-              actor, zlink::routing_id_t::from ("session-owner"),
-              zlink::routing_id_t::from ("client"), 11, 13, 17, 19))
+        if (!gateway.record_bound_session_route (actor, zlink::routing_id_t::from ("session-owner"),
+                                                 zlink::routing_id_t::from ("client"), 11, 13, 17,
+                                                 19))
             return 2;
 
         auto session = gateway.actor_context (actor).bound_session ();
@@ -267,10 +268,10 @@ int reliable_bound_session_push_retires_only_unclaimed_work ()
         release.set_value ();
         admission->complete (result_t<void>::success ());
         const auto admitted = first.result_for (2s);
-        const auto expected = shutdown ? framework_error_kind_t::shutting_down
-                                       : framework_error_kind_t::unavailable;
-        if (!both_pending || !first_still_pending || !admitted || !*admitted || !retired
-            || *retired || retired->error_kind () != expected || submissions->load () != 1
+        const auto expected =
+          shutdown ? framework_error_kind_t::shutting_down : framework_error_kind_t::unavailable;
+        if (!both_pending || !first_still_pending || !admitted || !*admitted || !retired || *retired
+            || retired->error_kind () != expected || submissions->load () != 1
             || !rejected_immediately || !rejection || *rejection
             || rejection->error_kind () != expected)
             return 4;
@@ -282,8 +283,8 @@ int reliable_bound_session_push_failure_rows ()
 {
     using zlink::framework::framework_error_kind_t;
     for (const bool local : {true, false})
-        for (const auto error : {framework_error_kind_t::shutting_down,
-                                 framework_error_kind_t::unavailable})
+        for (const auto error :
+             {framework_error_kind_t::shutting_down, framework_error_kind_t::unavailable})
             if (const auto result =
                   reliable_bound_session_push_waits_for_source_admission (local, error))
                 return result;

@@ -1013,10 +1013,9 @@ static void check_stream_disconnected (const stream_state_t &state)
     if (reason == boundary_error_t::none)
         return;
     const bool shutdown = reason == boundary_error_t::shutdown;
-    throw framework_exception_t (shutdown ? framework_error_kind_t::shutting_down
-                                          : framework_error_kind_t::unavailable,
-                                 shutdown ? "STREAM listener is shutting down"
-                                          : "STREAM session is disconnected");
+    throw framework_exception_t (
+      shutdown ? framework_error_kind_t::shutting_down : framework_error_kind_t::unavailable,
+      shutdown ? "STREAM listener is shutting down" : "STREAM session is disconnected");
 }
 
 task_t<void> stream_runtime_t::submit_stream_write (
@@ -2565,8 +2564,8 @@ void stream_runtime_t::mark_disconnected (stream_t &stream,
                                           bound_session_stop_reason_t reason) const
 {
     stream._state->request_close (reason == bound_session_stop_reason_t::shutdown
-                                   ? boundary_error_t::shutdown
-                                   : boundary_error_t::disconnected);
+                                    ? boundary_error_t::shutdown
+                                    : boundary_error_t::disconnected);
     const std::lock_guard<std::mutex> lock (stream._state->transport_writer_mutex);
     stream._state->transport_writer = {};
 }

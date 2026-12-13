@@ -769,10 +769,7 @@ int stream_send_after_listener_stop_is_shutting_down ()
             co_await _disconnected.wait_for_release ();
         }
 
-        task_t<void> on_error (stream_t &, const stream_error_t &) override
-        {
-            co_return;
-        }
+        task_t<void> on_error (stream_t &, const stream_error_t &) override { co_return; }
 
       private:
         std::promise<stream_t> &_connected;
@@ -856,8 +853,9 @@ int stream_send_after_listener_stop_is_shutting_down ()
         const auto expected = listener_stop ? framework_error_kind_t::shutting_down
                                             : framework_error_kind_t::unavailable;
         if (!terminal || *terminal || terminal->error_kind () != expected) {
-            std::cerr << "FAIL STREAM send after " << (listener_stop ? "listener stop" : "peer close")
-                      << ": expected " << static_cast<int> (expected) << ", got "
+            std::cerr << "FAIL STREAM send after "
+                      << (listener_stop ? "listener stop" : "peer close") << ": expected "
+                      << static_cast<int> (expected) << ", got "
                       << (terminal ? (*terminal ? "success" : terminal->error ()->what ())
                                    : "pending")
                       << '\n';
@@ -869,9 +867,10 @@ int stream_send_after_listener_stop_is_shutting_down ()
             stop_thread.join ();
             const auto received = read_until_peer_close (client, 2s);
             // A heartbeat already on the wire is independent of this submission.
-            if (!received || std::search (received->begin (), received->end (),
-                                          probe_name.begin (), probe_name.end ())
-                               != received->end ())
+            if (!received
+                || std::search (received->begin (), received->end (), probe_name.begin (),
+                                probe_name.end ())
+                     != received->end ())
                 return 369;
         }
     }

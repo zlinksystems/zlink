@@ -736,8 +736,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
     const bool bound_push_submitted =
       joined_bound_submission.wait_for (std::chrono::seconds (0)) == std::future_status::ready;
     if (!submitted || !join_completion_entered.load (std::memory_order_acquire)
-        || !bound_push_submitted
-        || !joined_bound_delivery_started.load (std::memory_order_acquire)
+        || !bound_push_submitted || !joined_bound_delivery_started.load (std::memory_order_acquire)
         || actor_joined_calls.load (std::memory_order_acquire) != 1
         || replayed.load (std::memory_order_acquire) != 0
         || !node->actor_transfer_coordinator->blocks_dispatch (key)) {
@@ -764,8 +763,7 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
       !first_replay_entered.load (std::memory_order_acquire)
       && node->actor_transfer_coordinator->blocks_dispatch (key);
     joined_bound_delivery->complete (result_t<void>::success ());
-    const auto bound_push_admission =
-      pending_bound_push.result_for (std::chrono::seconds (1));
+    const auto bound_push_admission = pending_bound_push.result_for (std::chrono::seconds (1));
     if (!completion_waited_for_joined_bound_delivery || bound_push_admitted_early
         || !bound_push_admission || !*bound_push_admission)
         return false;
@@ -916,9 +914,9 @@ bool verify_actor_join_finalize_replies_after_target_activation ()
     const bool combined_push_pending =
       pending_combined_push && !pending_combined_push->await_ready ();
     combined_bound_delivery->complete (result_t<void>::success ());
-    const auto combined_admission =
-      pending_combined_push ? pending_combined_push->result_for (std::chrono::seconds (1))
-                            : std::nullopt;
+    const auto combined_admission = pending_combined_push
+                                      ? pending_combined_push->result_for (std::chrono::seconds (1))
+                                      : std::nullopt;
     const auto combined_finished =
       combined.wait_for (std::chrono::seconds (2)) == std::future_status::ready;
     const auto combined_result = combined_finished

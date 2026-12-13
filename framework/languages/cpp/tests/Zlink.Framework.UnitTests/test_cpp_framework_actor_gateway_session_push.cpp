@@ -260,7 +260,10 @@ int bound_session_push_detaches_before_direct_sink_entry ()
     }
 
     auto submitted = std::async (std::launch::async, [&] {
-        return gateway.actor_context (actor).bound_session ().send (std::string ("joined")).async ();
+        return gateway.actor_context (actor)
+          .bound_session ()
+          .send (std::string ("joined"))
+          .async ();
     });
     const auto submission_status = submitted.wait_for (std::chrono::milliseconds (100));
     if (submission_status != std::future_status::ready) {
@@ -328,9 +331,9 @@ int reliable_remote_bound_session_push_waits_for_local_transport ()
     auto admission = std::make_shared<task_completion_source_t<result_t<void>>> ();
     auto submissions = std::make_shared<std::atomic_uint> (0);
     gateway.on_bound_session_send (
-      [entered, admission, submissions, owner, rid] (
-        const actor_ref_t &, const actor_bound_session_route_t &route, const stream_header_t &,
-        const zlink::message_t &, std::optional<std::uint8_t> channel) {
+      [entered, admission, submissions, owner,
+       rid] (const actor_ref_t &, const actor_bound_session_route_t &route, const stream_header_t &,
+             const zlink::message_t &, std::optional<std::uint8_t> channel) {
           if (route.node_rid != owner || route.session_rid != rid || channel)
               return task_t<result_t<void>> (
                 result_t<result_t<void>>::success (result_t<void>::failure (
@@ -348,7 +351,7 @@ int reliable_remote_bound_session_push_waits_for_local_transport ()
     admission->complete (result_t<result_t<void>>::success (result_t<void>::success ()));
     const auto terminal = pending.result_for (2s);
     return started_send && !completed_before_transport && terminal && *terminal
-                   && submissions->load () == 1
+               && submissions->load () == 1
              ? 0
              : 2;
 }
@@ -412,8 +415,8 @@ int bound_session_push_keeps_original_native_writer (bool reliable)
         auto started = entered->get_future ();
         auto submissions = std::make_shared<std::atomic_uint> (0);
         streams.attach_transport_writer (
-          stream, [writer, entered, submissions] (const stream_header_t &,
-                                                  const zlink::message_t &) {
+          stream,
+          [writer, entered, submissions] (const stream_header_t &, const zlink::message_t &) {
               if (++*submissions == 1)
                   entered->set_value ();
               return writer->task ();

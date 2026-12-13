@@ -68,8 +68,7 @@ int join_completion_waits_for_bound_session_delivery_terminal ()
     const auto fence = gateway.begin_join_completion_delivery_fence (actor);
     auto submitted =
       gateway.actor_context (actor).bound_session ().send (std::string ("join-response")).async ();
-    test::scope_exit_t release_delivery (
-      [&] { delivery->complete (result_t<void>::success ()); });
+    test::scope_exit_t release_delivery ([&] { delivery->complete (result_t<void>::success ()); });
     if (submitted.await_ready ())
         return 2;
 
